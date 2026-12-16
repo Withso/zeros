@@ -136,6 +136,13 @@ if (params.has("dashboard")) {
   if (params.has("large-dashboard")) rows.push(...Array.from({ length: 250 }, (_, index) => ({ ...rows[0],
     id: `ws-bulk-${index}`, branch: `zeros/task-${String(index).padStart(3, "0")}`, path: `/fixture-workspaces/zeros/bulk-${index}` })));
 }
+// ?many-archived: more archives than the sidebar's Archived section first shows.
+if (params.has("many-archived")) {
+  const now = Date.now();
+  rows.push(...Array.from({ length: 25 }, (_, index) => ({ ...rows[0], id: `ws-old-${index}`,
+    branch: `zeros/old-task-${String(index + 1).padStart(2, "0")}`, path: `/fixture-workspaces/zeros/old-${index}`,
+    status: "done" as const, archivedAt: now - (index + 1) * 86400000, present: false })));
+}
 if (hoverCards) {
   const now = Date.now();
   for (const row of rows) {
@@ -143,10 +150,10 @@ if (hoverCards) {
     row.lastActiveAt = now - 29 * 60_000;
   }
   Object.assign(rows.find(row => row.id === "ws-boston")!, {
-    prNumber: 42, prState: "ready", prUrl: "https://github.com/example/zeros/pull/42",
+    prNumber: 42, prState: "ready", prUrl: "https://github.com/example/zeros/pull/42", prTitle: "Fix login redirect loop",
   });
   Object.assign(rows.find(row => row.id === "ws-seville")!, {
-    prNumber: 43, prState: "merged", prUrl: "https://github.com/example/ocolors/pull/43",
+    prNumber: 43, prState: "merged", prUrl: "https://github.com/example/ocolors/pull/43", prTitle: "Add palette contrast checks",
   });
   changeLines["ws-atlanta"] = { additions: 2318, deletions: 388 };
   changeLines["ws-boston"] = { additions: 3506, deletions: 839 };

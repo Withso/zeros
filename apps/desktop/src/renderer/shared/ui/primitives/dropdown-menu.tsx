@@ -1,6 +1,6 @@
 import * as React from "react";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
-import { Check, ChevronRight } from "lucide-react";
+import { Check, ChevronRight, Search } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
 import { ANCHORED_OVERLAY_MOTION } from "@/renderer/shared/ui/anchored-overlay-motion";
@@ -69,7 +69,10 @@ const DropdownMenuRadioGroup = DropdownMenuPrimitive.RadioGroup;
 // selection attributes. Focusing that item when the menu opens makes arrow-key
 // navigation continue from the current value instead of restarting at row one.
 // Radix then naturally hands focus to whichever row the mouse enters.
+// An action menu without a current value can mark its usual action
+// `data-initial-focus` so Enter picks it right away.
 const SELECTED_ITEM_SELECTOR = [
+  '[role="menuitem"][data-initial-focus]',
   '[role="menuitem"][aria-current]:not([aria-current="false"])',
   '[role="menuitem"][aria-selected="true"]',
   '[role="menuitem"][data-selected="true"]',
@@ -147,10 +150,12 @@ const MENU_FOOTER_PART = "py-1 pl-1 [scrollbar-gutter:stable]";
 const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & {
+    /** Pinned above the scrolling rows: a DropdownMenuSearch. */
+    header?: React.ReactNode;
     /** Actions pinned below the scrolling rows, still in the menu's arrow-key order. */
     footer?: React.ReactNode;
   }
->(({ className, sideOffset = 4, onCloseAutoFocus, onEscapeKeyDown, onKeyDown, footer, children, ...props }, ref) => {
+>(({ className, sideOffset = 4, onCloseAutoFocus, onEscapeKeyDown, onKeyDown, header, footer, children, ...props }, ref) => {
   const setOpen = React.useContext(DropdownMenuOpenContext);
   const escapeHandlers = useOverlayEscape({
     onEscapeKeyDown,
@@ -179,11 +184,16 @@ const DropdownMenuContent = React.forwardRef<
         queueMicrotask(() => {
           if (contentRef.current !== node || node.dataset.state !== "open")
             return;
+          // A menu with a search field opens ready to type.
+          const search = node.querySelector<HTMLElement>(
+            '[data-slot="dropdown-menu-search"]',
+          );
+          search?.focus({ preventScroll: true });
           const selectedItem = node.querySelector<HTMLElement>(
             SELECTED_ITEM_SELECTOR,
           );
           if (!selectedItem) return;
-          selectedItem.focus({ preventScroll: true });
+          if (!search) selectedItem.focus({ preventScroll: true });
           // Popper constrains height after mounting. Its placement hook is
           // private to Menu, so wait for the measured available height before
           // scrolling; an earlier scroll can leave the focused row clipped.
@@ -208,7 +218,8 @@ const DropdownMenuContent = React.forwardRef<
     [ref],
   );
 
-  const hasRows = footer != null && React.Children.toArray(children).length > 0;
+  const pinned = header != null || footer != null;
+  const hasRows = pinned && React.Children.toArray(children).length > 0;
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
@@ -251,24 +262,27 @@ const DropdownMenuContent = React.forwardRef<
           // Footer mode insets each part, so the rows' scrollbar sits on the
           // border. Both parts reserve its slot as their right inset, so row
           // and footer highlights end at the same edge.
-          footer ? "flex flex-col" : MENU_SURFACE_INSET,
+          pinned ? "flex flex-col" : MENU_SURFACE_INSET,
           className,
         )}
       >
-        {footer ? (
+        {pinned ? (
           <>
+            {header}
             {hasRows && (
               <>
                 {/* A row component may still render nothing. */}
                 <div data-slot="dropdown-menu-rows" className={cn("peer min-h-0 empty:hidden", MENU_FOOTER_PART, MENU_SCROLL)}>
                   {children}
                 </div>
-                <DropdownMenuPrimitive.Separator className={cn(MENU_SEPARATOR, "m-0 shrink-0 peer-empty:hidden")} />
+                {footer != null && <DropdownMenuPrimitive.Separator className={cn(MENU_SEPARATOR, "m-0 shrink-0 peer-empty:hidden")} />}
               </>
             )}
-            <DropdownMenuPrimitive.Group data-slot="dropdown-menu-footer" className={cn("shrink-0 overflow-hidden", MENU_FOOTER_PART)}>
-              {footer}
-            </DropdownMenuPrimitive.Group>
+            {footer != null && (
+              <DropdownMenuPrimitive.Group data-slot="dropdown-menu-footer" className={cn("shrink-0 overflow-hidden", MENU_FOOTER_PART)}>
+                {footer}
+              </DropdownMenuPrimitive.Group>
+            )}
           </>
         ) : (
           children
@@ -435,6 +449,87 @@ const DropdownMenuShortcut = ({
   );
 DropdownMenuShortcut.displayName = "DropdownMenuShortcut";
 
+const firstRow = (content: Element | null | undefined) =>
+  content?.querySelector<HTMLElement>('[data-slot="dropdown-menu-rows"] [role="menuitem"]:not([data-disabled])') ?? null;
+
+/** A long menu's filter, passed as DropdownMenuContent's `header`. It has
+ * focus when the menu opens and keeps typed keys from the menu's typeahead.
+ * ↓ moves into the rows and ↑ from the first row comes back; ↵ picks the
+ * first row. Typing while a row has focus keeps filtering. */
+function DropdownMenuSearch({
+  value,
+  onValueChange,
+  className,
+  onKeyDown,
+  ...props
+}: Omit<React.ComponentProps<"input">, "value" | "onChange" | "type"> & {
+  value: string;
+  onValueChange: (value: string) => void;
+}) {
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const latest = React.useRef({ value, onValueChange });
+  latest.current = { value, onValueChange };
+  React.useEffect(() => {
+    const input = inputRef.current;
+    const content = input?.closest<HTMLElement>("[data-radix-menu-content]");
+    if (!input || !content) return;
+    // Capture runs before Radix's own row and typeahead handlers, which skip
+    // a key whose default was prevented.
+    const onRowKey = (event: KeyboardEvent) => {
+      if (event.target === input || event.defaultPrevented) return;
+      if (event.key === "ArrowUp" && event.target === firstRow(content)) {
+        event.preventDefault();
+        input.focus();
+        return;
+      }
+      const typed = event.key.length === 1 && event.key !== " " && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (!typed && event.key !== "Backspace") return;
+      event.preventDefault();
+      input.focus();
+      const { value: current, onValueChange: change } = latest.current;
+      change(typed ? current + event.key : current.slice(0, -1));
+    };
+    content.addEventListener("keydown", onRowKey, true);
+    return () => content.removeEventListener("keydown", onRowKey, true);
+  }, []);
+  return (
+    <div data-slot="dropdown-menu-search-wrapper" className="border-border2 flex h-9 shrink-0 items-center gap-2 border-b px-3">
+      <Search className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+      <input
+        ref={inputRef}
+        type="text"
+        data-slot="dropdown-menu-search"
+        value={value}
+        onChange={(event) => onValueChange(event.target.value)}
+        spellCheck={false}
+        autoComplete="off"
+        className={cn(
+          "placeholder:text-fg3 text-fg1 h-full w-full min-w-0 bg-transparent py-0 text-xs outline-hidden",
+          className,
+        )}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (event.defaultPrevented || event.key === "Escape" || event.key === "Tab") return;
+          if (event.key === "ArrowDown" || event.key === "Enter") {
+            event.preventDefault();
+            const row = firstRow(event.currentTarget.closest("[data-radix-menu-content]"));
+            if (event.key === "ArrowDown") row?.focus();
+            else row?.click();
+          }
+          // The menu would take letters for typeahead.
+          event.stopPropagation();
+        }}
+        {...props}
+      />
+    </div>
+  );
+}
+
+/** What a filtered menu shows when nothing matches. */
+function DropdownMenuEmpty({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+  return <div role="status" className={cn("text-fg3 flex items-center", MENU_ITEM_BOX, className)} {...props} />;
+}
+
 export {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -445,6 +540,8 @@ export {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSearch,
+  DropdownMenuEmpty,
   DropdownMenuGroup,
   DropdownMenuPortal,
   DropdownMenuSub,

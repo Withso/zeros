@@ -68,6 +68,32 @@ function operations(): {
 }
 
 describe("GitHub forge adapter contract", () => {
+  it("passes the review decision, merge queue entry and requested reviewers through", async () => {
+    const { operations: ops, calls } = operations();
+    const pr = pullRequest({
+      state: "ready",
+      reviewDecision: "review_required",
+      mergeQueue: { position: 3 },
+      requestedReviewers: [{ login: "priya-shah", avatarUrl: null }],
+    });
+    calls.get.mockResolvedValue(pr);
+    const forge = new GithubForgeAdapter(ops);
+    const repository = await forge.resolveRepository("workspace-a");
+    const request = await forge.get({ workspaceId: "workspace-a", repository, number: 42 });
+    expect(changeRequestToLegacyPr(request)).toEqual(pr);
+    calls.get.mockResolvedValue(pullRequest({ reviewDecision: null, mergeQueue: null }));
+    expect(changeRequestToLegacyPr(await forge.get({ workspaceId: "workspace-a", repository, number: 42 })))
+      .toMatchObject({ reviewDecision: null, mergeQueue: null });
+    for (const malformed of [
+      { reviewDecision: "maybe" as never },
+      { mergeQueue: { position: 0 } },
+      { requestedReviewers: [{ login: 7 as never, avatarUrl: null }] },
+    ]) {
+      calls.get.mockResolvedValue(pullRequest(malformed));
+      await expect(forge.get({ workspaceId: "workspace-a", repository, number: 42 })).rejects.toThrow(/malformed|invalid/);
+    }
+  });
+
   it("keeps one stable internal ChangeRequest identity across hosted operations", async () => {
     const fake = operations();
     const forge = new GithubForgeAdapter(fake.operations);

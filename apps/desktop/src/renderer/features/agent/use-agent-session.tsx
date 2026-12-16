@@ -99,6 +99,8 @@ export interface AgentSessionState {
   cloudOutbox?: import("./cloud-prompt-presentation").CloudPromptView;
   /** Exact-turn UI endings; cancellation/receipt ownership remains separate. */
   cloudTurnPresentations?: Record<string, import("./cloud-turn-presentation").CloudTurnPresentation>;
+  /** The newest cloud message the worker reported running, which may precede its receipt saying so. */
+  cloudBegunTurnId?: string;
   /** Renderer-owned cloud FIFO readiness; Local sessions never set it. */
   cloudSendWait?: { state: "waiting" | "failed"; phase?: "sending" | "starting-workspace"; message?: string; turnId?: string; startedAt?: number };
   /** Native dispatch is pending; only an exact accepted turn starts its clock. */
@@ -304,7 +306,7 @@ export interface AgentSessionControls {
   /** Cancel the in-flight prompt (if any). */
   cancel(): Promise<void>;
   /** Stop one background task without cancelling the foreground turn. */
-  stopBackgroundTask(taskId: string): void;
+  stopBackgroundTask(taskId: string): Promise<void>;
   /** Exchange one redacted live-port id for an ephemeral browser admission.
    * The caller must keep `admissionUrl` out of persisted state. */
   openBoundaryPort?(
@@ -338,6 +340,8 @@ export interface AgentSessionControls {
   /** Remove a still-pending QUEUED send (by its placeholder message id)
    *  before it flushes — the user changed their mind. */
   removeQueued?(messageId: string): void;
+  /** Move a waiting QUEUED send before `beforeId` (null = last). */
+  reorderQueued?(messageId: string, beforeId: string | null): boolean;
   getQueuedDraft?(messageId: string): import("./sessions-context").CloudQueuedDraft | undefined;
   /** Replace a still-pending QUEUED send's full payload in place (by its
    *  placeholder message id) before it flushes. The payload rides the same

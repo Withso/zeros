@@ -12,6 +12,8 @@ const styleEditorSource = readFileSync(
   ),
   "utf8",
 );
+const [directoryPillSource, zoomMenuSource] = ["design-directory-pill.tsx", "design-zoom-menu.tsx"].map((file) =>
+  readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace", file), "utf8"));
 const floatingPanelSource = readFileSync(
   resolve(
     process.cwd(),
@@ -23,7 +25,7 @@ const floatingPanelSource = readFileSync(
 describe("design workspace inspector toolbar", () => {
   it("keeps successful saves silent and reports failures through a toast", () => {
     expect(source).not.toContain('toast.success("Design draft saved"');
-    expect(source).toContain('toast.error("Couldn\'t save design draft"');
+    expect(source).toContain('toast.error("Couldn’t save design draft"');
   });
   it("reports load errors without a canvas error card", () => {
     expect(source).not.toContain("<AlertTitle>Design unavailable</AlertTitle>");
@@ -69,27 +71,25 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).not.toContain('aria-label="Delete frame"');
   });
 
-  it("keeps the Inspector tabs and zoom bar fixed above the inspector scroller", () => {
+  it("keeps the Inspector tabs fixed above the inspector scroller and the zoom in the Design toolbar", () => {
     const inspector = source.match(
       /<aside[\s\S]*?data-design-inspector=""[\s\S]*?<\/aside>/,
     )?.[0];
 
     expect(inspector).toBeDefined();
     expect(inspector).toContain('data-design-style-panel-header=""');
-    expect(inspector).toContain('<TabsList aria-label="Inspector"');
-    expect(inspector).toContain('<TabsTrigger value="style">Style</TabsTrigger>');
+    expect(inspector).toContain('<TabsList aria-label="Properties"');
+    expect(inspector).toContain('<TabsTrigger value="style">Design</TabsTrigger>');
     expect(inspector).toContain('<TabsTrigger value="css"');
-    // The zoom is one menu: in the tab bar, or in the header row when there are no tabs.
-    expect(inspector).toContain("{zoomMenu}");
-    expect(source.match(/const zoomMenu = \([\s\S]*?\n {2}\);/)?.[0]).toContain("<DesignZoomMenu");
-    const zoomMenu = source.match(/function DesignZoomMenu\([\s\S]*?\n\}\n/)?.[0] ?? "";
+    expect(inspector).not.toContain("DesignZoomMenu");
+    expect(directoryPillSource).toContain("<DesignZoomMenu");
+    const zoomMenu = zoomMenuSource.match(/function DesignZoomMenu\([\s\S]*?\n\}\n/)?.[0] ?? "";
     expect(zoomMenu).toContain("<DropdownMenuTrigger asChild>");
     for (const item of ["Zoom percentage", "Zoom in", "Zoom out", "Zoom to fit", "Zoom to selection"]) {
       expect(zoomMenu).toContain(`aria-label="${item}"`);
     }
     expect(zoomMenu).toContain("zoomActionsRef.current?.zoomTo(value / 100)");
-    expect(source).toContain("const DESIGN_ZOOM_MENU_STEPS = [0.5, 1, 2] as const;");
-    expect(source.match(/const inspectorSelectionHeader = \([\s\S]*?\n {2}\);/)?.[0]).toContain("zoomMenu");
+    expect(zoomMenuSource).toContain("const DESIGN_ZOOM_MENU_STEPS = [0.5, 1, 2] as const;");
     expect(inspector!.indexOf("data-design-style-panel-header")).toBeLessThan(
       inspector!.indexOf("<ScrollArea"),
     );
@@ -111,13 +111,15 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).toBeDefined();
     expect(inspector).not.toContain("data-design-style-panel-footer");
     expect(inspector).toContain("<DesignComputedCssEditor");
-    expect(inspector).toContain("<Tabs value={activeTab} onValueChange=");
-    expect(inspector).toContain('<TabsTrigger value="style">Style</TabsTrigger>');
+    expect(inspector).toContain("value={shownTab ?? \"layers\"}");
+    expect(inspector).toContain('<TabsTrigger value="style">Design</TabsTrigger>');
     expect(inspector).toContain('<TabsTrigger value="css"');
     expect(inspector).toContain('<InertTabsContent value="css"');
     expect(inspector).not.toContain("cssMode");
     expect(source).toContain('data-design-inspector-header=""');
-    expect(inspector).toContain("{inspectorSelectionHeader}");
+    // S4: the selection header comes first, above the tabs; Layers has none.
+    expect(inspector).toContain("{layersShown ? null : inspectorSelectionHeader}");
+    expect(inspector!.indexOf("inspectorSelectionHeader}")).toBeLessThan(inspector!.indexOf("<TabsList"));
     const cssTrigger = inspector!.indexOf('<TabsTrigger value="css"');
     const scroller = inspector!.indexOf("<ScrollArea");
     expect(cssTrigger).toBeGreaterThan(-1);
@@ -151,17 +153,17 @@ describe("design workspace inspector toolbar", () => {
     );
   });
 
-  it("gives the floating panel a width seam and a Layers drawer height seam", () => {
+  it("gives the floating panel one width seam and Layers as a tab, not a drawer", () => {
     // One panel, one width: the Style width preference sizes Layers and the
-    // inspector together; the drawer at the foot resizes from its top edge.
+    // inspector together.
     expect(floatingPanelSource).toContain('edge="left"');
-    expect(floatingPanelSource).toContain('ariaLabel="Resize Style panel"');
+    expect(floatingPanelSource).toContain('ariaLabel="Resize properties panel"');
     expect(floatingPanelSource).toContain("DESIGN_WORKSPACE_STYLE_WIDTH_DEFAULT");
-    expect(floatingPanelSource).toContain('edge="top"');
-    expect(floatingPanelSource).toContain('ariaLabel="Resize Layers panel"');
-    expect(floatingPanelSource).toContain(
-      "DESIGN_WORKSPACE_LAYERS_HEIGHT_DEFAULT",
-    );
+    expect(floatingPanelSource).not.toContain('edge="top"');
+    expect(source).toContain('<TabsTrigger value="layers" id={layersTabIds.tab} aria-controls={layersTabIds.panel}>Layers</TabsTrigger>');
+    // The tree is the Layers tab's panel.
+    expect(floatingPanelSource).toContain('role="tabpanel"');
+    expect(floatingPanelSource).toContain("aria-labelledby={layersTab.tab}");
     // The inspector no longer sizes itself beside the canvas.
     expect(source).not.toContain("readPersistedDesignWorkspaceStyleWidth");
     expect(floatingPanelSource.indexOf("{inspector}")).toBeLessThan(

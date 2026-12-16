@@ -192,6 +192,15 @@ d("MCP sign-in for a workspace of several repositories", () => {
       }
     });
 
+    it("keeps a name another repository configures and gives the organization's server its next free name", async () => {
+      mcp.store.bothRun = true;
+      const shared = await signedIn(null), mine = await ownCopy(), web = await signedIn("fixture/web", "service-org");
+      const target = await workspace("two"), alias = `service-org-${shared.replaceAll("-", "").slice(0, 8)}`;
+      expect(await named(target)).toEqual([[mine, "service"], [shared, alias], [web, "service-org"]]);
+      expect((await authorize(target, web)).headers.Authorization).toBe("Bearer fixture-access");
+      expect((await authorize(target, shared)).headers.Authorization).toBe("Bearer fixture-access");
+    });
+
     it("keeps the organization's server off while the owner's own copy is off (D57)", async () => {
       mcp.store.bothRun = true;
       const shared = await signedIn(null);

@@ -1,12 +1,16 @@
-// The server drawer: Use, the one account, Used in for servers in every repository,
-// Tools (Off / Allow where the runtime enforces it, otherwise a list), the
-// connection for servers you can edit, Remove, and Metadata last. Changes save
-// as you go; only the connection fields wait for Save.
+// The server drawer (Cust-MCP-Drawer, Cust-MCP-Roles): a header with the
+// status and a ··· menu (Edit, Remove), then cards: Use and "This computer
+// only", the account, Used in for servers in every repository, Tools (Off /
+// Allow where the runtime enforces it, otherwise a list), and Metadata last.
+// Changes save as you go; Edit is its own step with Cancel and Save. A server
+// an admin removed keeps only its notice and Metadata (Cust-MCP-Roles #3).
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { ChevronDown, Ellipsis, Lock, RefreshCw, Search } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../../../shared/ui/primitives/input-group";
 import { Button } from "../../../shared/ui/primitives/button";
 import { Switch } from "../../../shared/ui/primitives/switch";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
@@ -14,40 +18,69 @@ import { SegmentedControl } from "../../../shared/ui/primitives/segmented-contro
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
-import { SideDrawerBody, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
-import { mcpDraftError } from "../mcp-form-save";
-import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
+import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
+import { Badge } from "../../../shared/ui/primitives/badge";
+import { IconButton } from "../../../shared/ui/primitives/icon-button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
+import { SETTINGS_CARD_LIST_CLS, SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
+import { disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
+  cloudSecretChanges,
+  cloudSecretFieldId,
+  attentionText,
+  cloudSecretFields,
+  mcpConfigurationText,
   mcpServerMetadata,
   moveConfirmText,
   repositoryAccountChoice,
+  statusPill,
   toolAccessEnforced,
+  toolLabel,
+  toolText,
+  toolsUpdatedText,
   usedInChoices,
   usedInSummary,
   type ThisComputerOnly,
 } from "./mcp-drawer-model";
 import { McpLogo } from "./mcp-logo";
+import { McpNoBrowserSignIn } from "./mcp-no-browser-sign-in";
+import { mcpDisplayName } from "./mcp-logo-catalog";
+import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
+import { toast } from "../../../shared/ui/primitives/elements";
 import type { McpRow } from "./mcp-view-sources";
 
-const STATUS_TEXT: Record<McpRow["tone"], string> = {
-  neutral: "text-fg1",
-  success: "text-fg1",
+/** The dot in the header's status pill: the same dot the list rows use. */
+const STATUS_DOT: Record<McpRow["tone"], string | null> = {
+  neutral: null,
+  success: "bg-green-text",
+  warning: "bg-yellow-text",
+  error: "bg-red-text",
+};
+const STATUS_TEXT: Record<McpRow["tone"], string | undefined> = {
+  neutral: undefined,
+  success: undefined,
   warning: "text-yellow-text",
   error: "text-red-text",
 };
 const TOOL_SEARCH_FROM = 12;
-/** Long catalogs show this many tools at a time, as today's editor pages them. */
+/** The drawer opens on this many tools, then "Show N more" (Cust-MCP-States #1). */
+export const TOOL_FIRST = 6;
+/** Long catalogs show this many more at a time. */
 export const TOOL_PAGE = 50;
 const TOOL_OPTIONS = [
   { value: "off", label: "Off" },
   { value: "allow", label: "Allow" },
 ] as const;
 
-export function statusLine(row: Pick<McpRow, "status" | "toolCount" | "server" | "memberOff" | "notUsedHere">): string {
+export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere">): string {
   if (row.notUsedHere) return "Not used in this repository";
   if (row.memberOff && isEnabled(row.server)) return "Off for you";
-  return row.toolCount ? `${row.status.label} · ${row.toolCount} ${row.toolCount === 1 ? "tool" : "tools"}` : row.status.label;
+  if (row.tone === "warning" || row.tone === "error") return attentionText(row);
+  const label = isEnabled(row.server) && transportOf(row.server) === "stdio" ? "Starts with each chat" : row.status.label;
+  return row.toolCount ? `${label} · ${toolText(row.toolCount)}` : label;
 }
 
 /** A comparable form of what a save sends, without row ids. */
@@ -57,15 +90,28 @@ function draftSignature(value: ConnectionDraft): string {
   return JSON.stringify({ ...draft, argsText: undefined, env: rows(draft.env), headers: rows(draft.headers) });
 }
 
-function Section({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
+/** A titled group: the title with an optional note on the right and an
+ * optional hint under it, then its card. */
+function Section({ title, meta, hint, children, className }: { title: string; meta?: string; hint?: string; children: ReactNode; className?: string }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className={cn("flex flex-col gap-2", className)}>
-      <h3 id={id} className="text-fg1 m-0 text-xs leading-4.5 font-medium">{title}</h3>
+      <div className="flex flex-col gap-0.5 px-0.5">
+        <h3 id={id} className="text-fg1 m-0 flex items-center gap-1.5 text-xs leading-4.5 font-medium">
+          {title}
+          {meta ? <span className="text-fg3 ml-auto text-3xxs leading-4 font-normal">{meta}</span> : null}
+        </h3>
+        {hint ? <p className="text-fg3 m-0 text-3xxs leading-4">{hint}</p> : null}
+      </div>
       {children}
     </section>
   );
 }
+
+/** The tools card (Cust-MCP-States #1): SETTINGS_CARD_LIST_CLS split in two,
+ * so its search row and its list share one card. */
+const TOOLS_CARD_CLS = "bg-bg1-raised border-border1 divide-border1 flex flex-col divide-y rounded-lg border px-4";
+const TOOLS_LIST_CLS = "divide-border1 m-0 flex list-none flex-col divide-y p-0 [&>*]:py-2.5";
 
 export interface McpServerDrawerActions {
   onToggle: (enabled: boolean) => void;
@@ -79,10 +125,13 @@ export interface McpServerDrawerActions {
   /** Check the saved connection now and list its tools (This computer
    * servers that don't report through the gateway). */
   onCheck?: () => void;
+  /** Read the server's tools again (Cust-MCP-States #1 Refresh). */
+  onRefreshTools?: () => void;
   onSignOut?: () => void;
   onAddToMine?: () => void;
-  /** Move between This computer and Myself, after the inline confirm. */
-  onMove?: (toThisComputer: boolean) => Promise<boolean>;
+  /** Move between This computer and Myself, after the inline confirm. A
+   * Myself server's stored secrets come typed again (D76). */
+  onMove?: (toThisComputer: boolean, secrets?: McpSecretChanges) => Promise<boolean>;
   /** An organization server: the person's own Use switch (D5). */
   onUse?: (use: boolean) => void;
   /** An organization server's admins: whether members can turn it off (D81). */
@@ -99,7 +148,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, placement = null, repository = null, repositories, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -112,14 +161,21 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** A connection check for this server is running. */
   checking?: boolean;
   tools?: readonly string[];
+  /** When `tools` was read (ms since the epoch), if known (Cust-MCP-States #1). */
+  toolsUpdatedAt?: number;
+  /** An admin removed this organization server while it was open
+   * (Cust-MCP-Roles #3): only what it was stays. */
+  removed?: boolean;
   /** The "This computer only" choice, where it applies (D18). */
   placement?: ThisComputerOnly | null;
   /** The repository view the drawer opened from, if any. */
   repository?: string | null;
   repositories?: McpDrawerRepositories;
+  /** Signing this server in without a browser: the link, and whether the code is being checked. */
+  noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
   actions: McpServerDrawerActions;
 }) {
-  const name = asString(row.server.name) || "(unnamed)";
+  const name = mcpDisplayName(row.server) || "(unnamed)";
   const editable = row.canEdit && !locked;
   const oauth = transportOf(row.server) !== "stdio" && row.server.auth === "oauth";
   const enabled = isEnabled(row.server);
@@ -136,9 +192,12 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const disabled = new Set(disabledToolsOf(row.server));
   const toolControls = toolAccessEnforced(row);
   const toolList = tools ?? [];
-  const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
-  const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
+  const [toolLimit, setToolLimit] = useState(TOOL_FIRST);
+  const toolNeedle = toolQuery.trim().toLowerCase();
+  const matchingTools = toolNeedle ? toolList.filter((tool) => tool.toLowerCase().includes(toolNeedle) || toolLabel(tool).toLowerCase().includes(toolNeedle)) : toolList;
   const shownTools = matchingTools.slice(0, toolLimit);
+  // Tools from a check stay hidden while the server needs sign-in.
+  const toolsShown = toolList.length > 0 && row.status.action !== "connect";
   // An organization server: each member's own Use (D5). Used in (D45) for
   // shared servers and your own (D85), which only those who can edit it
   // change. Control planes before these choices send neither.
@@ -147,7 +206,10 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // D81: admins require it, so no one turns it off for themselves. Control
   // planes before this choice send no `required`.
   const required = shared && row.cloud?.required === true;
-  const usedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
+  const fixedOn = required && !row.canEdit && enabled;
+  // Members don't see Used in: admins choose it (Cust-MCP-Roles #2).
+  const member = shared && !row.canEdit;
+  const usedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined && !member ? row.cloud.usedIn.excluded : null;
   const usedInEditable = editable && !!actions.onUsedIn;
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
@@ -157,21 +219,91 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // The move waits for an inline confirm; null when none is open.
   const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
   const [moving, setMoving] = useState(false);
-  const confirm = confirmMove === null ? null : moveConfirmText(row.server, confirmMove);
+  // Moving here, a Myself server's stored secrets are typed again (D76).
+  const secretFields = useMemo(() => confirmMove === true ? cloudSecretFields(row) : [], [confirmMove, row]);
+  const [secretValues, setSecretValues] = useState<Record<string, string>>({});
+  const typedSecrets = secretFields.length ? cloudSecretChanges(secretFields, secretValues) : undefined;
+  const confirm = confirmMove === null ? null : moveConfirmText(row.server, confirmMove, secretFields.length > 0);
+  const closeConfirm = () => { setConfirmMove(null); setSecretValues({}); };
   const move = async (toThisComputer: boolean) => {
-    if (!actions.onMove) return;
+    if (!actions.onMove || typedSecrets === null) return;
     setMoving(true);
-    try { await actions.onMove(toThisComputer); }
-    finally { setMoving(false); setConfirmMove(null); }
+    try { await actions.onMove(toThisComputer, typedSecrets); }
+    finally { setMoving(false); closeConfirm(); }
   };
 
+  // Used in (D45, D85). An admin's sits in the first card, under the
+  // switches for everyone (Cust-MCP-Roles #1); others get their own section.
+  const usedInRow = usedIn ? (
+    <SettingsRow label="Used in" hint={usedInEditable ? shared ? "Shared for these repositories" : "Turn it off for single repositories" : "Set by whoever manages it"}>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="secondary" size="compact" aria-label={`Used in: ${usedInSummary(usedIn)}`} className="max-w-56">
+            <span className="min-w-0 truncate">{usedInSummary(usedIn)}</span>
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" size="md" className="flex max-h-96 flex-col gap-2" data-mcp-used-in="">
+          <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4" data-mcp-used-in-title="">{`Use ${name} in`}</p>
+          {repositories?.error && !repositories.data ? <MessageRow tone="error" role="alert" flush>{repositories.error}</MessageRow>
+            : !repositories?.data ? (
+              <div aria-busy="true" className="flex flex-col">
+                {["46%", "34%"].map((width) => (
+                  <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
+                ))}
+              </div>
+            ) : (
+              <>
+                {repoChoices.length >= TOOL_SEARCH_FROM ? (
+                  <Input aria-label="Search repositories" placeholder="Search repositories" value={repoQuery}
+                    onChange={(event) => { setRepoQuery(event.target.value); setRepoLimit(TOOL_PAGE); }}
+                    className="text-fg1 font-sans text-xs" spellCheck={false} />
+                ) : null}
+                <ul aria-label={`Use ${name} in`} className="m-0 flex list-none flex-col p-0">
+                  {matchingRepos.slice(0, repoLimit).map((choice) => (
+                    <li key={choice.repository} className="flex min-h-8 items-center">
+                      <Checkbox checked={choice.used} disabled={!usedInEditable || busy}
+                        onChange={() => actions.onUsedIn?.(choice.repository, !choice.used)} label={choice.label} />
+                    </li>
+                  ))}
+                  {repoChoices.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories yet.</li>
+                    : matchingRepos.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories match.</li> : null}
+                </ul>
+                {matchingRepos.length > repoLimit ? (
+                  <Button variant="ghost" size="compact" className="self-start" onClick={() => setRepoLimit((limit) => limit + TOOL_PAGE)}>
+                    {`Show ${Math.min(TOOL_PAGE, matchingRepos.length - repoLimit)} more`}
+                  </Button>
+                ) : null}
+              </>
+            )}
+        </PopoverContent>
+      </Popover>
+    </SettingsRow>
+  ) : null;
+  const usedInFirst = memberUse && row.canEdit;
+  // An admin shares it with members instead of a Use of their own; theirs
+  // stays only while they have it off, so they can turn it on again
+  // (Cust-MCP-Roles #1).
+  const ownUse = memberUse && (!row.canEdit || !!row.memberOff);
+  // When the tools were read, shown in place of their count.
+  const now = useMemo(() => Date.now(), [toolsUpdatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toolsUpdated = toolsUpdatedText(toolsUpdatedAt, now);
+  // What an organization server's tool limits mean, where they apply
+  // (Cust-MCP-Roles #1 for admins, #2 for members).
+  const toolNote = !shared || !toolControls ? null
+    : member ? "Admins set the most it can do. You can make it stricter." : "The most members get; they can make it stricter";
+
+  // Edit is its own step (Cust-MCP-Edit-flows): Cancel drops the draft,
+  // a saved draft returns to the details.
+  const [editing, setEditing] = useState(false);
+  const stopEditing = () => { setEditing(false); setConnection(initial); setFormError(null); };
   const save = async () => {
     const draft = usableConnectionDraft(connection);
     const error = mcpDraftError(draft);
     if (error) { setFormError(error); return; }
     setFormError(null);
     setSaving(true);
-    try { await actions.onSaveConnection(draft); }
+    try { if (await actions.onSaveConnection(draft)) setEditing(false); }
     finally { setSaving(false); }
   };
 
@@ -185,232 +317,324 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     </Button>
   );
 
-  return (
-    <>
-      <SideDrawerHeader title={(
-        <span className="flex min-w-0 items-center gap-2">
-          <McpLogo server={row.server} size="header" />
-          <span className="min-w-0 truncate">{name}</span>
-        </span>
-      )} />
-      <SideDrawerBody>
-        <section aria-label="Status" className="flex flex-col gap-1">
-          <p className={cn("m-0 text-xs leading-4.5 font-medium", STATUS_TEXT[row.tone])} role="status">
-            {signingIn ? "Waiting for the browser…" : statusLine(row)}
-          </p>
-          <p className="text-fg3 m-0 text-3xxs leading-4 break-words">{row.detail ?? row.status.hint}</p>
-          {actions.onCheck ? (
-            <Button variant="secondary" size="compact" className="self-start" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
-              {row.status.tone === "error" ? "Check again" : "Check connection"}
-            </Button>
-          ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
-            <Button variant="secondary" size="compact" className="self-start" disabled={busy} onClick={actions.onRetry}>Retry</Button>
-          ) : null}
-        </section>
+  const readOnly = row.storage === "found" || row.storage === "inherited";
+  // Reconnect: signs in again for a sign-in server, otherwise asks the
+  // gateway to connect again (Cust-MCP-Accounts ··· menu).
+  const reconnect = locked ? undefined : oauth ? (row.status.label === "Connected" ? actions.onSignIn : undefined) : actions.onRetry;
+  const copyConfiguration = async () => {
+    if (await copyToClipboardWithFallback(mcpConfigurationText(row.server))) toast.success("Configuration copied");
+    else toast.error("Couldn’t copy the configuration.");
+  };
+  const statusText = signingIn ? noBrowser ? "Waiting for the code…" : "Waiting for the browser…" : statusLine(row);
+  const statusAction = actions.onCheck ? (
+    <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
+      {row.status.tone === "error" ? "Check again" : "Check connection"}
+    </Button>
+  ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
+    <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onRetry}>Retry</Button>
+  ) : null;
+  const showStatus = signingIn || row.tone !== "success" || !!statusAction;
+  const accountText = signingIn ? "Finish signing in in your browser." : row.status.label === "Connected" ? "Signed in"
+    : signInWaiting ? "Waiting for another sign-in" : "Not signed in";
 
-        {locked && row.storage === "cloud" ? <MessageRow tone="neutral" flush>{locked}</MessageRow> : null}
-
-        {row.storage === "found" || row.storage === "inherited" ? (
-          <Section title="Read-only">
-            <div className="flex items-center justify-between gap-4">
-              <p className="text-fg2 m-0 text-xs leading-4.5">{row.source}</p>
-              {actions.onAddToMine ? <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onAddToMine}>Add to mine</Button> : null}
-            </div>
-          </Section>
-        ) : memberUse ? (
-          <Section title="Use">
-            <div className="flex items-center justify-between gap-4">
-              <label htmlFor={`use-${row.key}`} className="text-fg2 text-xs leading-4.5">
-                {row.memberOff ? "Off for you" : "On for your agents"}
-              </label>
-              <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
-                onCheckedChange={actions.onUse} />
-            </div>
-            {row.canEdit ? (
-              <>
-                <div className="flex items-center justify-between gap-4">
-                  <label htmlFor={`share-${row.key}`} className="text-fg2 text-xs leading-4.5">
-                    {enabled ? `On for everyone in ${organizationName ?? "your organization"}` : "Off for everyone"}
-                  </label>
-                  <Switch id={`share-${row.key}`} aria-label={`Share ${name} with everyone`} checked={enabled} disabled={!editable || busy || signingIn}
-                    onCheckedChange={actions.onToggle} />
-                </div>
-                {row.cloud?.required !== undefined && actions.onRequired ? (
-                  <div className="flex items-center justify-between gap-4">
-                    <label htmlFor={`members-off-${row.key}`} className="text-fg2 text-xs leading-4.5">Members can turn it off</label>
-                    <Switch id={`members-off-${row.key}`} aria-label={`Members can turn ${name} off`} checked={!required} disabled={!editable || busy || signingIn}
-                      onCheckedChange={(membersCanTurnOff) => actions.onRequired?.(!membersCanTurnOff)} />
-                  </div>
-                ) : null}
-              </>
-            ) : !enabled ? <p className="text-fg3 m-0 text-3xxs leading-4">An admin turned it off for everyone.</p>
-              : required ? <p className="text-fg3 m-0 text-3xxs leading-4">Required by {organizationName ?? "your organization"} admins</p> : null}
-          </Section>
-        ) : (
-          <Section title="Use">
-            <div className="flex items-center justify-between gap-4">
-              <label htmlFor={`use-${row.key}`} className="text-fg2 text-xs leading-4.5">
-                {enabled ? "On for your agents" : "Off"}
-              </label>
-              <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={enabled} disabled={!editable || busy || signingIn}
-                onCheckedChange={actions.onToggle} />
-            </div>
-          </Section>
-        )}
-
-        {placement && actions.onMove ? (
-          <Section title="Storage">
-            <Checkbox
-              checked={confirmMove ?? placement.checked}
-              disabled={!!placement.lock || moving || busy || signingIn}
-              onChange={() => setConfirmMove((open) => open === null ? !placement.checked : null)}
-              label="This computer only"
-            />
-            {/* Outside the box's label, which dims when disabled. */}
-            {placement.lock ? <p className="text-fg3 m-0 text-3xxs leading-4">{placement.lock}</p> : null}
-            {confirm ? (
-              <div role="group" aria-label={confirm.title} className="flex flex-col gap-2">
-                <p className="text-fg1 m-0 text-xs leading-4.5 font-medium">{confirm.title}</p>
-                <p className="text-fg2 m-0 text-3xxs leading-4">{confirm.body}</p>
-                <div className="flex items-center justify-end gap-2">
-                  <Button variant="ghost" size="compact" disabled={moving} onClick={() => setConfirmMove(null)}>Cancel</Button>
-                  <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement.lock} onClick={() => void move(confirmMove!)}>Move</Button>
-                </div>
-              </div>
-            ) : null}
-          </Section>
-        ) : null}
-
-        {oauth && row.storage !== "found" && row.storage !== "inherited" ? (
-          <Section title="Account">
-            <div className="flex items-center justify-between gap-4">
-              <p className="text-fg2 m-0 min-w-0 text-xs leading-4.5">
-                {signingIn ? "Finish signing in in your browser." : row.status.label === "Connected" ? "Signed in" : signInWaiting ? "Waiting for another sign-in" : "Not signed in"}
-              </p>
-              <div className="flex shrink-0 items-center gap-2">
-                {!signingIn && actions.onSignInWithoutBrowser && row.status.action === "connect" ? (
-                  <Button variant="ghost" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignInWithoutBrowser}>Without a browser</Button>
-                ) : null}
-                {accountAction}
-              </div>
-            </div>
-            {account && repository ? (
-              <div className="flex items-center justify-between gap-4">
-                <label htmlFor={`account-${row.key}`} className="text-fg2 min-w-0 truncate text-xs leading-4.5">{`In ${repository}`}</label>
-                <Select value={account.selected} disabled={!!locked || busy || signingIn || !actions.onRepositoryAccount}
-                  onValueChange={(value) => { if (value !== account.selected) actions.onRepositoryAccount?.(value); }}>
-                  <SelectTrigger id={`account-${row.key}`} size="compact" aria-label={`Account in ${repository}`}><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {account.accounts.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-            ) : null}
-          </Section>
-        ) : null}
-
-        {usedIn ? (
-          <Section title="Used in">
-            <p className="text-fg3 m-0 text-3xxs leading-4">{usedInSummary(usedIn)}</p>
-            {repositories?.error && !repositories.data ? <MessageRow tone="error" role="alert" flush>{repositories.error}</MessageRow>
-              : !repositories?.data ? (
-                <div aria-busy="true" className="flex flex-col">
-                  {["46%", "34%"].map((width) => (
-                    <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
-                  ))}
-                </div>
-              ) : (
-                <>
-                  {repoChoices.length >= TOOL_SEARCH_FROM ? (
-                    <Input aria-label="Search repositories" placeholder="Search repositories" value={repoQuery}
-                      onChange={(event) => { setRepoQuery(event.target.value); setRepoLimit(TOOL_PAGE); }}
-                      className="text-fg1 font-sans text-xs" spellCheck={false} />
-                  ) : null}
-                  <ul aria-label={`Use ${name} in`} className="m-0 flex list-none flex-col p-0">
-                    {matchingRepos.slice(0, repoLimit).map((choice) => (
-                      <li key={choice.repository} className="flex min-h-8 items-center">
-                        <Checkbox checked={choice.used} disabled={!usedInEditable || busy}
-                          onChange={() => actions.onUsedIn?.(choice.repository, !choice.used)} label={choice.label} />
-                      </li>
-                    ))}
-                    {repoChoices.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories yet.</li>
-                      : matchingRepos.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories match.</li> : null}
-                  </ul>
-                  {matchingRepos.length > repoLimit ? (
-                    <Button variant="ghost" size="compact" className="self-start" onClick={() => setRepoLimit((limit) => limit + TOOL_PAGE)}>
-                      {`Show ${Math.min(TOOL_PAGE, matchingRepos.length - repoLimit)} more`}
-                    </Button>
-                  ) : null}
-                </>
-              )}
-          </Section>
-        ) : null}
-
-        {toolList.length > 0 && row.storage !== "found" && row.storage !== "inherited" ? (
-          <Section title="Tools">
-            {!toolControls ? <p className="text-fg3 m-0 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
-            {toolList.length >= TOOL_SEARCH_FROM ? (
-              <Input aria-label="Search tools" placeholder="Search tools" value={toolQuery} onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_PAGE); }}
-                className="text-fg1 font-sans text-xs" spellCheck={false} />
-            ) : null}
-            <ul className="m-0 flex list-none flex-col p-0">
-              {shownTools.map((tool) => (
-                <li key={tool} className="flex min-h-8 items-center justify-between gap-4">
-                  <span className="text-fg2 min-w-0 truncate font-mono text-3xxs leading-4">{tool}</span>
-                  {toolControls ? (
-                    <SegmentedControl
-                      aria-label={tool}
-                      value={disabled.has(tool) ? "off" : "allow"}
-                      options={TOOL_OPTIONS}
-                      disabled={!editable || busy}
-                      onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
-                    />
-                  ) : null}
-                </li>
-              ))}
-              {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
-            </ul>
-            {matchingTools.length > shownTools.length ? (
-              <Button variant="ghost" size="compact" className="self-start" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
-                {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
-              </Button>
-            ) : null}
-          </Section>
-        ) : null}
-
-        {editable ? (
-          <Section title="Connection">
+  if (editing && editable) {
+    return (
+      <>
+        <SideDrawerHeader onBack={stopEditing} title={(
+          <span className="flex min-w-0 items-center gap-2">
+            <McpLogo server={row.server} size="row" />
+            <span className="min-w-0 truncate">{`Edit ${name}`}</span>
+          </span>
+        )} />
+        <SideDrawerBody>
+          <section aria-label="Connection" className="flex flex-col gap-4">
             <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} savedClientSecret
               disabled={saving || busy} />
             {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
-            {dirty ? (
-              <div className="flex items-center justify-end gap-2">
-                <Button variant="ghost" disabled={saving} onClick={() => { setConnection(initial); setFormError(null); }}>Discard</Button>
-                <Button variant="primary" loading={saving} onClick={() => void save()}>Save changes</Button>
-              </div>
-            ) : null}
-          </Section>
-        ) : null}
+          </section>
+        </SideDrawerBody>
+        <SideDrawerFooter>
+          <Button variant="ghost" disabled={saving} onClick={stopEditing}>Cancel</Button>
+          <Button variant="primary" loading={saving} disabled={!dirty} onClick={() => void save()}>Save</Button>
+        </SideDrawerFooter>
+      </>
+    );
+  }
 
-        {editable ? (
-          <Section title="Remove">
-            <div className="flex items-center justify-between gap-4">
-              <p className="text-fg3 m-0 text-3xxs leading-4">Agents stop using it in new chats.</p>
-              <Button variant="destructive-secondary" size="compact" disabled={busy || signingIn} onClick={actions.onRemove}>Remove</Button>
+  const title = (
+    <span className="flex min-w-0 items-center gap-2">
+      <McpLogo server={row.server} size="row" />
+      <span className="min-w-0 truncate">{name}</span>
+    </span>
+  );
+  const metadata = (
+    <Section title="Metadata">
+      <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
+        {mcpServerMetadata(row.server, row.source, row, organizationName)
+          .map((fact) => removed && fact.label === "Available to" ? { ...fact, value: "Nobody" } : fact)
+          .map((fact) => (
+            <div key={fact.label} className="flex min-h-10 min-w-0 items-center justify-between gap-4">
+              <dt className="text-fg3 shrink-0 text-xs leading-4.5">{fact.label}</dt>
+              <dd className={cn("text-fg2 m-0 min-w-0 text-right text-xs leading-4.5 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
             </div>
+          ))}
+      </dl>
+    </Section>
+  );
+
+  if (removed) {
+    // Cust-MCP-Roles #3: nothing to change or sign in to; agents stop using
+    // it in new chats.
+    return (
+      <>
+        <SideDrawerHeader title={title} status={<Badge variant="neutral" className="font-normal" data-mcp-status="">Removed</Badge>} />
+        <SideDrawerBody>
+          <SettingsList>
+            <MessageRow tone="neutral" role="status" flush>{`An admin removed ${name}. Agents stop using it in new chats.`}</MessageRow>
+          </SettingsList>
+          {metadata}
+        </SideDrawerBody>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <SideDrawerHeader
+        title={title}
+        status={(
+          <Badge variant="neutral" className="font-normal" data-mcp-status="">
+            {STATUS_DOT[signingIn ? "warning" : row.tone] ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[signingIn ? "warning" : row.tone])} /> : null}
+            {signingIn ? "Signing in" : shared && row.canEdit && row.tone === "success" ? "Shared" : statusPill(row)}
+          </Badge>
+        )}
+        actions={readOnly ? undefined : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton label={`More for ${name}`}><Ellipsis /></IconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {editable ? <DropdownMenuItem disabled={busy || signingIn} onSelect={() => setEditing(true)}>Edit</DropdownMenuItem> : null}
+              {reconnect ? <DropdownMenuItem disabled={busy || signingIn || signInWaiting || !enabled} onSelect={reconnect}>Reconnect</DropdownMenuItem> : null}
+              <DropdownMenuItem onSelect={() => void copyConfiguration()}>Copy configuration</DropdownMenuItem>
+              {editable ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" disabled={busy || signingIn} onSelect={actions.onRemove}>{`Remove ${name}`}</DropdownMenuItem>
+                </>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      />
+      <SideDrawerBody>
+        {showStatus ? (
+          <section aria-label="Status">
+            <SettingsList>
+              <SettingsRow label={<span role="status" className={STATUS_TEXT[signingIn ? "warning" : row.tone]}>{statusText}</span>}
+                hint={row.detail ?? row.status.hint ?? undefined}>
+                {statusAction}
+              </SettingsRow>
+            </SettingsList>
+          </section>
+        ) : null}
+
+        {locked && row.storage === "cloud" ? <MessageRow tone="neutral" flush>{locked}</MessageRow> : null}
+
+        {readOnly ? (
+          <Section title="Read-only">
+            <SettingsList>
+              <SettingsRow label={row.source}>
+                {actions.onAddToMine ? <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onAddToMine}>Add to mine</Button> : null}
+              </SettingsRow>
+            </SettingsList>
+          </Section>
+        ) : (
+          <section aria-label="Use">
+            <SettingsList>
+              {memberUse ? (
+                <>
+                  {ownUse ? <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
+                    hint={required && !row.canEdit ? `Required by ${organizationName ?? "your organization"} admins`
+                      : !enabled && !row.canEdit ? "An admin turned it off for everyone."
+                        : row.memberOff ? "Off for you" : "Agents get its tools in new chats"}>
+                    {fixedOn ? (
+                      // Admins require it (Cust-MCP-Roles #2): a fixed On, not a switch that never moves.
+                      <span className="text-fg2 inline-flex items-center gap-1 text-xs leading-4.5" data-mcp-required="">
+                        <Lock aria-hidden="true" className="size-3.5" />On
+                      </span>
+                    ) : (
+                      <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
+                        onCheckedChange={actions.onUse} />
+                    )}
+                  </SettingsRow> : null}
+                  {row.canEdit ? (
+                    <SettingsRow htmlFor={`share-${row.key}`} label="Share with members"
+                      hint={enabled ? `Everyone in ${organizationName ?? "your organization"} gets it in new chats` : "Off for everyone"}>
+                      <Switch id={`share-${row.key}`} aria-label={`Share ${name} with everyone`} checked={enabled} disabled={!editable || busy || signingIn}
+                        onCheckedChange={actions.onToggle} />
+                    </SettingsRow>
+                  ) : null}
+                  {row.canEdit && row.cloud?.required !== undefined && actions.onRequired ? (
+                    <SettingsRow htmlFor={`members-off-${row.key}`} label="Members can turn it off" hint="Off: it’s required, members can’t turn it off">
+                      <Switch id={`members-off-${row.key}`} aria-label={`Members can turn ${name} off`} checked={!required} disabled={!editable || busy || signingIn}
+                        onCheckedChange={(membersCanTurnOff) => actions.onRequired?.(!membersCanTurnOff)} />
+                    </SettingsRow>
+                  ) : null}
+                  {usedInFirst ? usedInRow : null}
+                </>
+              ) : (
+                <SettingsRow htmlFor={`use-${row.key}`} label={`Use ${name}`} hint={enabled ? "Agents get its tools in new chats" : "Off"}>
+                  <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={enabled} disabled={!editable || busy || signingIn}
+                    onCheckedChange={actions.onToggle} />
+                </SettingsRow>
+              )}
+              {placement && actions.onMove ? (
+                <SettingsRow label="This computer only"
+                  hint={placement.lock ?? (confirmMove !== null ? (placement.checked ? "Was on" : "Was off")
+                    : placement.checked ? "Cloud chats and your other computers don’t get it" : "Off: runs here and in your cloud chats")}>
+                  <Checkbox
+                    aria-label="This computer only"
+                    checked={confirmMove ?? placement.checked}
+                    disabled={!!placement.lock || moving || busy || signingIn}
+                    onChange={() => { if (confirmMove === null) setConfirmMove(!placement.checked); else closeConfirm(); }}
+                  />
+                </SettingsRow>
+              ) : null}
+              {placement && actions.onMove && confirm ? (
+                <div role="group" aria-label={confirm.title} className="flex flex-col gap-2">
+                  <p className="text-fg2 m-0 text-xs leading-4.5">{confirm.body}</p>
+                  {secretFields.map((field) => {
+                    const fieldId = cloudSecretFieldId(field);
+                    return (
+                      <div key={fieldId} className="flex flex-col gap-1">
+                        <label htmlFor={`${row.key}-secret-${fieldId}`} className={cn("text-fg2 min-w-0 truncate text-3xxs leading-4", field.name && "font-mono")}>{field.label}</label>
+                        <Input id={`${row.key}-secret-${fieldId}`} type="password" autoComplete="new-password" spellCheck={false}
+                          value={secretValues[fieldId] ?? ""} disabled={moving}
+                          onChange={(event) => { const value = event.target.value; setSecretValues((values) => ({ ...values, [fieldId]: value })); }}
+                          className="text-fg1 font-sans text-xs" />
+                      </div>
+                    );
+                  })}
+                  <div className="flex items-center justify-end gap-2">
+                    <Button variant="ghost" size="compact" disabled={moving} onClick={closeConfirm}>Cancel</Button>
+                    <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement.lock || typedSecrets === null}
+                      onClick={() => void move(confirmMove!)}>{confirm.action}</Button>
+                  </div>
+                </div>
+              ) : null}
+            </SettingsList>
+          </section>
+        )}
+
+        {oauth && !readOnly ? (
+          // An organization server: each member signs in with their own
+          // account. Admins read that (Cust-MCP-Roles #1) and sign in only
+          // while they aren't; members manage theirs (Cust-MCP-Roles #2).
+          <Section title={!shared ? "Account" : member ? "Your account" : "Accounts"}
+            hint={member ? "Each member signs in with their own account." : undefined}>
+            <SettingsList>
+              {shared && !member ? (
+                <SettingsRow label="Each member signs in" hint={`With their own ${name} account`}>
+                  <Badge variant="neutral" className="font-normal" data-mcp-each-member="">Required</Badge>
+                </SettingsRow>
+              ) : null}
+              {shared && !member && !signingIn && row.status.label === "Connected" ? null : noBrowser && signingIn ? (
+                <div className="py-3">
+                  <McpNoBrowserSignIn name={name} url={noBrowser.url} busy={noBrowser.busy} onCancel={actions.onCancelSignIn} onComplete={noBrowser.onComplete} />
+                </div>
+              ) : (
+                <SettingsRow label={accountText}>
+                  {!signingIn && actions.onSignInWithoutBrowser && row.status.action === "connect" ? (
+                    <Button variant="ghost" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignInWithoutBrowser}>Without a browser</Button>
+                  ) : null}
+                  {accountAction}
+                </SettingsRow>
+              )}
+              {account && repository ? (
+                <SettingsRow htmlFor={`account-${row.key}`} label={`In ${repository}`}>
+                  <Select value={account.selected} disabled={!!locked || busy || signingIn || !actions.onRepositoryAccount}
+                    onValueChange={(value) => { if (value !== account.selected) actions.onRepositoryAccount?.(value); }}>
+                    <SelectTrigger id={`account-${row.key}`} size="compact" aria-label={`Account in ${repository}`}><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {account.accounts.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </SettingsRow>
+              ) : null}
+            </SettingsList>
           </Section>
         ) : null}
 
-        <Section title="Metadata">
-          <dl className="m-0 flex flex-col gap-2">
-            {mcpServerMetadata(row.server, row.source, row, organizationName).map((fact) => (
-              <div key={fact.label} className="flex min-w-0 gap-4">
-                <dt className="text-fg3 w-24 shrink-0 text-3xxs leading-4">{fact.label}</dt>
-                <dd className={cn("text-fg2 m-0 min-w-0 text-3xxs leading-4 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </Section>
+        {usedIn && !usedInFirst ? (
+          <Section title="Repositories">
+            <SettingsList>
+              {usedInRow}
+            </SettingsList>
+          </Section>
+        ) : null}
+
+        {!readOnly ? (
+          // Tools (Cust-MCP-States #1): what it offers once connected; until
+          // then the section says when they appear. A server that needs
+          // sign-in shows none, even from an earlier check.
+          <Section title="Tools"
+            meta={!toolsShown ? undefined : toolNote && !member ? toolNote : toolsUpdated ?? toolText(toolList.length)}
+            hint={toolsShown && toolNote && member ? toolNote : undefined}>
+            {!toolsShown ? (
+              <SettingsList>
+                <SettingsRow label={<span className="text-fg3">{enabled ? "Tools appear after it connects." : "Tools appear when it’s on and connected."}</span>} />
+              </SettingsList>
+            ) : (
+              <>
+                {!toolControls ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
+                <div className={TOOLS_CARD_CLS}>
+                  {toolList.length > TOOL_FIRST || actions.onRefreshTools ? (
+                    <div className="flex items-center gap-2 py-2.5">
+                      {toolList.length > TOOL_FIRST ? (
+                        <InputGroup className="min-w-0 flex-1">
+                          <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+                          <InputGroupInput aria-label="Search tools" placeholder={`Search ${toolList.length} tools`} value={toolQuery}
+                            onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_FIRST); }}
+                            spellCheck={false} autoComplete="off" />
+                        </InputGroup>
+                      ) : <span className="flex-1" />}
+                      {actions.onRefreshTools ? (
+                        <Button variant="ghost" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
+                          <RefreshCw aria-hidden="true" />Refresh
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <ul className={TOOLS_LIST_CLS}>
+                    {shownTools.map((tool) => (
+                      <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
+                        <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
+                        {toolControls ? (
+                          <SegmentedControl
+                            aria-label={toolLabel(tool)}
+                            value={disabled.has(tool) ? "off" : "allow"}
+                            options={TOOL_OPTIONS}
+                            disabled={!editable || busy}
+                            onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
+                          />
+                        ) : null}
+                      </li>
+                    ))}
+                    {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
+                  </ul>
+                </div>
+                {matchingTools.length > shownTools.length ? (
+                  <Button variant="ghost" size="compact" className="self-start" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
+                    {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
+                  </Button>
+                ) : null}
+              </>
+            )}
+          </Section>
+        ) : null}
+
+        {metadata}
       </SideDrawerBody>
     </>
   );

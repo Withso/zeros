@@ -194,3 +194,35 @@ it("applies a cadence the control plane offers later, and drops it again", async
     expect(f.batches.length).toBe(count + 1);
   } finally { await f.cleanup(); }
 });
+
+it("sends each long tool's start and result while the turn runs, with the creation time of its call", async () => {
+  // Run 13 D4: three 590 s commands back to back; the model issued the third and a `date -u` in one message.
+  const f = await setup();
+  try {
+    const call = (id: string) => f.store.fold("chat", { sessionId: "exec", update: { sessionUpdate: "tool_call", toolCallId: id, title: "Bash", kind: "execute", status: "pending" } } as never);
+    const payload = (row: CloudV2MessageRow | undefined) => row && JSON.parse(row.payload) as { status: string; createdAt: number; settledAt?: number };
+    const sentTool = (id: string) => payload([...f.sent().values()].find(row => (JSON.parse(row.payload) as { toolCallId?: string }).toolCallId === id));
+    await call("bash-1");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sentTool("bash-1")).toMatchObject({ status: "pending", createdAt: 0 });
+    for (const [done, next, at] of [["bash-1", "bash-2", 590_000], ["bash-2", "bash-3", 1_180_000]] as const) {
+      await vi.advanceTimersByTimeAsync(at - Date.now());
+      await f.toolDone(done); await call(next);
+      if (next === "bash-3") { await vi.advanceTimersByTimeAsync(400); await call("date"); }
+      await vi.advanceTimersByTimeAsync(30_000);
+      // Within one 30 s window of happening, not at the turn's end.
+      expect(sentTool(done)).toMatchObject({ status: "completed", settledAt: at });
+      expect(sentTool(next)).toMatchObject({ status: "pending", createdAt: at });
+    }
+    // The parallel call's row is created when it was issued, though it runs after the third command.
+    expect(sentTool("date")).toMatchObject({ status: "pending", createdAt: 1_180_400 });
+    await vi.advanceTimersByTimeAsync(1_770_000 - Date.now());
+    await f.toolDone("bash-3"); await f.toolDone("date");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sentTool("bash-3")).toMatchObject({ status: "completed", createdAt: 1_180_000, settledAt: 1_770_000 });
+    expect(sentTool("date")).toMatchObject({ status: "completed", createdAt: 1_180_400, settledAt: 1_770_000 });
+    // At most one request per 30 s while the turn ran.
+    const at = f.batches.map(batch => batch.at);
+    for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(30_000);
+  } finally { await f.cleanup(); }
+});

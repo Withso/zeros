@@ -417,6 +417,24 @@ describe("Claude user-turn accounting", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it("reports Claude's API time for the turn, and none when the result has none", async () => {
+    const mock = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const send = (turnId: string) => adapter.prompt({ sessionId: session.sessionId, turnId, prompt: [{ type: "text", text: "Continue" }] });
+      const first = send("a");
+      await flushMicrotasks();
+      mock.push({ type: "result", uuid: "r1", subtype: "success", is_error: false, user_message_uuid: mock.inputsSeen[0]?.uuid,
+        duration_ms: 9000, duration_api_ms: 4200 });
+      expect((await first).response.apiDurationMs).toBe(4200);
+      const second = send("b");
+      await flushMicrotasks();
+      mock.push({ type: "result", uuid: "r2", subtype: "success", is_error: false, user_message_uuid: mock.inputsSeen[1]?.uuid, duration_api_ms: 0 });
+      expect((await second).response.apiDurationMs).toBeUndefined();
+    } finally { await adapter.dispose(); }
+  });
+
   it("retains background deltas on their owner while a newer input is queued", async () => {
     const mock = makePushableQuery();
     const emitted: SessionNotification[] = [];
@@ -1054,6 +1072,7 @@ function makeScriptedQuery(
     supportedCommandsImpl?: (
       queryNo: number,
     ) => Promise<import("@anthropic-ai/claude-agent-sdk").SlashCommand[]>;
+    agents?: import("@anthropic-ai/claude-agent-sdk").AgentInfo[];
     reloadSkillsImpl?: (
       queryNo: number,
     ) => Promise<{
@@ -1200,6 +1219,7 @@ function makeScriptedQuery(
     q.mcpServerStatus = async () => opts?.mcpServerStatuses ?? [];
     q.supportedModels = supportedModels;
     q.supportedCommands = async () => opts?.supportedCommandsImpl?.(queryNo) ?? opts?.commands ?? [];
+    if (opts?.agents) q.supportedAgents = async () => opts.agents!;
     if (opts?.reloadSkillsImpl) q.reloadSkills = () => opts.reloadSkillsImpl!(queryNo);
     if (opts?.contextUsageImpl || opts?.contextUsage) {
       q.getContextUsage = async (options?: ContextUsageOptions) =>
@@ -3142,6 +3162,77 @@ describe("ClaudeSdkAdapter", () => {
       } finally { await t.adapter.dispose(); }
     });
 
+    it("refreshes after top-level replies during a run, throttled, one read at a time, never for child agents", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const first = pendingUsage();
+      const read = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(snapshot(40));
+      const t = await setup(read);
+      let reply = 0;
+      const assistant = (fields: Record<string, unknown> = {}) => t.mock.push({ type: "assistant", uuid: `reply-${++reply}`,
+        message: { id: `reply-${reply}`, role: "assistant", content: [{ type: "text", text: "Reading" }] }, ...fields });
+      try {
+        const turn = t.send();
+        await flushMicrotasks();
+        t.mock.push(initMsg("sdk-context"));
+        assistant();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(4_000);
+        assistant();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(1);
+        first.resolve(snapshot(30));
+        await flushMicrotasks();
+        expect(t.readings().map((u) => u.used)).toEqual([30]);
+        assistant({ parent_tool_use_id: "child-tool" });
+        assistant({ agent_id: "child-agent" });
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(1);
+        assistant();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(t.readings().map((u) => u.used)).toEqual([30, 40]);
+        assistant();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(2);
+        t.mock.push({ ...resultOk("sdk-context"), uuid: "mid-run-result" });
+        await turn;
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(3);
+      } finally {
+        await t.adapter.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["settles", "expires"])("queues a settled-run refresh behind a mid-run read that %s", async (outcome) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const mid = pendingUsage();
+      const read = vi.fn().mockReturnValueOnce(mid.promise).mockResolvedValue(snapshot(60));
+      const t = await setup(read);
+      try {
+        const turn = t.send();
+        await flushMicrotasks();
+        t.mock.push(initMsg("sdk-context"), { type: "assistant", uuid: "reply",
+          message: { id: "reply", role: "assistant", content: [{ type: "text", text: "Reading" }] } });
+        await flushMicrotasks();
+        t.mock.push({ ...resultOk("sdk-context"), uuid: "queued-result" });
+        await turn;
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(1);
+        if (outcome === "settles") mid.resolve(snapshot(30));
+        else await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(2);
+        mid.resolve(snapshot(30));
+        await flushMicrotasks();
+        expect(t.readings().map((u) => u.used)).toEqual([60]);
+      } finally {
+        await t.adapter.dispose();
+        vi.useRealTimers();
+      }
+    });
+
     it.each(["rejected", "expired"])("refreshes a turn that ends during a %s model change", async (outcome) => {
       vi.useFakeTimers();
       let reject!: (error: Error) => void;
@@ -3542,6 +3633,25 @@ describe("ClaudeSdkAdapter", () => {
     // argumentHint → input.hint only when non-empty (drives "takes input" tag).
     expect(cmds.find((c) => c.name === "compact")?.input?.hint).toBe("<focus>");
     expect(cmds.find((c) => c.name === "review")?.input).toBeUndefined();
+    await adapter.dispose();
+  });
+
+  it("emits the session's agents for the composer's @ menu", async () => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery(
+      [[initMsg("sdk-a"), assistantText("ok"), resultOk("sdk-a")]],
+      { agents: [{ name: "reviewer", description: "Reviews a diff" }, { name: "Explore", description: "Searches", model: "haiku" }] },
+    );
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    const lists = emitted.flatMap((notification) => notification.update.sessionUpdate === "available_subagents_update"
+      ? [notification.update.availableSubagents] : []);
+    expect(lists.at(-1)).toEqual([
+      { name: "reviewer", description: "Reviews a diff" },
+      { name: "Explore", description: "Searches", model: "haiku" },
+    ]);
     await adapter.dispose();
   });
 

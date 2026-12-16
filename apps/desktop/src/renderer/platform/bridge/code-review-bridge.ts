@@ -2,6 +2,7 @@ import {
   codeReviewCreateInputSchema, codeReviewListInputSchema, codeReviewListResultSchema,
   codeReviewReplyInputSchema, codeReviewSetResolvedInputSchema, codeReviewThreadSchema,
   CODE_REVIEW_DELETE_CAPABILITY, codeReviewDeleteCommentInputSchema, codeReviewDeleteCommentResultSchema,
+  CODE_REVIEW_FILE_EDIT_CAPABILITY, codeReviewEditCommentInputSchema, type CodeReviewEditCommentInput,
   type CodeReviewCreateInput, type CodeReviewListInput, type CodeReviewListResult,
   type CodeReviewReplyInput, type CodeReviewSetResolvedInput, type CodeReviewThread,
   type CodeReviewDeleteCommentInput, type CodeReviewDeleteCommentResult,
@@ -25,7 +26,9 @@ async function reviewOperation<Input extends { workspaceId: string }, Output ext
   op: string, schema: z.ZodType<Input>, resultSchema: z.ZodType<Output>, raw: ReviewInput<Input>,
 ): Promise<Output> {
   const { cwd, ...wire } = raw;
-  const requiredCapability = op === "codeReview.deleteComment" ? CODE_REVIEW_DELETE_CAPABILITY : undefined;
+  const requiredCapability = op === "codeReview.deleteComment" ? CODE_REVIEW_DELETE_CAPABILITY
+    : op === "codeReview.editComment" || (op === "codeReview.create" && (raw as { anchor?: { scope?: string } }).anchor?.scope === "file")
+      ? CODE_REVIEW_FILE_EDIT_CAPABILITY : undefined;
   if (!codeReviewAvailable({ cwd, workspaceId: raw.workspaceId }, requiredCapability))
     throw new Error("Review comments are unavailable for cloud workspaces.");
   const input = schema.parse(wire);
@@ -50,6 +53,7 @@ async function reviewOperation<Input extends { workspaceId: string }, Output ext
   const wireInput = input as Input & { path?: string; anchor?: { path: string } };
   const params = { ...input, workspaceId,
     ...(codeReviewAvailable({ workspaceId }, CODE_REVIEW_DELETE_CAPABILITY) ? { deletionAware: true } : {}),
+    ...(codeReviewAvailable({ workspaceId }, CODE_REVIEW_FILE_EDIT_CAPABILITY) ? { fileEditAware: true } : {}),
     ...(typeof wireInput.path === "string" ? { path: inProject(wireInput.path) } : {}),
     ...(wireInput.anchor ? { anchor: { ...wireInput.anchor, path: inProject(wireInput.anchor.path) } } : {}) };
   let value: unknown;
@@ -93,5 +97,7 @@ export const replyCodeReviewThread = (input: ReviewInput<CodeReviewReplyInput>):
   reviewOperation("codeReview.reply", codeReviewReplyInputSchema, codeReviewThreadSchema, input);
 export const setCodeReviewThreadResolved = (input: ReviewInput<CodeReviewSetResolvedInput>): Promise<CodeReviewThread> =>
   reviewOperation("codeReview.setResolved", codeReviewSetResolvedInputSchema, codeReviewThreadSchema, input);
+export const editCodeReviewComment = (input: ReviewInput<CodeReviewEditCommentInput>): Promise<CodeReviewThread> =>
+  reviewOperation("codeReview.editComment", codeReviewEditCommentInputSchema, codeReviewThreadSchema, input);
 export const deleteCodeReviewComment = (input: ReviewInput<CodeReviewDeleteCommentInput>): Promise<CodeReviewDeleteCommentResult> =>
   reviewOperation("codeReview.deleteComment", codeReviewDeleteCommentInputSchema, codeReviewDeleteCommentResultSchema, input);

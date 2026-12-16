@@ -45,6 +45,10 @@ export interface ChangeRequest {
   canMerge?: PR["canMerge"];
   allowedMergeMethods?: PR["allowedMergeMethods"];
   baseRepositoryPrivate?: boolean;
+  /** Absent when the provider did not report them. */
+  requestedReviewers?: PR["requestedReviewers"];
+  reviewDecision?: PR["reviewDecision"];
+  mergeQueue?: PR["mergeQueue"];
 }
 
 interface ChangeRequestTarget {
@@ -68,6 +72,7 @@ export interface ChangeRequestUpdateInput extends ChangeRequestTarget {
 
 export interface ChangeRequestMergeInput extends ChangeRequestTarget {
   method: "squash" | "merge" | "rebase";
+  expectedHeadSha?: string;
   commitTitle?: string;
   commitMessage?: string;
 }
@@ -166,5 +171,8 @@ export function changeRequestToLegacyPr(request: ChangeRequest): PR {
     ...(Object.prototype.hasOwnProperty.call(request, "behindBy")
       ? { behindBy: request.behindBy }
       : {}),
+    ...(request.requestedReviewers !== undefined ? { requestedReviewers: request.requestedReviewers } : {}),
+    ...(request.reviewDecision !== undefined ? { reviewDecision: request.reviewDecision } : {}),
+    ...(request.mergeQueue !== undefined ? { mergeQueue: request.mergeQueue } : {}),
   };
 }

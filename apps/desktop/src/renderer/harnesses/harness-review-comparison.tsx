@@ -62,6 +62,8 @@ let mount = 0;
 // labels, merge methods and an editable description.
 let currentSub = (fixtureParams.get("sub") ?? "changes") as ReviewSubtab;
 const rich = fixtureParams.has("rich");
+// `?edited` marks a conversation comment and a line comment as edited.
+const edited = fixtureParams.has("edited");
 const DAY = 86_400_000;
 /** A commit date inside the local calendar day `daysAgo` back. The Commits tab
  *  groups by the viewer's day, so just after midnight "2 hours ago" is yesterday. */
@@ -73,6 +75,8 @@ const commitDate = (hoursAgo: number, daysAgo: number) => {
 /** Bodies the description editor saved, in order (read by the smoke). */
 const descriptionWrites: string[] = [];
 (window as unknown as { __descriptionWrites: string[] }).__descriptionWrites = descriptionWrites;
+const titleWrites: string[] = [];
+(window as unknown as { __titleWrites: string[] }).__titleWrites = titleWrites;
 
 function prFor(prNumber: number): PR {
   return {
@@ -92,7 +96,7 @@ function prFor(prNumber: number): PR {
     mergedAt: null,
     ...(rich
       ? {
-          title: "Fix login redirect loop",
+          title: titleWrites.at(-1) ?? "Fix login redirect loop",
           body: descriptionWrites.at(-1) ?? "Keeps `returnTo` through the OAuth state.\n\nFixes #31",
           authorLogin: "alex-morgan",
           headBranch: "alex/fix-login",
@@ -126,6 +130,9 @@ const provider: ReviewProvider = {
       : [],
   },
   authStatus: async () => ({ authenticated: true, login: "fixture-reviewer" }),
+  approve: async () => {
+    (window as { reviewApprovals?: number }).reviewApprovals = ((window as { reviewApprovals?: number }).reviewApprovals ?? 0) + 1;
+  },
   getPr: async ({ reviewRef }) => {
     if (fixtureParams.has("holdMetadata")) await metadataReady;
     return prFor(Number(reviewRef));
@@ -163,7 +170,7 @@ const provider: ReviewProvider = {
           { kind: "review" as const, id: 4, author: "coderabbitai[bot]", authorAvatarUrl: null, state: "COMMENTED", body: "**Walkthrough**\n\nThe session helpers now compare MACs in constant time.", url: null, createdAt: Date.now() - DAY - 60_000 },
           { kind: "review" as const, id: 1, author: "priya-shah", authorAvatarUrl: null, state: "CHANGES_REQUESTED", body: "Please add a test for the SSO path.", url: null, createdAt: Date.now() - DAY },
           { kind: "review" as const, id: 2, author: "sam-lee", authorAvatarUrl: null, state: "APPROVED", body: "", url: null, createdAt: Date.now() - DAY / 2 },
-          { kind: "comment" as const, id: 3, author: "alex-morgan", authorAvatarUrl: null, state: "", body: "Addressed.", url: null, createdAt: Date.now() - DAY / 4 },
+          { kind: "comment" as const, id: 3, author: "alex-morgan", authorAvatarUrl: null, state: "", body: "Addressed.", url: null, createdAt: Date.now() - DAY / 4, ...(edited ? { editedAt: Date.now() - 2 * 3_600_000 } : {}) },
         ]
       : [],
   getDiff: async ({ reviewRef }) => {
@@ -197,6 +204,10 @@ const provider: ReviewProvider = {
   },
   updateBody: async ({ reviewRef }, body) => {
     descriptionWrites.push(body);
+    return prFor(Number(reviewRef));
+  },
+  updateTitle: async ({ reviewRef }, title) => {
+    titleWrites.push(title);
     return prFor(Number(reviewRef));
   },
 };
@@ -289,6 +300,7 @@ function richThreads(): PrInlineReview["threads"] {
   const comment = (id: string, login: string, kind: "human" | "bot", body: string, ago: number) => ({
     id, databaseId: id.length, body, url: `https://github.com/example/fixture/pull/42#discussion_${id}`,
     createdAt: Date.now() - ago, updatedAt: Date.now() - ago, commitSha: null,
+    ...(edited && id === "c1" ? { editedAt: Date.now() - 3_600_000 } : {}),
     author: { login, avatarUrl: null, kind },
   });
   return [

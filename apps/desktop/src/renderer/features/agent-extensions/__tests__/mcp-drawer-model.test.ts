@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  cloudSecretChanges,
+  cloudSecretFieldId,
+  cloudSecretFields,
   macOnlyUrl,
+  mcpConfigurationText,
   mcpRowIds,
   mcpServerMetadata,
   moveConfirmText,
   repositoryAccountChoice,
   thisComputerOnly,
+  toolsUpdatedText,
   usedInChoices,
   usedInSummary,
   type ThisComputerOnlyContext,
@@ -17,7 +22,7 @@ describe("the MCP drawer's metadata", () => {
     expect(mcpServerMetadata({ name: "docs", transport: "http", url: "https://docs.example/mcp" }, "Added by you")).toEqual([
       { label: "Source", value: "Added by you" },
       { label: "Transport", value: "Streamable HTTP" },
-      { label: "URL", value: "https://docs.example/mcp", mono: true },
+      { label: "URL", value: "docs.example/mcp", mono: true },
       { label: "Available to", value: "This computer" },
       { label: "Identifier", value: "docs", mono: true },
     ]);
@@ -75,14 +80,49 @@ describe("This computer only", () => {
     expect(thisComputerOnly(local(docs), { ...ready, signedIn: false })?.lock).toBe("Sign in to Zeros to store it there.");
     expect(thisComputerOnly(local(docs), { ...ready, cloud: false })?.lock).toBe("This organization has no cloud.");
     expect(thisComputerOnly(local(docs), { ...ready, online: false })?.lock).toBe("Offline");
-    expect(thisComputerOnly(mine(docs, { env: ["TOKEN"], headers: [], oauthClientSecret: false }), ready)?.lock).toBe("Its API keys can’t be copied to this Mac yet.");
     expect(thisComputerOnly(mine({ ...docs, tool_permissions: { v: 1, tools: { write: "ask" } } }), ready)?.lock).toBe("Its tool permissions can’t move yet.");
     expect(thisComputerOnly(mine(docs), { ...ready, localEngine: false })?.lock).toBe("Connect to the local engine to move it.");
   });
 
-  it("says keys are uploaded when unticking, and that sign-in servers need a fresh sign-in", () => {
-    expect(moveConfirmText(docs, false)).toEqual({ title: "Store in Zeros?", body: "Its API keys are uploaded to Zeros, and it runs here and in cloud chats." });
-    expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("It moves out of Zeros and stops running in cloud chats. You’ll need to sign in again.");
+  it("keeps a command server whose command is a file or that has a working folder ticked, with the reason (D77)", () => {
+    const stdio = (server: Record<string, unknown>) => thisComputerOnly(local({ name: "fs", transport: "stdio", ...server }), ready);
+    for (const command of ["/usr/local/bin/fs-mcp", "~/bin/fs-mcp", "./fs-mcp", "../tools/fs-mcp", "bin/fs-mcp", "C:\\tools\\fs.exe"])
+      expect(stdio({ command })).toEqual({ checked: true, lock: "Its command is a file on this Mac." });
+    expect(stdio({ command: "npx", cwd: "/Users/me/fs" })).toEqual({ checked: true, lock: "Its working folder is on this Mac." });
+    for (const command of ["npx", "uvx", "node", "docker", "python"]) expect(stdio({ command })?.lock).toBeNull();
+    // Even signed out, the reason it can never move comes first.
+    expect(thisComputerOnly(local({ name: "fs", transport: "stdio", command: "./fs" }), { ...ready, signedIn: false })?.lock).toBe("Its command is a file on this Mac.");
+  });
+
+  it("lets a Myself server with stored keys move, asking for one field per key (D76)", () => {
+    const keyed = mine(docs, { env: ["TOKEN"], headers: ["X-Key"], oauthClientSecret: true });
+    expect(thisComputerOnly(keyed, ready)).toEqual({ checked: false, lock: null });
+    const fields = cloudSecretFields(keyed);
+    expect(fields).toEqual([
+      { kind: "env", name: "TOKEN", label: "TOKEN" },
+      { kind: "headers", name: "X-Key", label: "X-Key" },
+      { kind: "oauthClientSecret", name: "", label: "Client secret" },
+    ]);
+    expect(cloudSecretFields(mine(docs))).toEqual([]);
+    const values = { [cloudSecretFieldId(fields[0]!)]: "t", [cloudSecretFieldId(fields[1]!)]: "k" };
+    expect(cloudSecretChanges(fields, values)).toBeNull();
+    expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: " " })).toBeNull();
+    expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: "s" })).toEqual({ env: { TOKEN: "t" }, headers: { "X-Key": "k" }, oauthClientSecret: "s" });
+    expect(moveConfirmText(docs, true, true)).toEqual({
+      title: "Keep on this computer only?",
+      body: "docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it. Enter its keys and values again; Zeros never sends them back.",
+      action: "Keep on this computer only",
+    });
+  });
+
+  it("says where it goes when unticking, and that sign-in servers need a fresh sign-in (Cust-MCP-RunsIn #1, #2)", () => {
+    expect(moveConfirmText(docs, false)).toEqual({
+      title: "Move to Myself?",
+      body: "docs will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.",
+      action: "Move to Myself",
+    });
+    expect(moveConfirmText({ ...docs, auth: "oauth" }, false).body).toContain("Your sign-in here isn’t uploaded, so you’ll sign in once more.");
+    expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it, and you’ll sign in again here.");
   });
 });
 
@@ -116,5 +156,38 @@ describe("Used in and the account per repository", () => {
     expect(repositoryAccountChoice({ accounts: [{ ...accounts[0]!, identity: null }] }, "acme/app")!.accounts).toEqual([{ id: "default", label: "Default" }]);
     expect(repositoryAccountChoice({}, "acme/app")).toBeNull();
     expect(repositoryAccountChoice(undefined, "acme/app")).toBeNull();
+  });
+});
+
+describe("mcpConfigurationText", () => {
+  it("copies a remote server as .mcp.json with header names but no values", () => {
+    const text = mcpConfigurationText({ name: "crm", transport: "http", url: "https://crm.example/mcp", headers: { "X-Key": "secret-1" } });
+    expect(JSON.parse(text)).toEqual({ mcpServers: { crm: { type: "http", url: "https://crm.example/mcp", headers: { "X-Key": "" } } } });
+    expect(text).not.toContain("secret-1");
+  });
+
+  it("copies a command server with its arguments and env names only", () => {
+    const text = mcpConfigurationText({ name: "fs", transport: "stdio", command: "npx", args: ["fs-mcp", "--root", "."], env: { TOKEN: "t0k3n" } });
+    expect(JSON.parse(text)).toEqual({ mcpServers: { fs: { command: "npx", args: ["fs-mcp", "--root", "."], env: { TOKEN: "" } } } });
+    expect(text).not.toContain("t0k3n");
+  });
+});
+
+describe("the tools' read time (Cust-MCP-States #1)", () => {
+  const now = new Date(2026, 11, 15, 15, 0, 0).getTime();
+  it("says when the tools were read, in the day's words", () => {
+    expect(toolsUpdatedText(now - 20_000, now)).toBe("Updated just now");
+    expect(toolsUpdatedText(now - 5 * 60_000, now)).toBe("Updated 5 min ago");
+    expect(toolsUpdatedText(new Date(2026, 11, 15, 9, 0).getTime(), now)).toBe("Updated today");
+    expect(toolsUpdatedText(new Date(2026, 11, 14, 23, 0).getTime(), now)).toBe("Updated yesterday");
+    expect(toolsUpdatedText(new Date(2026, 11, 11, 12, 0).getTime(), now)).toBe("Updated 4 days ago");
+    // A clock that runs behind still reads "just now".
+    expect(toolsUpdatedText(now + 60_000, now)).toBe("Updated just now");
+  });
+
+  it("is unknown before any read", () => {
+    expect(toolsUpdatedText(0, now)).toBeNull();
+    expect(toolsUpdatedText(undefined, now)).toBeNull();
+    expect(toolsUpdatedText(null, now)).toBeNull();
   });
 });

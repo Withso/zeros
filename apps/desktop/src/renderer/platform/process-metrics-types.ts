@@ -91,9 +91,17 @@ export interface ProcessMetricsSnapshot {
   processes: ProcessResourceMetric[];
 }
 
+/** The numbered workspace that owns an agent or terminal root, as `w-310 · zeros`. */
+export interface ProcessWorkspaceLabel {
+  pid: number;
+  workspace: string;
+}
+
 export interface ProcessMetricsRequest {
   terminalPids: readonly number[];
   terminalRootsKnown: boolean;
+  /** Labels agent and terminal rows; never a title or path. */
+  processWorkspaces?: readonly ProcessWorkspaceLabel[];
   /** The inspection popover is open: keep the physical-footprint read fresh. */
   detail?: boolean;
 }

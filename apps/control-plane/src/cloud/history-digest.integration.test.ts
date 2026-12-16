@@ -507,6 +507,90 @@ suite("worker history digest reconciliation", () => {
     expect(native.frames).toEqual([]);
   });
 
+  /** Every stored message row with its insert order and row version: a delete and reinsert moves `ord`, an in-place
+   * rewrite moves `xmin`. */
+  const messageRows = async () => (await change(
+    "SELECT chat_id,msg_id,ord::text,xmin::text FROM cloud_v2_messages m WHERE workspace_id=$1 ORDER BY chat_id,m.ord")).rows as
+    Array<{ chat_id: string; msg_id: string; ord: string; xmin: string }>;
+  const turnRows = (chat: number, from: number, count: number) => Array.from({ length: count }, (_, offset) => {
+    const index = from + offset;
+    return { msgId: `row-${index}`, kind: "text", createdAt: index,
+      payload: JSON.stringify({ id: `row-${index}`, kind: "text", role: "assistant", text: `${chat}/${index}`, createdAt: index }) };
+  });
+
+  it("a wake after an online turn replays its replacement without rewriting stored message rows", async () => {
+    const native = await nativeMirror({ chats: 2, rows: 40 });
+    await native.connect();
+    // A turn while online: incremental frames, which clear the chat's stored digest.
+    await native.store.importMessages("chat-1", turnRows(1, 40, 5));
+    expect(await native.mirror.flush()).toBe(true);
+    expect((await stored()).find(chat => chat.chatId === "chat-1")?.digest).toBeNull();
+    const before = await messageRows();
+    expect(before).toHaveLength(85);
+    await native.reconnect();
+    expect(native.replaced()).toEqual(["chat-1"]);
+    expect(await messageRows()).toEqual(before);
+    expect(await f.cp.store.windowMessages(f.workspace.id, "chat-1", 100)).toEqual(native.store.history("chat-1"));
+    // The replacement still stamps its digest, so the next clean wake sends nothing.
+    expect((await stored()).find(chat => chat.chatId === "chat-1")?.digest).toMatch(/^[a-f0-9]{64}$/);
+    await native.reconnect();
+    expect(native.frames).toEqual([]);
+  });
+
+  it("a wake after an offline turn inserts only the new rows", async () => {
+    const native = await nativeMirror({ chats: 1, rows: 40 });
+    await native.connect(); native.mirror.disconnect();
+    await native.store.importMessages("chat-0", turnRows(0, 40, 3));
+    const before = await messageRows();
+    await native.reconnect();
+    expect(native.replaced()).toEqual(["chat-0"]);
+    const after = await messageRows();
+    expect(after.slice(0, 40)).toEqual(before);
+    expect(after.slice(40).map(row => row.msg_id)).toEqual(["row-40", "row-41", "row-42"]);
+    expect(await f.cp.store.windowMessages(f.workspace.id, "chat-0", 100)).toEqual(native.store.history("chat-0"));
+  });
+
+  it("a rewind keeps the rows before the cut and removes the rest", async () => {
+    const native = await nativeMirror({ chats: 1, rows: 10 });
+    await native.connect(); native.mirror.disconnect();
+    await native.store.truncateMessages("chat-0", "row-6");
+    const before = await messageRows();
+    await native.reconnect();
+    expect(native.replaced()).toEqual(["chat-0"]);
+    expect(await messageRows()).toEqual(before.slice(0, 6));
+    expect(await f.cp.store.windowMessages(f.workspace.id, "chat-0", 100)).toEqual(native.store.history("chat-0"));
+  });
+
+  it("a replacement that changes a middle row rewrites that row and every row after it, in order", async () => {
+    await seed(false);
+    expect((await write({ messages: { chatId: "native-chat", rows: [row("second"), row("third")] } })).status).toBe(200);
+    const before = await messageRows();
+    const changed = { ...row("second"), payload: JSON.stringify({ text: "compacted" }) };
+    expect((await write({ chats: [{ id: "native-chat" }] })).status).toBe(200);
+    expect((await write({ messages: { chatId: "native-chat", replace: true, historyState: { revision: 1 },
+      rows: [row("first"), changed, row("third"), row("fourth")] } })).status).toBe(200);
+    const after = await messageRows();
+    expect(after[0]).toEqual(before[0]);
+    expect(after.map(entry => entry.msg_id)).toEqual(["first", "second", "third", "fourth"]);
+    expect(after.slice(1).every(entry => BigInt(entry.ord) > BigInt(before.at(-1)!.ord))).toBe(true);
+    expect((await f.cp.store.windowMessages(f.workspace.id, "native-chat", 10)).map(entry => entry.payload))
+      .toEqual([row("first").payload, changed.payload, row("third").payload, row("fourth").payload]);
+  });
+
+  it("a multi-frame replacement keeps its unchanged first frame and rewrites only the rows after it", async () => {
+    const native = await nativeMirror({ chats: 1, rows: 520 });
+    await native.connect();
+    await native.store.importMessages("chat-0", turnRows(0, 520, 2));
+    expect(await native.mirror.flush()).toBe(true);
+    const before = await messageRows();
+    await native.reconnect();
+    expect(native.frames.filter(frame => frame.messages)).toHaveLength(2);
+    const after = await messageRows();
+    expect(after.slice(0, 500)).toEqual(before.slice(0, 500));
+    expect(after.map(entry => entry.msg_id)).toEqual(before.map(entry => entry.msg_id));
+    expect(await f.cp.store.windowMessages(f.workspace.id, "chat-0", 600)).toEqual(native.store.history("chat-0"));
+  });
+
   it.each(["offline gap", "history cut", "control-plane loss"])("the real worker repairs a %s through full replacement", async repair => {
     const native = await nativeMirror();
     await native.connect(); native.mirror.disconnect();

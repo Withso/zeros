@@ -1929,6 +1929,25 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 52,
+  name: "workspaces.pr_title (the pull request's title for the sidebar)",
+  up: `
+    -- Filled from GitHub by PR create, sync and rename; null until then.
+    ALTER TABLE workspaces ADD COLUMN pr_title TEXT;
+  `,
+});
+
+MIGRATIONS.push({
+  version: 53,
+  name: "the model, effort and API time a turn ran with",
+  up: `
+    -- JSON {model?, effort?, apiDurationMs?} recorded when the turn settled.
+    -- Null on older rows; the usage card then names only the agent.
+    ALTER TABLE turns ADD COLUMN run TEXT;
+  `,
+});
+
 /** Run all pending migrations in order, each in its own transaction. Idempotent
  *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/

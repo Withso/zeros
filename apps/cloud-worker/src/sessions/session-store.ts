@@ -208,8 +208,9 @@ function recordedPrompt(message: AgentTextMessage, turn?: StoredTurn, previous?:
   delete prompt.turnSummary;
   if (turn) {
     // Keep transport identities and Git object IDs out of mirrored payloads.
-    const { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage } = turn;
-    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files: turn.observation?.files ?? files, usage };
+    const { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage, run } = turn;
+    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files: turn.observation?.files ?? files, usage,
+      ...(run ? { run } : {}) };
     // Replaying or importing a prompt cannot change the worker summary's
     // freshness. Keep the stamp paired with the saved summary, even if absent
     // on a legacy row, rather than accepting an imported clock value.
@@ -323,6 +324,39 @@ function currentParkedPlan(draft: SessionData | undefined, id: string) {
   return waiting;
 }
 
+/** The last saved write of a turn: its prompt row and every row up to the next (unsteered) prompt. */
+function lastTurnWrite(messages: readonly AgentMessage[], turnId: string): number {
+  const start = messages.findIndex(message => message.id === turnId);
+  if (start < 0) return 0;
+  let last = 0;
+  for (let index = start; index < messages.length; index += 1) {
+    const message = messages[index]!;
+    if (index > start && isUserTurnMessage(message) && !userTurnSteeredId(message)) break;
+    const updatedAt = "updatedAt" in message && typeof message.updatedAt === "number" ? message.updatedAt : 0;
+    last = Math.max(last, message.createdAt, updatedAt);
+  }
+  return last;
+}
+
+/** A turn the restart interrupted ends in its own record and in the prompt row's mirrored summary, which every device
+ * caches: no copy keeps saying running. Its file observation stays as captured (no post snapshot).
+ * It ends at its last saved write, not at this open: a silent or idle stop may reopen hours later. */
+function endInterruptedTurn(value: SessionData, turnId: string, status: "failed" | "cancelled"): void {
+  const index = value.turns?.findIndex(turn => turn.turnId === turnId) ?? -1;
+  const turn = index < 0 ? undefined : value.turns![index]!;
+  if (!turn || turn.status !== "running") return;
+  const endedAt = Math.max(turn.startedAt, lastTurnWrite(value.messages, turnId));
+  const ended: StoredTurn = { ...turn, status, endedAt, stopReason: status === "cancelled" ? "cancelled" : null };
+  value.turns![index] = ended;
+  const opening = value.messages.find(message => message.id === turnId);
+  if (!isUserTurnMessage(opening) || opening.kind !== "text") return;
+  const prompt = recordedPrompt(opening, ended, opening);
+  // A changed summary advances the stamp the mirror compares, as saveTurn does; this stamp is the write, not the end.
+  prompt.updatedAt = Math.max(Date.now(), (opening.updatedAt ?? opening.createdAt) + 1);
+  value.messages = applyUpdate(value.messages, { sessionId: "", update: { sessionUpdate: "user_message_recorded", message: prompt } });
+  upsertRows(value.rows, [persisted(prompt)]);
+}
+
 function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unreadable" {
   try {
     value.messages = transcript(value.rows);
@@ -347,6 +381,7 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
         if (entry.state === "running" || entry.state === "queued" && entry.outbox?.dispatchId) {
           entry.state = "interrupted";
           entry.error = "The worker restarted before this turn finished. Send a new message to continue.";
+          endInterruptedTurn(value, entry.userMessageId, entry.cancelRequested ? "cancelled" : "failed");
         }
       }
       for (const receipt of value.steers) {

@@ -72,6 +72,14 @@ describe("promptActionBubble", () => {
 });
 
 describe("buildFixCheckPrompt", () => {
+  it("appends the repository's Fix errors prompt after the brief", () => {
+    const base = { checkName: "lint", prNumber: 7, branch: "b", detailsUrl: null };
+    const plain = buildFixCheckPrompt(base);
+    expect(buildFixCheckPrompt({ ...base, instructions: "  " })).toBe(plain);
+    expect(buildFixCheckPrompt({ ...base, instructions: "Run pnpm lint --fix first." })).toBe(
+      `${plain}\n\nThis repository's instructions for this action:\nRun pnpm lint --fix first.`,
+    );
+  });
   it("points to the finished job's log while the rest of the run is active", () => {
     const p = buildFixCheckPrompt({
       checkName: "Preflight / test",

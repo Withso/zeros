@@ -143,7 +143,34 @@ export function validateDesignCssValue(
       );
     }
   }
+  // Browsers decode CSS escapes before parsing functions, so `\75 rl(…)` is
+  // a url(). Check the decoded text too, and the string forms of image-set()
+  // and src(), which load a URL without url().
+  const decoded = decodeCssEscapes(normalized);
+  if (
+    (decoded.match(/url\s*\(/gi)?.length ?? 0) !== urlStarts ||
+    /(?:expression\s*\(|javascript\s*:|vbscript\s*:|@import\b)/i.test(decoded)
+  ) {
+    throw new Error(`Invalid CSS value for ${property}.`);
+  }
+  for (const match of decoded.matchAll(/(?:image-set|src)\s*\(([^)]*)\)/gi)) {
+    for (const string of match[1]!.matchAll(/(["'])(.*?)\1/g)) {
+      if (!isContainedDesignReference(string[2]!.trim(), sourceFile)) {
+        throw new Error(
+          `Invalid CSS value for ${property}: URL must stay inside the design document.`,
+        );
+      }
+    }
+  }
   return normalized;
+}
+
+function decodeCssEscapes(value: string): string {
+  return value.replace(/\\(?:([0-9a-f]{1,6})[ \t\n\f\r]?|([^\n]))/gi, (_, hex: string | undefined, char: string | undefined) => {
+    if (char !== undefined) return char;
+    const code = Number.parseInt(hex!, 16);
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
+  });
 }
 
 function inlineDeclarations(value: string): InlineDeclaration[] {

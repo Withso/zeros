@@ -19,6 +19,7 @@ import {
   reviewCommentLocation,
   type ReviewCommentReference,
 } from "./review-comment-reference";
+import { ReviewEditedMark } from "./review-edited-mark";
 
 const DATE = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -62,6 +63,7 @@ export function ReviewCommentPreviewDialog({
                 {DATE.format(reference.createdAt)}
               </span>
             ) : null}
+            <ReviewEditedMark createdAt={reference.createdAt} editedAt={reference.editedAt} className="text-xs font-normal" />
             <span className="flex-1" />
             {reference.url ? (
               <Tooltip label="Open on GitHub">

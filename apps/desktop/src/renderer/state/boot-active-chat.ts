@@ -25,6 +25,7 @@
 
 import type { ChatThread } from "./store";
 import { cloudWorkspaceKey, parseCloudScopedId, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteChatRow, isRemoteDestinationValue } from "./remote-destination";
 
 export interface BootRestoreContext {
   /** Workspace folder the user left off in (persisted UI state). */
@@ -63,10 +64,15 @@ function mostRecentLive(
  *  active-chat-id setting: a string id, or null when the key was absent,
  *  unparsable, or stored the legacy explicit-null. */
 export function resolveBootActiveChatId(
-  chats: ChatThread[],
-  persistedId: string | null,
-  ctx: BootRestoreContext,
+  allChats: ChatThread[],
+  savedId: string | null,
+  savedCtx: BootRestoreContext,
 ): string | null {
+  // Nothing on this Mac can open a remote host's chat yet: drop a remembered
+  // remote selection rather than reopening it under a Local owner.
+  const chats = allChats.some(isRemoteChatRow) ? allChats.filter((chat) => !isRemoteChatRow(chat)) : allChats;
+  const persistedId = isRemoteDestinationValue(savedId) ? null : savedId;
+  const ctx = isRemoteDestinationValue(savedCtx.lastWorkspaceFolder) ? { ...savedCtx, lastWorkspaceFolder: null } : savedCtx;
   // 1. The exact chat the user had open, when still live.
   if (persistedId) {
     const hit = chats.find((c) => c.id === persistedId);
@@ -79,7 +85,8 @@ export function resolveBootActiveChatId(
   // 2./3. Land in the workspace the user left, on the chat they were viewing.
   const folder = ctx.lastWorkspaceFolder;
   if (folder) {
-    const remembered = ctx.activeChatByFolder[folder];
+    const saved = ctx.activeChatByFolder[folder];
+    const remembered = isRemoteDestinationValue(saved) ? undefined : saved;
     if (remembered) {
       const hit = chats.find((c) => c.id === remembered);
       if (hit && !hit.archived && hit.folder === folder) return hit.id;

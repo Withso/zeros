@@ -175,4 +175,37 @@ describe("the sidebar's Archived list", () => {
     expect(sidebarArchivedRows([confirmed, row("old", 10)], [pending]).map((r) => [r.id, r.title]))
       .toEqual([["w", "Confirmed"], ["old", "Title old"]]);
   });
+
+  // The section opens on the newest 20 and says how many there are in all;
+  // Show more adds ten at a time until every archive is listed.
+  it("counts every archive and shows ten more at a time", () => {
+    archive.value = {
+      workspaces: Array.from({ length: 35 }, (_, i) => row(`w${i}`, 100 - i)),
+      resolved: true, localComplete: true, cloudComplete: false,
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    act(() => root.render(createElement(SidebarArchivedSection, {
+      variant: "section", organization: LOCAL_PERSONAL, personalCloudApplicability: "confirmed",
+      collapsed: false, compact: true, onToggle: () => {},
+    })));
+    const rows = () => host.querySelectorAll("[data-sidebar-archived]").length;
+    const more = () => host.querySelector<HTMLButtonElement>("[data-sidebar-archived-more]");
+    expect(host.innerHTML).toContain('aria-label="Archived, 35"');
+    expect(rows()).toBe(20);
+    expect(more()?.textContent).toBe("Show 10 more");
+
+    act(() => more()!.click());
+    expect(rows()).toBe(30);
+    expect(more()?.textContent).toBe("Show 5 more");
+
+    // From the keyboard, focus moves to the first added row.
+    act(() => more()!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })));
+    expect(rows()).toBe(35);
+    expect(more()).toBeNull();
+    expect(document.activeElement?.closest("[data-sidebar-archived]")?.getAttribute("data-sidebar-archived")).toBe("w30");
+    act(() => root.unmount());
+    host.remove();
+  });
 });

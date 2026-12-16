@@ -1,4 +1,4 @@
-import type { AgentSessionState } from "./use-agent-session";
+import type { AgentMessage, AgentSessionState } from "./use-agent-session";
 import { agentFamily } from "./model-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
@@ -111,6 +111,16 @@ export function parkedOnUser(slot: AgentSessionState | undefined): boolean {
   return !slot.workflows.some((workflow) => workflow.status === "running");
 }
 
+/** A send this Mac still holds for a cloud chat: in flight from this renderer, waiting to be accepted, or waiting
+ * for its workspace to start. A stopping or stopped machine stays working on the row while it waits. */
+export function cloudSendInFlight(
+  slot: AgentSessionState | undefined,
+  pendingLocalTurnId?: string | null,
+): boolean {
+  if (!slot || !isCloudWorkspace(slot.cwd)) return false;
+  return !!pendingLocalTurnId || !!slot.cloudPromptPending || slot.cloudSendWait?.state === "waiting";
+}
+
 /** The activity a workspace's square shows: the chat's agent activity, at
  * rest while its turn is parked on the user. */
 export function workingActivity(
@@ -126,6 +136,30 @@ export function chatWorkingActivity(
   pendingLocalTurnId?: string | null,
 ): AgentActivity {
   return parkedOnUser(slot) ? null : chatAgentActivity(slot, pendingLocalTurnId);
+}
+
+// Message lists are replaced, never edited, so one scan per list answers every
+// row selector that reads it until the chat changes.
+const latestCompactionRunning = new WeakMap<readonly AgentMessage[], boolean>();
+
+/** Whether the chat's latest compaction row is still running, inside a turn or
+ *  from Compact now outside one. A chat with no live agent (failed, signed
+ *  out, never bound) has nothing compacting, whatever its last row says. */
+export function chatCompacting(slot: AgentSessionState | undefined): boolean {
+  if (!slot || slot.status === "idle" || slot.status === "failed" || slot.status === "auth-required") return false;
+  const messages = slot.messages;
+  let running = latestCompactionRunning.get(messages);
+  if (running === undefined) {
+    running = false;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index]!;
+      if (message.kind !== "tool" || message.toolKind !== "compaction") continue;
+      running = message.status === "pending" || message.status === "in_progress";
+      break;
+    }
+    latestCompactionRunning.set(messages, running);
+  }
+  return running;
 }
 
 export function combinedAgentActivity(

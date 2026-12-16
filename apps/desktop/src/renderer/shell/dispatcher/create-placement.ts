@@ -7,9 +7,14 @@ export type CreatePlacement = "local" | "cloud";
 const KEY = "create:placement:v1";
 const listeners = new Set<() => void>();
 
-function saved(): CreatePlacement | null {
-  const value = getSetting<unknown>(KEY, null);
+/** Only This Mac and Cloud are places Create can use. Any other value,
+ * including a remote host, selects nothing rather than falling back to This Mac. */
+export function createPlacementFromValue(value: unknown): CreatePlacement | null {
   return value === "local" || value === "cloud" ? value : null;
+}
+
+function saved(): CreatePlacement | null {
+  return createPlacementFromValue(getSetting<unknown>(KEY, null));
 }
 
 export function rememberCreatePlacement(placement: CreatePlacement): void {

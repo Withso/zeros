@@ -14,6 +14,8 @@ import { candidateHash, compactMcpLogo, mcpLogoStore, type McpLogoDeps, type Mcp
 const SIZE = {
   row: "size-5 rounded-sm text-2xxs",
   header: "size-4 rounded-sm text-2xxs",
+  /** A list row's 28px tile (Set-Prop-customize-mcp): the logo sits inside at 16px. */
+  tile: "size-7 rounded-md text-3xxs",
 } as const;
 
 export function McpLogo({ server, size = "row", store = mcpLogoStore }: { server: RawServer; size?: keyof typeof SIZE; store?: McpLogoStore }) {
@@ -21,6 +23,13 @@ export function McpLogo({ server, size = "row", store = mcpLogoStore }: { server
   const subscribe = useCallback((listener: () => void) => store.subscribe(identity.key, listener), [store, identity.key]);
   const read = useCallback(() => store.get(identity.key), [store, identity.key]);
   const src = useSyncExternalStore(subscribe, read, read);
+  if (src && size === "tile") {
+    return (
+      <span aria-hidden="true" data-mcp-logo-tile="" className={cn("bg-selected-bg flex shrink-0 items-center justify-center", SIZE.tile)}>
+        <img src={src} alt="" draggable={false} decoding="sync" className="size-4 object-contain" />
+      </span>
+    );
+  }
   if (src) {
     return <img src={src} alt="" aria-hidden="true" draggable={false} decoding="sync" className={cn("shrink-0 object-contain", SIZE[size])} />;
   }

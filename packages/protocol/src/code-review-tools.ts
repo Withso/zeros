@@ -9,12 +9,12 @@ import { CodeReviewError, parseCodeReviewInput } from "./code-review-errors";
 const definitions = {
   code_review_list: {
     operation: "codeReview.list",
-    description: "Read durable review threads in this session's workspace. Optionally filter by file path or threadId; resolved threads are included by default. Results are bounded pages: follow nextCursor with the same filters and merge by thread/comment ID and sequence until partial is false. Mutation previews expose commentsCursor for missing history; read it with threadId.",
+    description: "Read durable review threads in this session's workspace. Optionally filter by file path or threadId; resolved threads are included by default. A thread whose anchor.scope is \"file\" is about the whole file; its line range is a placeholder. A comment with editedAt was changed by its author. Results are bounded pages: follow nextCursor with the same filters and merge by thread/comment ID and sequence until partial is false. Mutation previews expose commentsCursor for missing history; read it with threadId.",
     schema: codeReviewListInputSchema.omit({ workspaceId: true }),
   },
   code_review_create: {
     operation: "codeReview.create",
-    description: "Create a durable line/range review thread in this session's workspace. Anchor the original old/new/file side and viewed content revision. This records a comment without editing source. Reuse requestId with identical input after a lost response.",
+    description: "Create a durable line/range review thread in this session's workspace. Anchor the original old/new/file side and viewed content revision, or set anchor.scope to \"file\" with lines 1-1 to comment on the whole file. This records a comment without editing source. Reuse requestId with identical input after a lost response.",
     schema: codeReviewCreateInputSchema.omit({ workspaceId: true }),
   },
   code_review_reply: {
@@ -63,8 +63,9 @@ export class CodeReviewAgentToolsCore {
     if (!Object.hasOwn(definitions, name)) throw new CodeReviewError("CODE_REVIEW_INVALID", "Unknown workspace review tool.");
     const definition = definitions[name as keyof typeof definitions];
     const input = parseCodeReviewInput(definition.schema as z.ZodType<Record<string, unknown>>, raw);
+    // Agents read JSON text, so they take the newest shape: file discussions and edit times.
     const result = this.run(definition.operation, {
-      ...input, workspaceId: this.workspaceId,
+      ...input, workspaceId: this.workspaceId, fileEditAware: true,
     }, this.actor);
     if (definition.operation !== "codeReview.list") this.onChanged?.(this.workspaceId);
     return { content: [{ type: "text", text: JSON.stringify(result) }] };

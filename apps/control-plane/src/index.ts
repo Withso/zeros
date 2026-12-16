@@ -13,6 +13,7 @@ import { assertHostedDatabaseOwnership, PREVIEW_LEASE_HEADER, previewLeaseAccept
 import { runServiceBootMigrations, verifyMigrations, type ServiceBootMigrationResult } from "./migrate.js";
 import { loadEmailConfig } from "./email.js";
 import { GITHUB_OAUTH_CLEANUP_EVENT_MS, startGithubOauthCleanup } from "./github.js";
+import { startRemovedMcpPurge } from "./mcp/store.js";
 import { createApp } from "./app.js";
 import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
 import { cloudGithubCredentialRetirement } from "./cloud/github-connections.js";
@@ -98,6 +99,7 @@ if (workosSync) {
 }
 const runtimeReady = !config.databaseMaintenanceMode && migrationResult.status.state === "current";
 const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
+const stopRemovedMcpPurge = runtimeReady && workerPool ? startRemovedMcpPurge(workerPool) : () => {};
 // Cloud Computer builds hold an advisory lock for their whole run. Their own
 // two connections, one build and one cleanup, keep those locks out of the
 // worker pool's query slots.
@@ -157,9 +159,10 @@ function shutdown(signal: string): void {
   deadline.unref();
   const drainMs = cloudV2?.deployDrain ? deployDrainWindowMs(config.shutdownDrainMs) : 0;
   if (!drainMs) { stop(deadline); return; }
-  // CLOUD_V2_DEPLOY_DRAIN: upgrades are refused from here, while account-stream sockets and device streams end one by one
-  // across the window with everything they rely on still running. The lease outlives them, so a Mac stays reachable
-  // until it reopens on another replica; only then does the rest stop.
+  // CLOUD_V2_DEPLOY_DRAIN: upgrades are refused from here, while account-stream sockets, device streams and relay rooms
+  // with a Mac attached end one by one across the window with everything they rely on still running (a device stream
+  // opened meanwhile ends with the window; a room's Stop in flight is waited for). The lease outlives them, so a Mac stays
+  // reachable until it reopens on another replica; only then does the rest stop.
   console.log(`[control-plane] spreading closes over ${drainMs} ms`);
   cloudV2!.processLease?.drain();
   void cloudV2!.deployDrain!.start(drainMs).then(() => stop(deadline));
@@ -167,6 +170,7 @@ function shutdown(signal: string): void {
 
 function stop(deadline: ReturnType<typeof setTimeout>): void {
   stopGithubCleanup();
+  stopRemovedMcpPurge();
   cloudV2?.runtimeUpdates.close();
   cloudV2?.connections?.close();
   cloudV2?.accountStream?.close();

@@ -36,14 +36,17 @@ import {
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { renderMarkdown } from "@/renderer/features/agent/markdown";
+import { ReviewMarkdown } from "@/renderer/features/code-review/review-suggestion";
 import type { PrReviewThread } from "@zeros/protocol/github-review";
 import {
+  reviewCommentEdited,
   reviewCommentLocation,
   reviewCommentTitle,
   timelineCommentItems,
   type ReviewCommentItem,
 } from "@/renderer/features/code-review/review-comment-reference";
 import { revealReviewComment } from "@/renderer/features/code-review/review-comment-open";
+import { ReviewEditedMark } from "@/renderer/features/code-review/review-edited-mark";
 import { humanGitError, type ReviewTimelineEntry } from "./review-data";
 import {
   activityCount,
@@ -519,6 +522,7 @@ function BotTimelineCard({
         {item.kind === "review" ? "left a review" : "commented"}
       </span>
       <span className="text-fg3 shrink-0">{relTime(item.createdAt)}</span>
+      <ReviewEditedMark createdAt={item.createdAt} editedAt={item.editedAt} />
       <Button
         variant="ghost"
         size="compact"
@@ -575,6 +579,7 @@ function TimelineCard({
         <span className="text-fg3 shrink-0">
           {optimistic ? "Posting…" : relTime(item.createdAt)}
         </span>
+        {!optimistic && <ReviewEditedMark createdAt={item.createdAt} editedAt={item.editedAt} />}
         <div className="flex-1" />
         {item.body && !optimistic && (
           <Button
@@ -636,7 +641,6 @@ function ThreadTimelineCard({
 }) {
   const [open, setOpen] = useState(!bot);
   const [first, ...replies] = thread.comments;
-  const html = useMemo(() => (open && first ? renderMarkdown(first.body) : ""), [open, first]);
   if (!first) return null;
   const line = thread.line ?? thread.originalLine;
   const reference = {
@@ -655,6 +659,7 @@ function ThreadTimelineCard({
       prNumber,
       author: { name: first.author.login, avatarUrl: first.author.avatarUrl, bot },
       createdAt: first.createdAt,
+      ...(reviewCommentEdited(first.createdAt, first.editedAt) ? { editedAt: first.editedAt! } : {}),
       url: first.url,
       title: reviewCommentTitle(first.body) || "Comment",
       path: thread.path,
@@ -678,6 +683,7 @@ function ThreadTimelineCard({
       </ReviewTextLink>
       {thread.isResolved ? <Badge variant="neutral">Resolved</Badge> : thread.isOutdated ? <Badge variant="neutral">Outdated</Badge> : null}
       <span className="text-fg3 shrink-0">{relTime(first.createdAt)}</span>
+      <ReviewEditedMark createdAt={first.createdAt} editedAt={first.editedAt} />
       <div className="flex-1" />
       {open ? (
         <Button variant="ghost" size="compact" className="text-fg2" onClick={() => onAddCommentsToChat([item])}>
@@ -697,12 +703,12 @@ function ThreadTimelineCard({
       {open ? (
         <div className="px-3 pt-1 pb-2.5">
           <div className="zeros-agent-md zeros-agent-md--panel [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0">
-            <div className="zeros-md-prose text-sm" dangerouslySetInnerHTML={{ __html: html }} />
+            <ReviewMarkdown body={first.body} replaces={thread.context} proseClassName="text-sm" />
           </div>
           {replies.length ? (
             <ol className="border-border1 m-0 mt-2 flex list-none flex-col gap-2 border-t p-0 pt-2">
               {replies.map((reply) => (
-                <ThreadReply key={reply.id} login={reply.author.login} avatarUrl={reply.author.avatarUrl} body={reply.body} at={reply.createdAt} />
+                <ThreadReply key={reply.id} login={reply.author.login} avatarUrl={reply.author.avatarUrl} body={reply.body} replaces={thread.context} at={reply.createdAt} editedAt={reply.editedAt} />
               ))}
             </ol>
           ) : null}
@@ -716,14 +722,17 @@ function ThreadReply({
   login,
   avatarUrl,
   body,
+  replaces,
   at,
+  editedAt,
 }: {
   login: string;
   avatarUrl: string | null;
   body: string;
+  replaces?: string | undefined;
   at: number;
+  editedAt?: number | null;
 }) {
-  const html = useMemo(() => renderMarkdown(body), [body]);
   return (
     <li className="flex min-w-0 gap-2">
       <AuthorAvatar login={login} avatarUrl={avatarUrl} className="mt-0.5 shrink-0" />
@@ -731,9 +740,10 @@ function ThreadReply({
         <div className="flex items-center gap-1.5 text-xs">
           <span className="text-fg1 font-medium">{appDisplayName(login)}</span>
           <span className="text-fg3">{relTime(at)}</span>
+          <ReviewEditedMark createdAt={at} editedAt={editedAt} />
         </div>
         <div className="zeros-agent-md zeros-agent-md--panel [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0">
-          <div className="zeros-md-prose text-sm" dangerouslySetInnerHTML={{ __html: html }} />
+          <ReviewMarkdown body={body} replaces={replaces} proseClassName="text-sm" />
         </div>
       </div>
     </li>

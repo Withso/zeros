@@ -340,6 +340,7 @@ export {
   mergeCommands,
   composerCommandsFor,
   claudeAvailableCommands,
+  claudeAvailableSubagents,
   slashCommandKind,
   bareInlineSlashCommand,
 } from "./builtin-commands";
@@ -1172,6 +1173,8 @@ export interface PromptResponse {
    * the requested composer model after a provider fallback or variant
    * resolution. Metadata only; adapters omit it when the protocol is silent. */
   effectiveModel?: string;
+  /** The provider's own request time for this turn, without tool runs. */
+  apiDurationMs?: number;
   userMessageId?: string;
 }
 

@@ -4,7 +4,8 @@
 // handlers, so a malformed entry must degrade to "no memory", not throw.
 import { describe, it, expect, beforeEach } from "vitest";
 
-import { loadPersistedUiState } from "../persist-ui-state";
+import { _resetPersistUiStateForTests, loadPersistedUiState, schedulePersistUiState } from "../persist-ui-state";
+import type { WorkspaceState } from "../store";
 
 const KEY = "zeros:ui-state:v1";
 
@@ -460,5 +461,57 @@ describe("loadPersistedUiState — scoped navigation", () => {
       JSON.stringify({ activePage: "workspace", lastHomePage: "repo" }),
     );
     expect(loadPersistedUiState().lastHomePage).toBe("dashboard");
+  });
+});
+
+describe("remote destinations", () => {
+  const host = "00000000-0000-4000-8000-000000000001";
+  const ws = "00000000-0000-4000-8000-000000000002";
+  const remoteFolder = `remote://${host}/${ws}`;
+  const remoteChat = `remote:${host}:${ws}:chat-1`;
+
+  it("never restores a remote folder or chat as the Local workspace route", () => {
+    localStorage.setItem(KEY, JSON.stringify({
+      activePage: "workspace",
+      activeChatId: remoteChat,
+      newAgentFolder: "remote:malformed",
+      lastWorkspaceFolder: remoteFolder,
+      lastWorkspaceByRepoRoot: { "/repo": remoteFolder, "/web": "/web-wt" },
+      activeChatByFolder: { [remoteFolder]: "chat-1", "/web-wt": remoteChat, "/api": "chat-2" },
+      workspaceActivityByFolder: { [remoteFolder]: 5, "/api": 6 },
+      currentRepositoryByWorkspace: { [remoteFolder]: "acme/web" },
+    }));
+    expect(loadPersistedUiState()).toMatchObject({
+      activeChatId: null,
+      newAgentFolder: null,
+      lastWorkspaceFolder: null,
+      lastWorkspaceByRepoRoot: { "/web": "/web-wt" },
+      activeChatByFolder: { "/api": "chat-2" },
+      workspaceActivityByFolder: { "/api": 6 },
+      currentRepositoryByWorkspace: {},
+    });
+  });
+
+  it("never writes a remote folder or chat into the snapshot", () => {
+    const g = globalThis as Record<string, unknown>;
+    g.window = { setTimeout: (fn: () => void) => { fn(); return 1; }, clearTimeout: () => {}, addEventListener: () => {} };
+    try {
+      _resetPersistUiStateForTests();
+      schedulePersistUiState({
+        activePage: "workspace", workspaceListFilter: "all", workspaceActivityByFolder: { [remoteFolder]: 1, "/a": 2 },
+        createWorkspaceProjectId: null, activeChatId: remoteChat, lastHomePage: "dashboard", activeRepoId: null,
+        repoPageViewByProject: {}, currentRepositoryByWorkspace: {}, newAgentFolder: null,
+        lastWorkspaceFolder: remoteFolder, lastWorkspaceByRepoRoot: {}, activeChatByFolder: { [remoteFolder]: "c", "/a": "d" },
+      } as unknown as WorkspaceState);
+      const written = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+      expect(written).toMatchObject({
+        activeChatId: null, lastWorkspaceFolder: null,
+        activeChatByFolder: { "/a": "d" }, workspaceActivityByFolder: { "/a": 2 },
+      });
+      expect(JSON.stringify(written)).not.toContain("remote:");
+    } finally {
+      _resetPersistUiStateForTests();
+      delete g.window;
+    }
   });
 });

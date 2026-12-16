@@ -100,6 +100,7 @@ export function DesignDirectoryMenu({
           disabled={!active || busy}
           className="zd-design-directory-trigger"
           aria-label="Choose Design directory"
+          data-design-directory-trigger=""
         >
           <Folder aria-hidden="true" />
           <span data-design-directory-name="" className="min-w-0 truncate">
@@ -116,7 +117,7 @@ export function DesignDirectoryMenu({
       }}>
         {listing.error && (
           <DropdownMenuItem onSelect={listing.refresh}>
-            Couldn't load directories — Retry
+            Couldn’t load directories — Retry
           </DropdownMenuItem>
         )}
         {listing.loading && (

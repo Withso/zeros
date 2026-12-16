@@ -1,4 +1,4 @@
-import { cloudPrCheckAnnotations, cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, cloudSourceRead, ghCloud } from "./cloud-github";
+import { cloudPrCheckAnnotations, cloudPrCheckLog, cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, cloudSourceRead, ghCloud } from "./cloud-github";
 // ──────────────────────────────────────────────────────────
 // Capability-grouped command registration
 // ──────────────────────────────────────────────────────────
@@ -12,11 +12,15 @@ import { cloudPrCheckAnnotations, cloudPrDiscover, cloudPrReviewDiff, cloudPrSta
 
 import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
+import {
+  remoteHostsAnswer, remoteHostsConnect, remoteHostsFeature, remoteHostsForget, remoteHostsList, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsRead, remoteHostsSshIdentity, remoteHostsSshScan,
+  remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus,
+} from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
 import { providerSubscription } from "./provider-subscription";
 import { openCodeProviderKeys } from "./opencode-provider-keys";
 import { antigravitySettings } from "./antigravity";
-import { cloudProviderAuth } from "./cloud-provider-auth";
+import { cloudProviderAuth, cloudProviderImportMacKey } from "./cloud-provider-auth";
 import {
   nativeAppIcons,
   nativeAppNames,
@@ -36,8 +40,10 @@ import {
   openAgentConfig,
   openInstallTerminal,
   openInTerminal,
+  openItemDefault,
   resolveOpenItem,
   revealInFinder,
+  openMediaDefault,
   shellOpenUrl,
 } from "./shell";
 import { detectOpenApps, openInApp } from "./open-apps";
@@ -73,6 +79,7 @@ import {
 } from "./process-metrics";
 import { agentAttachmentWrite } from "./agent-attachments";
 import { registerAttachmentSourceIpc } from "../attachment-source";
+import { registerProjectFolderIpc } from "../project-folders";
 import { terminalHistory } from "./terminal-history";
 import { designExportPng } from "./design-export";
 import { designCaptureAcquire, designCaptureRelease } from "../../design-capture-admission";
@@ -136,6 +143,7 @@ import {
 } from "./local-storage";
 export function registerAllCommands(): void {
   registerAttachmentSourceIpc();
+  registerProjectFolderIpc();
   // App info (runtime mode / version / platform) — consumed by the
   // renderer analytics layer to route events to the right PostHog
   // project (Zeros Dev vs Zeros). Metadata only.
@@ -153,6 +161,7 @@ export function registerAllCommands(): void {
   setCommand("provider_subscription", providerSubscription);
   setCommand("antigravity_settings", antigravitySettings);
   setCommand("cloud_provider_auth", cloudProviderAuth);
+  setCommand("cloud_provider_import_mac_key", cloudProviderImportMacKey);
 
   // App settings (plain-JSON, main-process readable) + in-place engine
   // restart. These settings persist to <userData>/app-settings.json so
@@ -182,6 +191,7 @@ export function registerAllCommands(): void {
   setCommand("shell_open_url", shellOpenUrl);
   setCommand("resolve_open_item", resolveOpenItem);
   setCommand("reveal_in_finder", revealInFinder);
+  setCommand("open_item_default", openItemDefault);
   setCommand("open_in_terminal", openInTerminal);
   setCommand("open_agent_config", openAgentConfig);
   setCommand("open_install_terminal", openInstallTerminal);
@@ -234,6 +244,7 @@ export function registerAllCommands(): void {
   setCommand("file_media_download", downloadFileMediaSource);
   setCommand("artifact_open", openArtifact);
   setCommand("artifact_close", closeArtifact);
+  setCommand("open_media_default", openMediaDefault);
   setCommand("read_image_thumbnail", readImageThumbnail);
   setCommand("write_file", writeFile);
   setCommand("skills_list", skillsList);
@@ -250,6 +261,29 @@ export function registerAllCommands(): void {
   setCommand("updater_status", updaterStatus);
   setCommand("updater_require", updaterRequire);
   setCommand("updater_release_candidates", updaterReleaseCandidates);
+
+  // Remote workspaces (internal feature, enforced in main)
+  setCommand("remote_hosts_feature", remoteHostsFeature);
+  setCommand("remote_hosts_list", remoteHostsList);
+  setCommand("remote_hosts_connect", remoteHostsConnect);
+  setCommand("remote_hosts_operate", remoteHostsOperate);
+  setCommand("remote_hosts_read", remoteHostsRead);
+  setCommand("remote_hosts_answer", remoteHostsAnswer);
+  setCommand("remote_hosts_pending", remoteHostsPending);
+  setCommand("remote_hosts_ssh_identity", remoteHostsSshIdentity);
+  setCommand("remote_hosts_ssh_scan", remoteHostsSshScan);
+  setCommand("remote_hosts_pair", remoteHostsPair);
+  setCommand("remote_hosts_pair_answer", remoteHostsPairAnswer);
+  setCommand("remote_hosts_pair_cancel", remoteHostsPairCancel);
+  setCommand("remote_hosts_pairings", remoteHostsPairings);
+  setCommand("remote_hosts_pair_recover", remoteHostsPairRecover);
+  setCommand("remote_hosts_pair_abandon", remoteHostsPairAbandon);
+  setCommand("remote_hosts_forget", remoteHostsForget);
+  setCommand("remote_hosts_resync", remoteHostsResync);
+  setCommand("remote_hosts_uncertain", remoteHostsUncertain);
+  setCommand("remote_hosts_uncertain_status", remoteHostsUncertainStatus);
+  setCommand("remote_hosts_uncertain_retry", remoteHostsUncertainRetry);
+  setCommand("remote_hosts_uncertain_dismiss", remoteHostsUncertainDismiss);
   setCommand("process_relaunch", processRelaunch);
   setCommand("system_idle_time", systemIdleTime);
 
@@ -304,6 +338,7 @@ export function registerAllCommands(): void {
   setCommand("cloud_pr_discover", cloudPrDiscover);
   setCommand("cloud_pr_review_diff", cloudPrReviewDiff);
   setCommand("cloud_pr_check_annotations", cloudPrCheckAnnotations);
+  setCommand("cloud_pr_check_log", cloudPrCheckLog);
   setCommand("cloud_source_read", cloudSourceRead);
   setCommand("gh_app_connect", withNativeErrors(ghAppConnect));
   setCommand("gh_method_select", withNativeErrors(ghMethodSelect));

@@ -3,6 +3,8 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 // Project/source select its destination; attachment previews use app storage.
 
 import { useCreateOpenFocus } from "./create-open-focus";
+import { useSettingsEscape } from "../../features/settings/settings-escape";
+import { goBackInShellHistory } from "../shell-tabs-actions";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Cloud, Laptop } from "lucide-react";
 
@@ -13,8 +15,9 @@ import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
+import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
 import { createTrayState } from "./create-tray";
+import { recordCloudProjectAccess } from "./cloud-project-access";
 
 import {
   notifyWorkspacesChanged,
@@ -47,7 +50,7 @@ import { ControlPlaneError } from "../../features/team/control-plane";
 import { CloudComputerRepositoryPicker } from "./cloud-computer-repository-picker";
 import { LocalProjectPicker } from "./local-project-picker";
 import { useGithubLevels } from "../../features/settings/cloud-github-levels";
-import { CloudComputerSourcePicker, computerBranchBase, computerSourceReadKey, warmComputerSources } from "./cloud-computer-source";
+import { CloudComputerSourcePicker, CloudCreateTarget, computerBranchBase, computerSourceReadKey, warmComputerSources } from "./cloud-computer-source";
 import { CloudProjectPicker, CloudProjectRepositoriesMenu } from "./cloud-project-picker";
 import { AddRepositoriesDialog, NewProjectDialog } from "../../features/settings/cloud-project-page";
 import { patchCloudProject } from "../../features/settings/cloud-github-levels";
@@ -81,6 +84,7 @@ import {
 } from "./dispatcher-composer";
 import {
   CreateFromSource,
+  LocalCreateTarget,
   warmCreateSourceProject,
 } from "./create-from-source";
 import {
@@ -118,7 +122,7 @@ import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
 import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts } from "../../state/create-composer-drafts";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
 import { CreateAttachmentPreviewPanel } from "./create-attachment-preview-panel";
-import { useCloudCreateAgents } from "./cloud-create-agents";
+import { cloudCreateConfiguration, useCloudCreateAgents } from "./cloud-create-agents";
 
 interface DispatcherPageProps {
   /** Retained Home surfaces stay mounted. Gate effects and selection resets to
@@ -209,6 +213,8 @@ function ActiveDispatcherPage({
   const [sourceSelection, setSourceSelection] =
     useState<DispatcherSourceSelection | null>(null);
   const [computerSource, setComputerSource] = useState<{ owner: string; base: DispatcherBase } | null>(null);
+  // "Merge into", kept for the repository (Local project or cloud source owner) it was chosen for.
+  const [targetChoice, setTargetChoice] = useState<{ owner: string; branch: string; ref: string | null } | null>(null);
   const [computerCreateNotice, setComputerCreateNotice] = useState<{ owner: string; message: string } | null>(null);
   const [projectMenuOpen, setProjectMenuOpenState] = useState(false);
   const setProjectMenuOpen = useCallback((open: boolean) => {
@@ -302,6 +308,10 @@ function ActiveDispatcherPage({
   // never falls back to creating an organization workspace on this device.
   const placement = cloud.computerMode ? "cloud" : "local";
   const placementReason = placement === "cloud" ? cloud.reason : null;
+  const localTargetOwner = selectedProject ? JSON.stringify([selectedProject.id, selectedProject.repoRoot]) : null;
+  const localTarget = targetChoice && targetChoice.owner === localTargetOwner ? targetChoice : null;
+  // A project of several repositories gives each its own branch; it has no single target.
+  const cloudTarget = !severalRepositories && targetChoice && targetChoice.owner === cloud.sourceOwner ? targetChoice.branch : null;
   // Switching a draft with a local-only branch to Cloud keeps that pick, so
   // Cloud explains why it can't be used instead of clearing it silently.
   const carriedLocalSource = useRef<string | null>(null);
@@ -372,6 +382,12 @@ function ActiveDispatcherPage({
     if (preview?.returnFocus?.isConnected) preview.returnFocus.focus();
     setPreview(null);
   };
+  // Escape leaves Create the way Settings leaves: out of the prompt first, then
+  // back through the sidebar's history. A shown attachment preview closes first.
+  useSettingsEscape(active, () => {
+    if (preview?.draftKey === draftKey) closePreview();
+    else goBackInShellHistory();
+  });
   const consumeDraft = (payload: DispatcherCreatePayload) => {
     if (payload.draft && createComposerDrafts.get(payload.draft.key)?.revision === payload.draft.revision) {
       if (!persistDraftsNow(useWorkspaceStore.getState())) {
@@ -392,7 +408,7 @@ function ActiveDispatcherPage({
       toast.error("Additional local folders cannot be used in a cloud workspace");
       return;
     }
-    const request = cloudCreateRequest(cloud);
+    const request = cloudCreateRequest(cloudTarget ? { ...cloud, targetBranch: cloudTarget } : cloud);
     if (!request) return;
     const createMode = "code";
     const fingerprint = JSON.stringify([request, createMode]);
@@ -403,6 +419,7 @@ function ActiveDispatcherPage({
     createInFlight.current = true;
     setComputerCreateNotice(null);
     setBusy(true);
+    const submittedNavigation = useWorkspaceStore.getState().navigationVersion;
     try {
       const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode);
       if (creationGeneration !== getOrganizationStoreGeneration()) return;
@@ -416,22 +433,30 @@ function ActiveDispatcherPage({
       // A late confirmation must not pull Personal (or another organization)
       // into that cloud chat. The original prompt remains in this composer.
       const destination = getActiveOrganizationSnapshot();
-      if (cloudOrganizationFor(destination)?.id !== document.organizationId || !stillShowingCreate()) {
+      // Create can leave the screen without the person going anywhere (the
+      // first workspace ends the empty home's Create), so only their own
+      // navigation since submission keeps the new chat from opening.
+      const open = stillShowingCreate() || useWorkspaceStore.getState().navigationVersion === submittedNavigation;
+      if (cloudOrganizationFor(destination)?.id !== document.organizationId || (!open && !payload)) {
         watchCloudCreateOutcome({ target, repository, backgroundOrganization: currentOrganization.name });
         return;
       }
       const repoRoot = createdProject?.repoRoot ?? folder;
       const outcome = { target, repository, repoRoot, projectId: cloud.project?.id ?? initialProjectId };
       if (payload) {
-        const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload: cloudDispatcherPayload(payload, folder), validationPending: true });
+        // In this organization the prompt always moves into the workspace's
+        // chat, which sends it once the workspace is ready and the chat is open.
+        const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload: cloudDispatcherPayload(payload, folder), validationPending: true, open });
         watchCloudCreateOutcome({ ...outcome, chatId, payload });
         consumeDraft(payload);
+        if (!open) toast.success("Cloud workspace created", { description: payload.holdPrompt ? "Your prompt is in its chat, unsent." : "Your prompt is in its chat and sends when you open it." });
       } else {
         const chat = spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
         watchCloudCreateOutcome({ ...outcome, chatId: chat.id, ...(draftKey ? { emptyDraftKey: draftKey } : {}) });
       }
     } catch (error) {
       if (creationGeneration !== getOrganizationStoreGeneration() || !cloud.isCurrentComputerSource(cloud.sourceOwner)) return;
+      if (request.projectId) recordCloudProjectAccess(request.organizationId, request.projectId, { error });
       const changed = cloud.recoverComputerError(error, cloud.sourceOwner);
       if (changed || rejectedCloudCreateInput(error)) cloudCreateIntent.current = null;
       if (changed && cloud.computerOwner) {
@@ -672,9 +697,11 @@ function ActiveDispatcherPage({
         preparedBranch: prepared.branch,
         ...(chatId ? { optimisticChatId: chatId } : {}),
         // "Create from…" starts a fresh branch from the chosen PR/branch that
-        // continues it (pushes to it); the repository default starts a plain
-        // branch. No selection ⇒ the engine resolves the repo's default branch.
-        ...(baseBranch ? { baseBranch, continueSource: true } : {}),
+        // continues it (pushes to it) and targets "Merge into"; the repository
+        // default starts a plain branch. No source but a target starts a plain
+        // branch from that target. Neither ⇒ the engine resolves the default.
+        ...(baseBranch ? { baseBranch, continueSource: true, ...(localTarget ? { targetBranch: localTarget.branch } : {}) }
+          : localTarget?.ref ? { baseBranch: localTarget.ref } : {}),
         ...(base?.localPullRequest ? { basePullRequest: base.localPullRequest } : {}),
         ...(payload.serialized
           ? { prompt: payload.serialized.displayText }
@@ -797,6 +824,7 @@ function ActiveDispatcherPage({
 
   return (
     <main
+      data-composer-pane=""
       className="bg-bg1 flex min-h-0 min-w-0 flex-1 overflow-hidden"
       aria-labelledby="create-workspace-title"
       aria-describedby="create-workspace-description"
@@ -812,7 +840,8 @@ function ActiveDispatcherPage({
           </p>
 
           {projectDialog === "new" && cloud.projects && projectOwner && (
-            <NewProjectDialog organization={projectOwner} userKey={cloud.githubLevels.key} connections={cloud.githubLevels.connections}
+            <NewProjectDialog organization={projectOwner} canManage={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
+              userKey={cloud.githubLevels.key} connections={cloud.githubLevels.connections}
               projects={cloud.projects} active={active} onClose={() => setProjectDialog(null)}
               onCreated={created => {
                 setProjectDialog(null);
@@ -822,7 +851,8 @@ function ActiveDispatcherPage({
               }} />
           )}
           {projectDialog === "add" && cloud.project && cloud.projects && activeOrganization && (
-            <AddRepositoriesDialog project={cloud.project} organizationId={activeOrganization.id} userKey={cloud.githubLevels.key}
+            <AddRepositoriesDialog project={cloud.project} organizationId={activeOrganization.id} organizationName={activeOrganization.name}
+              canManage={activeOrganization.role === "owner" || activeOrganization.role === "admin"} userKey={cloud.githubLevels.key}
               connections={cloud.githubLevels.connections} limits={cloud.projects.limits} active={active} onClose={() => setProjectDialog(null)}
               onAdd={async repositories => {
                 try {
@@ -857,6 +887,7 @@ function ActiveDispatcherPage({
                 dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
               }}
               warm={cloud.warmProject}
+              deniedRepositoryFor={cloud.deniedRepositoryFor}
               onNewProject={cloud.projects.canCreateOrganization || cloud.projects.personalAllowed ? () => setProjectDialog("new") : null}
             /> : cloud.computerMode ? <CloudComputerRepositoryPicker
               repositories={cloud.computerRepositories ?? []}
@@ -886,7 +917,7 @@ function ActiveDispatcherPage({
               disabled={busy}
               onSelect={selectProject}
               warm={warmCreateSourceProject}
-              onOpenProject={() => onOpenProject({ onSelect: selectAddedProject })}
+              onOpenProject={path => onOpenProject({ onSelect: selectAddedProject, path })}
               onOpenGithubProject={() =>
                 onOpenGithubProject({ onSelect: selectAddedProject, ...(unified ? { placement: "local" as const } : {}) })
               }
@@ -944,11 +975,38 @@ function ActiveDispatcherPage({
               />
             )}
 
+            {/* "Merge into" is metadata until Create is pressed, like the source. */}
+            {cloud.computerMode ? !severalRepositories && cloud.computerRepository && cloud.sourceOwner && (
+              <CloudCreateTarget
+                key={cloud.sourceOwner}
+                readKey={computerReadKey}
+                defaultBranch={cloud.defaultBranch}
+                source={cloud.computerBase}
+                value={cloudTarget}
+                active={active}
+                disabled={busy}
+                onChange={branch => setTargetChoice(branch && cloud.sourceOwner ? { owner: cloud.sourceOwner, branch, ref: null } : null)}
+              />
+            ) : !needsGitSetup && selectedProject && localTargetOwner && (
+              <LocalCreateTarget
+                key={localTargetOwner}
+                project={selectedProject}
+                source={base}
+                value={localTarget?.branch ?? null}
+                active={active}
+                disabled={busy}
+                onChange={next => setTargetChoice(next ? { owner: localTargetOwner, ...next } : null)}
+              />
+            )}
+
             {unified && cloudFeature && (
               <Tabs
                 className="ml-auto"
                 value={placement}
-                onValueChange={(value) => choosePlacement(value === "cloud" ? "cloud" : "local")}
+                onValueChange={(value) => {
+                  const next = createPlacementFromValue(value);
+                  if (next) choosePlacement(next);
+                }}
               >
                 <TabsList aria-label="Where the workspace runs">
                   {/* The tooltip owns its wrapper's data-state; on the tab it would replace "active". */}
@@ -984,7 +1042,9 @@ function ActiveDispatcherPage({
               draftKey={draftKey}
               focusOnReady={openFocus.requested}
               onFocused={openFocus.take}
-              initialConfiguration={getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}
+              initialConfiguration={placement === "cloud"
+                ? cloudCreateConfiguration(getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration)
+                : getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}
               onConfigurationChange={setComposerConfiguration}
               active={active}
               onOpenAttachment={openAttachment}

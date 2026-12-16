@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Ellipsis } from "lucide-react";
+import { ArrowUpRight, Copy, Ellipsis } from "lucide-react";
 import { Button, Input } from "../../shared/ui";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Avatar, AvatarFallback } from "../../shared/ui/primitives/avatar";
@@ -12,6 +12,7 @@ import {
 } from "../../shared/ui/primitives/dropdown-menu";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
+import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import { useTeams } from "../team/team-store";
 import { modelsForAgent } from "../agent/model-catalog";
 import { NATIVE_BROWSER_UNAVAILABLE } from "../agent/native-browser-availability";
@@ -19,6 +20,8 @@ import { SettingsAddRow, SettingsGroup, SettingsRow } from "./settings-ui";
 import { invalidateCloudOrganizationAgentRegistry } from "../agent/workspace-agent-registry";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { ProviderConnectionDialog } from "./provider-connection-dialog";
+import { CLOUD_AGENT_RUNTIME_VERSIONS } from "./cloud-agent-runtime";
+import { InstalledVersion } from "./installed-version";
 import { CloudCredentialRemovalDialog } from "./cloud-credential-removal-dialog";
 import { useCloudCredentialRemoval } from "./use-cloud-credential-removal";
 import { connectedAccountLabel, type ConnectionMethod } from "./connection-methods";
@@ -32,6 +35,9 @@ import {
   readCloudOrganizationConnections,
   cloudOrganizationCredentialRemovalTarget,
   cloudProviderDisconnectTarget,
+  defaultCloudAccountName,
+  hasMacApiKey,
+  importMacApiKeyToCloud,
   saveCloudProviderCredential,
   selectCloudOrganizationCredential,
   type CloudProviderCredential,
@@ -44,6 +50,18 @@ const PROVIDERS = [
   { id: "cursor", name: "Cursor" },
 ];
 type Provider = { id: string; name: string; beta?: boolean };
+
+/** OpenAI documents device code sign-in as a ChatGPT security setting for
+ * personal plans (no stable settings URL is published, so this opens the
+ * documentation) and a workspace permission an admin turns on for Business. */
+export const CHATGPT_DEVICE_CODE_SETTINGS = {
+  personal: "https://learn.chatgpt.com/docs/auth#preferred-device-code-authentication-beta",
+  business: "https://chatgpt.com/admin/permissions",
+} as const;
+
+function openExternal(url: string, failure: string) {
+  void shellOpenUrl(url).catch(() => toast.error(failure));
+}
 
 function connectionErrorMessage(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error
@@ -225,6 +243,9 @@ function CloudProviderConnection({
   const [method, setMethod] = useState<ConnectionMethod>("account");
   const [displayName, setDisplayName] = useState("");
   const [token, setToken] = useState("");
+  // Whether this Mac has a saved API key for this agent, and whether to send it.
+  const [macKey, setMacKey] = useState(false);
+  const [useMacKey, setUseMacKey] = useState(false);
   const [connectionBusy, setBusy] = useState(false);
   const inFlight = useRef(false),
     mounted = useRef(true);
@@ -250,6 +271,7 @@ function CloudProviderConnection({
     method: ConnectionMethod;
     id: string;
     operationId: string;
+    macKey?: true;
   } | null>(null);
   useEffect(() => {
     mounted.current = true;
@@ -284,6 +306,7 @@ function CloudProviderConnection({
   // Retain a pending import for retry, but derive readiness from current metadata.
   const displayedCredential = matching.find(credential => credential.id === selected?.id) ?? selected;
   const connected = !!selected && readyCredential?.id === selected.id;
+  const codexAccount = agent.id === "codex" && method === "account" && !displayedCredential;
   const run = async (action: (current: () => boolean) => Promise<void>) => {
     if (inFlight.current || removal.isPending() || !surfaceActive || !removal.current()) return;
     const epoch = operationEpoch.current;
@@ -315,7 +338,7 @@ function CloudProviderConnection({
       if (!chosen) {
         const name =
           displayName.trim() ||
-          `${agent.name} ${method === "apiKey" ? "API" : "account"}`;
+          defaultCloudAccountName(`${agent.name} ${method === "apiKey" ? "API" : "account"}`, matching);
         if (
           method === "account" &&
           (agent.id === "codex" || agent.id === "cursor")
@@ -328,9 +351,15 @@ function CloudProviderConnection({
             status => { if (current() && !abort.signal.aborted) setAuthStatus(status); },
           );
           abort.signal.throwIfAborted();
+        } else if (method === "apiKey" && useMacKey) {
+          if (!createIntent.current?.macKey || createIntent.current.displayName !== name)
+            createIntent.current = { token: "", displayName: name, method, id: crypto.randomUUID(),
+              operationId: crypto.randomUUID(), macKey: true };
+          chosen = await importMacApiKeyToCloud({ ...createIntent.current, organizationId, agentId: agent.id });
         } else {
           if (!token.trim()) return;
           if (
+            createIntent.current?.macKey ||
             createIntent.current?.token !== token.trim() ||
             createIntent.current.method !== method ||
             createIntent.current.displayName !== name
@@ -379,8 +408,18 @@ function CloudProviderConnection({
     if (busy || inFlight.current) return;
     await removal.start(cloudOrganizationCredentialRemovalTarget(organizationId, credential));
   };
+  // Probe on the opening click; presence never decrypts the key.
+  const probeMacKey = () => {
+    const epoch = operationEpoch.current;
+    void hasMacApiKey(agent.id).then(found => {
+      if (mounted.current && operationEpoch.current === epoch) setMacKey(found);
+    });
+  };
   const configure = (credential: CloudProviderCredential | null, reconnect = false) => {
     operationEpoch.current += 1;
+    setMacKey(false);
+    setUseMacKey(false);
+    probeMacKey();
     setSelected(reconnect ? null : credential);
     setToken("");
     setDisplayName(reconnect ? credential?.displayName ?? "" : "");
@@ -398,7 +437,10 @@ function CloudProviderConnection({
   };
   return (
     <>
-      <SettingsGroup title={title} aria-label={agent.name}>
+      <SettingsGroup
+        title={<span className="inline-flex items-center gap-2">{title}<InstalledVersion version={CLOUD_AGENT_RUNTIME_VERSIONS[agent.id]} /></span>}
+        aria-label={agent.name}
+      >
         {matching.map((credential) => {
           const isSelected = connection?.credentialId === credential.id;
           const health = isSelected ? connection?.health : undefined;
@@ -506,7 +548,9 @@ function CloudProviderConnection({
           setMethod(value);
           setSelected(null);
           setToken("");
+          setUseMacKey(false);
           createIntent.current = null;
+          probeMacKey();
         }}
         connected={connected}
         connectedIdentity={displayedCredential?.displayName}
@@ -532,30 +576,42 @@ function CloudProviderConnection({
           )
         ) : (
           <>
-            <Input
-              aria-label="Account name"
-              placeholder="Account name"
-              value={displayName}
-              onChange={(event) => setDisplayName(event.target.value)}
-              maxLength={80}
-              disabled={busy}
-            />
-            {method === "account" && agent.id === "claude" && (
-              <p className="text-fg2 text-xs">
-                Run <code>claude setup-token</code> and paste the token.
-              </p>
+            {!codexAccount && (
+              <Input
+                aria-label="Account name"
+                placeholder="Account name"
+                value={displayName}
+                onChange={(event) => setDisplayName(event.target.value)}
+                maxLength={80}
+                disabled={busy}
+              />
             )}
-            {method === "account" && agent.id === "codex" && (
-              <p className="text-fg2 text-xs">
-                Turn on device codes in ChatGPT Settings → Security.
-              </p>
+            {method === "account" && agent.id === "claude" && (
+              <>
+                <p className="text-fg2 text-xs">Run this, then paste the token.</p>
+                <CopyableCode value="claude setup-token" label="Copy command" />
+              </>
+            )}
+            {codexAccount && !authStatus && (
+              <p className="text-fg2 text-xs">Sign in to ChatGPT with a one-time code.</p>
             )}
             {method === "account" && agent.id === "cursor" && (
               <p className="text-fg2 text-xs">
                 Continue with your Cursor account in your browser.
               </p>
             )}
-            {(method === "apiKey" || agent.id === "claude") && (
+            {method === "apiKey" && macKey && (
+              <Checkbox
+                checked={useMacKey}
+                onChange={() => {
+                  createIntent.current = null;
+                  setUseMacKey(value => !value);
+                }}
+                disabled={busy}
+                label="Use the key saved on this Mac"
+              />
+            )}
+            {((method === "apiKey" && !useMacKey) || (agent.id === "claude" && method === "account")) && (
               <Input
                 type="password"
                 autoComplete="off"
@@ -573,34 +629,34 @@ function CloudProviderConnection({
           </>
         )}
         {authStatus?.deviceCode && (
-          <div className="bg-bg2 flex flex-col gap-3 rounded-md p-3">
-            <p className="text-fg2 text-xs">
-              Enter this code after signing in:
-            </p>
-            <div className="flex items-center justify-between gap-3">
-              <code className="text-fg1 text-sm">
-                {authStatus.deviceCode.userCode}
-              </code>
-              <Button
-                variant="ghost"
-                onClick={() =>
-                  void navigator.clipboard
-                    .writeText(authStatus.deviceCode!.userCode)
-                    .catch(() => toast.error("Could not copy code"))
-                }
-              >
-                Copy code
-              </Button>
-            </div>
+          <div className="flex flex-col gap-3">
+            <p className="text-fg2 text-xs">Enter this code in ChatGPT.</p>
+            <CopyableCode value={authStatus.deviceCode.userCode} />
             <Button
-              variant="secondary"
-              onClick={() =>
-                void shellOpenUrl(authStatus.deviceCode!.verificationUrl).catch(
-                  () => toast.error("Could not open verification page"),
-                )
-              }
+              className="self-start"
+              onClick={() => {
+                const code = authStatus.deviceCode!;
+                void navigator.clipboard.writeText(code.userCode)
+                  .catch(() => toast.error("Could not copy code"));
+                openExternal(code.verificationUrl, "Could not open ChatGPT");
+              }}
             >
-              Open verification page
+              Copy code and open ChatGPT
+            </Button>
+          </div>
+        )}
+        {codexAccount && authStatus && (authStatus.deviceCode || authStatus.state === "failed") && (
+          <div className="flex flex-wrap items-center gap-2" data-device-code-help="">
+            <span className="text-fg3 text-xs">Device codes off?</span>
+            <Button variant="secondary" size="compact"
+              onClick={() => openExternal(CHATGPT_DEVICE_CODE_SETTINGS.personal, "Could not open ChatGPT help")}>
+              Personal plan
+              <ArrowUpRight aria-hidden="true" />
+            </Button>
+            <Button variant="secondary" size="compact"
+              onClick={() => openExternal(CHATGPT_DEVICE_CODE_SETTINGS.business, "Could not open ChatGPT admin settings")}>
+              Business plan
+              <ArrowUpRight aria-hidden="true" />
             </Button>
           </div>
         )}
@@ -621,6 +677,7 @@ function CloudProviderConnection({
               !snapshot.data ||
               (!selected &&
                 !token.trim() &&
+                !(method === "apiKey" && useMacKey) &&
                 (method === "apiKey" || agent.id === "claude"))
             }
             onClick={() => void connect()}
@@ -630,5 +687,27 @@ function CloudProviderConnection({
         </div>
       </ProviderConnectionDialog>
     </>
+  );
+}
+
+/** A short literal (a command or a one-time code) with an optional copy action. */
+function CopyableCode({ value, label }: { value: string; label?: string }) {
+  return (
+    <div className="border-border1 flex min-h-8 items-center justify-between gap-2 rounded-md border px-3 py-0.5">
+      <code className="text-fg1 min-w-0 truncate font-mono text-xs">{value}</code>
+      {label && (
+        <IconButton
+          size="compact"
+          label={label}
+          onClick={() =>
+            void navigator.clipboard.writeText(value)
+              .then(() => toast.success("Copied"))
+              .catch(() => toast.error("Could not copy"))
+          }
+        >
+          <Copy />
+        </IconButton>
+      )}
+    </div>
   );
 }

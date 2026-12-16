@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PrCheck, PrCheckAnnotations, PrChecksResult } from "../../../../platform/git";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { PrCheck, PrCheckAnnotations, PrCheckLog, PrChecksResult } from "../../../../platform/git";
 import type { ReviewProvider } from "../../../pr/review-provider";
 import { ReviewChecksSection } from "../review-checks";
-import { useReviewCheckAnnotations } from "../review-check-annotations";
+import { requestGitShortcut, resetGitShortcutsForTests } from "../../../pr/git-shortcuts";
+import { useWorkspaceStore } from "../../../../state/store";
+import { useReviewCheckAnnotations, useReviewCheckLogs } from "../review-check-annotations";
+import { CHECK_LOG_PREVIEW_LINES, checkLogLines } from "../review-check-log";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -84,6 +87,26 @@ describe("pull request checks", () => {
     expect(expected?.textContent).toContain("Not reported yet");
     const counts = [...host.querySelectorAll("[data-review-checks-count]")].map((count) => count.textContent);
     expect(counts).toEqual(["1failed", "1running", "1expected", "1passed"]);
+  });
+
+  it("shows runs waiting for approval with a clock and their own count, not as running or failed", async () => {
+    await render(result([
+      check("test", "failure"),
+      check("deploy", null, { status: "waiting", startedAt: 1 }),
+      check("ci (fork)", "action_required"),
+      check("build", null),
+      check("lint", "success"),
+    ]));
+    const groups = [...host.querySelectorAll("section[aria-label]")].map((section) => section.getAttribute("aria-label"));
+    expect(groups).toEqual(["Failed checks", "Checks waiting for approval", "Running checks", "Passed checks"]);
+    const counts = [...host.querySelectorAll("[data-review-checks-count]")].map((count) => count.textContent);
+    expect(counts).toEqual(["1failed", "2waiting", "1running", "1passed"]);
+    for (const name of ["deploy", "ci (fork)"]) {
+      const row = host.querySelector(`[data-review-check="${name}"]`);
+      expect(row?.textContent).toContain("Waiting for approval");
+      expect(row?.querySelector('[aria-label="Waiting for approval"]')).not.toBeNull();
+      expect(row?.textContent).not.toContain("Add to chat");
+    }
   });
 
   it("shows a branch whose required checks haven't started instead of No checks", async () => {
@@ -336,5 +359,191 @@ describe("pull request checks", () => {
       expect(details()?.getAttribute("role")).toBe("status");
       expect(details()?.getAttribute("aria-live")).toBe("polite");
     });
+  });
+
+  describe("a check's job log, read when it opens", () => {
+    const disclosure = (name: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-review-check="${name}"] button[aria-expanded]`);
+    const panel = () => host.querySelector<HTMLElement>("[data-review-check-log]");
+    let reads: Array<{ checkRunId: number; resolve(value: PrCheckLog): void; reject(error: Error): void }>;
+    let provider: ReviewProvider;
+    beforeEach(() => {
+      reads = [];
+      provider = {
+        cacheKey: "github:test", hostOrigin: "github.com",
+        getCheckAnnotations: vi.fn(() => new Promise<PrCheckAnnotations>(() => {})),
+        getCheckLog: vi.fn((_target: unknown, checkRunId: number) =>
+          new Promise<PrCheckLog>((resolve, reject) => reads.push({ checkRunId, resolve, reject }))),
+      } as unknown as ReviewProvider;
+    });
+    afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+    function View({ data }: { data: PrChecksResult }) {
+      const checkAnnotations = useReviewCheckAnnotations({ provider, workspaceId: "local-ws", prNumber: 7 });
+      const checkLogs = useReviewCheckLogs({ provider, workspaceId: "local-ws", prNumber: 7 });
+      return createElement(ReviewChecksSection, {
+        data, loading: false, error: null, prNumber: 7, branch: "topic", onAddToChat: () => {}, onRetry: () => {},
+        checkAnnotations, checkLogs,
+      });
+    }
+    const show = (data: PrChecksResult) => act(async () => root.render(createElement(View, { data })));
+    const actions = (name: string, conclusion: string | null, checkRunId: number, extra: Partial<PrCheck> = {}) =>
+      check(name, conclusion, { checkRunId, rerunnable: true, ...extra });
+
+    it("opens a finished Actions run to its log, read only then, from its end", async () => {
+      await show(result([actions("build", "success", 61)]));
+      expect(provider.getCheckLog).not.toHaveBeenCalled();
+      const button = disclosure("build")!;
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => button.click());
+      expect(reads.map((read) => read.checkRunId)).toEqual([61]);
+      expect(panel()?.dataset.reviewCheckLog).toBe("loading");
+      expect(panel()?.getAttribute("aria-busy")).toBe("true");
+      expect(button.getAttribute("aria-controls")).toBe(panel()?.id);
+      await act(async () => reads[0]!.resolve({
+        log: "2026-01-01T00:00:00.1234567Z ##[group]Run npm test\n2026-01-01T00:00:01.0000000Z \u001b[31mfailed\u001b[0m\n" +
+          "2026-01-01T00:00:02.0000000Z ##[endgroup]\n2026-01-01T00:00:03.0000000Z ##[error]Process completed with exit code 1.\n",
+        truncated: false,
+      }));
+      expect(panel()?.dataset.reviewCheckLog).toBe("loaded");
+      expect(panel()?.querySelector("pre")?.textContent).toBe("Run npm testfailedError: Process completed with exit code 1.");
+      expect(panel()?.querySelector(".text-red-text")?.textContent).toBe("Error: Process completed with exit code 1.");
+      expect(panel()?.querySelector("[data-review-check-log-count]")?.textContent).toBe("3 lines");
+      await act(async () => button.click());
+      await act(async () => button.click());
+      expect(provider.getCheckLog).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the last lines first, and all that was read on Show all", async () => {
+      await show(result([actions("build", "success", 61)]));
+      await act(async () => disclosure("build")!.click());
+      const lines = Array.from({ length: CHECK_LOG_PREVIEW_LINES + 20 }, (_, n) => `line ${n}`);
+      await act(async () => reads[0]!.resolve({ log: lines.join("\n"), truncated: true }));
+      const shown = () => panel()!.querySelectorAll("pre > span");
+      expect(shown()).toHaveLength(CHECK_LOG_PREVIEW_LINES);
+      expect(shown()[0]!.textContent).toBe("line 20");
+      expect(panel()?.querySelector("[data-review-check-log-count]")?.textContent).toBe(`Last ${CHECK_LOG_PREVIEW_LINES} lines`);
+      const showAll = [...panel()!.querySelectorAll("button")].find((b) => b.textContent === "Show all")!;
+      await act(async () => showAll.click());
+      expect(shown()).toHaveLength(CHECK_LOG_PREVIEW_LINES + 20);
+      expect(panel()?.querySelector("[data-review-check-log-count]")?.textContent).toBe(`Last ${CHECK_LOG_PREVIEW_LINES + 20} lines`);
+      expect([...panel()!.querySelectorAll("button")].some((b) => b.textContent === "Show all")).toBe(false);
+    });
+
+    it("copies the readable log", async () => {
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      await show(result([actions("build", "success", 61)]));
+      await act(async () => disclosure("build")!.click());
+      await act(async () => reads[0]!.resolve({ log: "2026-01-01T00:00:00Z one\n##[warning]two\n", truncated: false }));
+      await act(async () => panel()!.querySelector<HTMLButtonElement>('button[aria-label="Copy log"]')!.click());
+      expect(writeText).toHaveBeenCalledWith("one\nWarning: two");
+    });
+
+    it("says why a log is missing, and tries again", async () => {
+      await show(result([actions("build", "success", 61), actions("huge", "success", 62)]));
+      await act(async () => disclosure("build")!.click());
+      await act(async () => reads[0]!.reject(new Error("offline")));
+      expect(panel()?.dataset.reviewCheckLog).toBe("error");
+      expect(panel()?.textContent).toContain("Couldn’t load the log.");
+      const retry = [...panel()!.querySelectorAll("button")].find((b) => b.textContent === "Try again")!;
+      await act(async () => retry.click());
+      expect(reads.map((read) => read.checkRunId)).toEqual([61, 61]);
+      await act(async () => reads[1]!.resolve({ log: "", truncated: false }));
+      expect(panel()?.textContent).toBe("No output.");
+      await act(async () => disclosure("build")!.click());
+      await act(async () => disclosure("huge")!.click());
+      await act(async () => reads[2]!.resolve({ log: null, truncated: true }));
+      expect(panel()?.textContent).toBe("This log is too large to show here.");
+    });
+
+    it("shows a failed Actions run's reason above its log", async () => {
+      await show(result([actions("test", "failure", 63, { reason: "3 tests failed" })]));
+      await act(async () => disclosure("test")!.click());
+      expect(host.querySelector("[data-review-check-reason]")?.textContent).toBe("3 tests failed");
+      expect(panel()?.dataset.reviewCheckLog).toBe("loading");
+      expect(provider.getCheckAnnotations).not.toHaveBeenCalled();
+      expect(reads.map((read) => read.checkRunId)).toEqual([63]);
+    });
+
+    it("opens no log for a running run, another app's run or a commit status", async () => {
+      await show(result([
+        actions("build", null, 64),
+        check("CodeRabbit", "success", { checkRunId: 65, rerunnable: false }),
+        check("ci/legacy", "success"),
+      ]));
+      expect(disclosure("build")).toBeNull();
+      expect(disclosure("CodeRabbit")).toBeNull();
+      expect(disclosure("ci/legacy")).toBeNull();
+    });
+
+    it("closes smoothly, keeping the details inert until they have closed, and at once from the keyboard", async () => {
+      vi.useFakeTimers();
+      const original = window.matchMedia;
+      window.matchMedia = ((query: string) => ({ matches: false, media: query })) as unknown as typeof window.matchMedia;
+      onTestFinished(() => { window.matchMedia = original; });
+      await show(result([actions("build", "success", 61)]));
+      const details = () => host.querySelector<HTMLElement>("[data-review-check-row-details]");
+      const press = () => disclosure("build")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      await act(async () => press());
+      expect(details()?.hasAttribute("data-open")).toBe(true);
+      expect(details()?.hasAttribute("data-instant")).toBe(false);
+      await act(async () => press());
+      expect(details()?.hasAttribute("data-open")).toBe(false);
+      expect(details()?.hasAttribute("inert")).toBe(true);
+      await act(async () => { vi.advanceTimersByTime(250); });
+      expect(details()).toBeNull();
+      await act(async () => disclosure("build")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })));
+      expect(details()?.hasAttribute("data-instant")).toBe(true);
+      await act(async () => disclosure("build")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })));
+      expect(details()).toBeNull();
+    });
+  });
+
+  describe("a GitHub Actions log as readable lines", () => {
+    it("drops timestamps, colour codes and group ends, names markers and marks errors and warnings", () => {
+      expect(checkLogLines("\uFEFF2026-01-01T00:00:00.1234567Z ##[group]Run x\r\n" +
+        "2026-01-01T00:00:00Z [command]/usr/bin/git fetch\n##[endgroup]\n##[warning]Node 16\n##[error]Boom\n[error] kept as is\n\n\n"))
+        .toEqual([
+          { text: "Run x" },
+          { text: "$ /usr/bin/git fetch" },
+          { text: "Warning: Node 16", tone: "warning" },
+          { text: "Error: Boom", tone: "error" },
+          { text: "[error] kept as is" },
+        ]);
+    });
+  });
+});
+
+describe("Fix failing checks shortcut", () => {
+  async function renderActive(data: PrChecksResult, onAddToChat: (text: string) => void) {
+    await act(async () =>
+      root.render(
+        createElement(ReviewChecksSection, {
+          data, loading: false, error: null, prNumber: 7, branch: "topic",
+          onAddToChat, onRetry: () => {}, active: true,
+        }),
+      ),
+    );
+  }
+
+  beforeEach(() => {
+    resetGitShortcutsForTests();
+    useWorkspaceStore.setState({ activeChatId: null, newAgentFolder: "/fixture/checks" });
+  });
+
+  it("adds the failing checks to the chat, like Add failures to chat", async () => {
+    const added = vi.fn();
+    await renderActive(result([check("lint", "failure"), check("unit", "failure"), check("build", "success")]), added);
+    await act(async () => requestGitShortcut("fix-checks"));
+    expect(added).toHaveBeenCalledOnce();
+    expect(added.mock.calls[0]![0]).toContain("lint`, `unit");
+  });
+
+  it("adds nothing when no check is failing", async () => {
+    const added = vi.fn();
+    await renderActive(result([check("build", "success")]), added);
+    await act(async () => requestGitShortcut("fix-checks"));
+    expect(added).not.toHaveBeenCalled();
   });
 });

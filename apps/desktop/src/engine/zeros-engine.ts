@@ -150,7 +150,7 @@ import { WorkspaceReadToolAdmissions } from "./agents/workspace-read-tools";
 import { readLocalTerminalOutput } from "./pty/agent-output";
 import { agentDiff } from "./git/agent-diff";
 import { codeReviewAgentActor, codeReviewProfileName } from "./code-review/actors";
-import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
 import { CodeReviewError } from "./code-review/errors";
 import {
   DESIGN_CANVAS_FILE,
@@ -308,8 +308,10 @@ import { acknowledgeConversationContext, getConversationContext } from "./db/con
 import {
   PTY_AGENT_AUTH_CWD,
   type AgentPromptBubble,
+  type PtyProcessWorkspace,
   type SteerOutcome,
 } from "@zeros/protocol/messages";
+import { processWorkspaces } from "./workspace/process-workspaces";
 import {
   coerceProviderBinding,
   legacyProviderBinding,
@@ -338,6 +340,7 @@ import {
   deleteTurnsForChat,
   type TurnFile,
 } from "./db/turns";
+import { cleanTurnRun, type TurnRunInfo } from "@zeros/protocol/turns";
 import {
   attachChatProviderIdentityIfUnbound,
   clearChatProviderIdentity,
@@ -1646,6 +1649,7 @@ export class ZerosEngine {
     this.workspace.setSetupActivityGetter(() =>
       this.setup.hasRepositoryCodeAuthority(),
     );
+    this.workspace.setRunActivityGetter(() => this.runs.hasRunningAction());
     // Run tab ops (workspace.runInfo / workspace.startRun / workspace.stopRun)
     // reach the RunManager through the same injected-accessor pattern. All are
     // Repository-task controls are shared with cloud clients; the manager
@@ -2447,7 +2451,7 @@ export class ZerosEngine {
     return () => { this.vaultTransactionCount--; this.scheduleVaultPersist(); };
   }
 
-  /** With the dev-only local store on, move This computer MCP servers from
+  /** With the local store on (dev and Alpha), move This computer MCP servers from
    *  TOML into zeros.db once, then re-resolve so sessions and gateways read
    *  the store. Off, or after a refused vault write, TOML stays the source. */
   private async importMcpServersOnce(): Promise<void> {
@@ -2669,7 +2673,9 @@ export class ZerosEngine {
 
     // Electron couriers the selected credential over private stdin. The engine
     // never auto-adopts gh on its own: that implicit writer made an explicit
-    // disconnect re-connect on the next refresh/restart.
+    // disconnect re-connect on the next refresh/restart. Main starts its
+    // confirmation deadlines on the launch authority published above, so no
+    // await may come between that and this.
     this.setupHostControlChannel();
     this.setupParentDeathWatchdog();
     bootPhases.mark("settings");
@@ -4651,6 +4657,7 @@ export class ZerosEngine {
             ...(client.kind === "local"
               ? {
                   processPids: this.pty.list().map((process) => process.pid),
+                  processWorkspaces: this.processWorkspaceCensus(),
                 }
               : {}),
           }),
@@ -4662,6 +4669,30 @@ export class ZerosEngine {
         break;
       default:
         break;
+    }
+  }
+
+  /** Which numbered workspace owns each terminal and agent root, so Resources
+   *  can tell two "Claude Code" rows apart. */
+  private processWorkspaceCensus(): PtyProcessWorkspace[] {
+    try {
+      return processWorkspaces([
+        ...this.pty.list().map((session) => {
+          const workspaceId = this.terminals.get(session.sessionId)?.workspaceId;
+          return {
+            pid: session.pid,
+            workspace: (workspaceId ? getWorkspaceById(workspaceId) : null) ?? getWorkspaceByPath(session.cwd),
+          };
+        }),
+        ...this.agents.agentProcessRoots().map((root) => ({
+          pid: root.pid,
+          workspace: (root.workspaceId ? getWorkspaceById(root.workspaceId) : null) ??
+            (root.cwd ? getWorkspaceByPath(root.cwd) : null),
+        })),
+      ]);
+    } catch {
+      // Labels are optional: the PID census still answers without them.
+      return [];
     }
   }
 
@@ -5521,6 +5552,7 @@ export class ZerosEngine {
                 response.stopReason === "cancelled" ? "cancelled" : "completed",
                 response.stopReason ?? null,
                 response.usage ?? null,
+                response,
               );
             }
             if (turnCtx) {
@@ -5720,6 +5752,15 @@ export class ZerosEngine {
             msg.agentId,
             msg.sessionId,
             msg.taskId,
+          );
+          client.send(
+            createMessage({
+              type: "WORKSPACE_RESPONSE",
+              source: "engine",
+              requestId: msg.id,
+              op: "AGENT_STOP_BACKGROUND_TASK",
+              result: { taskId: msg.taskId, accepted: true },
+            }),
           );
           return;
         }
@@ -7936,10 +7977,25 @@ export class ZerosEngine {
     // The turn's token/cost usage comes from the adapter's PromptResponse;
     // persisted on the turn row so the footer's usage popover survives reloads.
     usage: TurnUsage | null = null,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
   ): Promise<void> {
-    const finishing = this.finishTurnSnapshot(ctx, status, stopReason, usage);
+    const finishing = this.finishTurnSnapshot(ctx, status, stopReason, usage, response);
     ctx.finishing = finishing;
     return finishing;
+  }
+
+  /** The adapter's model, else the chat's, with the chat's effort. */
+  private turnRun(
+    chatId: string,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
+  ): TurnRunInfo | null {
+    let chat: ReturnType<typeof getChat> = null;
+    try { chat = getChat(chatId); } catch { /* the run is metadata only */ }
+    return cleanTurnRun({
+      model: response?.effectiveModel ?? chat?.model ?? undefined,
+      effort: chat?.effort || undefined,
+      apiDurationMs: response?.apiDurationMs,
+    });
   }
 
   private async finishTurnSnapshot(
@@ -7947,6 +8003,7 @@ export class ZerosEngine {
     status: "completed" | "failed" | "cancelled",
     stopReason: string | null,
     usage: TurnUsage | null,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
   ): Promise<void> {
     this.sessionUpdateBatcher?.flush(ctx.sessionId);
     // A settled turn's transcript is durable before its row reports settled.
@@ -8003,6 +8060,7 @@ export class ZerosEngine {
         resettablePaths: paths,
         usage: usage ?? null,
         commits,
+        run: this.turnRun(ctx.chatId, response),
       });
       if (post) ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
       // Conversational, denied, failed-without-write, and net-zero turns remain
@@ -8540,7 +8598,7 @@ export class ZerosEngine {
       // change the repository automation contract.
       if (op === "workspace.create") {
         const created = result as CreatedWorkspace | null;
-        if (created) {
+        if (created && created.automation !== "off") {
           // Gate on any pending LATE SEED PASS first (a seed scan cut short at
           // create time completes in the background — see worktree.ts). The
           // setup command and run-on-create actions may read seeded files
@@ -9777,6 +9835,7 @@ export class ZerosEngine {
         : {}),
       cols: msg.cols,
       rows: msg.rows,
+      ...(msg.scrollbackBytes === undefined ? {} : { scrollbackBytes: msg.scrollbackBytes }),
       scrubEnv: !fullHumanEnvironment,
       ...(env ? { env } : {}),
     });
@@ -9930,6 +9989,7 @@ export class ZerosEngine {
           ...(resolveDesignCaptureConfig()?.recorder ? [DESIGN_RECORDINGS_CAPABILITY,
             DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY] : [])] : []),
           CODE_REVIEW_DELETE_CAPABILITY,
+          CODE_REVIEW_FILE_EDIT_CAPABILITY,
           ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE] : []),
         ],
       }),

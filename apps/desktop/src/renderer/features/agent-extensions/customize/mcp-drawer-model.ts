@@ -1,6 +1,10 @@
 import { asString, endpointSummary, transportOf, type RawServer } from "../mcp-server-model";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
+import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
+import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
+import type { McpRow } from "./mcp-view-sources";
+import { mcpDisplayName } from "./mcp-logo-catalog";
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
 
@@ -25,7 +29,7 @@ export function mcpServerMetadata(
     { label: "Transport", value: TRANSPORT_LABEL[transport] },
     transport === "stdio"
       ? { label: "Command", value: endpointSummary(server), mono: true }
-      : { label: "URL", value: endpointSummary(server), mono: true },
+      : { label: "URL", value: urlWithoutScheme(endpointSummary(server)), mono: true },
     { label: "Available to", value: availableToLabel(availability, organizationName) },
     { label: "Identifier", value: asString(server.name) || "(unnamed)", mono: true },
   ];
@@ -55,10 +59,39 @@ export function toolAccessEnforced(row: { storage: McpAvailability["storage"]; s
 
 // ── This computer only (D18–D20) ─────────────────────────
 
-/** Whether a Myself server holds secret values in the control plane. */
-export function cloudSecretsOf(row: { cloud?: Pick<CloudMcpExtension, "secrets"> }): boolean {
+export interface CloudSecretField {
+  kind: "env" | "headers" | "oauthClientSecret";
+  /** The variable or header name; the OAuth client secret has none. */
+  name: string;
+  label: string;
+}
+
+/** One field per secret a Myself server stores in Zeros, which never sends the
+ * values back: moving it to this computer asks for each again (D76). */
+export function cloudSecretFields(row: { cloud?: Pick<CloudMcpExtension, "secrets"> }): CloudSecretField[] {
   const secrets = row.cloud?.secrets;
-  return !!secrets && (secrets.env.length > 0 || secrets.headers.length > 0 || secrets.oauthClientSecret);
+  if (!secrets) return [];
+  return [
+    ...[...new Set(secrets.env)].map((name) => ({ kind: "env" as const, name, label: name })),
+    ...[...new Set(secrets.headers)].map((name) => ({ kind: "headers" as const, name, label: name })),
+    ...(secrets.oauthClientSecret ? [{ kind: "oauthClientSecret" as const, name: "", label: "Client secret" }] : []),
+  ];
+}
+
+/** Every field filled: the secrets to store on this computer, otherwise null. */
+export function cloudSecretChanges(fields: readonly CloudSecretField[], values: Readonly<Record<string, string>>): McpSecretChanges | null {
+  const changes: McpSecretChanges = {};
+  for (const field of fields) {
+    const value = values[cloudSecretFieldId(field)] ?? "";
+    if (!value.trim()) return null;
+    if (field.kind === "oauthClientSecret") changes.oauthClientSecret = value;
+    else changes[field.kind] = { ...changes[field.kind], [field.name]: value };
+  }
+  return changes;
+}
+
+export function cloudSecretFieldId(field: CloudSecretField): string {
+  return `${field.kind}:${field.name}`;
 }
 
 const PRIVATE_V4 = [/^0\./, /^10\./, /^127\./, /^169\.254\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./];
@@ -104,7 +137,9 @@ export function thisComputerOnly(
   if (!context.localStore || !row.canEdit) return null;
   if (row.storage === "local" && !row.repoRoot) {
     const remote = transportOf(row.server) !== "stdio";
-    const lock = remote && macOnlyUrl(asString(row.server.url)) ? "Its address only works on this Mac."
+    const macOnlyCommand = remote ? null : mcpMacOnlyCommand(row.server);
+    const lock = macOnlyCommand ? MCP_MAC_ONLY_COMMAND_HINT[macOnlyCommand]
+      : remote && macOnlyUrl(asString(row.server.url)) ? "Its address only works on this Mac."
       // Zeros signs in from the control plane, which calls only public HTTPS.
       : remote && row.server.auth === "oauth" && !asString(row.server.url).toLowerCase().startsWith("https:") ? "Sign-in in Zeros needs an HTTPS address."
         : !context.signedIn ? "Sign in to Zeros to store it there."
@@ -114,8 +149,7 @@ export function thisComputerOnly(
   }
   if (row.storage === "cloud" && row.owner === "user" && !row.repository) {
     const permissions = row.server.tool_permissions as { tools?: Record<string, unknown> } | undefined;
-    const lock = cloudSecretsOf(row) ? "Its API keys can’t be copied to this Mac yet."
-      : Object.values(permissions?.tools ?? {}).includes("ask") ? "Its tool permissions can’t move yet."
+    const lock = Object.values(permissions?.tools ?? {}).includes("ask") ? "Its tool permissions can’t move yet."
         : !context.localEngine ? "Connect to the local engine to move it."
           : !context.online ? "Offline" : null;
     return { checked: false, lock };
@@ -124,12 +158,25 @@ export function thisComputerOnly(
 }
 
 /** The inline confirm for a move. Sign-ins can't move between this Mac and
- * Zeros, so a sign-in server needs a fresh one either way. */
-export function moveConfirmText(server: RawServer, toThisComputer: boolean): { title: string; body: string } {
-  const signIn = transportOf(server) !== "stdio" && server.auth === "oauth" ? " You’ll need to sign in again." : "";
-  return toThisComputer
-    ? { title: "Keep on this computer only?", body: `It moves out of Zeros and stops running in cloud chats.${signIn}` }
-    : { title: "Store in Zeros?", body: `Its API keys are uploaded to Zeros, and it runs here and in cloud chats.${signIn}` };
+ * Zeros, so a sign-in server needs a fresh one either way; stored values never
+ * come back from Zeros, so they are entered again (D76). */
+export function moveConfirmText(server: RawServer, toThisComputer: boolean, secrets = false): { title: string; body: string; action: string } {
+  const name = mcpDisplayName(server) || "This server";
+  const oauth = transportOf(server) !== "stdio" && server.auth === "oauth";
+  // Cust-MCP-RunsIn #1 and #2.
+  if (toThisComputer) {
+    const keys = secrets ? " Enter its keys and values again; Zeros never sends them back." : "";
+    return {
+      title: "Keep on this computer only?",
+      body: `${name} will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it${oauth ? ", and you’ll sign in again here." : "."}${keys}`,
+      action: "Keep on this computer only",
+    };
+  }
+  return {
+    title: "Move to Myself?",
+    body: `${name} will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.${oauth ? " Your sign-in here isn’t uploaded, so you’ll sign in once more." : ""}`,
+    action: "Move to Myself",
+  };
 }
 
 // ── Used in and the account per repository (D45, D21, D22) ─
@@ -185,4 +232,85 @@ export function repositoryAccountChoice(cloud: Pick<CloudMcpExtension, "accounts
     }),
     selected: accounts.some((account) => account.id === chosen) ? chosen! : fallback.id,
   };
+}
+
+/** Names only: a record's keys with empty values, so no key or token is copied. */
+function namesOnly(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const keys = Object.keys(value as Record<string, unknown>);
+  return keys.length ? Object.fromEntries(keys.map((key) => [key, ""])) : undefined;
+}
+
+/** "Copy configuration" in the drawer's ··· menu (Cust-MCP-Accounts): the
+ * server as `.mcp.json`, with every env and header value left empty, since
+ * keys and tokens never leave secure storage. */
+export function mcpConfigurationText(server: RawServer): string {
+  const name = asString(server.name) || "server";
+  const entry: Record<string, unknown> = transportOf(server) === "stdio"
+    ? {
+      command: asString(server.command),
+      ...(Array.isArray(server.args) && server.args.length ? { args: server.args.filter((arg) => typeof arg === "string") } : {}),
+      ...(namesOnly(server.env) ? { env: namesOnly(server.env) } : {}),
+    }
+    : {
+      type: transportOf(server),
+      url: asString(server.url),
+      ...(namesOnly(server.headers) ? { headers: namesOnly(server.headers) } : {}),
+    };
+  return JSON.stringify({ mcpServers: { [name]: entry } }, null, 2);
+}
+
+export const toolText = (count: number) => `${count} ${count === 1 ? "tool" : "tools"}`;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const startOfDay = (at: number) => { const day = new Date(at); day.setHours(0, 0, 0, 0); return day.getTime(); };
+
+/** Tools › meta: when the tool list was last read (Cust-MCP-States #1), or
+ * null when that time is unknown. */
+export function toolsUpdatedText(updatedAt: number | null | undefined, now: number): string | null {
+  if (!updatedAt || !Number.isFinite(updatedAt) || updatedAt <= 0) return null;
+  const minutes = Math.floor(Math.max(0, now - updatedAt) / 60_000);
+  if (minutes < 1) return "Updated just now";
+  if (minutes < 60) return `Updated ${minutes} min ago`;
+  const days = Math.round((startOfDay(now) - startOfDay(updatedAt)) / DAY_MS);
+  if (days <= 0) return "Updated today";
+  return days === 1 ? "Updated yesterday" : `Updated ${days} days ago`;
+}
+
+/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
+export function attentionText(row: Pick<McpRow, "status" | "tone"> & { server?: RawServer }): string {
+  if (row.status.action === "connect") return "Sign-in needed";
+  switch (row.status.problem) {
+    case "rejected": return "API key rejected";
+    case "tools": return "Connected, but tools didn’t load";
+    case "protocol": return "Didn’t accept the connection";
+    case "details": return "Check its details";
+    // A command that exits is a start failure, not an unreachable host (Cust-MCP-States #4).
+    default: return row.tone !== "error" ? row.status.label : row.server && transportOf(row.server) === "stdio" ? "Couldn’t start" : "Couldn’t reach the server";
+  }
+}
+
+/** The drawer header's pill: one or two words for the server's state. */
+export function statusPill(row: Pick<McpRow, "status" | "tone" | "server">): string {
+  if (row.tone === "success") return "Connected";
+  if (row.tone === "error") return "Error";
+  if (row.status.action === "connect" && row.tone === "warning") return "Not signed in";
+  if (row.server.enabled === false) return "Off";
+  if (transportOf(row.server) === "stdio") return "Starts with each chat";
+  return row.status.label;
+}
+
+/** A tool's name as people read it (Cust-MCP-States #1): "list_issues" and
+ * "listIssues" read "List issues". Names with spaces stay as they are. */
+export function toolLabel(name: string): string {
+  if (/\s/.test(name)) return name;
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[_\-.]+|\s+/).filter(Boolean);
+  if (!words.length) return name;
+  const text = words.map((word) => /^[A-Z0-9]+$/.test(word) && word.length > 1 ? word : word.toLowerCase()).join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A URL as the drawer shows it: host and path, no scheme (Cust-MCP-Drawer). */
+export function urlWithoutScheme(url: string): string {
+  return url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
 }

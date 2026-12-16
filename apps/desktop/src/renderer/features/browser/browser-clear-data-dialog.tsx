@@ -95,8 +95,10 @@ export function BrowserClearDataDialog({
         onOpenChange(open);
       }}
     >
+      {/* A confirm with Cancel beside it: no ✕ (frame 03, "Clear cookies…"). */}
       <DialogContent
         size="sm"
+        showCloseButton={false}
         onSubmitShortcut={() => void run()}
         submitDisabled={pending}
       >

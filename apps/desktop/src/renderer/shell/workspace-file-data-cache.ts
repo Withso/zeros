@@ -41,6 +41,7 @@ import {
 } from "@/renderer/shared/lib/keyed-async-cache";
 import { prewarmFileSyntax } from "./workbench/tabs/code-editor/prewarm-file-syntax";
 import { readSkillSource, type SkillSource } from "../platform/skill-source";
+import { workspaceMediaBytes } from "./workspace-media-bytes";
 
 export interface WorkspaceFileReadQuery {
   cwd: string;
@@ -49,6 +50,9 @@ export interface WorkspaceFileReadQuery {
    * never seed the replacement editor before the authoritative read lands. */
   contentRevision?: number;
   skillSource?: SkillSource;
+  /** Read a previewable text format the reader serves as an image (SVG) as
+   *  its source text, for the Code view. */
+  source?: boolean;
 }
 
 export interface WorkspaceFileDiffQuery {
@@ -141,6 +145,7 @@ export function workspaceFileReadKey(query: WorkspaceFileReadQuery): string {
     query.path,
     query.contentRevision ?? 0,
     ...(query.skillSource ? [query.skillSource.agentId, query.skillSource.path] : []),
+    ...(query.source ? ["source"] : []),
   ]);
 }
 
@@ -174,6 +179,7 @@ async function fetchWorkspaceFileRead(
       ? await readWorkspaceFile(query.cwd, query.path, { includeVideo: true })
       : await readWorkspaceFile(query.cwd, query.path);
   if (!result) throw new Error("Workspace file reader unavailable");
+  if (query.source && result.kind === "image") return mediaSourceText(query.cwd, result);
   // A transport/read failure is not a new file snapshot. Keep confirmed
   // exact-key content; a confirmed deletion remains an authoritative result.
   if (
@@ -182,6 +188,23 @@ async function fetchWorkspaceFileRead(
   )
     throw new Error(result.error ?? "Workspace file read failed");
   return result;
+}
+
+/** Matches the engine's text read limit. */
+const MAX_SOURCE_TEXT_BYTES = 2_000_000;
+
+async function mediaSourceText(cwd: string, result: ReadFileResult): Promise<ReadFileResult> {
+  if (result.bytes > MAX_SOURCE_TEXT_BYTES) return { kind: "too-large", path: result.path, bytes: result.bytes };
+  const bytes = await workspaceMediaBytes(cwd, result, MAX_SOURCE_TEXT_BYTES);
+  if (!bytes) throw new Error("This file's source is unavailable");
+  if (bytes.subarray(0, 8192).includes(0)) return { kind: "binary", path: result.path, bytes: result.bytes };
+  return {
+    kind: "text",
+    path: result.path,
+    bytes: result.bytes,
+    content: new TextDecoder().decode(bytes),
+    ...(result.designPath !== undefined ? { designPath: result.designPath } : {}),
+  };
 }
 
 async function fetchWorkspaceFileDiff(

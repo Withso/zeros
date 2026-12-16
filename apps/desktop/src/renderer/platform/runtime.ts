@@ -11,6 +11,9 @@ interface ZerosNativeBridge {
   maintainAttachmentSources?(retainedIds: string[]): Promise<string[]>;
   beforeQuit?(prepare: () => Promise<void>): () => void;
   prepareAttachmentFile?(file: File, id: string): Promise<string | null>;
+  pathForFile?(file: File): string | null;
+  droppedFolderPath?(file: File): Promise<string | null>;
+  existingFolders?(paths: string[]): Promise<string[]>;
   memoryBreakdown?(): unknown;
   processMemory?(): Promise<unknown>;
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -28,6 +31,28 @@ export function onNativeBeforeQuit(prepare: () => Promise<void>): () => void {
 export async function prepareNativeAttachmentFile(file: Blob, id: string): Promise<string | null> {
   if (typeof File === "undefined" || !(file instanceof File)) return null;
   return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.prepareAttachmentFile?.(file, id)) || null;
+}
+
+/** Where a dropped or pasted file or folder lives on this Mac, or null. */
+export function nativePathForFile(file: File): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const path = window.__ZEROS_NATIVE__?.pathForFile?.(file);
+    return typeof path === "string" && path.startsWith("/") ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The dropped item's path when it is a folder; null for a file or outside the Mac app. */
+export async function nativeDroppedFolderPath(file: File): Promise<string | null> {
+  return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.droppedFolderPath?.(file)) || null;
+}
+
+/** The paths that are still folders on this Mac; none outside the Mac app. */
+export async function nativeExistingFolders(paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.existingFolders?.(paths)) || [];
 }
 
 function wholeBytes<F extends string>(fields: readonly F[], read: unknown): Record<F, number> {

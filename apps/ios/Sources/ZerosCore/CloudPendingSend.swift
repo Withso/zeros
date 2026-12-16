@@ -2,6 +2,8 @@ import Foundation
 
 public enum CloudPromptValidationError: Error {
     case chatId, userMessageId, planReviewID, promptCount, annotationPriority, startedAt
+    /// Over the server's request limit (413) or over the 100 attachments a bubble may list.
+    case tooLarge
 }
 
 /// Persist this value with the pending operation. Never rebuild a retry from the composer.
@@ -11,6 +13,8 @@ public struct CloudPendingSend: Codable, Sendable {
     public init(_ prompt: CloudPromptRequest) throws {
         try prompt.validateForSend()
         body = try JSONEncoder().encode(prompt)
+        guard body.count <= PromptAttachment.maxRequestBytes,
+              (prompt.bubble?.attachments?.count ?? 0) <= PromptAttachment.maxCount else { throw CloudPromptValidationError.tooLarge }
     }
 
     public func request(to endpoint: URL) -> URLRequest {

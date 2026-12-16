@@ -1,4 +1,4 @@
-import { sessionToolQuerySchema, legacySessionToolInventory, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
+import { sessionToolQuerySchema, legacySessionToolInventory, scopedSessionToolInventory, COUNTED_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
 import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import { formatCloudWorkspaceLink } from "@zeros/protocol/cloud-workspace-link";
@@ -15,7 +15,7 @@ import { CloudV2ClientOperationSchema, CloudV2ControlFrameSchema, type CloudV2Bo
 import { CloudV2PromptPullReplySchema } from "@zeros/protocol/cloud-v2-prompts";
 import { createMessage, type BridgeMessage, type ClientOperationFailure } from "@zeros/protocol/messages";
 import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
-import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
+import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY } from "@zeros/protocol/code-review";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
@@ -704,8 +704,8 @@ export class CloudWorker {
       }
     }
     if (frame.type === "WORKSPACE_REQUEST") {
-      const mutation = frame.op === "file.write" || frame.op === "workspace.prepareGithub" ||
-        ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
+      const mutation = frame.op === "file.write" || frame.op === "settings.write" || frame.op === "workspace.prepareGithub" ||
+        ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
       let activeMutation = false;
       try {
         if (mutation || frame.op === "attachment.write") await this.touchCheckout();
@@ -715,9 +715,10 @@ export class CloudWorker {
         }
         const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
-          if (frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
+          if (frame.op === COUNTED_SESSION_INVENTORY_OP || frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
             const snapshot = await this.agents!.toolsInventory(sessionToolQuerySchema.parse(frame.params));
-            return frame.op === SCOPED_SESSION_INVENTORY_OP ? snapshot : legacySessionToolInventory(snapshot);
+            return frame.op === COUNTED_SESSION_INVENTORY_OP ? snapshot
+              : frame.op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot) : legacySessionToolInventory(snapshot);
           }
           if (frame.op === "workspace.get" && frame.params?.archiveCheck === true)
             return { archiveCheck: await this.archiveRead(frame.params) };
@@ -1429,7 +1430,9 @@ export class CloudWorker {
           await asStarter(() => (this.options.cloneCheckout ?? cloneMissingCheckout)(repositoryScope.workspace, entry.repository, this.gitEnvironment));
         const checkout = this.options.runtimeResume ? undefined
           : await asStarter(async () => this.withSubmodules(position, scope.workspace.submodules, entry.checkoutPath,
-            await (this.options.prepareCheckout ?? prepareCheckout)(repositoryScope.workspace, this.gitEnvironment, timing)));
+            await (this.options.prepareCheckout ?? prepareCheckout)(repositoryScope.workspace, this.gitEnvironment, timing,
+              // Its own saved state, as for the first: a wake keeps the branch it was renamed to (or switched to) with work.
+              { owned: await hasWorkspaceState(directory), resumed: await workspaceStateNames(directory, scope.workspace.id) })));
         runtime.refresh = checkout?.refresh; runtime.createdBranch = checkout?.createdBranch === true;
         runtime.checkoutRoot = await realpath(repositoryScope.root);
         await this.seedRepositoryEnvironment(repositoryScope, directory, entry);
@@ -1583,7 +1586,7 @@ export class CloudWorker {
   private baseReadyFrame() {
     return createMessage({ type: "ENGINE_READY", source: "engine", version: "0.0.0", root: "", framework: "cloud", port: 0,
       protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL, instanceId: this.instanceId,
-      capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY,
+      capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY,
         ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
   }
   private async touchCheckout(): Promise<void> {

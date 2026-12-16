@@ -116,6 +116,32 @@ describe("WorkOS desktop public client", () => {
     });
   });
 
+  it("verifies an issued session exactly as an exchanged one, without a network call", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const verifyAccessToken = vi.fn(async () => claims);
+    const client = new WorkOSDesktopClient({ config, fetch: fetchMock, verifyAccessToken });
+
+    await expect(client.verifyIssuedSession(responseBody({ user: { ...responseBody().user, name: undefined } })))
+      .resolves.toMatchObject({
+        accessToken: "access-token",
+        refreshToken: "refresh-token-next",
+        providerSubject: claims.providerSubject,
+        sessionId: claims.sessionId,
+        clientKind: "desktop",
+        name: claims.displayName,
+      });
+    expect(verifyAccessToken).toHaveBeenCalledWith("access-token");
+    await expect(client.verifyIssuedSession(null)).rejects.toMatchObject({ code: "bad_response" });
+    await expect(client.verifyIssuedSession([responseBody()])).rejects.toMatchObject({ code: "bad_response" });
+    await expect(client.verifyIssuedSession(responseBody({ user: { ...responseBody().user, id: "user_other" } })))
+      .rejects.toMatchObject({ code: "identity_mismatch" });
+    await expect(client.verifyIssuedSession(responseBody({ user: { ...responseBody().user, email_verified: false } })))
+      .rejects.toMatchObject({ code: "user_email_unverified" });
+    verifyAccessToken.mockRejectedValueOnce(new Error("token belongs to another client"));
+    await expect(client.verifyIssuedSession(responseBody())).rejects.toThrow("another client");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("names a WorkOS refusal without retaining continuation credentials", async () => {
     const client = new WorkOSDesktopClient({
       config,

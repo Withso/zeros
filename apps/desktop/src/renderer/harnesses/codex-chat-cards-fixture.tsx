@@ -33,7 +33,7 @@ export function CodexChatCardsFixture({ cloud }: { cloud: boolean }) {
     })}
     <section data-shot="spend" className="bg-bg1 p-4"><TurnFailureCard failure={failure} folder={cloud ? "cloud://org/ws" : "/repo"} onReconnect={() => setAction("settings")} /></section>
     <section data-shot="plan" className="bg-bg1 p-4"><PlanReviewCard codex planText="Update the tests." onReject={() => setAction("keep")} onApprove={() => setAction("here")}
-      onImplementInChild={cloud ? undefined : () => setAction("child")} /></section>
+      onImplementInNewChat={() => setAction(cloud ? "new-chat" : "child")} /></section>
     <section data-shot="approval" className="bg-bg1 p-4" data-pane-root="" data-pane-focused="true"><PermissionCard request={request}
       onRespond={response => setAction(response.outcome.outcome === "selected" ? response.outcome.optionId : "cancel")} /></section>
   </div>;

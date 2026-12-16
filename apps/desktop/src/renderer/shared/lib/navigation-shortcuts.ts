@@ -7,6 +7,7 @@ export type NavigationShortcut =
   | { kind: "workspace-number"; index: number }
   | { kind: "workspace" | "chat-tab" | "side-tab" | "parent-session"; direction: NavigationDirection }
   | { kind: "create-workspace" | "create-workspace-from-source" }
+  | { kind: "next-chat-needs-you" }
   | { kind: "agent-panel-scroll"; direction: "top" | "bottom" }
   | { kind: "message"; direction: MessageNavigation };
 
@@ -30,6 +31,7 @@ export function resolveNavigationShortcut(event: NavigationKey): NavigationShort
     if (matchesShortcutLetter(event, "n")) {
       return { kind: "create-workspace-from-source" };
     }
+    if (matchesShortcutLetter(event, "u")) return { kind: "next-chat-needs-you" };
     return null;
   }
   if (!event.altKey && (event.metaKey || event.ctrlKey)) {
@@ -81,6 +83,12 @@ export function resolveModelPickerShortcut(event: NavigationKey): ModelPickerSho
   if (event.code === "Slash") return { kind: event.shiftKey ? "model-effort" : "model-picker" };
   if (event.code === "KeyE" && event.shiftKey) return { kind: "model-fast" };
   return null;
+}
+
+/** ⌘U opens the composer's file picker. ⇧⌘U stays "next chat needs you". */
+export function isAttachFilesShortcut(event: NavigationKey): boolean {
+  return !event.isComposing && event.metaKey && !event.ctrlKey && !event.altKey &&
+    !event.shiftKey && matchesShortcutLetter(event, "u");
 }
 
 /** Tabs wrap like the existing roving tab strip. Workspace lists stop at

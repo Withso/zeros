@@ -14,6 +14,8 @@
 //   project-opening    { root: string } (early "folder picked" signal, pre-respawn)
 //   menu-open-project  {} (File → Open Folder / Cmd+O → renderer openProject)
 //   menu-edit-history  { direction: "undo" | "redo" } (focused app surface)
+//   menu-app-command   { command, fromKey } (Settings…, View sidebar toggles; renderer shell/menu-app-commands.ts)
+//   menu-help          { item: "shortcuts" | "feedback" | "whats-new" } (Help menu)
 //   deep-link          string
 //   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
 //   engine-restarted   { port: number }
@@ -28,6 +30,7 @@
 //   agent-control-confirmation-request { ... } (app or simulator approval)
 //   agent-control-confirmation-settled { confirmationId }
 //   computer-use-state { ... } (which chat uses the Mac, which wait)
+//   remote-hosts       { kind: "hosts" | "event" | "sync", ... } (remote workspaces; while the internal feature is on, plus one { kind: "hosts", enabled: false } when it turns off)
 //   simulator-hub-state { ... } (devices, setup and idle-shutdown notices)
 //   simulator-frame    { viewId, seq, width, height, jpeg } (a live view)
 //   simulator-agent-state { version, holders } (which chats use which simulators)
@@ -46,6 +49,7 @@
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
 
+import { onWindowClosed } from "../window-closed";
 import type { BrowserWindow } from "electron";
 
 export const IPC_EVENT_CHANNEL = "zeros:event";
@@ -130,7 +134,7 @@ export function setMainWindow(win: BrowserWindow): void {
       localNavigationReady = false;
     }
   });
-  win.on("closed", () => {
+  onWindowClosed(win, () => {
     if (mainWindow === win) {
       mainWindow = null;
       localNavigationReady = false;
@@ -169,15 +173,16 @@ export async function whenRendererReady(): Promise<void> {
     await new Promise<void>((resolve) => {
       // Settle on any terminal outcome, and detach all three so repeated calls
       // cannot accumulate listeners on a long-lived window.
+      const contents = win.webContents;
       const done = () => {
-        win.webContents.off("did-finish-load", done);
-        win.webContents.off("did-fail-load", done);
-        win.off("closed", done);
+        contents.off("did-finish-load", done);
+        contents.off("did-fail-load", done);
+        stopClosed();
         resolve();
       };
-      win.webContents.once("did-finish-load", done);
-      win.webContents.once("did-fail-load", done);
-      win.once("closed", done);
+      contents.once("did-finish-load", done);
+      contents.once("did-fail-load", done);
+      const stopClosed = onWindowClosed(win, done);
     });
     if (win.isDestroyed()) return;
     await new Promise<void>((resolve) =>

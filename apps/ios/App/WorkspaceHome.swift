@@ -7,8 +7,11 @@ struct WorkspaceHome: View {
     let scope: OrganizationStores
     /// The cards share one list row, where navigation links would all fire on one tap, so they push directly.
     let open: (Route) -> Void
-    @State private var accountSheet = false
-    @State private var query = ""
+    /// Opens the new workspace composer, a sheet over Home as on the board.
+    var newWorkspace: () -> Void = {}
+    @ScaledMetric(relativeTo: .subheadline) private var avatarSide = 32.0
+    @State private var settingsSheet = false
+    @State private var searching = false
     #if DEBUG
     @State private var diagnosticsSheet = false
     #endif
@@ -16,71 +19,96 @@ struct WorkspaceHome: View {
     var body: some View {
         let store = scope.workspaces
         let active = store.documents(store.activeFilter)
+        let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
         List {
-            if !query.isEmpty {
-                let found = active.filter { $0.matches(query) }
-                ForEach(found, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
-                if found.isEmpty { ContentUnavailableView.search(text: query) }
-            } else if active.isEmpty, let page = store.page(store.activeFilter) {
+            if active.isEmpty, let page = store.page(store.activeFilter) {
                 if page.failed {
-                    ContentUnavailableView {
-                        Label("Couldn’t load workspaces", systemImage: "exclamationmark.circle")
-                    } description: {
-                        Text("Your work isn’t affected.")
-                    } actions: {
-                        Button("Try again") { Task { await store.load() } }.buttonStyle(.glass)
-                    }
+                    WorkspacesUnavailable(online: scope.chats.online) { await store.load() }
                 } else if page.value == nil {
                     ProgressView("Loading workspaces").frame(maxWidth: .infinity)
                 } else if page.value?.nextCursor == nil {
-                    ContentUnavailableView("No workspaces yet", systemImage: "square.stack",
-                                           description: Text("Workspaces you start appear here."))
+                    if cloud {
+                        ContentUnavailableView("No workspaces yet", systemImage: "square.stack",
+                                               description: Text("Workspaces you start appear here."))
+                    } else {
+                        CloudOff(personal: store.isPersonal)
+                    }
                 }
-                if store.page(store.activeFilter)?.value != nil { archivedRow(store) }
+                // Without cloud there is nothing to unarchive into, so the row appears only when it holds something.
+                if store.page(store.activeFilter)?.value != nil, cloud || (store.archivedCount ?? 0) > 0 { archivedRow(store) }
             } else {
                 Section { smartLists(active.map(store.status(of:))) }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 Section {
                     ForEach(store.repositoryGroups(), id: \.repository) { group in
                         NavigationLink(value: Route.list(scope.key, .repository(group.repository))) {
                             HStack(spacing: 12) {
                                 RepositoryLogo(repository: group.repository)
-                                Text(group.repository.repositoryName)
+                                Text(group.repository.repositoryName).foregroundStyle(ZerosColor.ink)
                                 Spacer()
-                                Text(group.rows.count.formatted())
+                                Text(group.rows.count.formatted()).font(.subheadline).foregroundStyle(ZerosColor.secondary)
                             }
                         }
                         .accessibilityIdentifier("repository-" + group.repository)
                     }
+                    .listRowBackground(ZerosColor.canvas)
                 } header: {
-                    Text("Repositories")
+                    Text("Repositories").font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
                 } footer: {
-                    if store.isPersonal { Text("From the latest 200 workspaces, including archived.") }
+                    if store.isPersonal {
+                        Text("From the latest 200 workspaces, including archived.").foregroundStyle(ZerosColor.secondary)
+                    }
                 }
                 archivedRow(store)
             }
         }
-        .searchable(text: $query)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
+        .tint(ZerosColor.ink)
         .refreshable { await store.load() }
+        .safeAreaInset(edge: .top) {
+            if let notice = StaleNotice.of(store.page(store.activeFilter), online: scope.chats.online) {
+                StaleBanner(notice: notice) { await store.load() }
+            }
+        }
         .navigationTitle("Home")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }
             ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
-        }
-        #if DEBUG
-        .safeAreaInset(edge: .bottom, alignment: .trailing) {
-            NavigationLink(value: Route.newWorkspace(scope.key)) {
-                Image(systemName: "plus").font(.title2).frame(minWidth: 44, minHeight: 44)
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            // As on the board: search is a circle beside the View menu that opens a search sheet.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { searching = true } label: { Label("Search", image: "lucide-search") }
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("New Workspace")
-            .padding(.horizontal)
         }
-        #endif
-        .sheet(isPresented: $accountSheet) {
-            if let native = session.native { NativeAccountView(account: native) }
+        .safeAreaInset(edge: .bottom) {
+            // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
+            if cloud {
+                // Home's composer, as on the board: a glass bar that opens the new workspace sheet.
+                Button(action: newWorkspace) {
+                    HStack(spacing: 10) {
+                        Image("lucide-plus").font(.body).foregroundStyle(ZerosColor.secondary)
+                            .frame(width: 32, height: 32)
+                        Text("Plan, ask, build…").foregroundStyle(ZerosColor.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 40)
+                    .contentShape(.capsule)
+                }
+                .buttonStyle(.glass).buttonBorderShape(.capsule)
+                .accessibilityLabel("New Workspace")
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
+        }
+        .sheet(isPresented: $settingsSheet) { SettingsView(session: session) }
+        .sheet(isPresented: $searching) {
+            WorkspaceSearch(scope: scope, rows: active) { row in
+                searching = false
+                open(.workspace(scope.key.workspace(row.id)))
+            }
         }
         #if DEBUG
         .sheet(isPresented: $diagnosticsSheet) {
@@ -102,21 +130,24 @@ struct WorkspaceHome: View {
                 SmartListCard(owner: scope.key, open: open, list: list, count: list.count(statuses))
             }
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 16).padding(.vertical, 4)
     }
 
     private func archivedRow(_ store: WorkspaceStore) -> some View {
         Section {
             NavigationLink(value: Route.list(scope.key, .archived)) {
                 HStack(spacing: 12) {
-                    Image(systemName: "archivebox").frame(minWidth: 22)
-                    Text("Archived")
+                    Image("lucide-archive").foregroundStyle(ZerosColor.secondary).frame(width: 20)
+                    Text("Archived").foregroundStyle(ZerosColor.ink)
                     Spacer()
-                    if let count = store.archivedCount { Text(count.formatted()) }
+                    if let count = store.archivedCount {
+                        Text(count.formatted()).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    }
                 }
             }
             .accessibilityIdentifier("archived-list")
         }
+        .listRowBackground(ZerosColor.canvas)
     }
 
 
@@ -131,17 +162,76 @@ struct WorkspaceHome: View {
                     }
                 }
             }
-            if session.native != nil {
-                Button("Account", systemImage: "gearshape") { accountSheet = true }
-                #if DEBUG
-                Button("Request counts") { diagnosticsSheet = true }
-                #endif
-            }
+            Button("Settings", systemImage: "gearshape") { settingsSheet = true }
+            #if DEBUG
+            if session.native != nil { Button("Request counts") { diagnosticsSheet = true } }
+            #endif
         } label: {
-            Label(current, systemImage: "person.crop.circle")
+            // The board's violet letter avatar, drawn as the system's letter-in-a-circle symbol: a bar item caps
+            // text size, so a Text letter here fails the Dynamic Type audit, and an image scales with avatarSide.
+            Image(systemName: Self.avatarSymbol(current))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color("violet-text"), Color("violet-bg"))
+                .font(.system(size: avatarSide))
+                .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("Organization")
         .accessibilityValue(current)
+    }
+}
+
+extension WorkspaceHome {
+    /// "e.circle.fill" for "Example"; a person when the name doesn't start with a Latin letter.
+    static func avatarSymbol(_ name: String) -> String {
+        guard let first = name.first?.lowercased(), first.count == 1,
+              let scalar = first.unicodeScalars.first, ("a"..."z").contains(Character(scalar)) else {
+            return "person.crop.circle.fill"
+        }
+        return first + ".circle.fill"
+    }
+}
+
+/// The board's search sheet: a field that is focused at once, repository scopes, and the loaded rows, so it works offline.
+private struct WorkspaceSearch: View {
+    let scope: OrganizationStores
+    let rows: [CloudWorkspaceDocument]
+    let pick: (CloudWorkspaceDocument) -> Void
+    @State private var query = ""
+    @State private var repository: String?
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let repositories = scope.workspaces.repositoryGroups().map(\.repository)
+        let found = rows.filter { row in
+            (repository == nil || row.repository == repository) && (query.isEmpty || row.matches(query))
+        }
+        NavigationStack {
+            List {
+                ForEach(found, id: \.id) { row in
+                    WorkspaceRowLink(scope: scope, row: row) { pick(row) }
+                }
+                .listRowBackground(Color.clear)
+            }
+            .listStyle(.plain)
+            .overlay {
+                if found.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query) }
+            }
+            .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces")
+            .searchFocused($focused)
+            .searchScopes($repository) {
+                Text("All").tag(String?.none)
+                ForEach(repositories, id: \.self) { name in Text(verbatim: name.repositoryName).tag(Optional(name)) }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+            }
+            .onAppear { focused = true }
+        }
     }
 }
 
@@ -157,15 +247,17 @@ private struct SmartListCard: View {
                 HStack {
                     list.icon(active: count > 0)
                     Spacer()
-                    Text(count.formatted()).font(.title3.weight(.semibold))
+                    Text(count.formatted()).font(.title3.weight(.semibold)).foregroundStyle(ZerosColor.ink)
                 }
-                Text(list.title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                Text(list.title).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.fill.tertiary, in: .rect(cornerRadius: 20))
-            .contentShape(.rect(cornerRadius: 20))
+            .background(ZerosColor.surface, in: .rect(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color("border2")) }
+            .contentShape(.rect(cornerRadius: 16))
         }
         .buttonStyle(.borderless)
         .tint(.primary)
@@ -194,7 +286,7 @@ struct WorkspaceViewMenu: View {
             }
             if !store.isPersonal { Toggle("Mine only", isOn: $store.filter.mine) }
         } label: {
-            Label("View options", systemImage: "line.3.horizontal.decrease")
+            Label { Text("View options") } icon: { Image("lucide-list-filter") }
         }
     }
 }
@@ -220,11 +312,11 @@ extension WorkspaceSmartList {
 
     @ViewBuilder func icon(active: Bool) -> some View {
         switch self {
-        case .all: Image(systemName: "square.stack")
-        case .needsYou: StatusDot(color: .orange)
+        case .all: DomainGlyph.workspaces.image.foregroundStyle(ZerosColor.secondary).frame(width: 20, height: 20)
+        case .needsYou: StatusDot(color: active ? Color("orange-text") : ZerosColor.quiet)
         case .working:
-            if active { RunStream() } else { StatusDot(color: Color(uiColor: .systemGray3)) }
-        case .idle: StatusDot(color: Color(uiColor: .systemGray3))
+            if active { RunStream() } else { StatusDot(color: ZerosColor.quiet) }
+        case .idle: StatusDot(color: ZerosColor.quiet)
         }
     }
 }
@@ -237,5 +329,23 @@ extension String {
 extension CloudWorkspaceDocument {
     func matches(_ query: String) -> Bool {
         [title ?? name, name, repository, branch].contains { $0.localizedStandardContains(query) }
+    }
+}
+
+/// iOS works only in cloud workspaces, so an organization without them gets its own explanation instead of an empty list.
+private struct CloudOff: View {
+    let personal: Bool
+
+    // Plain wrapping text: ContentUnavailableView in a list row clipped its title in the accessibility audit.
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "cloud").font(.largeTitle).accessibilityHidden(true)
+            Text("Cloud workspaces are off").font(.headline).accessibilityIdentifier("cloud-off")
+            Text(personal ? "Personal doesn’t include cloud workspaces. Workspaces on your Mac stay there."
+                          : "An owner of this organization can turn them on.")
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
     }
 }

@@ -207,6 +207,8 @@ export async function runCodexTranscriptSmoke({ page, check, captureDirectory })
   const backgroundTranscript = background.locator("#background-transcript");
   const waitingLoader = (locator) => locator.getByRole("status", { name: "Waiting for background tasks", exact: true });
   const workingLoader = (locator) => locator.getByRole("status", { name: "Agent working", exact: true });
+  // The waiting line moved into the background tasks card docked above the composer.
+  const waitingCard = backgroundTranscript.locator("[data-background-tasks]").getByText(/^Waiting for \d+ background tasks?$/);
   const chatTab = background.locator("#background-chat-tab");
   const workspaceTab = background.locator("#background-workspace-tab");
   await background.scrollIntoViewIfNeeded();
@@ -215,22 +217,22 @@ export async function runCodexTranscriptSmoke({ page, check, captureDirectory })
   await task.click();
   await expect(backgroundTranscript.getByText("running", { exact: true })).toBeVisible();
   await task.click();
-  await expect(waitingLoader(backgroundTranscript)).toHaveCount(0);
+  await expect(waitingCard).toHaveCount(0);
   await expect(waitingLoader(chatTab)).toHaveCount(0);
   await expect(waitingLoader(workspaceTab)).toHaveCount(0);
   await expect(backgroundTranscript.getByText("The implementation is ready. Tests are still running.")).toBeVisible();
   check("Claude retains a running task row after the reply with no waiting indicator", true);
 
   await background.getByRole("button", { name: "Hold SDK result", exact: true }).click();
-  await expect(waitingLoader(backgroundTranscript)).toBeVisible();
+  await expect(waitingCard).toBeVisible();
   await expect(waitingLoader(chatTab)).toBeVisible();
   await expect(waitingLoader(workspaceTab)).toBeVisible();
   await expect(backgroundTranscript.getByText("The implementation is ready. Tests are still running.")).toBeVisible();
   const footer = background.getByTestId("background-output-footer");
   const waitingText = backgroundTranscript.getByText("Waiting for 1 background task", { exact: true });
-  const footerBox = await footer.boundingBox();
-  const waitingBox = await waitingText.boundingBox();
-  check("Claude waiting activity is below the settled output footer", !!footerBox && !!waitingBox && waitingBox.y >= footerBox.y + footerBox.height);
+  await expect(footer).toBeVisible();
+  await expect(backgroundTranscript.locator("[data-background-tasks]").getByRole("button", { name: "Stop Tests", exact: true })).toBeVisible();
+  check("Claude waiting names each task with a Stop action in the background tasks card", true);
   const elapsed = () => backgroundTranscript.locator(".tabular-nums").last();
   await expect(elapsed()).toContainText(/\d+m/);
   await runBackgroundClockSmoke({ page, check });
@@ -251,7 +253,7 @@ export async function runCodexTranscriptSmoke({ page, check, captureDirectory })
   await background
     .getByRole("button", { name: "Child progress", exact: true })
     .click();
-  await expect(waitingLoader(backgroundTranscript)).toBeVisible();
+  await expect(waitingCard).toBeVisible();
   await background.getByRole("button", { name: "Reload activity", exact: true }).click();
   await expect(elapsed()).toContainText(/\d+m/);
   await expect(waitingLoader(chatTab)).toBeVisible();
@@ -282,9 +284,13 @@ export async function runCodexTranscriptSmoke({ page, check, captureDirectory })
   check("Claude retains the hold and resume clock until the SDK result settles, then shows the task result", true);
   await background.getByRole("button", { name: "Wait again", exact: true }).click();
   await background.getByRole("button", { name: "Hold SDK result", exact: true }).click();
-  await expect(waitingLoader(backgroundTranscript)).toBeVisible();
+  await expect(waitingCard).toBeVisible();
+  await backgroundTranscript.getByRole("button", { name: "Stop Follow-up", exact: true }).click();
+  await expect(backgroundTranscript.locator("[data-background-task-id]")).toHaveCount(0);
+  await expect(waitingCard).toHaveCount(0);
+  check("Stopping a background task removes its row", true);
   await background.getByRole("button", { name: "Stop background work", exact: true }).click();
-  await expect(waitingLoader(backgroundTranscript)).toHaveCount(0);
+  await expect(waitingCard).toHaveCount(0);
   await expect(chatTab.getByRole("status")).toHaveCount(0);
   // These smokes share this page: each must leave it still for the next.
   for (const [name, run] of [

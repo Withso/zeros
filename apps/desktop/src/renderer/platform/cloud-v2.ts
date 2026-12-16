@@ -55,7 +55,8 @@ export const CloudV2WorkspaceSchema = z.object({
   capabilities: CloudV2CapabilitiesSchema,
   githubUnavailableReason: CloudGithubUnavailableReasonSchema.optional(),
   github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]*$/), branch: z.string().nullable(), baseBranch: z.string(), headSha: z.string().nullable(),
-    prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable() }).optional(),
+    prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable(),
+    prTitle: z.string().nullable().optional().catch(undefined) }).optional(),
   checkoutPath: z.string().optional(),
   /** Keep chat-edit opt-in at the top level for older strict capability decoders. */
   chatEdits: z.literal(1).optional().catch(undefined),
@@ -68,7 +69,8 @@ export const CloudV2WorkspaceSchema = z.object({
   repositories: z.array(z.object({
     repository: z.string().regex(/^[^/]+\/[^/]+$/), checkoutPath: z.string(), branch: z.string().min(1).max(255), baseBranch: z.string().min(1).max(255),
     github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]*$/), branch: z.string().nullable(), baseBranch: z.string(), headSha: z.string().nullable(),
-      prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable() }).optional(),
+      prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable(),
+    prTitle: z.string().nullable().optional().catch(undefined) }).optional(),
   })).min(2).max(10).optional().catch(undefined),
 }).passthrough()
   // A missing Creator is never accepted without well-formed team ownership and a known creator of record.
@@ -102,6 +104,7 @@ const ERRORS: Record<string, string> = {
   cloud_environment_seed_uncertain: "The saved environment could not be prepared safely. Existing files were retained. Check your environment defaults, then create a new workspace.",
   cloud_environment_pin_changed: "This workspace's saved environment could not be verified. Check your environment defaults, then create a new workspace.",
   cloud_environment_runtime_required: "This workspace needs a newer cloud runtime to prepare its environment. Update the runtime, then create a new workspace.",
+  cloud_create_refused: "The workspace computer could not be created. Delete this workspace and create a new one.",
   worker_boot_timeout: "The workspace computer did not start in time. Delete it and create a new one.",
   sandbox_missing: "This workspace's computer no longer exists. Delete it and create a new one.",
   checkpoint_restore_failed: "This workspace could not be restored from its last checkpoint. Start it to try again.",

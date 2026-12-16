@@ -15,6 +15,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { getLastInputModality } from "@/renderer/shared/ui/overlay-focus";
 import {
@@ -68,6 +69,7 @@ import {
   renameDesignFrameAndRefresh,
 } from "./state/design-workspace-cache";
 import { DesignLayerNameInput } from "./design-layer-name-input";
+import { designLayersTabIds } from "./design-floating-panel";
 import { DesignSavedEditingContext } from "./design-saved-editing";
 import { Badge, Button, ScrollArea, toast } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
@@ -80,7 +82,6 @@ import {
 import {
   designFrameLayerChildren,
   designLayerBlockEdges,
-  designLayerPathNodes,
   designLayerRevealPaths,
   designLayerRevealScrollTop,
   designLayerRovingTabStop,
@@ -124,9 +125,8 @@ interface DesignWorkspaceSidebarPanelsProps {
   workspace?: Workspace | null;
   folder?: string | null;
   panelId?: string;
-  /** The tree is open, or folded down to the Layers header row. */
+  /** The panel's Layers tab is shown; a hidden tree builds no rows. */
   expanded?: boolean;
-  onExpandedChange?: (expanded: boolean) => void;
 }
 
 interface OwnedDesignWorkspaceSidebarPanelsProps {
@@ -136,7 +136,6 @@ interface OwnedDesignWorkspaceSidebarPanelsProps {
   panelId: string;
   isDesign: boolean;
   expanded: boolean;
-  onExpandedChange?: (expanded: boolean) => void;
 }
 
 interface LayerWindowState {
@@ -489,7 +488,6 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
   folder: folderOverride,
   panelId = "design-layers-panel",
   expanded = true,
-  onExpandedChange,
 }: DesignWorkspaceSidebarPanelsProps) {
   if (workspaceOverride && folderOverride) {
     return (
@@ -500,7 +498,6 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
         panelId={panelId}
         isDesign
         expanded={expanded}
-        onExpandedChange={onExpandedChange}
       />
     );
   }
@@ -509,7 +506,6 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
       surfaceActive={surfaceActive}
       panelId={panelId}
       expanded={expanded}
-      onExpandedChange={onExpandedChange}
     />
   );
 });
@@ -518,12 +514,10 @@ function ActiveDesignWorkspaceSidebarPanels({
   surfaceActive,
   panelId,
   expanded,
-  onExpandedChange,
 }: {
   surfaceActive: boolean;
   panelId: string;
   expanded: boolean;
-  onExpandedChange?: (expanded: boolean) => void;
 }) {
   const { workspace, folder } = useActiveWorkspace();
   const isDesign = Boolean(workspace?.id);
@@ -535,7 +529,6 @@ function ActiveDesignWorkspaceSidebarPanels({
       panelId={panelId}
       isDesign={isDesign}
       expanded={expanded}
-      onExpandedChange={onExpandedChange}
     />
   );
 }
@@ -547,10 +540,15 @@ function OwnedDesignWorkspaceSidebarPanels({
   panelId,
   isDesign,
   expanded,
-  onExpandedChange,
 }: OwnedDesignWorkspaceSidebarPanelsProps) {
   const savedEditing = useContext(DesignSavedEditingContext);
   const workspaceId = workspace?.id ?? null;
+  // The tab row's actions slot renders in the same commit as this panel.
+  const tabActionsId = designLayersTabIds(workspaceId).actions;
+  const [tabActions, setTabActions] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setTabActions(expanded ? document.getElementById(tabActionsId) : null);
+  }, [expanded, tabActionsId]);
   const connected = useBridgeStatus(folder) === "connected";
   const active = useDocumentActive(surfaceActive && isDesign);
   // Follow the shared snapshot whenever the panel shows, as the workspace
@@ -725,24 +723,11 @@ function OwnedDesignWorkspaceSidebarPanels({
     () => designLayerSelectionSubtreeIds(selectedTree, selectedNodeIds),
     [selectedTree, selectedNodeIds],
   );
-  // A closed drawer draws no rows, so it builds none either.
+  // A hidden tab draws no rows, so it builds none either.
   const panelRows = useMemo(
     () => (expanded ? designLayerPanelRows({ frames, treesByFile, disclosures }) : NO_PANEL_ROWS),
     [disclosures, expanded, frames, treesByFile],
   );
-  /** The closed drawer's path to the selection: its parent and itself. */
-  const selectionPath = useMemo(() => {
-    if (expanded || !selectedFrame) return null;
-    const names = [
-      designFrameDisplayName(selectedFrame),
-      ...(selectedNodeId
-        ? designLayerPathNodes(selectedTree, selectedNodeId).map((node) =>
-            designLayerDisplayName(selectedFrame, node, mainTitle),
-          )
-        : []),
-    ];
-    return names.slice(-2).join(" › ");
-  }, [expanded, selectedFrame, selectedNodeId, selectedTree, mainTitle]);
   // A retained tree must never revive another directory/page's draft, or
   // commit it when hiding/removing the input happens to produce a blur.
   useLayoutEffect(() => {
@@ -1164,7 +1149,7 @@ function OwnedDesignWorkspaceSidebarPanels({
     if (!workspaceId) return;
     void selectDesignFrame(workspaceId, frame, { selected: true, additive, reveal: true }).catch(
       (error) => {
-        toast.error("Couldn't select the design frame", {
+        toast.error("Couldn’t select the design frame", {
           description: errorMessage(error),
         });
       },
@@ -1193,7 +1178,7 @@ function OwnedDesignWorkspaceSidebarPanels({
           nodeId: layer.node.oid,
         });
     void selection.catch((error) => {
-      toast.error("Couldn't select the design layer", {
+      toast.error("Couldn’t select the design layer", {
         description: errorMessage(error),
       });
     });
@@ -1212,7 +1197,7 @@ function OwnedDesignWorkspaceSidebarPanels({
       nodeId: layer.node.oid,
       visible: !layer.node.visible,
     }).catch((error) => {
-      toast.error("Couldn't change layer visibility", {
+      toast.error("Couldn’t change layer visibility", {
         description: errorMessage(error),
       });
     });
@@ -1265,7 +1250,7 @@ function OwnedDesignWorkspaceSidebarPanels({
       : renameDesignFrameAndRefresh(workspaceId, edit.frame.file, name);
     savedEditing?.retain(mutation);
     void mutation.catch((error) => {
-      toast.error("Couldn't rename the design layer", {
+      toast.error("Couldn’t rename the design layer", {
         description: errorMessage(error),
       });
     });
@@ -1398,7 +1383,6 @@ function OwnedDesignWorkspaceSidebarPanels({
     },
     finishRename,
   };
-  const headingId = `${panelId}-heading`;
   const treeScrollId = `${panelId}-tree`;
 
   return (
@@ -1407,69 +1391,41 @@ function OwnedDesignWorkspaceSidebarPanels({
       data-design-sidebar-panel=""
       data-expanded={expanded ? "true" : "false"}
       className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden text-xs"
-      aria-labelledby={headingId}
+      aria-label="Layers"
     >
-      <div className="flex h-10 shrink-0 items-center gap-2 pr-1.5 pl-3">
-        <h2 id={headingId} className="text-fg1 flex min-w-0 flex-1 text-xs font-medium">
-          {onExpandedChange ? (
-            // The drawer at the foot of the Style panel opens from this
-            // header; closed, it shows where the selection sits, and the
-            // selection stays revealed for its return.
-            <button
+      {/* S4: no title row. The Layers tab names the panel; Collapse all and
+          the selection count sit at the end of the tab row. */}
+      {tabActions ? createPortal(
+        <>
+          {selectedNodeIds.length > 1 ? (
+            <Badge className="tabular-nums">{selectedNodeIds.length} selected</Badge>
+          ) : null}
+          {expanded ? (
+            <IconButton
               type="button"
-              data-design-layers-fold=""
-              className="zd-design-layers-fold min-w-0"
-              aria-expanded={expanded}
-              aria-controls={expanded ? treeScrollId : undefined}
-              onClick={() => onExpandedChange(!expanded)}
+              // A portal keeps this tree's context, not the tab row's: name
+              // the tab row's 28px size.
+              size="standard"
+              label="Collapse all layers"
+              // Anything open anywhere counts, including containers inside a
+              // frame the user has since folded — one click closes the whole
+              // workspace.
+              disabled={!hasExpandedLayers}
+              onClick={() => {
+                if (!workspaceId) return;
+                collapseAllDesignLayers(workspaceId);
+              }}
             >
-              {/* With a selection badge beside it the path truncates first;
-                  the chevron and the word keep their size. */}
-              {expanded ? (
-                <ChevronDown aria-hidden="true" className={cn(DISCLOSURE_ICON, "shrink-0")} />
-              ) : (
-                <ChevronRight aria-hidden="true" className={cn(DISCLOSURE_ICON, "shrink-0")} />
-              )}
-              <span className="shrink-0">Layers</span>
-              {selectionPath ? (
-                <span
-                  data-design-layers-path=""
-                  className="text-fg3 min-w-0 truncate font-normal"
-                >
-                  {selectionPath}
-                </span>
-              ) : null}
-            </button>
-          ) : (
-            "Layers"
-          )}
-        </h2>
-        {selectedNodeIds.length > 1 ? (
-          <Badge className="tabular-nums">{selectedNodeIds.length} selected</Badge>
-        ) : null}
-        {expanded ? (
-          <IconButton
-            type="button"
-            size="standard"
-            className="ml-auto"
-            label="Collapse all layers"
-            // Anything open anywhere counts, including containers inside a
-            // frame the user has since folded — one click closes the whole
-            // workspace.
-            disabled={!hasExpandedLayers}
-            onClick={() => {
-              if (!workspaceId) return;
-              collapseAllDesignLayers(workspaceId);
-            }}
-          >
-            <ListCollapse />
-          </IconButton>
-        ) : null}
-      </div>
+              <ListCollapse />
+            </IconButton>
+          ) : null}
+        </>,
+        tabActions,
+      ) : null}
 
       {/* Rows sit flush: a selection and everything it owns must read as one
-          uninterrupted fill, so no gap may cut through the block. A closed
-          drawer does not render or measure the tree at all. */}
+          uninterrupted fill, so no gap may cut through the block. Under
+          another tab the tree is not rendered or measured at all. */}
       {expanded ? (
       <ScrollArea
         ref={scrollAreaRef}

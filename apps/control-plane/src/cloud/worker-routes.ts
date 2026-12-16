@@ -1068,7 +1068,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         const first = await pull(waitMs && deps.waitForPrompts ? "new" : "due");
         if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery) return await reply(first);
         await heldOpen(waiter.wait);
-        if (c.req.raw.signal.aborted) throw new HttpError(503, "request_cancelled", "Delivery poll ended");
+        // The worker ended its own poll: its relay attached, so delivery moved to the push channel (HybridTransport aborts
+        // held polls then), or it stopped. Nobody reads this answer; the first read claimed nothing, so it reads nothing
+        // more and answers empty rather than as a server failure.
+        if (c.req.raw.signal.aborted) return c.json({ prompts: [], stops: [], ...(first.chatEdits ? { chatEdits: [] } : {}) });
         // Run out with no wake after a settled read: anything that could change this answer notifies (a send, Stop, an
         // outcome, an edit, recovery), and the worker's next pull reads at once in any case, so a second read here would
         // only repeat that one.

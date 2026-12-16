@@ -56,6 +56,29 @@ describe("preview-free cloud UI", () => {
     );
     expect(local).toContain('aria-label="Open Dev server in Browser"');
   });
+  it.each([["Local", "/repo"], ["Cloud", folder]])("shows a busy Stopping… control from the click until the run ends (%s)", async (_label, folderKey) => {
+    const { RunSessionButtons } = await import("../../terminal/run-session-buttons");
+    const { TooltipProvider } = await import("../../../shared/ui/primitives");
+    const { setRunPending, clearRunPending } = await import("../../terminal/run-pending-store");
+    const { runSessionId } = await import("../../../platform/workspace-run-identity");
+    // The Stop button's own markup, from its opening tag to its close.
+    const render = () => /<button[^>]*aria-label="Stop Dev server"[^>]*>.*?<\/button>/.exec(
+      renderToStaticMarkup(createElement(TooltipProvider, null, createElement(RunSessionButtons, {
+        title: "Dev server", folderKey, runActionId: "dev", showLabels: true, onStop: () => {}, onOpenPreview: () => {},
+      }))))![0];
+    const idle = render();
+    expect(idle).toContain(">Stop</span>");
+    expect(idle).not.toMatch(/ disabled=""| aria-busy=/);
+    setRunPending(runSessionId(folderKey, "dev"), "stopping");
+    try {
+      const stop = render();
+      expect(stop).toContain(">Stopping…</span>");
+      expect(stop).toContain('disabled=""');
+      expect(stop).toContain('aria-busy="true"');
+    } finally {
+      clearRunPending(runSessionId(folderKey, "dev"));
+    }
+  });
   it("does not restore a VM-local run URL as an unconfigured cloud iframe", async () => {
     vi.stubEnv("VITE_CLOUD_WORKSPACE_PREVIEW_HOST_SUFFIXES", "");
     const { BrowserTab } = await import("../tabs/browser-tab");

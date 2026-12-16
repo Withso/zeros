@@ -20,8 +20,10 @@ import { GithubConnectionGroups, PersonalProjectsSetting, evictCloudProject, pat
 import { projectForRepository, shareCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
 import { EnvironmentPanel } from "./environment-panel";
 import { KeepAwakeSetting } from "./keep-awake-setting";
+import { QuitConfirmSetting } from "./quit-confirm-setting";
 import { AgentNotificationsSetting } from "./agent-notifications-setting";
 import { TerminalHistorySetting } from "./terminal-history-setting";
+import { TerminalScrollbackSetting } from "./terminal-scrollback-setting";
 
 import { createPortal } from "react-dom";
 import React, {
@@ -61,6 +63,7 @@ import {
   Building2,
   MousePointerClick,
   Users,
+  CreditCard,
   ArrowUpRight,
   type LucideIcon,
 } from "lucide-react";
@@ -111,6 +114,7 @@ import { AllModelsSection, FavoritesSection } from "./models-dock";
 import { useConnectedAgentModels } from "../agent/connected-agent-models";
 import { AgentIcon } from "../agent/agent-icon";
 import { GitDefaultsSection, TaskBranchNamesSection } from "./git-defaults-section";
+import { MergingSection } from "./merging-section";
 import { useExperimentalFeature } from "./experimental-features";
 import {
   setShowHiddenWorkspaces,
@@ -682,9 +686,13 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   const joinedCloudProject = projectForRepository(githubLevels.projects, currentProject?.cloudRepository ?? currentProject?.github);
   // A non-default clone is chosen by its folder selection, so a link or a saved choice reopens it.
   const projectFolderId = currentProject && selection.scope === "repo" ? selection.repoId : null;
+  // A link to the organization's GitHub connections lands on Personal's
+  // GitHub when the organization is one person (no org-github section then).
+  const userSection = (id: string) => availableSections.find((s) => s.id === id) ??
+    (id === "org-github" ? availableSections.find((s) => s.id === "integrations") : undefined);
   const activeSection: SectionDef | null =
     selection.scope === "user"
-      ? (availableSections.find((s) => s.id === selection.section) ??
+      ? (userSection(selection.section) ??
         fallbackSection)
       : currentProject || currentCloudProject ? null
       : unified ? fallbackSection
@@ -695,7 +703,8 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     // A saved project may resolve once its lists load; keep it rather than rewrite it.
     if (unified && selection.scope !== "user") return;
     if (selection.scope === "repo" && local) return;
-    if (selection.scope === "user" && availableSections.some((s) => s.id === selectedSection)) return;
+    if (selection.scope === "user" && availableSections.some((s) => s.id === selectedSection ||
+      (selectedSection === "org-github" && s.id === "integrations"))) return;
     if (selection.scope === "cloud-repo" && availableSections.some((s) => s.id === "cloud-computer")) return;
     const fallback = fallbackSection?.id;
     if (fallback) setActive(userSelection(fallback));
@@ -736,7 +745,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
       className={section.navClassName}
       isActive={
         selection.scope === "user" &&
-        selection.section === section.id
+        activeSection?.id === section.id
       }
       onClick={() => {
         setActive(userSelection(section.id));
@@ -801,7 +810,10 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                     return section ? [section] : [];
                   });
                   const members = group.key === "organization" && organization && !organizationMembers;
-                  if (sections.length === 0 && !members) return null;
+                  // The web dashboard offers API keys and Billing to members of a
+                  // real organization only; a default organization has neither.
+                  const webPages = group.key === "organization" && organization && !organization.isPersonal;
+                  if (sections.length === 0 && !members && !webPages) return null;
                   return (
                     <React.Fragment key={group.key}>
                       <div className={SETTINGS_GROUP_HEADER_CLS}>{group.label}</div>
@@ -810,6 +822,14 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                         {members && (
                           <SectionNavButton icon={Users} label="Members" isActive={false} external
                             onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "members" }))} />
+                        )}
+                        {webPages && (
+                          <>
+                            <SectionNavButton icon={KeyRound} label="API keys" isActive={false} external
+                              onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "api-keys" }))} />
+                            <SectionNavButton icon={CreditCard} label="Billing" isActive={false} external
+                              onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "billing" }))} />
+                          </>
                         )}
                         {sections.filter((section) => section.id !== "org-general").map((section) => renderSectionNav(section))}
                       </div>
@@ -918,7 +938,8 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                     <h1 className={PAGE_HEADING_CLS}>{currentCloudProject.name}</h1>
                     <p className="text-fg2 m-0 truncate text-xs leading-4.5">{cloudProjectSubtitle(currentCloudProject, cloudOrganization.name, githubLevels.connections?.solo === true)}</p>
                   </header>
-                  <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization} userKey={githubLevels.key}
+                  <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization}
+                    canManage={organization?.role === "owner" || organization?.role === "admin"} userKey={githubLevels.key}
                     connections={githubLevels.connections} limits={githubLevels.projects.limits} localProjects={projects} active={pageActive}
                     onChanged={next => { if (next) patchCloudProject(githubLevels.key, next); githubLevels.refresh(); }}
                     onDeleted={onCloudProjectDeleted}
@@ -926,7 +947,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                 </div>
               )}
               {newProject && cloudOrganization && githubLevels.projects && (
-                <NewProjectDialog organization={cloudOrganization} userKey={githubLevels.key} connections={githubLevels.connections}
+                <NewProjectDialog organization={cloudOrganization} canManage={organization?.role === "owner" || organization?.role === "admin"} userKey={githubLevels.key} connections={githubLevels.connections}
                   projects={githubLevels.projects} active={pageActive} onClose={() => setNewProject(false)}
                   onCreated={created => { setNewProject(false); patchCloudProject(githubLevels.key, created); githubLevels.refresh(); setActive(`project:cloud:${created.id}`); }} />
               )}
@@ -1075,6 +1096,8 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <ShowHiddenWorkspacesRow />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
+        <QuitConfirmSetting surfaceActive={surfaceActive} />
+        <TerminalScrollbackSetting />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
       <ComputerUseSettingsSection surfaceActive={surfaceActive} />
@@ -1099,8 +1122,10 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <KeepAwakeSetting />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
+        <QuitConfirmSetting surfaceActive={surfaceActive} />
         <AnalyticsRow />
         <FullDiskAccessRow surfaceActive={surfaceActive} />
+        <TerminalScrollbackSetting />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
     </div>
@@ -1739,12 +1764,13 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   );
 }
 
-// Branch naming is personal; remote and base branch belong to the repository.
+// Branch naming and merge defaults are personal; remote and base branch belong to the repository.
 function GitDefaultsPanel() {
   return (
     <div className="flex flex-col gap-8">
       <GitDefaultsSection />
       <TaskBranchNamesSection />
+      <MergingSection />
     </div>
   );
 }

@@ -52,6 +52,8 @@ const initialRows: LocalRow[] = [
   { id: "Business B cloud", organizationId: "org_b", placement: "cloud" },
 ];
 
+// ?seat=free|pro|hold gives each business organization that member seat.
+const seat = new URLSearchParams(location.search).get("seat") as OrganizationSummary["seat"] | null;
 function account(id: string): Me {
   const summary = (personal: boolean): OrganizationSummary => ({
     id: `${personal ? "personal" : "org"}_${id}`,
@@ -65,6 +67,7 @@ function account(id: string): Me {
     defaultTeamId: null,
     workspaceCapabilities: { local: true, cloud: !personal },
     teamCapabilities: { multiple: false, canCreate: false },
+    ...(!personal && seat ? { seat } : {}),
   });
   const organizations = id === "many" ? multiOrganizationFixture as OrganizationSummary[] : [summary(true), summary(false)];
   return {

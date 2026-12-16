@@ -9,6 +9,7 @@
 //   browser-frame-crashed { frameName }
 //   browser:frame-permission-answer { id, allow, kinds } → boolean
 
+import { onWindowClosed } from "../window-closed";
 import {
   systemPreferences,
   webFrameMain,
@@ -195,7 +196,7 @@ export function attachIframeFrameAsks(
 
   const popups = new NoticeThrottle();
   const popupDrops = new NoticeThrottle();
-  win.on("closed", () => {
+  onWindowClosed(win, () => {
     stopPolling();
     asks.dispose();
   });

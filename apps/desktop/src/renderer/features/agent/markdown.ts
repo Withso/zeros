@@ -137,7 +137,7 @@ function sanitizeProse(html: string, workspaceImages = false, images = true): st
 /** Render markdown text to sanitised HTML. Returns a string suitable
  *  for `dangerouslySetInnerHTML`. The empty / undefined text shortcut
  *  avoids paying the parse cost on placeholder renders. */
-export function renderMarkdown(text: string, options?: { githubVideos?: boolean; workspaceImages?: boolean; images?: boolean }): string {
+export function renderMarkdown(text: string, options?: { githubVideos?: boolean; workspaceImages?: boolean; images?: boolean; breaks?: boolean; headings?: boolean }): string {
   if (!text) return "";
   // Truncate pathologically long inputs before they hit marked. We
   // measure character length rather than UTF-8 bytes since the
@@ -154,9 +154,20 @@ export function renderMarkdown(text: string, options?: { githubVideos?: boolean;
   // explicit and avoids accidental misuse.
   const safe = options?.githubVideos
     ? renderGithubVideoMarkdown(input)
-    : sanitizeProse(marked.parse(input, { async: false }), options?.workspaceImages, options?.images);
-  return wrapTablesInScroller(safe);
+    : sanitizeProse(marked.parse(input, {
+      async: false,
+      breaks: options?.breaks ?? false,
+      ...(options?.headings === false ? { renderer: headingAsStrongRenderer } : {}),
+    }), options?.workspaceImages, options?.images);
+  return markCallouts(wrapTablesInScroller(safe));
 }
+
+/** A card too small for a heading hierarchy keeps the heading's words as a
+ *  bold paragraph. */
+const headingAsStrongRenderer = new Renderer();
+headingAsStrongRenderer.heading = function ({ tokens }) {
+  return `<p><strong>${this.parser.parseInline(tokens)}</strong></p>\n`;
+};
 
 const GITHUB_ATTACHMENT_URL = /^https:\/\/github\.com\/user-attachments\/assets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
@@ -224,6 +235,21 @@ function wrapTablesInScroller(html: string): string {
   return html
     .replace(/<table>/g, '<div class="zeros-md-table-wrap"><table>')
     .replace(/<\/table>/g, "</table></div>");
+}
+
+const CALLOUT_TITLES = { note: "Note", tip: "Tip", important: "Important", warning: "Warning", caution: "Caution" } as const;
+// GitHub's alert syntax: the marker alone on a quote's first line.
+const CALLOUT = /<blockquote>(\s*)<p>\[!(note|tip|important|warning|caution)\][ \t]*(<\/p>|<br>\n?|\n)/gi;
+
+/** Run on sanitized HTML only: prose cannot carry `class` or data attributes,
+ *  so only this renderer can mark a quote as a callout. */
+function markCallouts(html: string): string {
+  if (!html.includes("[!")) return html;
+  return html.replace(CALLOUT, (_match, space: string, type: string, end: string) => {
+    const kind = type.toLowerCase() as keyof typeof CALLOUT_TITLES;
+    const title = `<p class="zeros-md-callout-title">${CALLOUT_TITLES[kind]}</p>`;
+    return `<blockquote class="zeros-md-callout" data-callout="${kind}">${space}${title}${end === "</p>" ? "" : "<p>"}`;
+  });
 }
 
 // ──────────────────────────────────────────────────────────
@@ -340,7 +366,7 @@ function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): M
     // slice or those links would render as literal text.
     const slice = prose as unknown as TokensList;
     slice.links = tokens.links;
-    const html = wrapTablesInScroller(sanitizeProse(marked.parser(slice), !fileLink));
+    const html = markCallouts(wrapTablesInScroller(sanitizeProse(marked.parser(slice), !fileLink)));
     segments.push({
       type: "html",
       html: linkifyFilePaths(html, fileLink),

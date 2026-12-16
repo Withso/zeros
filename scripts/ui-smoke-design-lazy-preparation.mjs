@@ -1,4 +1,4 @@
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 /** A held engine batch exercises the production navigation adapter, cache,
  * residency, Layers and editing authority. Native source I/O is covered by
@@ -68,7 +68,7 @@ export async function runDesignLazyPreparationSmoke({ page: parent, check, captu
   await capture?.();
   // Layers selects/reveals using metadata while a fresh source is still held.
   await page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.hold());
-  await page.locator('[data-design-frame-row="distant-0.html"]').click();
+  await editLayer(page, page.locator('[data-design-frame-row="distant-0.html"]'));
   await page.waitForFunction(() => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness.selectedFrame === "distant-0.html");
   await page.locator('[data-design-frame="distant-0.html"][data-design-preparing]').waitFor({ state: "attached" });
   check("Layers can navigate to a cold frame, which shows only its bare surface", await page.evaluate(() => {
@@ -99,7 +99,7 @@ export async function runDesignLazyPreparationSmoke({ page: parent, check, captu
     const view = window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness;
     return view.selectedFrame === "distant-0.html" && view.frameSelected === false;
   }));
-  await page.locator('[data-design-frame-row="distant-0.html"]').click();
+  await editLayer(page, page.locator('[data-design-frame-row="distant-0.html"]'));
   const emptyPoint = await page.evaluate(() => {
     const viewport = document.querySelector('[data-design-canvas-viewport]');
     const rect = viewport.getBoundingClientRect();

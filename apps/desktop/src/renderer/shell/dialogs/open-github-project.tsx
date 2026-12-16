@@ -26,15 +26,18 @@ import {
   dialogPickFolder,
   isGitErrorShape,
   workspaceClone,
+  workspaceInspectFolder,
 } from "../../platform/git";
 import {
   notifyProjectsChanged,
   notifyWorkspacesChanged,
 } from "../../state/use-projects";
-import { upsertProject } from "../../state/projects-store";
+import { normalizeProjectRoot, upsertProject } from "../../state/projects-store";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { getActiveOrganizationSnapshot, getOrganizationStoreGeneration, useActiveOrganization, useTeams } from "../../features/team/team-store";
 import { cloudOrganizationFor } from "../../features/team/cloud-owner";
+import { cloudCreateSeatReason } from "../../features/team/organization-capabilities";
+import { UpgradeToProButton } from "../../features/team/organization-plan";
 import { parseRemote } from "../pr/github-url";
 import { createCloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { useCloudBranchPrefix } from "../../features/settings/use-cloud-branch-prefix";
@@ -45,7 +48,9 @@ import { cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { useWorkspaceDispatch } from "../../state/store";
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
-import { cloneErrorGuidance } from "./clone-error-guidance";
+import { cloneErrorGuidance, sameRepository } from "./clone-error-guidance";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
+import { LocalGithubRepositories } from "./local-github-repositories";
 
 interface OpenGithubProjectDialogProps {
   open: boolean;
@@ -80,6 +85,23 @@ function previewDirName(url: string): string {
     if (last) return last;
   }
   return "";
+}
+
+/** The folder a clone would create, when it already holds this repository. */
+async function existingCopy(parentFolder: string, url: string): Promise<string | null> {
+  const name = previewDirName(url);
+  if (!name) return null;
+  const target = `${parentFolder.trim().replace(/\/+$/, "")}/${name}`;
+  try {
+    const inspect = await workspaceInspectFolder(target);
+    // Only a primary checkout of the same repository, not a folder inside
+    // another repository or a linked worktree.
+    const own = inspect.isRepo && !inspect.isWorktree && inspect.mainRoot !== null &&
+      normalizeProjectRoot(inspect.mainRoot) === normalizeProjectRoot(target);
+    return own && sameRepository(inspect.originUrl, url) ? target : null;
+  } catch {
+    return null;
+  }
 }
 
 export function OpenGithubProjectDialog(props: OpenGithubProjectDialogProps) {
@@ -127,6 +149,7 @@ function ScopedOpenGithubProjectDialog({
       (source?.host === "github.com" && computer.repositories && !installed ? "Add this repository to your Cloud Computer first." : null))
     : null;
   const dispatch = useWorkspaceDispatch();
+  const openGithubSettings = useOpenGithubSettings();
   const cloudIntent = useRef<{ fingerprint: string; key: string; repository: { owner: string; name: string }; branchPrefix: string | null | undefined } | null>(null);
 
   useEffect(() => {
@@ -195,9 +218,34 @@ function ScopedOpenGithubProjectDialog({
         });
       } catch (err) {
         if (!mounted.current) return;
-        const guidance = cloneErrorGuidance(err, "local");
+        if (isGitErrorShape(err) && err.code === "WORKSPACE_ALREADY_EXISTS") {
+          const existing = await existingCopy(parentFolder, url.trim());
+          if (!mounted.current) return;
+          if (existing) {
+            toast("This repository is already cloned here", {
+              description: existing,
+              action: {
+                label: "Open it",
+                onClick: () => {
+                  onCloned?.({ repoRoot: existing });
+                  onOpenChange(false);
+                },
+              },
+            });
+            return;
+          }
+        }
+        const guidance = cloneErrorGuidance(err, "local", url);
         if (!guidance) throw err;
-        toast.error("Couldn't clone repository", { description: guidance });
+        const fix = guidance.fix;
+        toast.error("Couldn't clone repository", {
+          description: guidance.description,
+          ...(fix?.kind === "use-https"
+            ? { action: { label: "Use HTTPS instead", onClick: () => { if (mounted.current) setUrl(fix.url); } } }
+            : fix?.kind === "open-github-settings"
+              ? { action: { label: "Open GitHub settings", onClick: () => { onOpenChange(false); openGithubSettings(); } } }
+              : {}),
+        });
         return;
       }
       upsertProject({
@@ -249,13 +297,18 @@ function ScopedOpenGithubProjectDialog({
         <DialogBody className="gap-5">
           {cloudReason && (computer.required
             ? <CloudComputerV2CreateNotice required reason={computer.reason} canManage={computer.canManage} warm={computer.warm} onOpenSettings={() => onOpenChange(false)} />
-            : <p className="text-fg2 text-xs" role="status">{cloudReason}</p>)}
+            : <div className="flex flex-col gap-2">
+              <p className="text-fg2 text-xs" role="status">{cloudReason}</p>
+              {cloudReason === cloudCreateSeatReason(availability.cloudOrganization) &&
+                <UpgradeToProButton organization={availability.cloudOrganization} />}
+            </div>)}
           {cloud && me && organization && <CloudRepositoryPicker userId={me.user.id} organizationId={organization.id}
             active={open} disabled={busy} value={repositories} onManageConnections={() => onOpenChange(false)} onChange={(selected, fixtureOnly) => {
               setRepositories(selected);
               setFixtureOnly(fixtureOnly === true);
               if (selected[0]) setUrl(`https://github.com/${selected[0].owner}/${selected[0].name}`);
             }} />}
+          {!cloud && <LocalGithubRepositories accountId={me?.user.id} active={open} selectedUrl={url} onPick={setUrl} />}
           {/* URL */}
           <div className="flex flex-col gap-1.5">
             <label htmlFor="og-url" className="text-fg1 text-sm font-medium">
@@ -270,12 +323,14 @@ function ScopedOpenGithubProjectDialog({
               spellCheck={false}
               className="text-xs"
             />
-            {url.trim() && !urlIsValid && (
+            {url.trim() && !urlIsValid ? (
               <p className="text-red-text text-xs">
                 That doesn't look like a git URL — use https://… or
                 git@host:owner/repo.git
               </p>
-            )}
+            ) : !cloud ? (
+              <p className="text-fg3 text-xs">HTTPS uses your Zeros GitHub sign-in.</p>
+            ) : null}
           </div>
 
           {/* Parent folder */}

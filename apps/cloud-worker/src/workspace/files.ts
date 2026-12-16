@@ -3,7 +3,7 @@ import { lstat, open, readdir, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
-import { MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
+import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
 import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { boundedInteger, commandRunner, type CommandRunner } from "./commands";
 import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
@@ -92,15 +92,20 @@ export class FileService {
           return { kind: documentMime ? "binary" : videoMime ? "video" : "image", path, bytes: info.size, media: { mimeType: mime, version: fileMediaVersion(info) } };
         }
         if (documentMime) return { kind: "binary", path, bytes: info.size };
+        // A file with no preview still streams, bounded, for download.
+        const download = <T extends object>(result: T) =>
+          streamMedia && info.size <= MAX_FILE_MEDIA_BYTES
+            ? { ...result, media: { mimeType: FILE_DOWNLOAD_MIME_TYPE, version: fileMediaVersion(info) } }
+            : result;
         const limit = mime ? IMAGE_LIMIT : TEXT_LIMIT;
-        if (info.size > limit) return { kind: "too-large", path, bytes: info.size };
+        if (info.size > limit) return mime ? { kind: "too-large", path, bytes: info.size } : download({ kind: "too-large", path, bytes: info.size });
         const buffer = Buffer.alloc(Math.min(info.size + 1, limit + 1));
         const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
         await this.checked.assertDescriptor(file);
         if (bytesRead > limit) return { kind: "too-large", path, bytes: bytesRead };
         const data = buffer.subarray(0, bytesRead), bytes = data.length;
         if (mime) return { kind: videoMime ? "video" : "image", path, bytes, dataUrl: `data:${mime};base64,${data.toString("base64")}` };
-        if (data.subarray(0, 8000).includes(0)) return { kind: "binary", path, bytes };
+        if (data.subarray(0, 8000).includes(0)) return download({ kind: "binary", path, bytes });
         return { kind: "text", path, bytes, content: data.toString("utf8") };
       } finally { await file.close(); }
     } catch (error) {
@@ -116,7 +121,6 @@ export class FileService {
 
   private async readRange(params: Record<string, unknown>): Promise<unknown> {
     const range = fileMediaRangeSchema.parse(params);
-    if (!fileMediaType(range.path)) throw new WorkspaceError("VALIDATION_FAILED", "This file is not previewable media.");
     const file = await this.checked.file(range.path);
     try {
       const info = await file.stat();

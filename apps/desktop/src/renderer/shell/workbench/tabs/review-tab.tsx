@@ -50,7 +50,9 @@ import {
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
-import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, reviewCommentViewer, summarizeChecks } from "./review-model";
+import { mergeFailureToast } from "../../pr/merge-failure-toast";
+import { useWaitForAllChecks } from "../../../features/settings/wait-for-all-checks";
+import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, approvingViewer, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
   githubPullRequestRepository,
   reviewCommentDocument,
@@ -85,7 +87,7 @@ import {
 } from "../tab-status";
 import { ReviewCommitsSection } from "./review-commits";
 import { ReviewChecksSection } from "./review-checks";
-import { useReviewCheckAnnotations } from "./review-check-annotations";
+import { useReviewCheckAnnotations, useReviewCheckLogs } from "./review-check-annotations";
 import { useReviewCommitChats } from "./review-commit-chats";
 import { ReviewTimelineSection } from "./review-timeline";
 import type { ReviewSubtab } from "../tab-model";
@@ -199,6 +201,7 @@ export function ReviewView({
   sub,
   onSubChange,
   gitStatus,
+  fixInstructions,
 }: {
   provider: ReviewProvider;
   workspaceId: string;
@@ -222,10 +225,12 @@ export function ReviewView({
   /** Overview's Git status card: the shared PR status island in its
    *  git-status presentation, owned by the surface that knows the workspace. */
   gitStatus?: React.ReactNode;
+  /** The repository's Fix errors prompt, appended to failing-check briefs. */
+  fixInstructions?: string;
 }) {
   const repositoryLabel = reviewRepositoryLabel(workspaceId, repoSlug);
   const filesKey = reviewFilesKey(provider.cacheKey, workspaceId, prNumber, baseBranch);
-  const { snap, refresh, postComment, merge, markReady, updateBody, rerunFailedChecks } = useReviewLiveData({
+  const { snap, refresh, postComment, merge, markReady, updateBody, updateTitle, rerunFailedChecks, approve } = useReviewLiveData({
     provider,
     workspaceId,
     prNumber,
@@ -237,6 +242,7 @@ export function ReviewView({
     workspaceId,
     prNumber,
   });
+  const checkLogs = useReviewCheckLogs({ provider, workspaceId, prNumber });
   const islandKind = usePrIslandKind(workspaceId, prNumber);
   const acting = useWorkspaceGitActionClaim(workspaceId);
   const [busy, setBusy] = useState(false);
@@ -568,14 +574,15 @@ export function ReviewView({
       { files: 0, additions: 0, deletions: 0 },
     );
   }, [snap.pr, files, filesLoading]);
+  const waitForAllChecks = useWaitForAllChecks();
   const statusStabilityKey = `${workspaceId}#${provider.cacheKey}#${prNumber}@${snap.pr?.baseBranch ?? baseBranch}:${snap.pr?.headSha ?? "unknown"}`;
   const statusResolution = useMemo(() => {
     if (!snap.pr) return { view: null, coldChecking: false, mergeabilityChecking: false };
-    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline });
+    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline, fixInstructions, waitForAllChecks });
     const mergeabilityChecking = isPrStatusViewChecking(derived);
     const stable = stabilizeReviewPrStatusView(statusStabilityKey, derived);
     return { view: stable ?? derived, coldChecking: stable === null, mergeabilityChecking };
-  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline]);
+  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline, fixInstructions, waitForAllChecks]);
   const statusView = statusResolution.view;
   const statusUnavailable = savedCopy ? !!snap.error : reviewStatusUnavailable(snap);
   const statusLoading = savedCopy
@@ -642,16 +649,34 @@ export function ReviewView({
         notifyWorkspacesChanged(repoSlug ?? undefined);
         toast.success(`PR #${prNumber} merged`);
       } catch (e) {
-        toast.error(`Couldn’t merge PR #${prNumber}`, {
-          description: humanGitError(e),
-        });
+        mergeFailureToast(`Couldn’t merge PR #${prNumber}`, e, snap.pr?.url, humanGitError);
       } finally {
         setBusy(false);
         releaseWorkspaceGitAction(owner);
       }
     },
-    [agentWorking, merge, prNumber, repoSlug, savedCopy, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
+    [agentWorking, merge, prNumber, repoSlug, savedCopy, snap.pr?.url, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
   );
+
+  const [approving, setApproving] = useState(false);
+  const runApprove = useCallback(async () => {
+    if (!approve || agentWorking || savedCopy) return;
+    setApproving(true);
+    try {
+      await approve();
+      toast.success(`Approved PR #${prNumber}`);
+    } catch (e) {
+      mergeFailureToast(`Couldn’t approve PR #${prNumber}`, e, snap.pr?.url, humanGitError,
+        "Someone pushed to this PR after you loaded it, so Zeros didn't approve commits you haven't seen.");
+    } finally {
+      setApproving(false);
+    }
+  }, [agentWorking, approve, prNumber, savedCopy, snap.pr?.url]);
+  const viewerLogin = commentViewer?.login ?? null;
+  const approveOffer = useMemo(() => {
+    const login = approve && !savedCopy ? approvingViewer(snap.pr, viewerLogin, snap.timeline) : null;
+    return login ? { login, busy: approving, onApprove: () => void runApprove() } : null;
+  }, [approve, approving, runApprove, savedCopy, snap.pr, snap.timeline, viewerLogin]);
 
   const runRerunFailed = useCallback(async () => {
     if (!rerunFailedChecks) return;
@@ -734,8 +759,10 @@ export function ReviewView({
           hostLabel={provider.hostLabel}
           prUrl={prUrl}
           changes={changeCounts}
+          deployments={snap.checks?.deployments}
           savedAt={savedCopy && snap.error ? snap.restoredAt : null}
           onRefresh={() => void refresh()}
+          onSaveTitle={savedCopy ? null : updateTitle}
         />
         <ReviewSubnav
           sub={sub}
@@ -769,6 +796,7 @@ export function ReviewView({
                 onMerge={(method) => void runMerge(method)}
                 onMarkReady={() => void runMarkReady()}
                 onAddToChat={addToChat}
+                approve={approveOffer}
               />
             }
             comments={
@@ -851,6 +879,9 @@ export function ReviewView({
               onRetry={() => void refresh()}
               onRerunFailed={rerunFailedChecks && !savedCopy ? runRerunFailed : undefined}
               checkAnnotations={checkAnnotations}
+              fixInstructions={fixInstructions}
+              active={active}
+              checkLogs={checkLogs}
             />
           </div>
         )}

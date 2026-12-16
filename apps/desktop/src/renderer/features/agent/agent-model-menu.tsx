@@ -35,6 +35,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 import { Check, ChevronRight, Settings } from "lucide-react";
 
@@ -55,6 +56,7 @@ import {
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives/popover";
@@ -85,7 +87,7 @@ import {
   modelForNewChat,
 } from "./new-chat-defaults";
 import { FAVORITES_SIZE, useFavorites } from "./model-dock";
-import { startBackgroundSignIn, supportsBackgroundSignIn } from "./background-signin";
+import { startBackgroundSignIn, supportsBackgroundSignIn, useBackgroundSignIn } from "./background-signin";
 import {
   rememberedModelContext,
   resolveModelConfiguration,
@@ -491,9 +493,10 @@ export function AgentModelMenu({
       ? { agent: group.agent, family: group.family, model, unavailable: rowUnavailable(group.agent, model) }
       : null;
     const provider = registry?.find((agent) => agent.id === entry.agentId);
-    const label = displayModelLabel(entry.agentId, model?.label ?? resolveModelOption(entry.agentId, entry.model, null)?.label ?? entry.model);
+    const fullLabel = model?.label ?? resolveModelOption(entry.agentId, entry.model, null)?.label ?? entry.model;
+    const label = displayModelLabel(entry.agentId, fullLabel);
     const active = !!row && currentFamily === row.family && activeModel === row.model.value;
-    return { entry, row, label, active, iconUrl: provider?.icon ?? null, agentName: provider?.name || familyTitle(agentFamily(entry.agentId)) || entry.agentId };
+    return { entry, row, label, fullLabel, active, iconUrl: provider?.icon ?? null, agentName: provider?.name || familyTitle(agentFamily(entry.agentId)) || entry.agentId };
   });
   const extraRow = activeRow && !favoriteRows.some((favorite) => favorite.active) ? activeRow : null;
 
@@ -546,20 +549,34 @@ export function AgentModelMenu({
     onOpenChange(false);
   };
 
-  // A favorite whose agent is signed out opens that agent's sign-in; once it
-  // succeeds the chat switches to that favorite.
+  // A favorite whose agent is signed out closes the picker and opens that
+  // agent's sign-in in place: a card above the pill (Chat-Pick-17). Once the
+  // sign-in succeeds the chat switches to that favorite; Esc or a click away
+  // keeps the current model.
+  const [signInCard, setSignInCard] = useState<SignInTarget | null>(null);
   const signInFor = (favorite: (typeof favoriteRows)[number]) => {
     const { agentId, model } = favorite.entry;
-    returnFocusOnCloseRef.current = true;
     onOpenChange(false);
-    if (supportsBackgroundSignIn(agentId)) {
-      void startBackgroundSignIn(agentId).then((result) => {
-        if (result.ok) onSelect({ agentId, agentName: favorite.agentName, model });
-      });
-      return;
+    setSignInCard({ agentId, model, agentName: favorite.agentName, iconUrl: favorite.iconUrl });
+  };
+  const signInCardRef = useRef(signInCard);
+  signInCardRef.current = signInCard;
+  const startSignIn = async (target: SignInTarget): Promise<string | null> => {
+    if (!supportsBackgroundSignIn(target.agentId)) {
+      // No sign-in that runs from the chat (Antigravity, OpenCode): the
+      // agent's own Settings page is the fallback.
+      setSignInCard(null);
+      requestProviderSettings(target.agentId);
+      useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      return null;
     }
-    requestProviderSettings(agentId);
-    useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+    const result = await startBackgroundSignIn(target.agentId);
+    if (!result.ok) return result.error ?? "Sign-in didn't finish. Try again.";
+    if (signInCardRef.current === target) {
+      setSignInCard(null);
+      onSelect({ agentId: target.agentId, agentName: target.agentName, model: target.model });
+    }
+    return null;
   };
   const pickFavorite = (index: number) => {
     const favorite = favoriteRows[index];
@@ -648,10 +665,21 @@ export function AgentModelMenu({
   const shortcutRange = favoriteRows.length > 1 ? `⌃⌘1–${favoriteRows.length}` : "⌃⌘1";
 
   return (
+    <>
+    <SignInCard
+      target={signInCard}
+      anchorRef={triggerRef}
+      onSignIn={startSignIn}
+      onDismiss={() => setSignInCard(null)}
+      onCloseFocus={onCloseFocus}
+    />
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
-        if (nextOpen) returnFocusOnCloseRef.current = false;
+        if (nextOpen) {
+          returnFocusOnCloseRef.current = false;
+          setSignInCard(null);
+        }
         onOpenChange(nextOpen);
       }}
     >
@@ -701,7 +729,7 @@ export function AgentModelMenu({
             }
           }}
         >
-          <CommandInput value={search} onValueChange={setSearch} placeholder="Search models" />
+          <CommandInput value={search} onValueChange={setSearch} onClear={() => setSearch("")} placeholder="Search models" />
           {groups.length > 0 || dock.entries.length > 0 || pageAgents.length > 0 ? (
             <CommandList
               data-model-page={searching ? "search" : pageAgent ? pageAgent.id : "favorites"}
@@ -730,6 +758,8 @@ export function AgentModelMenu({
                       configuration={configurationFor(row, isActive)}
                       isActive={isActive}
                       redirects={redirectCrossAgent && row.family !== currentFamily}
+                      showIcon={false}
+                      showCheck={false}
                       highlightMode={hlMode}
                       showCmdkSelection={showCmdkSelection}
                       onPick={() => pick(row)}
@@ -737,8 +767,17 @@ export function AgentModelMenu({
                   </Fragment>
                 );
               }) : pageAgent ? (
-                pageLoading ? (
-                  <div data-model-page-loading aria-busy="true" className="flex flex-col">
+                // Bars while the list loads; a failed check keeps their
+                // height (nothing to click) so the picker never jumps.
+                pageLoading || pageRows.length === 0 ? (
+                  <div
+                    data-model-page-loading={pageLoading ? "" : undefined}
+                    data-model-page-failed={pageLoading ? undefined : ""}
+                    aria-busy={pageLoading ? "true" : undefined}
+                    aria-label={pageLoading ? undefined : `${groupTitle(pageAgent, agentFamily(pageAgent.id))} models are unavailable`}
+                    role={pageLoading ? undefined : "status"}
+                    className="flex flex-col"
+                  >
                     {[96, 120, 80, 108].map((width) => (
                       <div key={width} className={cn("flex items-center px-3", MODEL_ROW_HEIGHT)}>
                         <SkeletonLine className="h-3" style={{ width }} />
@@ -756,6 +795,7 @@ export function AgentModelMenu({
                       configuration={configurationFor(row, isActive)}
                       isActive={isActive}
                       redirects={redirectCrossAgent && row.family !== currentFamily}
+                      showIcon={false}
                       highlightMode={hlMode}
                       showCmdkSelection={showCmdkSelection}
                       onPick={() => pick(row)}
@@ -776,6 +816,7 @@ export function AgentModelMenu({
                         agentId={favorite.entry.agentId}
                         iconUrl={favorite.iconUrl}
                         label={favorite.label}
+                        fullLabel={favorite.fullLabel}
                         metadata={metadata}
                         isActive={favorite.active}
                         favorite
@@ -833,6 +874,82 @@ export function AgentModelMenu({
         {footer}
       </PopoverContent>
     </Popover>
+    </>
+  );
+}
+
+type SignInTarget = { agentId: string; model: string; agentName: string; iconUrl: string | null };
+
+/** The in-place sign-in for a signed-out favorite: the agent's logo and name,
+ *  then one Sign in button, anchored where the picker opens. */
+function SignInCard({
+  target,
+  anchorRef,
+  onSignIn,
+  onDismiss,
+  onCloseFocus,
+}: {
+  target: SignInTarget | null;
+  anchorRef: RefObject<HTMLButtonElement | null>;
+  onSignIn: (target: SignInTarget) => Promise<string | null>;
+  onDismiss: () => void;
+  onCloseFocus?: () => void;
+}) {
+  return (
+    <Popover open={!!target} onOpenChange={(next) => { if (!next) onDismiss(); }}>
+      <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLButtonElement>} />
+      {target && (
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={6}
+          size="sm"
+          padding="none"
+          data-model-signin-card={target.agentId}
+          className="flex flex-col gap-2 p-2.5"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            onCloseFocus?.();
+          }}
+        >
+          <SignInCardBody key={`${target.agentId}:${target.model}`} target={target} onSignIn={onSignIn} />
+        </PopoverContent>
+      )}
+    </Popover>
+  );
+}
+
+/** Mounted only while the card shows, so its sign-in subscription runs then. */
+function SignInCardBody({
+  target,
+  onSignIn,
+}: {
+  target: SignInTarget;
+  onSignIn: (target: SignInTarget) => Promise<string | null>;
+}) {
+  const { phase } = useBackgroundSignIn(target.agentId);
+  const busy = phase === "starting" || phase === "waiting";
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <div className="text-fg1 flex items-center gap-2 text-xs">
+        <AgentIcon agentId={target.agentId} iconUrl={target.iconUrl} size={14} className="shrink-0" />
+        <span className="min-w-0 truncate">{target.agentName}</span>
+      </div>
+      {error && <p role="alert" className="text-fg2 text-xs">{error}</p>}
+      <Button
+        type="button"
+        variant="primary"
+        className="w-full"
+        disabled={busy}
+        onClick={() => {
+          setError(null);
+          void onSignIn(target).then(setError);
+        }}
+      >
+        {phase === "waiting" ? "Waiting for browser sign-in…" : busy ? "Signing in…" : "Sign in"}
+      </Button>
+    </>
   );
 }
 
@@ -871,12 +988,15 @@ function ListItem({
   agentId,
   iconUrl,
   label,
+  fullLabel,
   badge,
   metadata,
   isActive,
   disabled = false,
   title,
   favorite = false,
+  showIcon = true,
+  showCheck = true,
   ariaLabel,
   highlightMode,
   showCmdkSelection,
@@ -886,17 +1006,26 @@ function ListItem({
   agentId: string;
   iconUrl: string | null;
   label: string;
+  /** The catalog's own name, shown when the shortened label is cut off. */
+  fullLabel?: string;
   badge?: string;
   metadata: string[];
   isActive: boolean;
   disabled?: boolean;
   title?: string;
   favorite?: boolean;
+  /** Favorites and the outside-favorites row carry the logo; agent pages and
+   *  search rows don't (their agent is the page or the group heading). */
+  showIcon?: boolean;
+  /** Search results show nothing at their right end. */
+  showCheck?: boolean;
   ariaLabel?: string;
   highlightMode: "idle" | "pointer" | "left" | "kb";
   showCmdkSelection: boolean;
   onPick: () => void;
 }) {
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const [nameHint, setNameHint] = useState(false);
   return (
     <CommandItem
       value={value}
@@ -914,17 +1043,26 @@ function ListItem({
       )}
       onSelect={onPick}
     >
-      <AgentIcon agentId={agentId} iconUrl={iconUrl} size={14} className="shrink-0" />
+      {showIcon && <AgentIcon agentId={agentId} iconUrl={iconUrl} size={14} className="shrink-0" />}
       <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" data-model-row-details title={title}>
-        <span data-model-name className="max-w-full shrink-0 truncate text-xs">{label}</span>
+        <Tooltip
+          label={title ? undefined : fullLabel ?? label}
+          open={nameHint}
+          onOpenChange={(open) => {
+            const name = nameRef.current;
+            setNameHint(open && !!name && name.scrollWidth > name.clientWidth);
+          }}
+        >
+          <span ref={nameRef} data-model-name className="max-w-full shrink-0 truncate text-xs">{label}</span>
+        </Tooltip>
         {badge && <span className="text-fg3 text-2xxs">{badge}</span>}
         {metadata.length > 0 && (
-          <span data-model-metadata className="text-fg2 min-w-0 truncate text-xs opacity-80">
+          <span data-model-metadata className="text-fg2 min-w-0 truncate text-xs">
             <ModelMetadata parts={metadata} />
           </span>
         )}
       </span>
-      {isActive && <Check role="img" aria-label="Selected model" className="text-fg1 size-3.5 shrink-0" />}
+      {isActive && showCheck && <Check role="img" aria-label="Selected model" className="text-fg1 size-3.5 shrink-0" />}
     </CommandItem>
   );
 }
@@ -935,6 +1073,8 @@ function ModelRowItem({
   configuration,
   isActive,
   redirects,
+  showIcon = true,
+  showCheck = true,
   highlightMode,
   showCmdkSelection,
   onPick,
@@ -944,6 +1084,8 @@ function ModelRowItem({
   configuration: ModelConfiguration;
   isActive: boolean;
   redirects: boolean;
+  showIcon?: boolean;
+  showCheck?: boolean;
   highlightMode: "idle" | "pointer" | "left" | "kb";
   showCmdkSelection: boolean;
   onPick: () => void;
@@ -955,11 +1097,14 @@ function ModelRowItem({
       agentId={row.agent.id}
       iconUrl={row.agent.icon ?? null}
       label={label}
+      fullLabel={row.model.label}
       badge={row.model.badge}
       metadata={rowMetadata(row, configuration)}
       isActive={isActive}
       disabled={row.unavailable}
       title={row.unavailable ? unavailableReason(row) : undefined}
+      showIcon={showIcon}
+      showCheck={showCheck}
       ariaLabel={redirects
         ? `Open ${label} in a new chat with ${groupTitle(row.agent, row.family)}`
         : `Select ${label}${rowSpeedLabel(row, configuration)}`}

@@ -9,6 +9,8 @@ import type {
 
 import type { RuntimeClient } from "./ws-client";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./cloud-workspace-key";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { remoteUnavailableError } from "./cloud-runtime-wire";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
@@ -72,6 +74,7 @@ interface WorkspaceErrorLike {
   /** Remediation hint the engine attaches to structured GitErrors. */
   remediation?: string;
   context?: WorkspaceErrorMessage["context"];
+  detail?: WorkspaceErrorMessage["detail"];
 }
 
 /** Preserve the engine's code and remediation so isGitErrorShape and humanError can surface the recovery hint. */
@@ -79,12 +82,15 @@ export class WorkspaceOpError extends Error {
   readonly code: string;
   readonly remediation?: string;
   readonly context?: WorkspaceErrorMessage["context"];
+  /** Cloud worker's closed reason a Git command failed, such as `auth_rejected`. */
+  readonly detail?: string;
   constructor(resp: WorkspaceErrorLike) {
     super(resp.message || `workspace op '${resp.op}' failed`);
     this.name = "WorkspaceOpError";
     this.code = resp.code;
     if (resp.remediation) this.remediation = resp.remediation;
     if (resp.context) this.context = resp.context;
+    if (typeof resp.detail === "string") this.detail = resp.detail;
   }
 }
 
@@ -775,6 +781,9 @@ export async function bridgeChatTitleSeedsByOwner(
   bridge: RuntimeClient,
   chatIds: readonly string[],
 ): Promise<ChatTitleSeedWire[]> {
+  // Refuse the whole batch before any read: a remote id must not ride in the
+  // Local group.
+  if (chatIds.some(isRemoteDestinationValue)) throw remoteUnavailableError();
   const local: string[] = [];
   const cloud = new Map<string, string[]>();
   for (const id of chatIds) {
@@ -963,15 +972,18 @@ export interface MessageSearchHit {
   createdAt: number;
 }
 
-/** Cross-chat and cross-agent full-text search over transcripts. */
+/** Cross-chat and cross-agent full-text search over transcripts. A cloud
+ *  workspace is searched by its folder, from the history mirror. */
 export async function bridgeMessageSearch(
   bridge: RuntimeClient,
   query: string,
   limit?: number,
+  folder?: string,
 ): Promise<MessageSearchHit[]> {
   const r = (await workspaceOp(bridge, "messages.search", {
     query,
     ...(limit !== undefined ? { limit } : {}),
+    ...(folder !== undefined ? { folder } : {}),
   })) as { hits?: MessageSearchHit[] } | undefined;
   return r?.hits ?? [];
 }
@@ -1642,6 +1654,18 @@ export async function bridgeGhPrCheckAnnotations(
   );
 }
 
+export async function bridgeGhPrCheckLog(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; checkRunId: number },
+): Promise<unknown> {
+  return workspaceOp(
+    bridge,
+    "gh.prCheckLog",
+    { workspaceId: args.workspaceId, checkRunId: args.checkRunId },
+    NETWORK_GIT_TIMEOUT_MS,
+  );
+}
+
 export async function bridgeGhPrRerunFailed(
   bridge: RuntimeClient,
   args: { workspaceId: string; prNumber: number; headSha: string },
@@ -1787,6 +1811,7 @@ export async function bridgeGhPrMerge(
     workspaceId: string;
     prNumber: number;
     method: "squash" | "merge" | "rebase";
+    expectedHeadSha?: string;
     commitTitle?: string;
     commitMessage?: string;
   },
@@ -1798,6 +1823,7 @@ export async function bridgeGhPrMerge(
       workspaceId: args.workspaceId,
       prNumber: args.prNumber,
       method: args.method,
+      ...(args.expectedHeadSha ? { expectedHeadSha: args.expectedHeadSha } : {}),
       commitTitle: args.commitTitle,
       commitMessage: args.commitMessage,
     },
@@ -1821,6 +1847,11 @@ export async function bridgeGhBranchList(
   args: { owner: string; repo: string },
 ): Promise<import("../git").GithubBranch[]> {
   return (await workspaceOp(bridge, "gh.branchList", { ...args })) as import("../git").GithubBranch[];
+}
+
+/** The Mac's GitHub account's repositories, most recently pushed first (Local only). */
+export async function bridgeGhRepoList(bridge: RuntimeClient): Promise<import("../git").GithubRepositoryRow[]> {
+  return (await workspaceOp(bridge, "gh.repoList", {})) as import("../git").GithubRepositoryRow[];
 }
 
 export async function bridgeGhPrList(
@@ -2144,6 +2175,7 @@ export async function bridgeWorkspaceArchive(
   archivedAt: number;
   stashRef: string | null;
   workspace?: Workspace;
+  archiveScriptError?: string;
 }> {
   // Archive scripts and worktree removal need the same lifecycle budget as creation.
   return (await workspaceOp(
@@ -2155,20 +2187,21 @@ export async function bridgeWorkspaceArchive(
     archivedAt: number;
     stashRef: string | null;
     workspace?: Workspace;
+    archiveScriptError?: string;
   };
 }
 
 export async function bridgeWorkspaceContinueOnNewBranch(
   bridge: RuntimeClient,
   args: { workspaceId: string; baseBranch?: string; mergedSha?: string },
-): Promise<{ branch: string; conflicts?: string[] }> {
+): Promise<{ branch: string; conflicts?: string[]; startCommit?: string }> {
   // Allow the bounded remote fetch to settle; legacy engines omit the carried-edit conflicts.
   return (await workspaceOp(
     bridge,
     "workspace.continueOnNewBranch",
     { ...args },
     60_000,
-  )) as { branch: string; conflicts?: string[] };
+  )) as { branch: string; conflicts?: string[]; startCommit?: string };
 }
 
 export async function bridgeWorkspaceRestore(

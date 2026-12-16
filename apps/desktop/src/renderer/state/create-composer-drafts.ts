@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { registerAttachmentSourceOwner } from "../features/agent/attachment-source-retention";
 import type { ComposerAttachment } from "../features/agent/composer-attachments";
 import { composerDraftHasPayload } from "./composer-draft-payload";
+import { isRemoteDestinationValue } from "./remote-destination";
 import type { ComposerDraft } from "./store";
 
 export const CREATE_DRAFT_STORAGE_KEY = "zeros:create-composer-drafts:v1";
@@ -54,7 +55,8 @@ export function parseCreateComposerDraftKey(key: string): CreateDraftScope | nul
     if (!Array.isArray(value) || value.length !== 3 ||
       typeof value[0] !== "string" || !value[0] || value[0].length > 2048 ||
       !["local", "cloud"].includes(value[1]) ||
-      (value[2] !== null && (typeof value[2] !== "string" || !value[2] || value[2].length > 8192))) return null;
+      (value[2] !== null && (typeof value[2] !== "string" || !value[2] || value[2].length > 8192)) ||
+      isRemoteDestinationValue(value[0]) || isRemoteDestinationValue(value[2])) return null;
     return { owner: value[0], placement: value[1], project: value[2] };
   } catch { return null; }
 }

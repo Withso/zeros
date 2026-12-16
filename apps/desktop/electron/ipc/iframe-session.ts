@@ -14,6 +14,7 @@
 // ../browser/local-dev-servers.ts). Re-registering on window re-creation
 // replaces the handler; the lister itself is shared.
 
+import { onWindowClosed } from "../window-closed";
 import { type BrowserWindow } from "electron";
 import { setCommand } from "./router";
 import { attachIframeLoadFailureReporter } from "./iframe-load-failures";
@@ -78,7 +79,7 @@ export function registerIframeSessionCommands(opts: {
     listLocalDevServers(await resolveLocalDevServerScope(args)),
   );
 
-  opts.mainWindow.on("closed", () => {
+  onWindowClosed(opts.mainWindow, () => {
     if (mainWindowRef === opts.mainWindow) mainWindowRef = null;
   });
 }

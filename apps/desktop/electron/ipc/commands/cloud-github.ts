@@ -89,6 +89,9 @@ export const cloudPrReviewDiff: CommandHandler = (args) =>
 /** A failed check run's annotations for a cloud PR, read on this Mac as the control plane's `gh.prCheckAnnotations` would. */
 export const cloudPrCheckAnnotations: CommandHandler = (args) =>
   readOnMac("cloud_pr_check_annotations", args, reader => reader.annotations(args), { declined: true } as const);
+/** A GitHub Actions job's log for a cloud PR, read on this Mac as the control plane's `gh.prCheckLog` would. */
+export const cloudPrCheckLog: CommandHandler = (args) =>
+  readOnMac("cloud_pr_check_log", args, reader => reader.log(args), { declined: true } as const);
 /** A cloud create's branches or open PRs, read on this Mac as the organization's cloud GitHub connection account. */
 export const cloudSourceRead: CommandHandler = (args) =>
   readOnMac("cloud_source_read", args, reader => reader.sources(args), { declined: true } as const);

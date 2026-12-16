@@ -137,6 +137,7 @@ import {
   SettingsActions,
   SettingsEmptyCard,
   SettingsField,
+  SettingsGroup,
   SettingsList,
   SettingsRow,
   SettingsSection,
@@ -148,6 +149,7 @@ import { CloudBehaviorSettings } from "../settings/cloud-behavior-settings";
 import { parseRemote } from "../../shell/pr/github-url";
 import { parseCloudWorkspaceKey, isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { RepositoryBehaviorSettings } from "./repository-behavior-settings";
+import { ACTION_PROMPTS, type ActionPromptKey } from "./action-prompt-fields";
 import { FetchSubmodulesSetting } from "./fetch-submodules-setting";
 import { FilesToCopySection } from "./files-to-copy-section";
 import { AddEnvVariableDialog } from "./add-env-variable-dialog";
@@ -256,8 +258,10 @@ export function RepoDetail({
   const cloud = parseCloudWorkspaceKey(root);
   if (cloud && (section === "git" || section === "actions")) {
     const remote = parseRemote(project.originUrl);
-    return remote && remote.host === "github.com" ? <CloudBehaviorSettings repository={`${remote.owner}/${remote.repo}`}
-      expectedOrganization={cloud.organizationId} active={surfaceActive} part={section} /> : null;
+    if (!remote || remote.host !== "github.com") return null;
+    const settings = (part: "git" | "actions" | "prompts") => <CloudBehaviorSettings repository={`${remote.owner}/${remote.repo}`}
+      expectedOrganization={cloud.organizationId} active={surfaceActive} part={part} />;
+    return section === "git" ? settings("git") : <div className="flex flex-col gap-8">{settings("prompts")}{settings("actions")}</div>;
   }
   switch (section) {
     case "paths":
@@ -282,7 +286,11 @@ export function RepoDetail({
           {project.isGitRepository !== false && (
             <ScriptsSection project={project} layer="repo-local" root={root} />
           )}
-          <RunActionsSection project={project} layer="repo-local" root={root} />
+          <RunActionsSection project={project} layer="repo-local" root={root}>
+            <SettingsGroup>
+              <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
+            </SettingsGroup>
+          </RunActionsSection>
         </div>
       );
     case "git":
@@ -321,7 +329,13 @@ export function ProjectLocalPart({
     case "environment":
       return <EnvironmentSection project={project} layer="repo-local" root={root} />;
     case "run-actions":
-      return <RunActionsSection project={project} layer="repo-local" root={root} />;
+      return (
+        <RunActionsSection project={project} layer="repo-local" root={root}>
+          <SettingsGroup>
+            <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
+          </SettingsGroup>
+        </RunActionsSection>
+      );
     case "actions":
       return <ActionsSection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
     case "files":
@@ -389,7 +403,7 @@ function OverrideField({
 interface RepoSharedDoc {
   git?: { remote?: string; base_branch?: string };
   scripts?: { setup?: string; run?: string; archive?: string };
-  prompts?: { general?: string };
+  prompts?: Partial<Record<ActionPromptKey, string>>;
 }
 
 /** The card every variable list renders in: lifted `bg1-raised` fill, `border1`
@@ -1482,9 +1496,6 @@ function ScriptsSection({
   );
 }
 
-// "General preferences" is the repo's `[prompts] general`; spawn-env passes it
-// as ZEROS_PROMPTS_GENERAL and the gateway folds it into the first-turn
-// <system_instruction> (system-instructions/).
 function ActionsSection({
   project,
   layer,
@@ -1501,25 +1512,23 @@ function ActionsSection({
   const resolved = useResolvedSettings(root, mainRepoRoot, surfaceActive);
   const repo = useSettingsLayer(layer, root, surfaceActive);
   const saved = ((repo.layer?.doc ?? {}) as RepoSharedDoc).prompts ?? {};
-  const [generalDraft, setGeneralDraft] = useSyncedDraft(saved.general ?? "");
-  const dirty = generalDraft.trim() !== (saved.general ?? "");
+  const drafts: Record<ActionPromptKey, [string, (value: string) => void]> = {
+    general: useSyncedDraft(saved.general ?? ""),
+    create_pr: useSyncedDraft(saved.create_pr ?? ""),
+    code_review: useSyncedDraft(saved.code_review ?? ""),
+    fix_errors: useSyncedDraft(saved.fix_errors ?? ""),
+    resolve_merge_conflicts: useSyncedDraft(saved.resolve_merge_conflicts ?? ""),
+  };
+  const changed = ACTION_PROMPTS.filter(({ key }) => drafts[key][0].trim() !== (saved[key] ?? ""));
 
   const handleSave = async () => {
     try {
-      await repo.write({ prompts: { general: generalDraft.trim() || null } });
+      await repo.write({ prompts: Object.fromEntries(changed.map(({ key }) => [key, drafts[key][0].trim() || null])) });
       toast.success("Preferences saved");
     } catch {
       toast.error("Couldn't save preferences");
     }
   };
-
-  const general = pick(resolved.resolved, "prompts.general");
-  const inherited =
-    general.source !== undefined &&
-    general.source !== layer &&
-    generalDraft.trim() === "";
-  const overridden = general.source === layer && generalDraft.trim() !== "";
-  const id = `prompts-general-${project.id}`;
 
   return (
     <SettingsSection
@@ -1527,54 +1536,51 @@ function ActionsSection({
       description="Configure action-specific instructions for this repository."
     >
       <SettingsList>
-        <SettingsField
-          htmlFor={id}
-          label={
-            <span className="flex items-start justify-between gap-2">
-              <span className="flex flex-col gap-0.5">
-                <span className="flex items-center gap-2">
-                  General preferences
-                  {inherited && <SourceTag source={general.source} />}
+        {ACTION_PROMPTS.map(({ key, label, hint, placeholder, rows }) => {
+          const [draft, setDraft] = drafts[key];
+          const effective = pick(resolved.resolved, `prompts.${key}`);
+          const inherited = effective.source !== undefined && effective.source !== layer && draft.trim() === "";
+          const overridden = effective.source === layer && draft.trim() !== "";
+          const id = `prompts-${key}-${project.id}`;
+          return (
+            <SettingsField
+              key={key}
+              htmlFor={id}
+              label={
+                <span className="flex items-start justify-between gap-2">
+                  <span className="flex flex-col gap-0.5">
+                    <span className="flex items-center gap-2">
+                      {label}
+                      {inherited && <SourceTag source={effective.source} />}
+                    </span>
+                    <span className="text-fg2 text-xs font-normal">{hint}</span>
+                  </span>
+                  {overridden && (
+                    <ResetToInherited
+                      onReset={() => void resetKey(repo, { prompts: { [key]: null } }, setDraft)}
+                    />
+                  )}
                 </span>
-                <span className="text-fg2 text-xs font-normal">
-                  Custom instructions sent to the agent at the start of every
-                  new chat.
-                </span>
-              </span>
-              {overridden && (
-                <ResetToInherited
-                  onReset={() =>
-                    void resetKey(
-                      repo,
-                      { prompts: { general: null } },
-                      setGeneralDraft,
-                    )
-                  }
-                />
-              )}
-            </span>
-          }
-        >
-          <Textarea
-            id={id}
-            value={generalDraft}
-            onChange={(e) => setGeneralDraft(e.target.value)}
-            placeholder={
-              asString(general.value) ||
-              "Add custom instructions for all agents working in this repo."
-            }
-            rows={6}
-            spellCheck={false}
-            className="font-mono"
-          />
-        </SettingsField>
-        <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
+              }
+            >
+              <Textarea
+                id={id}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={asString(effective.value) || placeholder}
+                rows={rows}
+                spellCheck={false}
+                className="font-mono"
+              />
+            </SettingsField>
+          );
+        })}
       </SettingsList>
       <SettingsActions>
         <Button
           variant="secondary"
           onClick={() => void handleSave()}
-          disabled={repo.loading || !dirty}
+          disabled={repo.loading || changed.length === 0}
         >
           Save
         </Button>

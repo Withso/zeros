@@ -189,3 +189,14 @@ it("never formats a link its own parser rejects", async () => {
   expect(() => formatLocalLink("zeros-beta" as "zeros", "chat", "child")).toThrow(/scheme/);
   expect(parseLocalLink(formatLocalLink("zeros-alpha", "chat", "child"))).toEqual({ scheme: "zeros-alpha", kind: "chat", id: "child" });
 });
+
+it("never parses a remote host's chat or workspace as a Local link", () => {
+  const remote = "remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat";
+  expect(parseLocalLink(`zeros://chat/${remote}`)).toBeNull();
+  expect(parseLocalLink(`zeros://workspace/${encodeURIComponent(remote)}`)).toBeNull();
+  expect(parseLocalLink("zeros://chat/REMOTE:broken")).toBeNull();
+  expect(parseLocalLink(`zeros://local/w/7?session=${encodeURIComponent(remote)}`)).toBeNull();
+  expect(extractLocalLinks(`see zeros://chat/${remote} and zeros://chat/one`)).toEqual([{ scheme: "zeros", kind: "chat", id: "one" }]);
+  // An organization may be named "remote": its numbered links stay valid.
+  expect(parseLocalLink("zeros://remote/w/7")).toMatchObject({ kind: "workspace", address: { owner: "remote", number: 7 } });
+});

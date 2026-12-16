@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { githubAppErrorReason } from "../../git";
-import { githubAppErrorCopy } from "../github-app-notifications";
+import { githubAppErrorCopy, githubAppErrorOpensSettings } from "../github-app-notifications";
 
 describe("GitHub App notification copy", () => {
   it("explains an unconfigured control plane instead of offering a retry", () => {
@@ -39,5 +39,20 @@ describe("GitHub App notification copy", () => {
     expect(githubAppErrorCopy("github_unavailable")).toMatchObject({
       title: "GitHub is temporarily unavailable",
     });
+  });
+});
+
+describe("GitHub App notification action", () => {
+  it("opens GitHub settings when the next step is reconnecting there", () => {
+    expect(githubAppErrorOpensSettings("authorization_expired")).toBe(true);
+    expect(githubAppErrorOpensSettings("handoff_expired")).toBe(true);
+    expect(githubAppErrorOpensSettings("account_mismatch")).toBe(true);
+  });
+
+  it("offers no Settings button where Settings is not the fix", () => {
+    expect(githubAppErrorOpensSettings("signed_out")).toBe(false);
+    expect(githubAppErrorOpensSettings("storage_failed")).toBe(false);
+    expect(githubAppErrorOpensSettings("not_configured")).toBe(false);
+    expect(githubAppErrorOpensSettings("github_unavailable")).toBe(false);
   });
 });

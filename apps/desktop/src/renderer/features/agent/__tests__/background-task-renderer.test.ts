@@ -11,7 +11,7 @@ import { BackgroundTaskRecord } from "../renderers/background-task-record";
 import { resolveRenderer } from "../renderers/registry";
 import { TaskToolRecord } from "../renderers/task-tool-record";
 import type { AgentToolMessage } from "../use-agent-session";
-import { BackgroundTasksWaitingLine } from "../background-task-activity";
+import { BackgroundTasksCard } from "../background-task-activity";
 
 describe("background task transcript routing", () => {
   it.each([undefined, 1, 2, 3, "2", -1, 2.5])("shows only a resumed native run ordinal (%s)", runOrdinal => {
@@ -135,24 +135,49 @@ describe("background task live surfaces", () => {
     },
   ];
 
-  it("retains an explicit parked-turn waiting explanation", () => {
-    const html = renderToStaticMarkup(
-      createElement(BackgroundTasksWaitingLine, {
-        tasks,
-        startedAt: Date.now() - 24_000,
-        active: true,
-      }),
-    );
+  const onStop = async () => {};
+  const card = (props: Partial<Parameters<typeof BackgroundTasksCard>[0]> = {}) =>
+    renderToStaticMarkup(createElement(BackgroundTasksCard, { tasks, onStop, ...props }));
 
-    expect(html).toContain('role="status"');
-    expect(html).toContain("Waiting for 1 background task");
-    expect(html).toContain("Waiting for background tasks");
+  it("lists each running task with its elapsed time and a Stop action", () => {
+    const html = card({
+      tasks: [...tasks, { taskId: "task-2", name: "pnpm dev", command: "pnpm dev --port 3000", startedAt: Date.now() - 80_000, updatedAt: Date.now() }],
+    });
+    expect(html).toContain("2 background tasks");
+    expect(html).toContain("Full test suite");
+    // The shared display clock was read before these fixtures were built.
+    expect(html).toMatch(/>1[78]s</);
+    expect(html).toContain("pnpm dev");
+    expect(html).toMatch(/>1m (19|20)s</);
+    expect(html).toContain('aria-label="Stop Full test suite"');
+    expect(html).toContain('aria-label="Stop pnpm dev"');
+    expect(html).toContain("overflow-y-auto");
   });
 
-  it("unmounts waiting timers and loaders on a retained hidden chat", () => {
-    expect(renderToStaticMarkup(createElement(BackgroundTasksWaitingLine, {
-      tasks, startedAt: 100, active: false,
-    }))).toBe("");
+  it("says when Claude is parked waiting for the tasks", () => {
+    expect(card({ waiting: true })).toContain("Waiting for 1 background task");
+  });
+
+  it("renders nothing once every task has ended", () => {
+    expect(card({ tasks: [] })).toBe("");
+  });
+
+  it("counts a wake-up down to its due time", () => {
+    const html = card({ tasks: [{ taskId: "scheduled-wakeup:1", name: "Check deploy", taskType: "scheduled_wakeup",
+      startedAt: Date.now() - 5_000, updatedAt: Date.now(), scheduledFor: Date.now() + 125_500 }] });
+    expect(html).toMatch(/>in 2m [56]s</);
+  });
+
+  it("leaves a cloud wake-up to chat Stop", () => {
+    const wakeup = { taskId: "scheduled-wakeup:1", name: "Check deploy", taskType: "scheduled_wakeup", startedAt: 1, updatedAt: 1 };
+    expect(card({ tasks: [wakeup], cloud: true })).toContain('aria-disabled="true"');
+    expect(card({ tasks: [wakeup] })).not.toContain('aria-disabled="true"');
+  });
+
+  it("keeps no clock on a retained hidden chat", () => {
+    const html = card({ active: false });
+    expect(html).toContain("Full test suite");
+    expect(html).not.toMatch(/>1[78]s</);
   });
 });
 

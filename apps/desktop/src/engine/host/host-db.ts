@@ -1,0 +1,721 @@
+// Host-only state (operation receipts, workspace bindings) lives in its own
+// database so the desktop's zeros.db schema and migration chain never change.
+
+import type Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
+import { DatabaseCloseUncertainError, MigrationBackupRequiredError, UnsupportedDatabaseSchemaError } from "../db/database";
+import { classifyDatabaseSchema, prepareMigrationBackup, type DatabaseSchema } from "../db/migration-backup";
+import { openSqlite } from "../db/sqlite";
+
+interface HostMigration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
+  {
+    version: 1,
+    name: "remote receipts and workspace bindings",
+    sql: `
+      CREATE TABLE remote_receipts (
+        operation_id        TEXT PRIMARY KEY CHECK (operation_id = lower(operation_id)),
+        controller_id       TEXT NOT NULL CHECK (controller_id = lower(controller_id)),
+        host_id             TEXT NOT NULL CHECK (host_id = lower(host_id)),
+        profile_id          TEXT NOT NULL CHECK (profile_id = lower(profile_id)),
+        payload_digest      TEXT NOT NULL,
+        target_kind         TEXT NOT NULL CHECK (target_kind IN ('workspace', 'repository')),
+        repository_id       TEXT NOT NULL,
+        native_workspace_id TEXT,
+        binding_generation  INTEGER,
+        state               TEXT NOT NULL CHECK (state IN ('accepted', 'succeeded', 'failed', 'unknown')),
+        boot_id             TEXT NOT NULL CHECK (boot_id = lower(boot_id)),
+        outcome             TEXT,
+        accepted_at         INTEGER NOT NULL,
+        recorded_at         INTEGER NOT NULL,
+        CHECK ((target_kind = 'workspace') = (native_workspace_id IS NOT NULL AND binding_generation IS NOT NULL))
+      );
+      CREATE INDEX remote_receipts_open ON remote_receipts (state, boot_id);
+      CREATE TRIGGER remote_receipts_identity_immutable
+        BEFORE UPDATE OF operation_id, controller_id, host_id, profile_id, payload_digest, target_kind,
+          repository_id, native_workspace_id, binding_generation, boot_id, accepted_at ON remote_receipts
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt''s identity cannot change'); END;
+      CREATE TRIGGER remote_receipts_final
+        BEFORE UPDATE ON remote_receipts
+        WHEN OLD.state <> 'accepted'
+        BEGIN SELECT RAISE(ABORT, 'A settled remote receipt cannot change'); END;
+      CREATE TRIGGER remote_receipts_kept
+        BEFORE DELETE ON remote_receipts
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt cannot be removed'); END;
+      -- REPLACE deletes the conflicting row without firing delete triggers
+      -- unless recursive triggers are on, so a duplicate key is refused here.
+      CREATE TRIGGER remote_receipts_not_replaced
+        BEFORE INSERT ON remote_receipts
+        WHEN EXISTS (SELECT 1 FROM remote_receipts WHERE operation_id = NEW.operation_id)
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt cannot be replaced'); END;
+      CREATE TABLE remote_workspace_bindings (
+        workspace_id        TEXT PRIMARY KEY CHECK (workspace_id = lower(workspace_id)),
+        host_id             TEXT NOT NULL CHECK (host_id = lower(host_id)),
+        profile_id          TEXT NOT NULL CHECK (profile_id = lower(profile_id)),
+        repository_id       TEXT NOT NULL,
+        native_workspace_id TEXT NOT NULL UNIQUE,
+        generation          INTEGER NOT NULL CHECK (generation > 0),
+        created_at          INTEGER NOT NULL,
+        updated_at          INTEGER NOT NULL
+      );
+      CREATE TRIGGER remote_workspace_bindings_generation
+        BEFORE UPDATE ON remote_workspace_bindings
+        WHEN NEW.workspace_id <> OLD.workspace_id OR NEW.host_id <> OLD.host_id OR NEW.profile_id <> OLD.profile_id
+          OR NEW.generation <> OLD.generation + 1
+        BEGIN SELECT RAISE(ABORT, 'A workspace binding changes only by a new generation'); END;
+      CREATE TRIGGER remote_workspace_bindings_not_replaced
+        BEFORE INSERT ON remote_workspace_bindings
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_bindings
+          WHERE workspace_id = NEW.workspace_id OR native_workspace_id = NEW.native_workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'A workspace binding cannot be replaced'); END;
+      CREATE TRIGGER remote_workspace_bindings_native_unique
+        BEFORE UPDATE OF native_workspace_id ON remote_workspace_bindings
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_bindings
+          WHERE native_workspace_id = NEW.native_workspace_id AND workspace_id <> OLD.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'A workspace binding cannot take another binding''s worktree'); END;
+      -- One ledger identity per database, recorded in the profile's marker, so a
+      -- swapped or replaced host.db is never mistaken for this profile's ledger.
+      CREATE TABLE host_ledger_identity (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        ledger_id  TEXT NOT NULL CHECK (ledger_id = lower(ledger_id) AND length(ledger_id) = 36),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_ledger_identity_once
+        BEFORE INSERT ON host_ledger_identity
+        WHEN EXISTS (SELECT 1 FROM host_ledger_identity)
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity is already recorded'); END;
+      CREATE TRIGGER host_ledger_identity_fixed
+        BEFORE UPDATE ON host_ledger_identity
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot change'); END;
+      CREATE TRIGGER host_ledger_identity_kept
+        BEFORE DELETE ON host_ledger_identity
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot be removed'); END;
+    `,
+  },
+  {
+    version: 2,
+    name: "approved repositories and workspace reservations",
+    sql: `
+      -- Remote workspace ids reserved before the native workspace exists, so a
+      -- crash between creating the worktree and binding it can be reconciled
+      -- against the engine's create journal instead of leaving a stray worktree.
+      CREATE TABLE remote_workspace_reservations (
+        operation_id        TEXT PRIMARY KEY CHECK (operation_id = lower(operation_id)),
+        workspace_id        TEXT NOT NULL UNIQUE CHECK (workspace_id = lower(workspace_id)),
+        host_id             TEXT NOT NULL CHECK (host_id = lower(host_id)),
+        profile_id          TEXT NOT NULL CHECK (profile_id = lower(profile_id)),
+        repository_id       TEXT NOT NULL,
+        native_workspace_id TEXT NOT NULL UNIQUE,
+        reserved_at         INTEGER NOT NULL,
+        abandoned_at        INTEGER
+      );
+      CREATE TRIGGER remote_workspace_reservations_fixed
+        BEFORE UPDATE ON remote_workspace_reservations
+        WHEN OLD.abandoned_at IS NOT NULL OR NEW.abandoned_at IS NULL
+          OR NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.host_id IS NOT OLD.host_id OR NEW.profile_id IS NOT OLD.profile_id
+          OR NEW.repository_id IS NOT OLD.repository_id OR NEW.native_workspace_id IS NOT OLD.native_workspace_id
+          OR NEW.reserved_at IS NOT OLD.reserved_at
+        BEGIN SELECT RAISE(ABORT, 'A workspace reservation only changes by being abandoned'); END;
+      CREATE TRIGGER remote_workspace_reservations_kept
+        BEFORE DELETE ON remote_workspace_reservations
+        BEGIN SELECT RAISE(ABORT, 'A workspace reservation cannot be removed'); END;
+      CREATE TRIGGER remote_workspace_reservations_not_replaced
+        BEFORE INSERT ON remote_workspace_reservations
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_reservations
+          WHERE operation_id = NEW.operation_id OR workspace_id = NEW.workspace_id
+            OR native_workspace_id = NEW.native_workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'A workspace reservation cannot be replaced'); END;
+      -- Repositories the host's own administrator approved for remote work. A
+      -- controller names a repository id; only this table turns it into a path.
+      -- An id names one checkout forever: its folder and Git directory identity
+      -- are fixed, and replacing the checkout retires the id for a new one.
+      CREATE TABLE host_repositories (
+        repository_id TEXT PRIMARY KEY CHECK (length(repository_id) BETWEEN 1 AND 256),
+        root          TEXT NOT NULL CHECK (substr(root, 1, 1) = '/'),
+        git_dir       TEXT NOT NULL CHECK (substr(git_dir, 1, 1) = '/'),
+        git_dev       TEXT NOT NULL,
+        git_ino       TEXT NOT NULL,
+        approved_at   INTEGER NOT NULL,
+        retired_at    INTEGER
+      );
+      CREATE UNIQUE INDEX host_repositories_active_root ON host_repositories (root) WHERE retired_at IS NULL;
+      CREATE TRIGGER host_repositories_fixed
+        BEFORE UPDATE ON host_repositories
+        WHEN OLD.retired_at IS NOT NULL OR NEW.retired_at IS NULL
+          OR NEW.repository_id IS NOT OLD.repository_id OR NEW.root IS NOT OLD.root
+          OR NEW.git_dir IS NOT OLD.git_dir OR NEW.git_dev IS NOT OLD.git_dev OR NEW.git_ino IS NOT OLD.git_ino
+          OR NEW.approved_at IS NOT OLD.approved_at
+        BEGIN SELECT RAISE(ABORT, 'An approved repository only changes by being retired'); END;
+      CREATE TRIGGER host_repositories_kept
+        BEFORE DELETE ON host_repositories
+        BEGIN SELECT RAISE(ABORT, 'An approved repository is retired, never removed'); END;
+      CREATE TRIGGER host_repositories_not_replaced
+        BEFORE INSERT ON host_repositories
+        WHEN EXISTS (SELECT 1 FROM host_repositories
+          WHERE repository_id = NEW.repository_id OR (root = NEW.root AND retired_at IS NULL))
+        BEGIN SELECT RAISE(ABORT, 'An approved repository cannot be replaced'); END;
+    `,
+  },
+  {
+    version: 3,
+    name: "controller credentials and grants",
+    sql: `
+      -- One row per controller the host's administrator admitted: its grant
+      -- (per-repository capabilities) and the hash of its credential. Gate 1
+      -- issues fixture credentials only; a paired credential is a new kind and
+      -- needs its own migration. The secret itself is never stored.
+      CREATE TABLE host_controllers (
+        controller_id   TEXT PRIMARY KEY CHECK (controller_id = lower(controller_id) AND length(controller_id) = 36),
+        host_id         TEXT NOT NULL CHECK (host_id = lower(host_id) AND length(host_id) = 36),
+        profile_id      TEXT NOT NULL CHECK (profile_id = lower(profile_id) AND length(profile_id) = 36),
+        credential_kind TEXT NOT NULL CHECK (credential_kind = 'fixture'),
+        secret_hash     TEXT NOT NULL CHECK (length(secret_hash) = 64 AND secret_hash = lower(secret_hash)),
+        grant_epoch     INTEGER NOT NULL CHECK (grant_epoch > 0),
+        repositories    TEXT NOT NULL CHECK (json_valid(repositories)),
+        issued_at       INTEGER NOT NULL,
+        expires_at      INTEGER,
+        revoked_at      INTEGER
+      );
+      -- Every change to a grant is a new epoch, so a session, cursor or prompt
+      -- taken under the old grant never applies to the new one.
+      CREATE TRIGGER host_controllers_epoch
+        BEFORE UPDATE ON host_controllers
+        WHEN NEW.grant_epoch <> OLD.grant_epoch + 1
+        BEGIN SELECT RAISE(ABORT, 'A controller grant changes only by a new epoch'); END;
+      CREATE TRIGGER host_controllers_identity_fixed
+        BEFORE UPDATE OF controller_id, host_id, profile_id, credential_kind, secret_hash, issued_at ON host_controllers
+        BEGIN SELECT RAISE(ABORT, 'A controller''s identity and credential cannot change'); END;
+      CREATE TRIGGER host_controllers_revoked_final
+        BEFORE UPDATE ON host_controllers
+        WHEN OLD.revoked_at IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'A revoked controller stays revoked'); END;
+      CREATE TRIGGER host_controllers_kept
+        BEFORE DELETE ON host_controllers
+        BEGIN SELECT RAISE(ABORT, 'A controller is revoked, never removed'); END;
+      CREATE TRIGGER host_controllers_not_replaced
+        BEFORE INSERT ON host_controllers
+        WHEN EXISTS (SELECT 1 FROM host_controllers WHERE controller_id = NEW.controller_id)
+        BEGIN SELECT RAISE(ABORT, 'A controller cannot be replaced'); END;
+    `,
+  },
+  {
+    version: 4,
+    name: "host identity",
+    sql: `
+      -- The host and profile ids controllers address, recorded once when the
+      -- profile first serves. Grants, receipts and bindings name them, so they
+      -- never change for the life of the profile.
+      CREATE TABLE host_identity (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_id    TEXT NOT NULL CHECK (host_id = lower(host_id) AND length(host_id) = 36),
+        profile_id TEXT NOT NULL CHECK (profile_id = lower(profile_id) AND length(profile_id) = 36),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_identity_once
+        BEFORE INSERT ON host_identity
+        WHEN EXISTS (SELECT 1 FROM host_identity)
+        BEGIN SELECT RAISE(ABORT, 'The host identity is already recorded'); END;
+      CREATE TRIGGER host_identity_fixed
+        BEFORE UPDATE ON host_identity
+        BEGIN SELECT RAISE(ABORT, 'The host identity cannot change'); END;
+      CREATE TRIGGER host_identity_kept
+        BEFORE DELETE ON host_identity
+        BEGIN SELECT RAISE(ABORT, 'The host identity cannot be removed'); END;
+    `,
+  },
+  {
+    version: 5,
+    name: "device-key controllers and the host device key",
+    sql: `
+      -- Paired controllers hold an Ed25519 device key instead of a fixture
+      -- secret. SQLite cannot relax a CHECK in place, so host_controllers is
+      -- rebuilt inside this migration's transaction: every row, epoch and
+      -- revocation is copied, and the protections are recreated with the device
+      -- key and name added to the fixed identity. The key is unique across all
+      -- rows, revoked ones included, so re-pairing needs a fresh device key.
+      CREATE TABLE host_controllers_v5 (
+        controller_id   TEXT PRIMARY KEY CHECK (controller_id = lower(controller_id) AND length(controller_id) = 36),
+        host_id         TEXT NOT NULL CHECK (host_id = lower(host_id) AND length(host_id) = 36),
+        profile_id      TEXT NOT NULL CHECK (profile_id = lower(profile_id) AND length(profile_id) = 36),
+        credential_kind TEXT NOT NULL CHECK (credential_kind IN ('fixture', 'device')),
+        secret_hash     TEXT CHECK (secret_hash IS NULL OR (length(secret_hash) = 64 AND secret_hash = lower(secret_hash))),
+        device_key      TEXT CHECK (device_key IS NULL OR (length(device_key) = 43 AND device_key NOT GLOB '*[^A-Za-z0-9_-]*')),
+        display_name    TEXT CHECK (display_name IS NULL OR length(display_name) BETWEEN 1 AND 64),
+        grant_epoch     INTEGER NOT NULL CHECK (grant_epoch > 0),
+        repositories    TEXT NOT NULL CHECK (json_valid(repositories)),
+        issued_at       INTEGER NOT NULL,
+        expires_at      INTEGER,
+        revoked_at      INTEGER,
+        CHECK (
+          (credential_kind = 'fixture' AND secret_hash IS NOT NULL AND device_key IS NULL AND display_name IS NULL) OR
+          (credential_kind = 'device' AND secret_hash IS NULL AND device_key IS NOT NULL AND display_name IS NOT NULL)
+        )
+      );
+      INSERT INTO host_controllers_v5
+        (controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name,
+         grant_epoch, repositories, issued_at, expires_at, revoked_at)
+        SELECT controller_id, host_id, profile_id, credential_kind, secret_hash, NULL, NULL,
+          grant_epoch, repositories, issued_at, expires_at, revoked_at
+        FROM host_controllers;
+      DROP TABLE host_controllers;
+      ALTER TABLE host_controllers_v5 RENAME TO host_controllers;
+      CREATE UNIQUE INDEX host_controllers_device_key ON host_controllers (device_key);
+      CREATE TRIGGER host_controllers_epoch
+        BEFORE UPDATE ON host_controllers
+        WHEN NEW.grant_epoch <> OLD.grant_epoch + 1
+        BEGIN SELECT RAISE(ABORT, 'A controller grant changes only by a new epoch'); END;
+      CREATE TRIGGER host_controllers_identity_fixed
+        BEFORE UPDATE OF controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name, issued_at ON host_controllers
+        BEGIN SELECT RAISE(ABORT, 'A controller''s identity and credential cannot change'); END;
+      CREATE TRIGGER host_controllers_revoked_final
+        BEFORE UPDATE ON host_controllers
+        WHEN OLD.revoked_at IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'A revoked controller stays revoked'); END;
+      CREATE TRIGGER host_controllers_kept
+        BEFORE DELETE ON host_controllers
+        BEGIN SELECT RAISE(ABORT, 'A controller is revoked, never removed'); END;
+      -- A conflict on the device key would let INSERT OR REPLACE delete a
+      -- (possibly revoked) registration and reissue its key under another
+      -- controller id; without recursive triggers the delete guard never sees
+      -- it, so the insert itself is refused.
+      CREATE TRIGGER host_controllers_not_replaced
+        BEFORE INSERT ON host_controllers
+        WHEN EXISTS (SELECT 1 FROM host_controllers WHERE controller_id = NEW.controller_id
+          OR (NEW.device_key IS NOT NULL AND device_key = NEW.device_key))
+        BEGIN SELECT RAISE(ABORT, 'A controller cannot be replaced'); END;
+
+      -- The public half of the host's own device key, recorded once. Its own
+      -- table: host_identity_fixed forbids adding it to the identity row. The
+      -- private key lives in the profile's key store, never here.
+      CREATE TABLE host_device_key (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_key   TEXT NOT NULL CHECK (length(host_key) = 43 AND host_key NOT GLOB '*[^A-Za-z0-9_-]*'),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_device_key_once
+        BEFORE INSERT ON host_device_key
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_fixed
+        BEFORE UPDATE ON host_device_key
+        BEGIN SELECT RAISE(ABORT, 'The host device key cannot change'); END;
+      CREATE TRIGGER host_device_key_kept
+        BEFORE DELETE ON host_device_key
+        BEGIN SELECT RAISE(ABORT, 'The host device key cannot be removed'); END;
+
+      -- The device public key a provisioning means to publish, recorded
+      -- before its private key is stored anywhere. A stored key that is not
+      -- this one was never this host's, and is never adopted. Writable only
+      -- until host_device_key records the key, which must be the intended one.
+      CREATE TABLE host_device_key_intent (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_key   TEXT NOT NULL CHECK (length(host_key) = 43 AND host_key NOT GLOB '*[^A-Za-z0-9_-]*'),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_device_key_intent_inserted
+        BEFORE INSERT ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intent_updated
+        BEFORE UPDATE ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intent_deleted
+        BEFORE DELETE ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intended
+        BEFORE INSERT ON host_device_key
+        WHEN NEW.host_key IS NOT (SELECT host_key FROM host_device_key_intent WHERE singleton = 1)
+        BEGIN SELECT RAISE(ABORT, 'Only the intended host device key can be recorded'); END;
+    `,
+  },
+  {
+    version: 6,
+    name: "host transcript and fixture edits",
+    sql: `
+      -- The host-owned transcript: what each chat's turns reported, under the
+      -- remote workspace id and the binding generation they ran under, so a
+      -- restart reloads it from the host and a remapped workspace never shows
+      -- an older mapping's entries. Append-only. 'user' is the prompt that
+      -- started a turn; 'gap' records how many entries could not be written.
+      CREATE TABLE host_transcript (
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        seq                INTEGER NOT NULL CHECK (seq > 0),
+        turn_id            TEXT NOT NULL,
+        kind               TEXT NOT NULL CHECK (kind IN ('user', 'text', 'done', 'gap')),
+        body               TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 100000),
+        recorded_at        INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, chat_id, seq)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_transcript_appended
+        BEFORE INSERT ON host_transcript
+        WHEN EXISTS (SELECT 1 FROM host_transcript WHERE workspace_id = NEW.workspace_id AND chat_id = NEW.chat_id AND seq >= NEW.seq)
+        BEGIN SELECT RAISE(ABORT, 'A transcript only grows at its end'); END;
+      CREATE TRIGGER host_transcript_fixed
+        BEFORE UPDATE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot change'); END;
+      CREATE TRIGGER host_transcript_kept
+        BEFORE DELETE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
+
+      -- The one controlled fixture edit a turn may make, keyed by the receipt
+      -- of the operation that started the turn: claimed before the write and
+      -- settled after it, so a turn writes at most once and a crash between
+      -- the two leaves a claim, never a silent second write.
+      CREATE TABLE host_fixture_edits (
+        operation_id TEXT PRIMARY KEY REFERENCES remote_receipts(operation_id),
+        turn_id      TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        path         TEXT NOT NULL CHECK (length(path) BETWEEN 1 AND 4096),
+        state        TEXT NOT NULL CHECK (state IN ('claimed', 'written', 'refused', 'uncertain')),
+        claimed_at   INTEGER NOT NULL,
+        settled_at   INTEGER
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_fixture_edits_not_replaced
+        BEFORE INSERT ON host_fixture_edits
+        WHEN EXISTS (SELECT 1 FROM host_fixture_edits WHERE operation_id = NEW.operation_id)
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit cannot be replaced'); END;
+      CREATE TRIGGER host_fixture_edits_settle_once
+        BEFORE UPDATE ON host_fixture_edits
+        WHEN OLD.state <> 'claimed' OR NEW.state = 'claimed' OR NEW.operation_id IS NOT OLD.operation_id
+          OR NEW.turn_id IS NOT OLD.turn_id OR NEW.workspace_id IS NOT OLD.workspace_id OR NEW.path IS NOT OLD.path
+          OR NEW.claimed_at IS NOT OLD.claimed_at OR NEW.settled_at IS NULL
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit settles once'); END;
+      CREATE TRIGGER host_fixture_edits_kept
+        BEFORE DELETE ON host_fixture_edits
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit record cannot be removed'); END;
+
+      -- Turns whose transcript is not known to be whole: opened before the
+      -- provider starts, closed when the turn's 'done' entry is recorded (or
+      -- when a later entry records its losses as a gap). One still open when
+      -- the host starts was interrupted, and becomes a 'gap' entry then.
+      -- 'unrecorded' counts entries this turn reported live and could not write.
+      CREATE TABLE host_transcript_turns (
+        turn_id            TEXT PRIMARY KEY,
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        unrecorded         INTEGER NOT NULL DEFAULT 0 CHECK (unrecorded >= 0),
+        opened_at          INTEGER NOT NULL
+      ) WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 7,
+    name: "reboot-stable repository identity",
+    sql: `
+      -- macOS hands a volume a new device number at every mount, so on macOS
+      -- an approved checkout also records its volume's UUID and its Git
+      -- directory's birth time (see persistent-identity.ts), both or neither.
+      -- Rows approved before this version have neither until their original
+      -- device and inode check passes once; after a restart without them
+      -- they need reapproval under a new id.
+      ALTER TABLE host_repositories ADD COLUMN volume_uuid TEXT
+        CHECK (volume_uuid IS NULL OR volume_uuid GLOB '[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]');
+      ALTER TABLE host_repositories ADD COLUMN git_birth TEXT
+        CHECK ((git_birth IS NULL) = (volume_uuid IS NULL)
+          AND (git_birth IS NULL OR (length(git_birth) BETWEEN 1 AND 20 AND git_birth NOT GLOB '*[^0-9]*')));
+      -- Still fixed: its folder, Git directory, device number and inode
+      -- never change. An unretired row may only gain its persistent
+      -- identity, once; retiring changes nothing else.
+      DROP TRIGGER host_repositories_fixed;
+      CREATE TRIGGER host_repositories_fixed
+        BEFORE UPDATE ON host_repositories
+        WHEN NEW.repository_id IS NOT OLD.repository_id OR NEW.root IS NOT OLD.root
+          OR NEW.git_dir IS NOT OLD.git_dir OR NEW.git_dev IS NOT OLD.git_dev OR NEW.git_ino IS NOT OLD.git_ino
+          OR NEW.approved_at IS NOT OLD.approved_at
+          OR OLD.retired_at IS NOT NULL
+          OR (NEW.retired_at IS NULL AND (OLD.volume_uuid IS NOT NULL OR NEW.volume_uuid IS NULL))
+          OR (NEW.retired_at IS NOT NULL AND (NEW.volume_uuid IS NOT OLD.volume_uuid OR NEW.git_birth IS NOT OLD.git_birth))
+        BEGIN SELECT RAISE(ABORT, 'An approved repository only changes by being retired'); END;
+    `,
+  },
+  {
+    version: 8,
+    name: "transcript refusals",
+    sql: `
+      -- 'refused': the agent asked for a capability its turn's owner isn't
+      -- granted, so the host never offered it; the body names the
+      -- capability, and Edit is the only one that can be refused. SQLite cannot widen a CHECK in place, so host_transcript
+      -- is rebuilt inside this migration's transaction: every row is copied
+      -- as it was (sequence, binding generation and gaps included), and the
+      -- append-only protections are recreated unchanged.
+      CREATE TABLE host_transcript_v8 (
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        seq                INTEGER NOT NULL CHECK (seq > 0),
+        turn_id            TEXT NOT NULL,
+        kind               TEXT NOT NULL CHECK (kind IN ('user', 'text', 'done', 'gap', 'refused')),
+        body               TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 100000),
+        recorded_at        INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, chat_id, seq),
+        CHECK (kind <> 'refused' OR body = 'edit')
+      ) WITHOUT ROWID;
+      INSERT INTO host_transcript_v8 (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+        SELECT workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at FROM host_transcript;
+      DROP TABLE host_transcript;
+      ALTER TABLE host_transcript_v8 RENAME TO host_transcript;
+      CREATE TRIGGER host_transcript_appended
+        BEFORE INSERT ON host_transcript
+        WHEN EXISTS (SELECT 1 FROM host_transcript WHERE workspace_id = NEW.workspace_id AND chat_id = NEW.chat_id AND seq >= NEW.seq)
+        BEGIN SELECT RAISE(ABORT, 'A transcript only grows at its end'); END;
+      CREATE TRIGGER host_transcript_fixed
+        BEFORE UPDATE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot change'); END;
+      CREATE TRIGGER host_transcript_kept
+        BEFORE DELETE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
+    `,
+  },
+]);
+
+/** The host's migrations, in order. A shipped migration never changes: a
+ * database that already applied it would never see the change. */
+export function hostMigrations(): readonly Readonly<HostMigration>[] {
+  return HOST_MIGRATIONS;
+}
+
+export function latestHostSchemaVersion(): number {
+  return HOST_MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);
+}
+
+function runHostMigrations(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version    INTEGER PRIMARY KEY,
+      name       TEXT NOT NULL,
+      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  const applied = (db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null }).v ?? 0;
+  for (const migration of HOST_MIGRATIONS.filter(m => m.version > applied).sort((a, b) => a.version - b.version)) {
+    withImmediate(db, () => {
+      db.exec(migration.sql);
+      db.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(migration.version, migration.name);
+    });
+  }
+}
+
+/** One short write transaction. BEGIN IMMEDIATE takes the writer up front, so
+ * a read-then-insert cannot interleave with another process's claim. */
+export function withImmediate<T>(db: Database.Database, work: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* the original failure is the one to report */ }
+    throw error;
+  }
+}
+
+/** Receipts an earlier host run claimed and never settled. That run may have
+ * started the work, so they become `unknown` rather than being run again. */
+export function recoverInterruptedReceipts(db: Database.Database, bootId: string, now: number): number {
+  return withImmediate(db, () =>
+    db.prepare("UPDATE remote_receipts SET state = 'unknown', recorded_at = ? WHERE state = 'accepted' AND boot_id <> ?")
+      .run(now, bootId).changes);
+}
+
+/**
+ * What an earlier host run left unfinished outside the receipts, settled
+ * once at open, under the profile lock, before anything is served:
+ * - a turn whose transcript was still open (its `done` never recorded) gets
+ *   a `gap` entry at the end of its chat, counting what it reported and could
+ *   not write (at least one), so a restart shows the history as incomplete;
+ * - a fixture edit still `claimed` may have written its file, so it becomes
+ *   `uncertain`. Nothing is written to any checkout, and nothing is retried.
+ */
+export function recoverInterruptedTurns(db: Database.Database, now: number): { gaps: number; uncertainEdits: number } {
+  return withImmediate(db, () => {
+    const open = db.prepare(`SELECT turn_id, workspace_id, binding_generation, chat_id, unrecorded FROM host_transcript_turns
+      ORDER BY opened_at, turn_id`).all() as Array<{ turn_id: string; workspace_id: string; binding_generation: number; chat_id: string; unrecorded: number }>;
+    const last = db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?");
+    const gap = db.prepare(`INSERT INTO host_transcript (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+      VALUES (?, ?, ?, ?, ?, 'gap', ?, ?)`);
+    for (const turn of open) {
+      const { seq } = last.get(turn.workspace_id, turn.chat_id) as { seq: number };
+      gap.run(turn.workspace_id, turn.binding_generation, turn.chat_id, seq + 1, turn.turn_id, String(Math.max(1, turn.unrecorded)), now);
+    }
+    db.prepare("DELETE FROM host_transcript_turns").run();
+    const uncertainEdits = db.prepare("UPDATE host_fixture_edits SET state = 'uncertain', settled_at = ? WHERE state = 'claimed'").run(now).changes;
+    return { gaps: open.length, uncertainEdits };
+  });
+}
+
+/** A profile whose ledger was initialized must never start over with an
+ * empty one: earlier receipts would be forgotten and a retry could run a
+ * finished operation again. */
+export class HostLedgerMissingError extends Error {
+  readonly code = "HOST_LEDGER_MISSING";
+  constructor(file: string) {
+    super(`The host's receipt ledger at ${file} is missing or empty, but this profile already initialized one. Restore it from a backup; the host will not start a new ledger under the same profile.`);
+  }
+}
+
+/** The profile's marker names a different ledger than this database: it was
+ * swapped or replaced, so its receipts are not this profile's history. */
+export class HostLedgerMismatchError extends Error {
+  readonly code = "HOST_LEDGER_MISMATCH";
+  constructor(file: string, detail?: string) {
+    super(detail ?? `The host database at ${file} is not the ledger this profile initialized. Restore the profile's own host.db; the host will not adopt another ledger.`);
+  }
+}
+
+export interface HostIdentity {
+  hostId: string;
+  profileId: string;
+}
+
+/** The profile was first served under other ids than the ones asked for. */
+export class HostIdentityMismatchError extends Error {
+  readonly code = "HOST_IDENTITY_MISMATCH";
+  constructor() {
+    super("This host profile was first served under a different host or profile id, and its ids never change.");
+  }
+}
+
+/** Records from before identities were recorded name more than one host or profile, so none can be chosen. */
+export class HostIdentityAmbiguousError extends Error {
+  readonly code = "HOST_IDENTITY_AMBIGUOUS";
+  constructor() {
+    super("This host profile's grants, receipts or bindings name more than one host or profile id, so its identity cannot be recovered. Restore the profile's own host.db.");
+  }
+}
+
+/** Every table that names the host and profile a row was written for. */
+const IDENTITY_BEARING_TABLES = ["host_controllers", "remote_receipts", "remote_workspace_bindings", "remote_workspace_reservations"] as const;
+
+/** The one host and profile id pair existing rows were written under, or null when no row names one. */
+function identityFromRecords(db: Database.Database): HostIdentity | null {
+  const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(row => row.name));
+  const union = IDENTITY_BEARING_TABLES.filter(table => present.has(table))
+    .map(table => `SELECT host_id, profile_id FROM ${table}`).join(" UNION ");
+  if (!union) return null;
+  const pairs = db.prepare(`SELECT DISTINCT host_id, profile_id FROM (${union})`).all() as Array<{ host_id: string; profile_id: string }>;
+  if (pairs.length === 0) return null;
+  if (pairs.length > 1) throw new HostIdentityAmbiguousError();
+  const [{ host_id: hostId, profile_id: profileId }] = pairs;
+  if (!IDENTITY_UUID.test(hostId) || !IDENTITY_UUID.test(profileId)) throw new HostIdentityAmbiguousError();
+  return { hostId, profileId };
+}
+
+const IDENTITY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Read-only: the identity a host database recorded, or null before the profile first served. */
+export function readHostIdentity(db: Database.Database): HostIdentity | null {
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'host_identity'").get();
+  if (!table) return null;
+  const row = db.prepare("SELECT host_id, profile_id FROM host_identity WHERE singleton = 1").get() as
+    { host_id: string; profile_id: string } | undefined;
+  return row ? { hostId: row.host_id, profileId: row.profile_id } : null;
+}
+
+/**
+ * The profile's host and profile ids: read when recorded. Otherwise they are
+ * recorded now: recovered from the grants, receipts and bindings a profile
+ * served before identities were recorded (a database from before schema 4),
+ * so those rows keep authenticating and replaying; from `seed` or fresh only
+ * when no row names an identity. Rows naming more than one identity, or a
+ * seed that differs from what is recorded or recovered, are refused rather
+ * than adopted.
+ */
+export function ensureHostIdentity(db: Database.Database, seed?: Partial<HostIdentity>, now: () => number = Date.now): HostIdentity {
+  for (const value of [seed?.hostId, seed?.profileId])
+    if (value !== undefined && !IDENTITY_UUID.test(value)) throw new HostIdentityMismatchError();
+  const identity = withImmediate(db, () => {
+    const recorded = readHostIdentity(db);
+    if (recorded) return recorded;
+    const fresh = identityFromRecords(db) ?? { hostId: seed?.hostId ?? randomUUID(), profileId: seed?.profileId ?? randomUUID() };
+    db.prepare("INSERT INTO host_identity (singleton, host_id, profile_id, created_at) VALUES (1, ?, ?, ?)")
+      .run(fresh.hostId, fresh.profileId, now());
+    return fresh;
+  });
+  if ((seed?.hostId !== undefined && seed.hostId !== identity.hostId) ||
+    (seed?.profileId !== undefined && seed.profileId !== identity.profileId))
+    throw new HostIdentityMismatchError();
+  return identity;
+}
+
+/** Read-only: the ledger id a migrated host database recorded, or null. */
+export function readHostLedgerId(db: Database.Database): string | null {
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'host_ledger_identity'").get();
+  if (!table) return null;
+  const row = db.prepare("SELECT ledger_id FROM host_ledger_identity WHERE singleton = 1").get() as { ledger_id: string } | undefined;
+  return row?.ledger_id ?? null;
+}
+
+function unsupportedHostSchema(schema: Extract<DatabaseSchema, { kind: "unrecognized" }>, latest: number): UnsupportedDatabaseSchemaError {
+  return new UnsupportedDatabaseSchemaError(
+    schema.reason === "newer"
+      ? `The host database is at schema ${schema.version}, newer than this engine supports (${latest}).`
+      : schema.reason === "invalid-version"
+        ? "The host database's migration record holds a version this engine cannot read, so it cannot be migrated safely."
+        : "The host database has tables but no migration record, so it cannot be migrated safely.",
+  );
+}
+
+/**
+ * Opens the host database with the same rules as a host's zeros.db: the
+ * schema is admitted before any journal change, and a schema this engine
+ * cannot identify, or a required backup that fails, stops before any
+ * migration. Interrupted receipts from earlier runs are recovered before the
+ * handle is returned. A handle that fails to open and then to close is
+ * reported as uncertain, so the caller keeps the profile owned.
+ */
+export function openHostStateDb(
+  file: string,
+  { bootId, ledgerId, now = Date.now, open = openSqlite }:
+    { bootId: string; ledgerId?: string; now?: () => number; open?: typeof openSqlite },
+): Database.Database {
+  const handle = open(file);
+  try {
+    const latest = latestHostSchemaVersion();
+    const schema = classifyDatabaseSchema(handle, latest);
+    if (schema.kind === "unrecognized") throw unsupportedHostSchema(schema, latest);
+    if (ledgerId !== undefined) {
+      if (schema.kind === "empty") throw new HostLedgerMissingError(file);
+      // Checked before any journal change or receipt recovery, so a foreign
+      // ledger is refused without being written.
+      if (readHostLedgerId(handle) !== ledgerId) throw new HostLedgerMismatchError(file);
+    }
+    handle.pragma("journal_mode = WAL");
+    // A receipt must survive a power loss once claimed, or a retry could run the work twice.
+    handle.pragma("synchronous = FULL");
+    handle.pragma("foreign_keys = ON");
+    handle.pragma("busy_timeout = 5000");
+    // REPLACE then fires the delete triggers that keep receipts.
+    handle.pragma("recursive_triggers = ON");
+    const backup = prepareMigrationBackup(handle, file, latest);
+    if (backup.outcome === "failed")
+      throw new MigrationBackupRequiredError(`The host database was not migrated because its backup failed: ${backup.error.message}`);
+    if (backup.outcome === "unrecognized") throw unsupportedHostSchema({ kind: "unrecognized", reason: backup.reason, version: backup.version }, latest);
+    runHostMigrations(handle);
+    withImmediate(handle, () => {
+      if (readHostLedgerId(handle) === null)
+        handle.prepare("INSERT INTO host_ledger_identity (singleton, ledger_id, created_at) VALUES (1, ?, ?)").run(randomUUID(), now());
+    });
+    if (ledgerId !== undefined && readHostLedgerId(handle) !== ledgerId) throw new HostLedgerMismatchError(file);
+    recoverInterruptedReceipts(handle, bootId, now());
+    recoverInterruptedTurns(handle, now());
+  } catch (error) {
+    try {
+      handle.close();
+    } catch (closeError) {
+      throw new DatabaseCloseUncertainError(error, closeError);
+    }
+    throw error;
+  }
+  return handle;
+}

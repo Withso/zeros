@@ -3,8 +3,8 @@
 // already use it), sign-in method, headers and variables stored through the
 // vault, and "Advanced client identity" (D33, today's OAuth client options).
 
-import { useId } from "react";
-import { ChevronRight, Plus, Trash2 } from "lucide-react";
+import { useId, type ReactNode } from "react";
+import { ChevronRight, Trash2 } from "lucide-react";
 
 import { cn, Input } from "../../../shared/ui";
 import { Button } from "../../../shared/ui/primitives/button";
@@ -12,15 +12,45 @@ import { IconButton } from "../../../shared/ui/primitives/icon-button";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../../shared/ui/primitives/elements";
-import { SettingsField, SettingsRow } from "../../settings/settings-ui";
+import { SettingsAddRow, SettingsField, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { KeyValueFields } from "../mcp-server-editor";
-import { nextKvId, type Draft, type OAuthClientMode, type Transport } from "../mcp-server-model";
+import { nextKvId, type Draft, type KV, type OAuthClientMode, type Transport } from "../mcp-server-model";
 
 export interface ArgRow { id: number; value: string }
 
 export interface ConnectionDraft {
   draft: Draft;
   args: ArgRow[];
+  /** The Command field as typed, while it is being edited. */
+  line?: string;
+}
+
+/** Splits a pasted command into words as a shell would (quotes and
+ * backslashes), without expanding anything (Cust-MCP-States #3). */
+export function splitCommandLine(line: string): string[] {
+  const words: string[] = [];
+  let word = "", quote: "'" | "\"" | null = null, started = false;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+    if (quote === "'") { if (char === "'") quote = null; else word += char; continue; }
+    if (quote === "\"") {
+      if (char === "\"") quote = null;
+      else if (char === "\\" && index + 1 < line.length && "\"\\$`".includes(line[index + 1]!)) word += line[++index];
+      else word += char;
+      continue;
+    }
+    if (char === "'" || char === "\"") { quote = char; started = true; continue; }
+    if (char === "\\" && index + 1 < line.length) { word += line[++index]; started = true; continue; }
+    if (/\s/.test(char)) { if (started) { words.push(word); word = ""; started = false; } continue; }
+    word += char; started = true;
+  }
+  if (started) words.push(word);
+  return words;
+}
+
+/** The command and its arguments as one line, quoting words that need it. */
+export function joinCommandLine(words: readonly string[]): string {
+  return words.map((word) => word === "" ? "''" : /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`).join(" ");
 }
 
 export function connectionDraftFrom(draft: Draft): ConnectionDraft {
@@ -50,15 +80,48 @@ const OAUTH_CLIENTS: { value: OAuthClientMode; label: string }[] = [
   { value: "custom", label: "Your own client" },
 ];
 
+export type AuthOption = { value: Draft["auth"]; label: string };
+
+const AUTH_OPTIONS: readonly AuthOption[] = [
+  { value: "oauth", label: "Sign in" },
+  { value: "header", label: "API key" },
+  { value: "none", label: "None" },
+];
+
 const KIND_OPTIONS = [
   { value: "remote", label: "Remote URL" },
   { value: "command", label: "Command" },
 ] as const;
 
-export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false }: {
+/** A command's variables as one card: a row per variable, then "+ Add
+ * variable" as the last row (Cust-MCP-States #3). */
+function VariableRows({ rows, onChange, disabled }: { rows: KV[]; onChange: (rows: KV[]) => void; disabled: boolean }) {
+  const fieldCls = "text-fg1 min-w-0 flex-1 font-sans text-xs";
+  return (
+    <SettingsList>
+      {rows.map((row, index) => (
+        <div className="flex items-center gap-2" key={row.id}>
+          <Input aria-label={`Variable name ${index + 1}`} placeholder="NAME" value={row.key} spellCheck={false} autoComplete="off" className={cn(fieldCls, "font-mono")}
+            onChange={(event) => onChange(rows.map((entry) => entry.id === row.id ? { ...entry, key: event.target.value } : entry))} />
+          <Input aria-label={`Variable value ${index + 1}`} type="password" autoComplete="new-password" spellCheck={false}
+            placeholder={row.stored ? "Saved value" : "Value"} value={row.value} className={fieldCls}
+            onChange={(event) => onChange(rows.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry))} />
+          <IconButton size="standard" label={`Remove variable ${index + 1}`} disabled={disabled} onClick={() => onChange(rows.filter((entry) => entry.id !== row.id))}>
+            <Trash2 aria-hidden="true" />
+          </IconButton>
+        </div>
+      ))}
+      <SettingsAddRow label="Add variable" disabled={disabled}
+        onClick={() => onChange([...rows, { id: nextKvId(), key: "", value: "", secret: true, stored: false }])} />
+    </SettingsList>
+  );
+}
+
+export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, children }: {
   value: ConnectionDraft;
   onChange: (next: ConnectionDraft) => void;
-  /** The saved transport, so an existing legacy SSE server keeps it. */
+  /** An existing server's saved transport: its type stays as saved, with no
+   * Type control (Cust-MCP-Edit-flows #1), and legacy SSE keeps SSE. */
   legacyTransport?: Transport | null;
   /** An existing server: a blank client secret keeps the saved one, and it
    * can be removed explicitly. */
@@ -66,46 +129,48 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
   disabled?: boolean;
   showName?: boolean;
   nameAutoFocus?: boolean;
+  /** The Sign-in choices and their words (the Share form names them for members). */
+  authOptions?: readonly AuthOption[];
+  /** Fields of the drawer's own, placed after the connection and before the
+   * Advanced disclosures (Cust-MCP-Add-flows #2, States #3). */
+  children?: ReactNode;
 }) {
   const id = useId();
   const { draft, args } = value;
-  const set = <K extends keyof Draft>(key: K, next: Draft[K]) => onChange({ draft: { ...draft, [key]: next }, args });
-  const setArgs = (next: ArgRow[]) => onChange({ draft, args: next });
+  const set = <K extends keyof Draft>(key: K, next: Draft[K]) => onChange({ ...value, draft: { ...draft, [key]: next } });
   const remote = draft.transport !== "stdio";
+  const existing = legacyTransport !== undefined;
   const fieldCls = "text-fg1 font-sans text-xs";
   return (
     <fieldset disabled={disabled} className="m-0 flex min-w-0 flex-col border-0 p-0">
-      {showName ? (
-        <SettingsField label="Name" htmlFor={`${id}-name`}>
-          <Input id={`${id}-name`} autoFocus={nameAutoFocus} value={draft.name} onChange={(event) => set("name", event.target.value)}
-            placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
+      {/* Label above each control, as the frames stack them (Cust-MCP-Add-flows #2). */}
+      {existing ? null : (
+        <SettingsField label="Type" className="items-start">
+          <SegmentedControl
+            aria-label="Server type"
+            value={remote ? "remote" : "command"}
+            options={KIND_OPTIONS}
+            disabled={disabled}
+            onValueChange={(kind) => set("transport", kind === "command" ? "stdio" : "http")}
+          />
         </SettingsField>
-      ) : null}
-      <SettingsRow label="Type" hint={draft.transport === "sse" ? "Legacy SSE" : undefined}>
-        <SegmentedControl
-          aria-label="Server type"
-          value={remote ? "remote" : "command"}
-          options={KIND_OPTIONS}
-          disabled={disabled}
-          onValueChange={(kind) => set("transport", kind === "command" ? "stdio" : legacyTransport === "sse" ? "sse" : "http")}
-        />
-      </SettingsRow>
+      )}
       {remote ? (
         <>
-          <SettingsField label="URL" htmlFor={`${id}-url`}>
+          <SettingsField label="URL" htmlFor={`${id}-url`} hint={draft.transport === "sse" ? "Legacy SSE" : undefined}>
             <Input id={`${id}-url`} value={draft.url} onChange={(event) => set("url", event.target.value)}
-              placeholder="https://mcp.example.com/mcp" className={fieldCls} spellCheck={false} autoComplete="off" />
+              placeholder="https://mcp.example.com/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          <SettingsRow label="Sign-in">
-            <Select value={draft.auth} onValueChange={(next) => set("auth", next as Draft["auth"])} disabled={disabled}>
-              <SelectTrigger aria-label="Authentication" className="min-w-40"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="oauth">Sign in</SelectItem>
-                <SelectItem value="header">API key</SelectItem>
-                <SelectItem value="none">No sign-in</SelectItem>
-              </SelectContent>
-            </Select>
-          </SettingsRow>
+          {showName ? (
+            <SettingsField label="Name" htmlFor={`${id}-name`}>
+              <Input id={`${id}-name`} autoFocus={nameAutoFocus} value={draft.name} onChange={(event) => set("name", event.target.value)}
+                placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
+            </SettingsField>
+          ) : null}
+          <SettingsField label="Sign-in" className="items-start">
+            <SegmentedControl aria-label="Authentication" value={draft.auth} options={authOptions} disabled={disabled}
+              onValueChange={(next) => set("auth", next as Draft["auth"])} />
+          </SettingsField>
           {draft.auth === "header" || (draft.auth === "oauth" && draft.headers.length > 0) ? (
             <SettingsField label="Headers" hint="Stored securely. Use ${NAME} for a variable.">
               <KeyValueFields kind="header" rows={draft.headers} onChange={(rows) => set("headers", rows)} />
@@ -114,48 +179,61 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
         </>
       ) : (
         <>
-          <SettingsField label="Command" htmlFor={`${id}-command`}>
-            <Input id={`${id}-command`} value={draft.command} onChange={(event) => set("command", event.target.value)}
-              placeholder="npx" className={fieldCls} spellCheck={false} />
+          <SettingsField label="Command" htmlFor={`${id}-command`} hint="Paste the whole command; arguments are split for you.">
+            <Input id={`${id}-command`} value={value.line ?? joinCommandLine([draft.command, ...args.map((row) => row.value)].filter((word, index) => index > 0 || word !== ""))}
+              onChange={(event) => {
+                const line = event.target.value;
+                const [command = "", ...rest] = splitCommandLine(line);
+                onChange({ draft: { ...draft, command }, args: rest.map((word) => ({ id: nextKvId(), value: word })), line });
+              }}
+              placeholder="npx -y @acme/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          <SettingsField label="Arguments">
-            <div className="flex flex-col gap-2">
-              {args.map((row, index) => (
-                <div className="flex items-center gap-2" key={row.id}>
-                  <Input aria-label={`Argument ${index + 1}`} value={row.value} spellCheck={false} className={cn(fieldCls, "min-w-0")}
-                    placeholder={index === 0 ? "--yes" : "Argument"}
-                    onChange={(event) => setArgs(args.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry))} />
-                  <IconButton size="standard" label={`Remove argument ${index + 1}`} onClick={() => setArgs(args.filter((entry) => entry.id !== row.id))}>
-                    <Trash2 aria-hidden="true" />
-                  </IconButton>
-                </div>
-              ))}
-              <Button variant="secondary" className="self-center" onClick={() => setArgs([...args, { id: nextKvId(), value: "" }])}>
-                <Plus aria-hidden="true" />Add argument
-              </Button>
-            </div>
-          </SettingsField>
-          <SettingsField label="Working directory" htmlFor={`${id}-cwd`} hint="Optional. Relative to the workspace.">
-            <Input id={`${id}-cwd`} value={draft.cwd} onChange={(event) => set("cwd", event.target.value)}
-              placeholder="Workspace folder" className={fieldCls} spellCheck={false} />
-          </SettingsField>
-          <SettingsField label="Also listens on" htmlFor={`${id}-listen`} hint="Optional local HTTP endpoint.">
-            <Input id={`${id}-listen`} value={draft.listenUrl ?? ""} onChange={(event) => set("listenUrl", event.target.value)}
-              placeholder="http://127.0.0.1:8080/mcp" className={fieldCls} spellCheck={false} />
-          </SettingsField>
+          {showName ? (
+            <SettingsField label="Name" htmlFor={`${id}-name`}>
+              <Input id={`${id}-name`} autoFocus={nameAutoFocus} value={draft.name} onChange={(event) => set("name", event.target.value)}
+                placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
+            </SettingsField>
+          ) : null}
         </>
       )}
-      {variablesApply(draft) ? (
-        <SettingsField label="Variables" hint={remote ? "Use in headers as ${NAME}." : "Stored securely."}>
+      {variablesApply(draft) ? remote ? (
+        <SettingsField label="Variables" hint="Use in headers as ${NAME}.">
           <KeyValueFields kind="variable" rows={draft.env} onChange={(rows) => set("env", rows)} />
         </SettingsField>
+      ) : (
+        <SettingsField label="Environment variables" hint="Stored securely.">
+          <VariableRows rows={draft.env} onChange={(rows) => set("env", rows)} disabled={disabled} />
+        </SettingsField>
+      ) : null}
+      {children}
+      {!remote ? (
+        <Collapsible defaultOpen={!!draft.cwd.trim() || !!draft.listenUrl?.trim()}>
+          <CollapsibleTrigger asChild>
+            <Button variant="ghost" className="text-fg2 group px-0">
+              <ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
+              Advanced
+              <span className="text-fg3 font-normal">Working directory, local endpoint</span>
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <SettingsField label="Working directory" htmlFor={`${id}-cwd`} hint="Optional. Relative to the workspace.">
+              <Input id={`${id}-cwd`} value={draft.cwd} onChange={(event) => set("cwd", event.target.value)}
+                placeholder="Workspace folder" className={fieldCls} spellCheck={false} />
+            </SettingsField>
+            <SettingsField label="Also listens on" htmlFor={`${id}-listen`} hint="Optional local HTTP endpoint.">
+              <Input id={`${id}-listen`} value={draft.listenUrl ?? ""} onChange={(event) => set("listenUrl", event.target.value)}
+                placeholder="http://127.0.0.1:8080/mcp" className={fieldCls} spellCheck={false} />
+            </SettingsField>
+          </CollapsibleContent>
+        </Collapsible>
       ) : null}
       {remote && draft.auth === "oauth" ? (
         <Collapsible defaultOpen={draft.oauthMode === "custom"}>
           <CollapsibleTrigger asChild>
             <Button variant="ghost" className="text-fg2 group px-0">
-              Advanced client identity
               <ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
+              Advanced client identity
+              <span className="text-fg3 font-normal">Client ID and secret, scopes</span>
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent>

@@ -1,4 +1,4 @@
-import { ChevronDown, File } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   DESIGN_MAX_PAGES,
@@ -9,7 +9,6 @@ import type { DesignCanvasFrameWire } from "../../platform/git";
 import {
   Button,
   Dialog,
-  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -112,7 +111,7 @@ export function DesignPagePicker({
       );
       switchPage(result.page.id);
     } catch (error) {
-      toast.error("Couldn't create the Design page", {
+      toast.error("Couldn’t create the Design page", {
         description: errorMessage(error),
       });
     } finally {
@@ -121,7 +120,7 @@ export function DesignPagePicker({
     }
   };
   const captureRenameFocus = () => captureDeferredFocus(
-    inputRef.current?.closest<HTMLElement>("[data-design-inspector-header]") ?? null,
+    inputRef.current?.closest<HTMLElement>("[data-design-directory-header]") ?? null,
   );
   const finishRename = (mayRestoreFocus?: () => boolean) => {
     // The trigger replaces the input; its mounting commit owns restoration.
@@ -135,7 +134,7 @@ export function DesignPagePicker({
       return;
     const parsed = designPageTitleSchema.safeParse(rename.draft);
     if (!parsed.success) {
-      toast.error("Couldn't rename the Design page", {
+      toast.error("Couldn’t rename the Design page", {
         description: parsed.error.issues[0].message,
       });
       return;
@@ -153,7 +152,7 @@ export function DesignPagePicker({
         finishRename(mayRestoreFocus);
       }
     } catch (error) {
-      toast.error("Couldn't rename the Design page", {
+      toast.error("Couldn’t rename the Design page", {
         description: errorMessage(error),
       });
     } finally {
@@ -187,7 +186,7 @@ export function DesignPagePicker({
       );
       setDeletion(null);
     } catch (error) {
-      toast.error("Couldn't delete the Design page", {
+      toast.error("Couldn’t delete the Design page", {
         description: errorMessage(error),
       });
       setDeletion(null);
@@ -203,7 +202,7 @@ export function DesignPagePicker({
         (file) => frames.find((frame) => frame.file === file)?.frameId,
       );
     if (ids.some((id) => !id)) {
-      toast.error("Couldn't delete the Design page", {
+      toast.error("Couldn’t delete the Design page", {
         description:
           "Frame membership is unavailable. Refresh the Design directory before deleting this page.",
       });
@@ -216,13 +215,12 @@ export function DesignPagePicker({
   return (
     <>
       {rename ? (
-        <div className="flex h-7 min-w-0 flex-1 items-center gap-2">
-          <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+        <div className="flex h-7 min-w-0 items-center">
           <Input
             ref={inputRef}
             autoFocus
             aria-label="Page title"
-            className="h-7 min-w-0 flex-1 text-xs"
+            className="h-7 w-48 min-w-0 text-xs"
             value={rename.draft}
             disabled={pending}
             maxLength={120}
@@ -249,19 +247,15 @@ export function DesignPagePicker({
           <DropdownMenuTrigger asChild>
             <Button
               ref={triggerRef}
+              type="button"
               variant="ghost"
-              className="h-7 min-w-0 flex-1 justify-start gap-2 px-0 text-xs"
+              className="zd-design-directory-trigger"
               aria-label={`Page: ${page.title}`}
+              data-design-page-trigger=""
               disabled={!active || pending}
             >
-              <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate text-left">
-                {page.title}
-              </span>
-              <ChevronDown
-                className="text-fg2 size-3.5 shrink-0"
-                aria-hidden="true"
-              />
+              <span className="min-w-0 truncate">{page.title}</span>
+              <ChevronDown aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent
@@ -325,22 +319,20 @@ export function DesignPagePicker({
         }}
       >
         <DialogContent
-          className="max-w-[440px]"
+          size="sm"
           onCloseAutoFocus={() => triggerRef.current?.focus()}
         >
           <DialogHeader>
             <DialogTitle>Delete page “{deletion?.page.title}”?</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
             <DialogDescription>
-              This deletes its {deletion?.ids.length}{" "}
+              Deletes its {deletion?.ids.length}{" "}
               {deletion?.ids.length === 1 ? "frame" : "frames"}. Other files in{" "}
-              <code>{deletion?.page.folder}/</code> are kept.
+              <code>{deletion?.page.folder}/</code> stay.
             </DialogDescription>
-          </DialogBody>
+          </DialogHeader>
           <DialogFooter>
             <Button
-              variant="secondary"
+              variant="ghost"
               disabled={pending}
               onClick={() => setDeletion(null)}
             >

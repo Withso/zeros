@@ -1,12 +1,14 @@
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
-import { CloudBehaviorSettings } from "../cloud-behavior-settings";
+import { CloudBehaviorSettings, useCloudRepositoryPrompts } from "../cloud-behavior-settings";
 import { modelsForAgent } from "../../agent/model-catalog";
 
 const fixture = vi.hoisted(() => ({ personal: false, reads: [] as string[] }));
 vi.mock("../../team/team-store", () => ({
   useTeams: () => ({ me: { user: { id: "current-user" } } }),
+  getTeamStoreState: () => ({ me: { user: { id: "current-user" } } }),
+  subscribeOrganizationSnapshots: () => () => {},
   useActiveOrganization: () => fixture.personal
     ? { isPersonal: true, seat: "pro", id: "personal-cloud", workspaceCapabilities: { local: true, cloud: true } }
     : { isPersonal: false, id: "team-cloud" },
@@ -15,7 +17,8 @@ vi.mock("../../../state/use-recovering-read", () => ({
   useRecoveringRead: (_cache: unknown, key: string) => {
     fixture.reads.push(key);
     if (!key.includes("fixtures/repo")) return { data: { connections: [] } };
-    return { data: { settings: { review: key.includes("personal-cloud") ? "legacy-personal" : "legacy-team" } } };
+    return { data: { settings: { review: key.includes("personal-cloud") ? "legacy-personal" : "legacy-team" },
+      prompts: { create_pr: "Start titles with JIRA-1" } } };
   },
 }));
 vi.mock("../../../shared/ui/primitives/select", () => ({
@@ -41,4 +44,18 @@ it("retains each Cloud owner's unavailable review model and scopes the common ca
     }
     expect(fixture.reads.at(-2)).toBe(JSON.stringify([JSON.stringify(["current-user", owner]), "fixtures/repo"]));
   }
+});
+
+it("shows saved cloud action prompts and reads them with the settings document's key", () => {
+  const actions = renderToStaticMarkup(createElement(CloudBehaviorSettings, { repository: "fixtures/repo", part: "actions", active: true }));
+  expect(actions).not.toContain("Create PR");
+  const html = renderToStaticMarkup(createElement(CloudBehaviorSettings, { repository: "fixtures/repo", part: "prompts", active: true }));
+  for (const label of ["Create PR", "Review", "Fix errors", "Resolve conflicts"]) expect(html).toContain(label);
+  expect(html).not.toContain("General preferences");
+  expect(html).toContain(">Start titles with JIRA-1</textarea>");
+  let read: unknown;
+  function Probe() { read = useCloudRepositoryPrompts("team-cloud", "fixtures/repo", true); return null; }
+  renderToStaticMarkup(createElement(Probe));
+  expect(read).toEqual({ create_pr: "Start titles with JIRA-1" });
+  expect(fixture.reads.at(-1)).toBe(JSON.stringify([JSON.stringify(["current-user", "team-cloud"]), "fixtures/repo"]));
 });

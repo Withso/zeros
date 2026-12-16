@@ -6,6 +6,8 @@ export interface McpConnectionView {
   hint: string;
   tone: "neutral" | "success" | "warning" | "error";
   action?: "connect" | "check";
+  /** What went wrong, for surfaces that name each kind (Cust-MCP-Signin #3). */
+  problem?: "rejected" | "unreachable" | "protocol" | "tools" | "details";
 }
 
 /** Configuration, authorization and a successful MCP check are distinct facts.
@@ -21,11 +23,13 @@ export function mcpConnectionView(server: RawServer, result?: McpProbeResult, st
   // editor's inference, but keep an explicit draft method (including none).
   const auth = server.auth ?? secureDraftFromServer(server).auth;
   if (result?.status === "needs-auth" || (!result && status === "needs-auth")) return auth === "header"
-    ? { label: "Check API key", hint: "The server rejected the credentials. Check your API key headers and try again.", tone: "error", action: "check" }
+    ? { label: "Check API key", hint: "The server rejected the credentials. Check your API key headers and try again.", tone: "error", action: "check", problem: "rejected" }
     : { label: "Sign-in required", hint: "Connect your account to use this server.", tone: "warning", action: "connect" };
   if (result?.status === "failed" || (!result && status === "error")) {
     const stage = result?.stages.find(row => row.status === "failed")?.stage;
-    return { label: "Connection failed", tone: "error", action: "check", hint:
+    return { label: "Connection failed", tone: "error", action: "check",
+      problem: stage === "validation" ? "details" : stage === "tools" ? "tools" : stage === "initialize" ? "protocol" : "unreachable",
+      hint:
       stage === "validation" ? "Check the server details and credentials, then try again."
         : stage === "tools" ? "The server connected, but its tools could not be loaded. Try again."
           : stage === "initialize" ? "The server did not accept the MCP connection. Check its URL and try again."

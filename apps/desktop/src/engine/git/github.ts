@@ -47,6 +47,14 @@ import { push } from "./ops";
 import type { PR, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
+import { projectPrMergeState } from "./pr-merge-state";
+import { checkLogTail } from "../../../shared/check-run-log";
+import {
+  DEPLOYMENT_CONTEXT,
+  DEPLOYMENTS_SELECTION,
+  mergeDeploymentCards,
+  type GithubDeploymentNode,
+} from "../../../shared/pr-deployments";
 import {
   GITHUB_GIT_HOST,
   GITHUB_GIT_HTTP_USERNAME,
@@ -128,7 +136,9 @@ async function createOctokit(token: string, baseUrl?: string): Promise<OctokitCl
   octokit.hook.wrap("request", async (request, options) => {
     const read = options.method === "GET" || options.method === "HEAD";
     if (!read && (options.method !== "POST" || options.url !== "/graphql")) return request(options);
-    const timeout = read && options.mediaType?.format === "diff" ? 30_000 : 8_000;
+    // A diff, or a body streamed to its caller (a job log), is still arriving after the headers.
+    const timeout = read && (options.mediaType?.format === "diff" || options.request?.parseSuccessResponseBody === false)
+      ? 30_000 : 8_000;
     const requestOptions = options.request;
     const caller = requestOptions?.signal;
     for (let attempt = 0; ; attempt++) {
@@ -906,6 +916,14 @@ function wrapApiError(err: unknown, fallbackMessage: string): GitError {
     let message = fallbackMessage;
     let remediation: string | undefined;
     let context: Record<string, unknown> | undefined;
+    if (status === 409 && /head branch was modified/.test(lower)) {
+      return new GitError({
+        code: "PR_CHANGED",
+        message: "The pull request changed on GitHub.",
+        remediation:
+          "Someone pushed to this pull request after your last pull, so Zeros stopped instead of merging commits you haven't seen.",
+      });
+    }
     if (/no commits between/.test(lower)) {
       message = "This branch has no commits beyond its base.";
       remediation =
@@ -1544,6 +1562,7 @@ export async function createPr(
     prNumber: parsed.number,
     prState: parsed.state,
     prUrl: parsed.url,
+    prTitle: parsed.title,
   });
   // Opening a PR moves the workspace to "in-review" (unless it was manually
   // cancelled / is archived — advanceLifecycle guards that).
@@ -1670,12 +1689,14 @@ export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
   if (
     ws.prNumber !== parsed.number ||
     ws.prState !== parsed.state ||
-    ws.prUrl !== parsed.url
+    ws.prUrl !== parsed.url ||
+    (ws.prTitle ?? null) !== parsed.title
   ) {
     updateWorkspace(workspaceId, {
       prNumber: parsed.number,
       prState: parsed.state,
       prUrl: parsed.url,
+      prTitle: parsed.title,
     });
   }
   // A merged PR → "done"; a live PR (draft/ready) → "in-review". A closed-unmerged
@@ -1986,7 +2007,12 @@ export async function updatePr(
     }),
   );
   const parsed = octoPrToPr(pr.data);
-  updateWorkspace(opts.workspaceId, { prState: parsed.state });
+  // A rename shows in the sidebar now; only the row's own PR records its title.
+  const ws = getWorkspace(opts.workspaceId);
+  updateWorkspace(opts.workspaceId, {
+    prState: parsed.state,
+    ...(ws.prNumber === parsed.number && ws.prUrl === parsed.url ? { prTitle: parsed.title } : {}),
+  });
   return parsed;
 }
 
@@ -2116,6 +2142,45 @@ function readRepositorySettings(owner: string, repo: string): Promise<Repository
   }).catch(() => null);
 }
 
+const PR_MERGE_STATE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { reviewDecision mergeQueueEntry { position } }
+  }
+}`;
+
+type PrMergeStateReply = {
+  repository?: {
+    pullRequest?: {
+      reviewDecision?: string | null;
+      mergeQueueEntry?: { position?: number | null } | null;
+    } | null;
+  } | null;
+};
+
+/** GitHub's review decision and merge queue entry, which REST does not report.
+ *  A field GitHub refuses (a token without merge queue access) reads as null;
+ *  a failed read leaves both unknown. */
+function readPrMergeState(
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<Pick<PR, "reviewDecision" | "mergeQueue">> {
+  return withAuthRetry(
+    (oct) =>
+      oct
+        .graphql<PrMergeStateReply | undefined>(PR_MERGE_STATE_QUERY, { owner, name: repo, number })
+        .catch((error: unknown) => {
+          const partial = (error as { data?: PrMergeStateReply } | null)?.data;
+          if (partial?.repository?.pullRequest) return partial;
+          throw error;
+        }),
+    ["pulls.mergeState", owner, repo, number],
+  ).then(
+    (reply) => projectPrMergeState(reply?.repository?.pullRequest),
+    () => ({}),
+  );
+}
+
 export async function getPr(
   opts: GetPrOptions,
   repository?: { owner: string; repo: string },
@@ -2124,14 +2189,16 @@ export async function getPr(
     opts.workspaceId,
     repository,
   );
-  const [pr, settings] = await Promise.all([
+  const [pr, settings, mergeState] = await Promise.all([
     withAuthRetry((oct) =>
       oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
       ["pulls.get", owner, repo, opts.prNumber],
     ),
     readRepositorySettings(owner, repo),
+    readPrMergeState(owner, repo, opts.prNumber),
   ]);
   const parsed = octoPrToPr(pr.data);
+  if (parsed.state === "ready") Object.assign(parsed, mergeState);
   if (settings) {
     parsed.baseRepositoryPrivate ??= settings.private;
     const push = settings.permissions?.push;
@@ -2207,6 +2274,17 @@ export async function listRepositoryBranches(opts: { owner: string; repo: string
   const branches = await withAuthRetry(oct => oct.repos.listBranches({ ...opts, per_page: 100, page: 1 }));
   return branches.data.slice(0, 100).map(branch => ({
     name: branch.name, isDefault: branch.name === repository.data.default_branch,
+  }));
+}
+
+export interface GithubRepositoryRow { owner: string; name: string; private: boolean; pushedAt: string | null }
+
+/** The signed-in account's own repositories, most recently pushed first: one
+ *  bounded page for the clone dialog's list. Archived and disabled ones are left out. */
+export async function listUserRepositories(): Promise<GithubRepositoryRow[]> {
+  const rows = await withAuthRetry(oct => oct.repos.listForAuthenticatedUser({ sort: "pushed", direction: "desc", per_page: 100, page: 1 }));
+  return rows.data.slice(0, 100).filter(row => !row.archived && !row.disabled).map(row => ({
+    owner: row.owner.login, name: row.name, private: row.private, pushedAt: row.pushed_at ?? null,
   }));
 }
 
@@ -2352,9 +2430,24 @@ export async function rerunFailedPrChecks(opts: {
   return { rerun };
 }
 
+/** The head commit's GitHub deployments, read with the PR's GraphQL ID. Empty when they cannot be read (a token
+ *  without deployment access, say): they never fail the checks. */
+async function headCommitDeployments(nodeId: string, sha: string): Promise<GithubDeploymentNode[]> {
+  const reply = await withAuthRetry(
+    (oct) => oct.graphql<{ node?: { commits?: { nodes?: Array<{ commit?: { oid?: string; deployments?: { nodes?: GithubDeploymentNode[] } | null } }> } } | null }>(
+      `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid ${DEPLOYMENTS_SELECTION}}}}}}}`,
+      { id: nodeId },
+    ),
+    ["graphql.headDeployments", nodeId, sha],
+  );
+  const commit = reply.node?.commits?.nodes?.[0]?.commit;
+  return commit?.oid === sha ? commit.deployments?.nodes ?? [] : [];
+}
+
 /** CI checks + deploy/preview statuses for a PR's head commit. Combines
  *  the Checks API (GitHub Actions etc.) with commit statuses (where
- *  external preview-deploy providers report, carrying target_url). */
+ *  external preview-deploy providers report, carrying target_url) and the
+ *  commit's GitHub deployments. */
 export async function getPrChecks(opts: {
   workspaceId: string;
   prNumber: number;
@@ -2367,7 +2460,9 @@ export async function getPrChecks(opts: {
   const sha = (pr.data as { head: { sha: string } }).head.sha;
   const base = (pr.data as { base?: { ref?: string } }).base?.ref;
   const requiredNames = base ? requiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null);
-  const [runs, statuses, required] = await Promise.all([
+  const nodeId = (pr.data as { node_id?: string }).node_id;
+  const githubDeployments = nodeId ? headCommitDeployments(nodeId, sha).catch(() => []) : Promise.resolve([]);
+  const [runs, statuses, required, deploymentNodes] = await Promise.all([
     withAuthRetry((oct) =>
       oct.checks.listForRef({ owner, repo, ref: sha, per_page: 100 }),
       ["checks.listForRef", owner, repo, sha, 100],
@@ -2382,6 +2477,7 @@ export async function getPrChecks(opts: {
       ["repos.listCommitStatusesForRef", owner, repo, sha, 100],
     ),
     requiredNames,
+    githubDeployments,
   ]);
   const checks: PrCheck[] = runs.data.check_runs.map((c) => {
     const reason = checkRunReason(c.conclusion, c.output);
@@ -2400,13 +2496,13 @@ export async function getPrChecks(opts: {
   // Commit statuses: keep only the latest per context (the API returns
   // newest-first). Surface deploy-like contexts as deployment cards.
   const seen = new Set<string>();
-  const deployments: PrDeployment[] = [];
+  const statusDeployments: PrDeployment[] = [];
   for (const s of statuses.data) {
     if (seen.has(s.context)) continue;
     seen.add(s.context);
-    const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(s.context);
+    const isDeployment = DEPLOYMENT_CONTEXT.test(s.context);
     if (isDeployment) {
-      deployments.push({
+      statusDeployments.push({
         environment: s.context,
         state: s.state,
         description: s.description ?? null,
@@ -2424,6 +2520,7 @@ export async function getPrChecks(opts: {
       });
     }
   }
+  const deployments = mergeDeploymentCards(statusDeployments, deploymentNodes);
   let expected: Array<{ name: string }> | undefined;
   if (required) {
     for (const check of checks) check.required = required.has(check.name);
@@ -2465,6 +2562,22 @@ export async function getCheckRunAnnotations(opts: {
     ["checks.listAnnotations", owner, repo, opts.checkRunId, CHECK_ANNOTATIONS_PAGE],
   );
   return { reason: checkRunAnnotationsReason(annotations.data) ?? null };
+}
+
+/** A GitHub Actions job's log (its check run ID is the job's), read only when someone opens the check: its end, or null
+ *  when the log is too large to read. */
+export async function getCheckRunLog(opts: {
+  workspaceId: string;
+  checkRunId: number;
+}): Promise<{ log: string | null; truncated: boolean }> {
+  const { owner, repo } = await workspaceRemote(opts.workspaceId);
+  // GitHub answers with a redirect to the log's storage; the body is read as it streams, keeping only its end.
+  return withAuthRetry(async (oct) => {
+    const response = await oct.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", {
+      owner, repo, job_id: opts.checkRunId, request: { parseSuccessResponseBody: false },
+    });
+    return checkLogTail(response.data as unknown as ReadableStream<Uint8Array> | null);
+  });
 }
 
 export interface PrCommitAuthor {
@@ -2615,6 +2728,15 @@ export interface PrTimelineItem {
   body: string;
   url: string | null;
   createdAt: number;
+  /** When the body was last edited. REST reports no edit time for a review,
+   *  so reviews carry null; older engines omit the field. */
+  editedAt?: number | null;
+}
+
+/** A conversation comment's `updated_at` moves only when it is edited. */
+function githubEditedAt(createdAt: string, updatedAt: string | undefined): number | null {
+  const created = Date.parse(createdAt), updated = updatedAt ? Date.parse(updatedAt) : NaN;
+  return updated > created ? updated : null;
 }
 
 /** Merged review + comment timeline for a PR, oldest-first. Covers the
@@ -2658,6 +2780,7 @@ export async function getPrReviews(opts: {
       body: r.body ?? "",
       url: r.html_url ?? null,
       createdAt: new Date(r.submitted_at ?? 0).getTime(),
+      editedAt: null,
     });
   }
   for (const c of comments.data) {
@@ -2670,6 +2793,7 @@ export async function getPrReviews(opts: {
       body: c.body ?? "",
       url: c.html_url ?? null,
       createdAt: new Date(c.created_at).getTime(),
+      editedAt: githubEditedAt(c.created_at, c.updated_at),
     });
   }
   return items.sort((a, b) => a.createdAt - b.createdAt);
@@ -2717,11 +2841,14 @@ export const getPrReviewDiff = inlineReview.diff;
 export const postPrLineComment = inlineReview.post;
 export const replyPrReviewThread = inlineReview.reply;
 export const setPrReviewThreadResolved = inlineReview.setResolved;
+export const approvePr = inlineReview.approve;
 
 export interface MergePrOptions {
   workspaceId: string;
   prNumber: number;
   method: "squash" | "merge" | "rebase";
+  /** The head the person reviewed; GitHub refuses the merge if the PR has moved since. */
+  expectedHeadSha?: string;
   commitTitle?: string;
   commitMessage?: string;
 }
@@ -2740,6 +2867,7 @@ export async function mergePr(
       repo,
       pull_number: opts.prNumber,
       merge_method: opts.method,
+      ...(opts.expectedHeadSha !== undefined ? { sha: opts.expectedHeadSha } : {}),
       ...(opts.commitTitle !== undefined
         ? { commit_title: opts.commitTitle }
         : {}),

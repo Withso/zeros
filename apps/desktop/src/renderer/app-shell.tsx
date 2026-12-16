@@ -12,6 +12,7 @@ import {
 } from "./state/cloud-workspace-catalog";
 import { parseCloudWorkspaceKey } from "./platform/bridge/cloud-workspace-key";
 import { TeamSharingAccessEnded, useWorkspaceAccessEnded } from "./shell/team-sharing-access-ended";
+import { WorkspaceErrorBoundary } from "./shell/workspace-error-boundary";
 import { cloudWorkspaceDocumentTitle, isNamedChatTitle } from "./shared/lib/workspace-name";
 import { isCloudWorkspace } from "./platform/bridge/cloud-workspace-key";
 import {
@@ -29,6 +30,8 @@ import { rowToThread, threadToRow } from "./state/chat-row-wire";
 import { ChatEngineMirror } from "./state/chat-engine-mirror";
 import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
 import { useCopyChatHotkey } from "./shell/use-copy-chat-hotkey";
+import { useForkChatHotkey } from "./shell/use-fork-chat-hotkey";
+import { useCopyLinkHotkey } from "./shell/use-copy-link-hotkey";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
@@ -59,6 +62,7 @@ import { useFavoritesSync } from "./features/agent/connected-agent-models";
 import { useAgentsSnapshot } from "./features/agent/agents-cache";
 import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
+import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
 import { useGoHomeHotkey } from "./shell/use-go-home-hotkey";
@@ -69,6 +73,8 @@ import { CommandPaletteController } from "./shell/command-palette-controller";
 import { useCommandPaletteHotkey } from "./shell/use-command-palette-hotkey";
 import { FeedbackDialog } from "./shell/dialogs/feedback-dialog";
 import { onFeedbackDialogRequest } from "./shell/feedback-controller";
+import { onAppPaletteRequest } from "./shell/palette-requests";
+import { openChangelog } from "./features/update/changelog";
 import {
   nextWorkbenchColumnState,
   onWorkbenchCollapseRequest,
@@ -89,8 +95,12 @@ import { SimulatorAgentController } from "./features/simulators/simulator-agent-
 import { BrowserSessionController } from "./features/browser/browser-session-controller";
 import { BrowserSessionNoticeController } from "./features/browser/browser-session-notices";
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
+import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
-import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
+import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
+import { useMenuAppCommands } from "./shell/menu-app-commands";
+import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
+import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
 import { ShellTabStrip } from "./shell/shell-tab-strip";
 import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
@@ -106,6 +116,7 @@ import {
   AddProjectProvider,
   useAddProject,
 } from "./shell/add-project-provider";
+import { PROJECT_DROP_CLS, useProjectFolderDrop } from "./shell/project-folder-drop";
 import { DispatcherPage } from "./shell/dispatcher/dispatcher-modal";
 import { useActiveWorkspace } from "./state/use-active-workspace";
 import { LocalLinkNavigation } from "./shell/local-link-navigation";
@@ -115,7 +126,7 @@ import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
 import { RepoPage } from "./features/repositories/repo-page";
 import { usePublishRepositoryIconProjects, useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
-import { onProjectChanged } from "./platform/app";
+import { onMenuHelp, onProjectChanged } from "./platform/app";
 import {
   loadStickyDefaults,
   saveStickyDefaults,
@@ -133,7 +144,9 @@ import {
 } from "./features/team/team-sync";
 import { refreshTeams } from "./features/team/team-store";
 import { useAuth } from "./features/auth";
+import { McpSignInNotifications } from "./features/agent-extensions/mcp-sign-in-notifications";
 import { nativeListen } from "./platform/runtime";
+import { listenForMediaSaves } from "./shell/media-saved-toast";
 import { rememberProject } from "./platform/recent-projects";
 import {
   dbReplaceAllChats,
@@ -477,7 +490,7 @@ function ChatsPersistence() {
   // block backup recovery or wipe the sidebar. Backup writes are additive, so
   // they stay immediate.
   const prevChatsLengthRef = useRef<number | null>(null);
-  const prevChatIdsRef = useRef<Set<string> | null>(null);
+  const prevChatsRef = useRef<Map<string, ChatThread> | null>(null);
   const tombstoneTimerRef = useRef<number | null>(null);
   useEffect(() => {
     if (cacheGeneration !== accountPresentationGeneration()) return;
@@ -485,14 +498,14 @@ function ChatsPersistence() {
     // The bulk write below is a non-destructive MERGE, so a removed chat must be
     // deleted explicitly or it reappears on reload. Never for an empty list: that
     // is usually transient and must not mass-delete the engine copy.
-    const currentIds = new Set(chats.map((c) => c.id));
-    if (chats.length > 0 && prevChatIdsRef.current) {
-      for (const id of prevChatIdsRef.current) {
-        if (currentIds.has(id)) continue;
-        mirror.removed(id);
+    const current = new Map(chats.map((c) => [c.id, c] as const));
+    if (chats.length > 0 && prevChatsRef.current) {
+      for (const [id, prior] of prevChatsRef.current) {
+        if (current.has(id)) continue;
+        mirror.removed(prior);
       }
     }
-    prevChatIdsRef.current = currentIds;
+    prevChatsRef.current = current;
     // Mirror the (remaining) chats to the engine — the durable copy. Fire-and-
     // forget; the LS write above is the renderer's instant ack, the engine catches
     // up next tick. On failure the next mutation retries the full list.
@@ -707,6 +720,29 @@ function ShellRouter() {
     };
   }, [toggleWorkbench]);
 
+  // Zeros → Settings… (⌘,) and the View menu's panel toggles.
+  const dispatchMenuCommand = useWorkspaceDispatch();
+  useMenuAppCommands({
+    openSettings: () => dispatchMenuCommand({ type: "SET_ACTIVE_PAGE", page: "settings" }),
+    toggleSidebar: toggleSidebarCollapsed,
+    toggleRightPanel: toggleWorkbench,
+  });
+
+  // Git keys (⇧⌘P, ⇧⌘K, ⌥⌘L, ⇧⌘M, ⇧⌘X, ⇧⌘G, ⇧⌘C) act on the repository the
+  // side panel's PR row shows.
+  const gitShortcutWorkspace = active.repositoryWorkspace;
+  const gitShortcutTarget = React.useMemo(
+    () =>
+      workspaceToolsAvailable && gitShortcutWorkspace && gitShortcutWorkspace.kind !== "design"
+        ? {
+            workspace: gitShortcutWorkspace,
+            originUrl: repositoryOriginUrl(active.workspace, gitShortcutWorkspace, active.project?.originUrl ?? null),
+          }
+        : null,
+    [workspaceToolsAvailable, gitShortcutWorkspace, active.workspace, active.project?.originUrl],
+  );
+  useGitShortcutKeys(gitShortcutTarget);
+
   // ⇧⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
   // mode, "system" and "dark" look identical, so cycling modes could look dead.
   React.useEffect(() => {
@@ -761,6 +797,24 @@ function ShellRouter() {
     [],
   );
   useCommandPaletteHotkey(toggleCommands, toggleFileSearch);
+  // The sidebar's Search and Help buttons, and the menu bar's Help menu.
+  React.useEffect(() => onAppPaletteRequest(setPalette), []);
+  React.useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onMenuHelp((item) => {
+      if (item === "shortcuts") setPalette("shortcuts");
+      else if (item === "feedback") { if (isFeedbackConfigured()) setFeedbackOpen(true); }
+      else openChangelog();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
   // ⇧⌘H goes Home from every page, Settings included.
   useGoHomeHotkey();
 
@@ -849,6 +903,7 @@ function MainShellBody({
   const activeRepoId = useActiveRepoId();
   const createWorkspaceProjectId = useCreateWorkspaceProjectId();
   const { openProject, openGithubProject, quickStart } = useAddProject();
+  const homeFolderDrop = useProjectFolderDrop();
   const {
     workspace: activeWorkspace,
     repositoryWorkspace: activeRepositoryWorkspace,
@@ -881,8 +936,10 @@ function MainShellBody({
   // enabled. Mounted here so neither shortcut fires from Settings.
   useNewTabHotkeys(activePage === "workspace" && workspaceToolsAvailable);
   useAddChildSessionHotkey(activePage === "workspace" && workspaceToolsAvailable);
+  useForkChatHotkey(activePage === "workspace" && workspaceToolsAvailable);
   // Read-only history copies too, as the chat menus do.
   useCopyChatHotkey(activePage === "workspace");
+  useCopyLinkHotkey(activeWorkspace, activePage === "workspace");
   // With no repositories, Home and the workspace page open the Create page
   // beside the sidebar (its start banners add the first repository); so does
   // the workspace page with nothing chosen. Routing only: the saved page is
@@ -988,19 +1045,24 @@ function MainShellBody({
               <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
                 {activeAccessEnded ? (
                   <TeamSharingAccessEnded name={activeWorkspace?.title?.trim() || "this workspace"} />
-                ) : <div className="absolute inset-0 flex min-h-0 min-w-0 overflow-hidden">
-                  <ConversationPane
-                    workbenchCollapsed={workbenchCollapsed}
-                    onToggleWorkbench={toggleWorkbench}
-                    workspace={activeWorkspace}
-                  />
-                  {workspaceToolsAvailable && <WorkbenchPane
-                    onToggleWorkbench={toggleWorkbench}
-                    surfaceActive={!isHome && !workbenchCollapsed}
-                    collapsed={workbenchCollapsed}
-                    workspaceActive={!isHome}
-                  />}
-                </div>}
+                ) : <WorkspaceErrorBoundary
+                  workspaceKey={activeWorkspace?.id ?? activeWorkspaceFolder ?? null}
+                  name={activeWorkspace?.title?.trim() || "This workspace"}
+                >
+                  <div className="absolute inset-0 flex min-h-0 min-w-0 overflow-hidden">
+                    <ConversationPane
+                      workbenchCollapsed={workbenchCollapsed}
+                      onToggleWorkbench={toggleWorkbench}
+                      workspace={activeWorkspace}
+                    />
+                    {workspaceToolsAvailable && <WorkbenchPane
+                      onToggleWorkbench={toggleWorkbench}
+                      surfaceActive={!isHome && !workbenchCollapsed}
+                      collapsed={workbenchCollapsed}
+                      workspaceActive={!isHome}
+                    />}
+                  </div>
+                </WorkspaceErrorBoundary>}
               </div>
             </div>
           )}
@@ -1024,11 +1086,13 @@ function MainShellBody({
                 {homePageIdsToRender.includes("dashboard") && (
                   <div
                     {...(activeHomePageId !== "dashboard" ? { inert: "" } : {})}
+                    {...homeFolderDrop.handlers}
                     className={[
                       "absolute inset-0 flex min-h-0 min-w-0",
                       activeHomePageId === "dashboard"
                         ? "pointer-events-auto visible"
                         : "pointer-events-none invisible",
+                      homeFolderDrop.over ? PROJECT_DROP_CLS : "",
                     ].join(" ")}
                     aria-hidden={activeHomePageId !== "dashboard"}
                   >
@@ -1129,6 +1193,7 @@ export function AppShellBody() {
           <CloudWorkspaceLifecycle />
           <ChatUnreadTracking />
           <ChatTitleBackfill />
+          <McpSignInNotifications />
           <BrowserConfirmationController />
           <AgentControlConfirmationController />
           <ComputerUseController />
@@ -1251,7 +1316,8 @@ function ArchivedSyncCleanupNotifications() {
 export function AppShell() {
   useEffect(() => {
     const unlisten = nativeListen("image-save-failed", () => toast.error("Couldn’t save image"));
-    return () => { void unlisten.then((off) => off()); };
+    const unlistenSaved = listenForMediaSaves();
+    return () => { void unlisten.then((off) => off()); void unlistenSaved.then((off) => off()); };
   }, []);
   return (
     <AppearanceProvider>
@@ -1269,7 +1335,9 @@ export function AppShell() {
             provider below the gate is required. */}
         <UpdateNotifications />
         <ReleaseCandidatesSync />
+        <RemoteWorkspacesSync />
         <KeepAwakeController />
+        <QuitConfirmController />
         <InviteDeepLinkHandler />
         <AuthSecurityEventHandler />
         <ArchivedSyncCleanupNotifications />

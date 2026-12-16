@@ -13,13 +13,16 @@ beforeAll(async () => {
       import { flushSync } from "react-dom";
       import { EditableDiffEditor } from "./editable-diff-editor";
       import { dispatchFocusedEditHistory } from "../../../../shared/ui/edit-history";
+      import { ReviewDraftStore } from "../../../../features/code-review/review-draft-store";
+      const review = { ownerKey: "history", commentsAvailable: false, threads: [], drafts: new ReviewDraftStore(),
+        loading: false, error: null, refresh: () => {}, operations: {} };
       const root = document.getElementById("root");
       const fixture = window.diffHistoryFixture = { value: "draft\\n", active: true, revision: 0, cwd: root.dataset.cwd, changes: [] };
       const app = createRoot(root);
       const query = { workspaceId: "workspace", cwd: fixture.cwd, path: "file.ts", filter: "all" };
       fixture.render = () => flushSync(() => app.render(<EditableDiffEditor query={query}
         value={fixture.value} savedContent="draft\\n" isNewFile={false} active={fixture.active}
-        revision={fixture.revision} refreshKey={0} onChange={value => { fixture.value = value; fixture.changes.push(value); fixture.render(); }}
+        revision={fixture.revision} refreshKey={0} review={review} onChange={value => { fixture.value = value; fixture.changes.push(value); fixture.render(); }}
         onSave={() => {}} scrollMemoryKey="history-fixture" />));
       fixture.command = direction => dispatchFocusedEditHistory(direction);
       fixture.render();
@@ -27,6 +30,9 @@ beforeAll(async () => {
     bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
     plugins: [{ name: "history-data-boundaries", setup(builder) {
+      // Vite asset imports (agent icons reached through the review composer).
+      builder.onResolve({ filter: /\?(?:raw|url)$/ }, args => ({ path: args.path, namespace: "asset" }));
+      builder.onLoad({ filter: /.*/, namespace: "asset" }, () => ({ contents: 'export default "";' }));
       builder.onResolve({ filter: /(?:workspace-file-data-cache|tab-status|scroll-memory|use-code-theme|diff-theme)$/ }, args => ({ path: args.path, namespace: "history-data" }));
       builder.onLoad({ filter: /.*/, namespace: "history-data" }, args => ({ contents:
         args.path.endsWith("workspace-file-data-cache") ? `
@@ -37,7 +43,7 @@ beforeAll(async () => {
         ` : args.path.endsWith("tab-status") ? "export const useWorkbenchStatusSource = () => {};"
           : args.path.endsWith("scroll-memory") ? "export const useScrollMemory = () => {};"
           : args.path.endsWith("use-code-theme") ? 'export const useCodeTheme = () => "github-dark";'
-          : 'export const NEW_FILE_DIFF_CSS = ""; export const FILES_DIFF_GUTTER_CSS = ""; export const zerosCodeViewOptions = () => ({ theme: "github-dark", diffStyle: "unified", disableFileHeader: true, expandUnchanged: true });',
+          : 'export const finishDiffRender = () => {}; export const NEW_FILE_DIFF_CSS = ""; export const FILES_DIFF_GUTTER_CSS = ""; export const zerosCodeViewOptions = () => ({ theme: "github-dark", diffStyle: "unified", disableFileHeader: true, expandUnchanged: true });',
       }));
     } }],
     logLevel: "silent",

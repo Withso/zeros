@@ -131,6 +131,7 @@ export function TerminalWorkbenchLayout({
           {activeEntry?.running && activeEntry.runActionId && (
             <RunSessionButtons
               folderKey={folder}
+              runActionId={activeEntry.runActionId}
               title={activeEntry.title}
               previewUrl={activeEntry.previewUrl}
               showLabels
@@ -344,6 +345,7 @@ export function TerminalWorkbenchLayout({
                             <RunSessionButtons
                               compact
                               folderKey={folder}
+                              runActionId={entry.runActionId}
                               title={entry.title}
                               previewUrl={entry.previewUrl}
                               onOpenPreview={() =>

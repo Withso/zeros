@@ -1233,6 +1233,10 @@ export interface PtyCreateMessage extends BaseMessage {
    *  `resumed` with only that output; otherwise it answers with the usual snapshot. Older workers ignore both. */
   outputStream?: string;
   outputOffset?: number;
+  /** The client's scrollback size per terminal (see terminal-scrollback). The
+   *  mirror keeps that much history and sizes its reattach replay from it; the
+   *  latest create for an id sets it. Absent or unknown values use the default. */
+  scrollbackBytes?: number;
 }
 export interface PtyCreatedMessage extends BaseMessage {
   type: "PTY_CREATED";
@@ -1336,6 +1340,14 @@ export interface PtyListResultMessage extends BaseMessage {
    * deliberately does NOT bump PROTOCOL_VERSION, which would strand an updated
    * remote peer against a desktop engine that has not shipped yet. */
   processPids?: number[];
+  /** Local-only, additive like processPids: the numbered workspace that owns
+   *  each terminal or agent process-group root, as `w-310 · zeros`. Never a
+   *  title, path or session ID; roots outside a numbered workspace are absent. */
+  processWorkspaces?: PtyProcessWorkspace[];
+}
+export interface PtyProcessWorkspace {
+  pid: number;
+  workspace: string;
 }
 /** Engine → all clients: the shared terminal set changed (one was created or
  *  exited). Clients re-fetch PTY_LIST so every device's tab strip stays in

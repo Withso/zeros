@@ -126,6 +126,24 @@ describe("cold chat default binding", () => {
     })).toMatchObject({ model: "gpt-6.2-sol", sessionId: "existing-session" });
   });
 
+  it("never binds a cloud chat to a default the cloud cannot run", () => {
+    setFavoriteModel("opencode", null);
+    const folder = cloudWorkspaceKey({
+      organizationId: "11111111-1111-4111-8111-111111111111",
+      workspaceId: "22222222-2222-4222-8222-222222222222",
+    });
+    // A provisioning workspace has no registry yet; the guess must still be a cloud agent.
+    for (const agents of [null, []]) {
+      expect(resolveAutoBindChatSettings(agents, undefined, undefined, { folder }))
+        .toMatchObject({ agentId: "claude", model: "claude-opus-5-5[1m]" });
+      expect(resolveAutoBindChatSettings(agents, "opencode", undefined, { folder }).agentId).toBe("claude");
+    }
+    expect(resolveAutoBindChatSettings([agent("codex")], "opencode", undefined, { folder }).agentId).toBe("codex");
+    // A cloud-capable default is still honoured, and This Mac keeps its own default.
+    expect(resolveAutoBindChatSettings(null, "cursor", undefined, { folder }).agentId).toBe("cursor");
+    expect(resolveAutoBindChatSettings(null, undefined, undefined, { folder: "/projects/app" }).agentId).toBe("opencode");
+  });
+
   it("starts a cloud Codex chat in Plan when Settings asks for it", () => {
     setDefaultPlanMode(true);
     const folder = cloudWorkspaceKey({

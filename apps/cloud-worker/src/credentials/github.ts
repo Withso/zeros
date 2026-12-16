@@ -11,7 +11,9 @@ export const githubTokenHash = (token: string): string => createHash("sha256").u
 export interface GithubTokenRequest { purpose?: "git" | "gh"; failedTokenSha256?: string; timeoutMs?: number }
 const unavailable = () => githubAuthenticationError();
 /** A control-plane deploy answers 503 for seconds while the old server drains: "unavailable" is retried with backoff
- * (250 ms doubling to 2 s) until the caller's deadline, never more than this many requests per caller. */
+ * (250 ms doubling to 2 s, jittered up: each wait is its step plus up to half a step at random, so a person's workspaces
+ * refused at the same moment do not retry in lockstep, and the attempts below still span at least the unjittered 9.75 s)
+ * until the caller's deadline, never more than this many requests per caller. */
 const MAX_ATTEMPTS = 8;
 /** github-token-hold-v1/v2: a grant longer than ten minutes is refreshed five minutes before its expiresAt. The control
  * plane places that deadline (15 minutes for v1; for v2 about two hours, as Conductor holds an eight-hour token) at
@@ -36,7 +38,8 @@ export class GithubTokens {
   private pending?: Pending;
   private readonly now: () => number;
   /** `repository`: a workspace of several repositories asks for this one's token (workspace-repositories-v1). */
-  constructor(private readonly send: (frame: CloudV2WorkerFrame, timeoutMs: number) => Promise<boolean>, private readonly options: { now?: () => number; timeoutMs?: number; purpose?: "git" | "gh"; contextId?: string; repository?: string } = {}) { this.now = options.now ?? Date.now; }
+  constructor(private readonly send: (frame: CloudV2WorkerFrame, timeoutMs: number) => Promise<boolean>, private readonly options: { now?: () => number; timeoutMs?: number; purpose?: "git" | "gh"; contextId?: string; repository?: string;
+    /** [0, 1), as Math.random: the retry jitter. */ random?: () => number } = {}) { this.now = options.now ?? Date.now; }
   connect(): void {
     if (this.disposed) return;
     this.online = true;
@@ -99,7 +102,8 @@ export class GithubTokens {
     pending.id = undefined; this.cached = undefined;
     if (error.reason !== "unavailable" || pending.attempts >= MAX_ATTEMPTS) { this.finish(pending, error); return; }
     pending.failure ??= error;
-    const wait = Math.min(2000, 250 * 2 ** (pending.attempts - 1));
+    const step = Math.min(2000, 250 * 2 ** (pending.attempts - 1));
+    const wait = step + Math.floor((this.options.random ?? Math.random)() * step / 2);
     if (pending.deadline - this.now() <= wait) return;
     pending.retry = setTimeout(() => { pending.retry = undefined; this.dispatch(pending); }, wait);
     pending.retry.unref?.();

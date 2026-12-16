@@ -3,6 +3,7 @@ import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionEntry } from "@zeros/protocol/agent-extensions";
+import { drawerMenu } from "./mcp-drawer-helpers";
 
 const fixture = vi.hoisted(() => ({
   bridge: {
@@ -29,6 +30,11 @@ vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
         revision: "saved", sourcePath: `/${layer}/${String(params.name)}/SKILL.md`, status: "available" };
       fixture.libraries.set(layer, [...(fixture.libraries.get(layer) ?? []).filter((skill) => skill.id !== saved.id), saved]);
       return saved;
+    }
+    if (op === "skills.setZerosEnabled") {
+      fixture.libraries.set(layer, (fixture.libraries.get(layer) ?? []).map((skill) => skill.id === params.name
+        ? { ...skill, status: params.enabled ? "available" as const : "disabled" as const } : skill));
+      return { ok: true };
     }
     if (op === "skills.removeZeros") {
       fixture.libraries.set(layer, (fixture.libraries.get(layer) ?? []).filter((skill) => skill.id !== params.name));
@@ -85,14 +91,16 @@ describe("the Skills tab", () => {
     expect(region("Needs attention")?.textContent).toContain("Front matter isn’t closed.");
     expect(region("Your skills")?.textContent).not.toContain("broken");
     expect(region("Your skills")?.textContent).toContain("review");
-    expect(region("Built in")?.textContent).toContain("zeros-design");
-    expect(region("From other tools")?.textContent).toContain("Claude Code · Read PDFs");
+    expect(region("Built into Zeros")?.textContent).toContain("zeros-design");
+    expect(region("Also on this computer")?.textContent).toContain("From Claude Code");
     const native = fixture.calls.filter((call) => call.op === "extensions.list" && call.params.provider !== "zeros");
     expect(native.length).toBeGreaterThan(0);
     expect(native.every((call) => call.params.localOnly === true)).toBe(true);
-    // Edit here opens the broken file's raw text.
-    await click(button("Edit here"));
+    // Fix opens the broken file's problem; Edit here, its raw text.
+    await click(button("Fix"));
     expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("broken");
+    expect(host.querySelector("[role=dialog] [data-skill-problem] pre")?.textContent).toBe("---\nname: broken");
+    await click(button("Edit here"));
     expect(host.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")?.value).toBe("---\nname: broken");
   });
 
@@ -105,7 +113,7 @@ describe("the Skills tab", () => {
       name: "pdf", description: "Read PDFs", body: "Use pdftotext.", expectedRevision: null,
     });
     expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("pdf");
-    expect(host.querySelector("[role=dialog]")?.textContent).toContain("zeros:pdf");
+    expect(host.querySelector("[role=dialog]")?.textContent).toContain("Stored");
     expect(region("Your skills")?.textContent).toContain("pdf");
   });
 
@@ -120,7 +128,7 @@ describe("the Skills tab", () => {
     expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("pdf-2");
   });
 
-  it("creates in the repository layer and removes after confirming", async () => {
+  it("creates in the repository layer and removes from the menu", async () => {
     await render("/repo/a");
     expect(host.textContent).toContain("In Repo A");
     expect(host.textContent).toContain("No skills yet.");
@@ -131,17 +139,35 @@ describe("the Skills tab", () => {
       const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       await act(async () => { Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
     };
+    // New skill: the Use switch comes first; off, the skill is created off.
+    await click(dialog().querySelector<HTMLButtonElement>("[role=switch]")!);
     await set(0, "notes");
     await set(1, "Take notes");
     await set(2, "Write them down.");
     await click(button("Create skill"));
     expect(fixture.calls.find((call) => call.op === "skills.saveZeros")?.params).toMatchObject({ name: "notes", repoRoot: "/repo/a", expectedRevision: null });
     expect(dialog().querySelector("h2")?.textContent).toBe("notes");
-    await click(button("Remove"));
-    await click([...dialog().querySelectorAll("button")].filter((node) => node.textContent === "Remove").at(-1));
+    expect(fixture.calls.find((call) => call.op === "skills.setZerosEnabled")?.params).toEqual({ name: "notes", enabled: false, repoRoot: "/repo/a" });
+    expect(dialog().querySelector("[aria-label='Use notes'][role=switch]")?.getAttribute("aria-checked")).toBe("false");
+    await drawerMenu(host, "Remove");
     expect(fixture.calls.find((call) => call.op === "skills.removeZeros")?.params).toEqual({ name: "notes", repoRoot: "/repo/a", expectedRevision: "saved" });
     expect(host.querySelector("[role=dialog]")).toBeNull();
     expect(host.textContent).toContain("No skills yet.");
+  });
+
+  it("turns a skill off from its row and on again from its drawer", async () => {
+    await render();
+    const toggle = () => host.querySelector<HTMLButtonElement>("[aria-label='Use review'][role=switch]")!;
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await click(toggle());
+    expect(fixture.calls.find((call) => call.op === "skills.setZerosEnabled")?.params).toEqual({ name: "review", enabled: false });
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await click(button(/^review/));
+    const card = host.querySelector<HTMLButtonElement>("[role=dialog] [aria-label='Use review'][role=switch]")!;
+    expect(card.getAttribute("aria-checked")).toBe("false");
+    await click(card);
+    expect(fixture.calls.filter((call) => call.op === "skills.setZerosEnabled").at(-1)?.params).toEqual({ name: "review", enabled: true });
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
   });
 
   it("closes the drawer when the layer changes", async () => {

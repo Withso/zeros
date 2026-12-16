@@ -29,6 +29,10 @@ it.each(["The model `gpt-6.1-terra` was not found.", "Request rejected for model
   expect(codexModelUnavailableMessage(native.message)).toBe("Your Codex connection can't use GPT-6.1 Terra. Pick another model.");
 });
 
+it("reads Cursor's RATE_LIMITED run status as a rate limit, not an unexplained failure", () => {
+  expect(normalizeProviderError("cursor", { code: "RATE_LIMITED", message: "Run ended." })).toMatchObject({ category: "rate-limited", code: "RATE_LIMITED" });
+});
+
 it("recognizes the OpenAI project model-access wording while retaining other failure categories", () => {
   const message = "unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
   for (const value of [new Error(message), { status: 403, message }, {

@@ -15,14 +15,14 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 //
 //   ┌──────────────────────────────┐
 //   │ ● ● ● [▯]        [cpu][←][→] │  title bar segment (portalled, 38px)
-//   │ ▭ Local ⌄                     │  organization switcher
+//   │ ▭ Local ⌄                 [⌕] │  organization switcher, Search (⌘K)
 //   │ Home · Customize · Create     │  destinations (Create is an action)
 //   │ ───────────────────────────── │
 //   │ Workspaces                [⋯] │  Group / Filter / Sort by
 //   │ [W] Zeros          [⚙][⋯] [+] │  Repository grouping
 //   │     ⎇ atlanta          +12 ✎  │  workspace rows
 //   │ ───────────────────────────── │
-//   │ (A) you@example.com       [⚙] │  profile + Settings
+//   │ (A) you@example.com    [?][⚙] │  profile, Help, Settings
 //   └──────────────────────────────┘
 //
 // It also owns the navigation keepers the former top bar owned: project sync,
@@ -43,12 +43,14 @@ import {
   Folder,
   House,
   Plus,
+  Search,
   Settings,
 } from "lucide-react";
 
 import { type Workspace } from "../platform/git";
 import { trackWorkspaceOpened } from "../platform/observability/analytics/agent-events";
-import { isLocalDevelopment, useNativeRuntime } from "../platform/runtime";
+import { isElectron, isLocalDevelopment, useNativeRuntime } from "../platform/runtime";
+import { dockBadgeCount, useDockBadge } from "./dock-badge";
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAuth } from "../features/auth";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
@@ -61,6 +63,9 @@ import {
 import { filterRowsForOrganization, localWorkShowsEverywhere, personalCloudApplicabilityState } from "../features/team/organization-capabilities";
 import { isDeviceOrganizationEntry } from "../features/team/personal-organization";
 import { OrganizationSwitcher } from "../features/team/organization-switcher";
+import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { requestAppPalette } from "./palette-requests";
+import { SidebarHelpMenu } from "./sidebar-help-menu";
 import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganizationContext } from "../features/team/team-store";
 import { useMyUserId, useSharingOrganization } from "../platform/team-sharing-state";
 import { useSharingOwners, useSharingSections } from "../state/cloud-workspace-creators";
@@ -123,6 +128,7 @@ import { Button } from "../shared/ui/primitives/button";
 import { toast } from "../shared/ui/primitives/elements";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { useAddProject } from "./add-project-provider";
+import { PROJECT_DROP_CLS, useProjectFolderDrop } from "./project-folder-drop";
 import { prepareChatView } from "./conversation/chat-intent";
 import {
   prefetchWorkspaceSurface,
@@ -159,11 +165,8 @@ import {
 } from "./sidebar-workspace-model";
 import { SidebarWorkspaceMenu, type SidebarWorkspaceMenuGroups } from "./sidebar-workspace-menu";
 import { SidebarGroupHeader } from "./sidebar-group-header";
-import { useCloudErrorWorkspaceIds } from "./sidebar-cloud-mark";
-import { useCloudLiveTurns } from "./sidebar-cloud-live";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
-import { setupFailureShown, useSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
-import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals } from "./use-sidebar-workspace-signals";
+import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals, useWorkspaceStatusSignals } from "./use-sidebar-workspace-signals";
 import { SidebarArchivedSection } from "./sidebar-archived-section";
 import {
   ARCHIVED_STATUS_GROUP,
@@ -172,7 +175,6 @@ import {
   orderSidebarGroups,
   sidebarDefaultGroups,
   pendingGroupOf,
-  type SidebarWorkspaceSignal,
   filterSidebarWorkspaces,
   sidebarViewFilters,
   workspacePullRequests,
@@ -200,8 +202,11 @@ import {
   TRAFFIC_LIGHT_RESERVE_CLS,
 } from "./sidebar-toggle";
 import { useWorkspaceRunActivitySync } from "./terminal/run-activity-store";
+import { setRunFailureNotifier } from "./terminal/run-failure-store";
+import { toastRunFailure } from "./run-failure-toast";
 import { useWorkspaceNavigationHotkeys } from "./use-workspace-navigation-hotkeys";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
+import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
@@ -336,6 +341,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     [projects],
   );
   const { openDispatcher, pendingProject, openingRoot } = useAddProject();
+  const folderDrop = useProjectFolderDrop();
   const openWorkspace = useOpenWorkspace();
   const archiveWorkspace = useArchiveWorkspace();
   const { status: authStatus, session, email, userId } = useAuth();
@@ -506,21 +512,16 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     return next;
   }), []);
   const view = preferences.view;
-  const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden);
-  const setupAcknowledgements = useSetupFailureAcknowledgements();
-  const cloudErrorIds = useCloudErrorWorkspaceIds(realWorkspaces);
-  const cloudLiveTurns = useCloudLiveTurns(realWorkspaces);
+  // The Dock badge reads these signals while the sidebar is collapsed or Settings shows.
+  const dockBadge = isElectron();
+  const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden || dockBadge);
   // The row's own status inputs, so Group and Filter › Status agree with it.
-  const signalOfWorkspace = useCallback((workspace: Workspace): SidebarWorkspaceSignal => {
-    const signal = signalLookup(workspace.id), liveTurn = cloudLiveTurns.get(workspace.id);
-    return {
-      ...signal,
-      awaiting: signal.awaiting ?? (liveTurn === "waiting" ? "input" : null),
-      working: signal.working || liveTurn === "working",
-      setupFailed: setupFailureShown(workspace, setupAcknowledgements.has(workspace.id)),
-      cloudError: cloudErrorIds.has(workspace.id),
-    };
-  }, [cloudErrorIds, cloudLiveTurns, setupAcknowledgements, signalLookup]);
+  const signalOfWorkspace = useWorkspaceStatusSignals(realWorkspaces, signalLookup);
+  const dockBadgeTotal = useMemo(
+    () => dockBadge ? dockBadgeCount(rowsShownForPlacements(realWorkspaces, hiddenPlacements), signalOfWorkspace) : 0,
+    [dockBadge, hiddenPlacements, realWorkspaces, signalOfWorkspace],
+  );
+  useDockBadge(dockBadgeTotal);
   // "Setup failed" reports one event: once an agent starts working on the
   // workspace or another status takes its place, it has been answered. Only a
   // change seen after the failure counts, so a failure that lands while an
@@ -552,6 +553,15 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     () => activePage === "workspace" && activeFolder ? (findWorkspaceForFolder(activeFolder, realWorkspaces)?.id ?? null) : null,
     [activeFolder, activePage, realWorkspaces],
   );
+  // A run that fails in a workspace that is not on screen says so once; its
+  // row keeps "Run failed" until the Run tab is seen.
+  useEffect(() => {
+    if (hidden) return;
+    setRunFailureNotifier((folder) => toastRunFailure({
+      folder, workspaces: realWorkspaces, onScreenWorkspaceId: keepWorkspaceId, open: openWorkspace,
+    }));
+    return () => setRunFailureNotifier(null);
+  }, [hidden, keepWorkspaceId, openWorkspace, realWorkspaces]);
   const viewArgs = useMemo(() => sidebarProjectionArgs({
     view,
     sort: preferences.sort,
@@ -878,6 +888,22 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     }).flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
     [sections, preferences.view.collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
   );
+  // ⇧⌘U and its palette row reach the selected owner's workspaces in every
+  // shown placement, past repository and status filters, grouping and
+  // collapsed sections.
+  const ownerOrganizationId = getActiveOrganizationIdSnapshot();
+  const ownerWorkspaces = useMemo(
+    () => rowsShownForPlacements(realWorkspaces, hiddenPlacements),
+    [hiddenPlacements, realWorkspaces],
+  );
+  useEffect(() => {
+    connectNextChatNeedingYou({
+      organizationId: ownerOrganizationId,
+      workspaces: ownerWorkspaces,
+      open: (workspace, chatId) => openWorkspace(workspace, { chatId }),
+    });
+    return () => connectNextChatNeedingYou(null);
+  }, [openWorkspace, ownerOrganizationId, ownerWorkspaces]);
   // ⌘N opens a new tab on Create for the current repository.
   const handleNewTab = useCallback(
     () => openNewShellTab(contextProject?.id ?? null),
@@ -1210,12 +1236,30 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         aria-label="Workspace navigation"
       >
         <div className="flex shrink-0 flex-col gap-1 px-2">
-          <OrganizationSwitcher
-            onOrganizationChanged={restoreOrganizationDestination}
-            onOpenSettings={() =>
-              dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" })
-            }
-          />
+          {/* Search ends the organization row: the visible way into ⌘K. */}
+          <div className="flex h-8 min-w-0 items-center gap-1">
+            <div className="flex min-w-0 flex-1">
+              <OrganizationSwitcher
+                onOrganizationChanged={restoreOrganizationDestination}
+                onOpenSettings={() =>
+                  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" })
+                }
+              />
+            </div>
+            <Tooltip label="Search" shortcut="⌘K">
+              <IconButton
+                type="button"
+                size="standard"
+                label="Search"
+                aria-keyshortcuts="Meta+K"
+                className="text-fg3 hover:text-fg1 shrink-0"
+                data-sidebar-search=""
+                onClick={() => requestAppPalette("commands")}
+              >
+                <Search strokeWidth={1.5} />
+              </IconButton>
+            </Tooltip>
+          </div>
           {/* Destinations sit 2px apart, like the workspace list's rows. */}
           <div className="flex flex-col gap-0.5">
             {/* Home is the Dashboard: every live workspace across repositories. */}
@@ -1285,7 +1329,11 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         </div>
         <div
           ref={listRef}
-          className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2"
+          {...folderDrop.handlers}
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2",
+            folderDrop.over && cn(PROJECT_DROP_CLS, "rounded-md"),
+          )}
           aria-label={
             groupedList ? "Workspaces grouped by repository"
               : listFilter === "status" ? "Workspaces grouped by status" : "Workspaces"
@@ -1381,6 +1429,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
               <span className="text-fg3 truncate text-3xxs leading-4">{email}</span>
             )}
           </span>
+          <SidebarHelpMenu className="text-fg2 hover:text-fg1 data-[state=open]:text-fg1 shrink-0" />
           <IconButton
             type="button"
             size="standard"

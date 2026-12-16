@@ -31,20 +31,18 @@ struct WorkspaceList: View {
                 Section {
                     ForEach(section.rows, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
                 } header: {
-                    if let title = section.title { Text(title) }
+                    if let title = section.title {
+                        Text(title).font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
+                    }
                 }
+                .listRowBackground(ZerosColor.canvas)
+                .listRowSeparatorTint(Color("border2"))
             }
         }
         .overlay {
             if rows.isEmpty {
                 if page?.failed == true {
-                    ContentUnavailableView {
-                        Label("Couldn’t load workspaces", systemImage: "exclamationmark.circle")
-                    } description: {
-                        Text("Your work isn’t affected.")
-                    } actions: {
-                        Button("Try again") { Task { await store.load(filter: filter) } }.buttonStyle(.glass)
-                    }
+                    WorkspacesUnavailable(online: scope.chats.online) { await store.load(filter: filter) }
                 } else if page?.value == nil {
                     ProgressView()
                 } else if page?.value?.nextCursor == nil {
@@ -52,7 +50,16 @@ struct WorkspaceList: View {
                 }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
+        .tint(ZerosColor.ink)
         .refreshable { await store.load(filter: filter) }
+        .safeAreaInset(edge: .top) {
+            if let notice = StaleNotice.of(page, online: scope.chats.online) {
+                StaleBanner(notice: notice) { await store.load(filter: filter) }
+            }
+        }
         .navigationTitle(title)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) } }
         .safeAreaInset(edge: .bottom) {
@@ -116,50 +123,62 @@ extension WorkspaceAgentStatus {
 struct WorkspaceRowLink: View {
     let scope: OrganizationStores
     let row: CloudWorkspaceDocument
+    /// Set where the row can't push, as in the search sheet: the row becomes a button that does this instead.
+    var action: (() -> Void)? = nil
 
     var body: some View {
-        let status = scope.workspaces.status(of: row)
-        NavigationLink(value: Route.workspace(scope.key.workspace(row.id))) {
-            HStack(spacing: 12) {
-                lead(status)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.title ?? row.name).font(.body.weight(.medium))
-                    detail(status).font(.subheadline)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if let date = row.activityDate {
-                    Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                        .font(.footnote)
-                }
+        Group {
+            if let action {
+                Button(action: action) { label }.buttonStyle(.plain)
+            } else {
+                NavigationLink(value: Route.workspace(scope.key.workspace(row.id))) { label }
             }
-            .padding(.vertical, 2)
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("workspace-" + row.id)
     }
 
+    private var label: some View {
+        let status = scope.workspaces.status(of: row)
+        return HStack(spacing: 12) {
+            lead(status)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title ?? row.name).font(.body).foregroundStyle(ZerosColor.ink)
+                detail(status).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if let date = row.activityDate {
+                Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                    .font(.footnote).foregroundStyle(ZerosColor.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(.rect)
+    }
+
     @ViewBuilder private func lead(_ status: WorkspaceAgentStatus) -> some View {
         if status == .working {
-            RunStream().frame(width: 24, height: 24)
+            RunStream(seed: row.id)
         } else {
             RepositoryLogo(repository: row.repository)
                 .overlay(alignment: .topTrailing) {
                     if status == .needsYou {
-                        StatusDot(color: row.machineFailed || row.setupFailed ? .red : .orange)
+                        Circle().fill(row.machineFailed || row.setupFailed ? Color("red-text") : Color("orange-text"))
+                            .frame(width: 8, height: 8)
                             .padding(1.5)
-                            .background(Color(uiColor: .systemBackground), in: .circle)
-                            .offset(x: 4, y: -4)
+                            .background(ZerosColor.canvas, in: .circle)
+                            .offset(x: 3, y: -3)
                     }
                 }
         }
     }
 
     private func detail(_ status: WorkspaceAgentStatus) -> Text {
-        if row.machineFailed { return Text("Failed").foregroundStyle(.red) }
-        if row.setupFailed { return Text("Setup failed").foregroundStyle(.red) }
+        if row.machineFailed { return Text("Failed").foregroundStyle(Color("red-text")) }
+        if row.setupFailed { return Text("Setup failed").foregroundStyle(Color("red-text")) }
         let live = scope.workspaces.live[row.id.lowercased()]?.values
-        if live?.contains(.waiting) == true { return Text("Needs you").foregroundStyle(.orange) }
+        if live?.contains(.waiting) == true { return Text("Needs you").foregroundStyle(Color("orange-text")) }
         switch status {
         case .working: return Text("Working")
         case .needsYou: return Text("Finished")
@@ -170,15 +189,18 @@ struct WorkspaceRowLink: View {
     }
 }
 
-/// Until the server sends the Mac's repository logo (Decision 17), rows show the repository's initial.
+/// Until the server sends the Mac's repository logo (Decision 17), rows show the repository's initial on a tile,
+/// as the Mac does for a repository without one.
 struct RepositoryLogo: View {
     let repository: String
+    @ScaledMetric(relativeTo: .caption) private var side = 20.0
 
     var body: some View {
-        let letter = repository.repositoryName.lowercased().first.map(String.init) ?? ""
-        let symbol = letter.count == 1 && ("a"..."z").contains(letter) ? letter + ".square.fill" : "folder.fill"
-        Image(systemName: symbol)
-            .font(.title3)
+        Text(verbatim: repository.repositoryName.first.map { String($0).lowercased() } ?? "·")
+            .font(.system(.caption, design: .rounded, weight: .semibold))
+            .foregroundStyle(ZerosColor.canvas)
+            .frame(width: side, height: side)
+            .background(ZerosColor.ink, in: .rect(cornerRadius: 5))
             .accessibilityHidden(true)
     }
 }
@@ -187,17 +209,18 @@ struct StatusDot: View {
     let color: Color
 
     var body: some View {
-        Circle().fill(color).frame(width: 10, height: 10).frame(width: 20, height: 20).accessibilityHidden(true)
+        Circle().fill(color).frame(width: 8, height: 8).frame(width: 20, height: 20).accessibilityHidden(true)
     }
 }
 
 /// The Mac's Run stream: an agent at work.
 struct RunStream: View {
+    var seed = "working"
+
     var body: some View {
-        Image(systemName: "waveform")
-            .font(.body)
-            .foregroundStyle(.yellow)
-            .symbolEffect(.variableColor.iterative, options: .repeating)
+        PuzzleGlyph(seed: seed, working: true, style: .stream)
+            .frame(width: 20, height: 20)
+            .accessibilityElement()
             .accessibilityLabel("Working")
     }
 }
@@ -218,12 +241,80 @@ struct QuietBar: View {
     }
 }
 
+/// What a list says above a copy it couldn't bring up to date, with the time that copy was read.
+nonisolated enum StaleNotice: Equatable {
+    case offline(Date), refreshFailed(Date)
+
+    /// Nothing until there is a copy to show; a read that failed with nothing to show has its own screen.
+    @MainActor static func of(_ page: Resource<WorkspacePage>?, online: Bool) -> StaleNotice? {
+        guard let saved = page?.value?.confirmedAt else { return nil }
+        if !online { return .offline(saved) }
+        return page?.failed == true ? .refreshFailed(saved) : nil
+    }
+}
+
+/// One line above the list, in the app's one notice style: a neutral capsule, with tone only on the icon.
+struct StaleBanner: View {
+    let notice: StaleNotice
+    let retry: () async -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch notice {
+            case .offline(let saved):
+                Label {
+                    Text("Offline · saved \(saved, format: .dateTime.hour().minute())")
+                } icon: {
+                    Image(systemName: "wifi.slash")
+                }
+            case .refreshFailed(let saved):
+                Label {
+                    Text("Couldn’t refresh · saved \(saved, format: .dateTime.hour().minute())")
+                } icon: {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                }
+                Button("Retry") { Task { await retry() } }
+                    .fontWeight(.semibold)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 44)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("stale-notice")
+    }
+}
+
+/// A list with nothing to show because its read failed: offline says so, anything else offers a retry.
+struct WorkspacesUnavailable: View {
+    let online: Bool
+    let retry: () async -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            if online {
+                Label("Couldn’t load workspaces", systemImage: "exclamationmark.circle")
+            } else {
+                Label("You’re offline", systemImage: "wifi.slash")
+            }
+        } description: {
+            Text(online ? "Your work isn’t affected." : "Connect to load workspaces.")
+        } actions: {
+            Button("Try again") { Task { await retry() } }.buttonStyle(.glass)
+        }
+    }
+}
+
 struct LoadMoreButton: View {
     let load: () async -> Void
 
     var body: some View {
         Button("Load more") { Task { await load() } }
-            .buttonStyle(.bordered)
+            .buttonStyle(.glass)
             .tint(Color(uiColor: .label))
     }
 }

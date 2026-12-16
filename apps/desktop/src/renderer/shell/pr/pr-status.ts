@@ -10,15 +10,15 @@
 //
 // Priority (first match wins): terminal PR states (merged / closed) → local
 // blockers you must fix before anything else (conflicts → uncommitted →
-// diverged → ahead → behind) → the PR's own readiness (draft → checks →
-// mergeable state). This
+// diverged → ahead → behind) → the PR's own readiness (draft → merge queue →
+// checks → mergeable state). This
 // mirrors the natural "fix your working tree, then look at the PR" workflow.
 //
 // Every branch is pure + data-in/data-out so the whole matrix is unit tested.
 // ──────────────────────────────────────────────────────────
 
 import type { PR, PrCheck, PrState } from "../../platform/git";
-import { checkOutcome } from "../workbench/tabs/review-model";
+import { checkCounts, checkOutcome } from "../workbench/tabs/review-model";
 import { parsePrUrl } from "./pr-url-match";
 
 export type PrIslandTone =
@@ -136,6 +136,9 @@ export interface PrStatusInputs {
      *  to be up to date" label can show the real count. Null/undefined =
      *  unknown. */
     behindBy?: number | null;
+    reviewDecision?: PR["reviewDecision"];
+    mergeQueue?: PR["mergeQueue"];
+    requestedReviewers?: PR["requestedReviewers"];
   } | null;
   /** Live check rollup (null until ghPrChecks resolves). */
   checks: {
@@ -255,7 +258,7 @@ export function isActionDisabledByIslandClaim(
 /** Resolve the single state the island renders. */
 export function derivePrIslandState(
   input: PrStatusInputs,
-  options: { allowContinue?: boolean } = {},
+  options: { allowContinue?: boolean; waitForAllChecks?: boolean } = {},
 ): PrIslandState {
   const { prState, status, pr } = input;
   const prStateEff = pr?.state ?? prState;
@@ -352,13 +355,29 @@ export function derivePrIslandState(
     return { kind: "pr-open", label: "PR open", tone: "neutral", actions: [] };
   }
 
+  // Queued — GitHub merges it once the queue's own checks pass, so the
+  // head's checks and Merge no longer apply.
+  if (pr.mergeQueue) {
+    const position = pr.mergeQueue.position;
+    return {
+      kind: "merge-queue",
+      label: "In merge queue",
+      ...(position != null && position > 0 ? { note: `position ${position}` } : {}),
+      tone: "neutral",
+      actions: [],
+    };
+  }
+
   const rows = input.checks?.checks ?? [];
-  const pendingRequired = rows.filter((check) =>
-    check.required === true && checkOutcome(check) === "pending"
-  ).length + (input.checks?.expected?.length ?? 0);
+  const counts = input.checks ? checkCounts(input.checks) : null;
+  const requiredRows = (outcome: "pending" | "waiting") =>
+    rows.filter((check) => check.required === true && checkOutcome(check) === outcome).length;
+  const pendingRequired = requiredRows("pending") + (input.checks?.expected?.length ?? 0);
+  const waitingRequired = requiredRows("waiting");
   const failedChecks = rows.filter((check) => checkOutcome(check) === "failed");
-  const pending = Math.max(input.checks?.pending ?? 0, pendingRequired);
-  const failed = Math.max(input.checks?.failed ?? 0, failedChecks.length);
+  const pending = Math.max(counts?.pending ?? 0, pendingRequired);
+  const failed = Math.max(counts?.failed ?? 0, failedChecks.length);
+  const waiting = counts?.waiting ?? 0;
   const nonRequired = failedChecks.filter((check) => check.required !== true);
   const optional = nonRequired.filter((check) => check.required === false);
   const unknown = nonRequired.filter((check) => check.required === undefined);
@@ -367,10 +386,12 @@ export function derivePrIslandState(
   // GitHub's unstable verdict still allows a merge. The check list can lag the
   // verdict, so a known required failure or missing requirement still blocks.
   const passing = (mergeable === "clean" || mergeable === "has_hooks") &&
-    pr.isMergeable !== false && failed === 0 && pending === 0;
+    pr.isMergeable !== false && failed === 0 && pending === 0 && waiting === 0;
   const mergeableWithChecks = pr.isMergeable === true &&
     (mergeable === "unstable" || (mergeable === "clean" || mergeable === "has_hooks") && confirmedOptional);
-  if (!requiredFailure && pendingRequired === 0 && (passing || mergeableWithChecks)) {
+  // Wait for every check: optional checks that fail, run or wait hold Merge like required ones.
+  const optionalHold = options.waitForAllChecks === true && (failed > 0 || pending > 0 || waiting > 0);
+  if (!optionalHold && !requiredFailure && pendingRequired === 0 && waitingRequired === 0 && (passing || mergeableWithChecks)) {
     const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false)]
       .filter(Boolean).join(" · ");
     const disabledReason = prMergeDisabledReason(pr);
@@ -389,7 +410,7 @@ export function derivePrIslandState(
   //     rather than a calm "pending" that hides it — is the correct signal.
   //     With a check rollup the label counts the damage ("1/6 checks failed");
   //     an `unstable` verdict with no failed rollup keeps the generic label.
-  if (failed > 0 || (mergeable === "unstable" && pendingRequired === 0)) {
+  if (failed > 0 || (mergeable === "unstable" && pendingRequired === 0 && waitingRequired === 0 && !optionalHold)) {
     const total = input.checks?.total ?? 0;
     return {
       kind: "unable-to-merge",
@@ -402,7 +423,19 @@ export function derivePrIslandState(
     };
   }
 
-  // 4b. CI still running and nothing has failed yet — no action, just wait.
+  // 4b. A run waits for someone's approval on GitHub (an environment's
+  //     reviewers, or an outside contributor's workflow). It stays put until
+  //     approved, so it outranks runs that will finish by themselves.
+  if (waiting > 0) {
+    return {
+      kind: "checks-waiting",
+      label: `${waiting} ${waiting === 1 ? "check" : "checks"} waiting for approval`,
+      tone: "neutral",
+      actions: [showChecksAction],
+    };
+  }
+
+  // 4c. CI still running and nothing has failed yet — no action, just wait.
   if (pending > 0) {
     return {
       kind: "checks-pending",
@@ -412,7 +445,7 @@ export function derivePrIslandState(
     };
   }
 
-  // 4c. GitHub-side merge state.
+  // 4d. GitHub-side merge state.
   switch (mergeable) {
     case "dirty":
       return {
@@ -437,6 +470,16 @@ export function derivePrIslandState(
       };
     }
     case "blocked":
+      if (pr.reviewDecision === "review_required") {
+        const note = reviewersNote(pr.requestedReviewers);
+        return {
+          kind: "review-required",
+          label: "Waiting for review",
+          ...(note ? { note } : {}),
+          tone: "neutral",
+          actions: [],
+        };
+      }
       return {
         kind: "blocked",
         label: "Blocked from merging",
@@ -447,13 +490,21 @@ export function derivePrIslandState(
       break;
   }
 
-  // 4d. Mergeability still computing on GitHub's side, or an unknown state.
+  // 4e. Mergeability still computing on GitHub's side, or an unknown state.
   return {
     kind: "checking",
     label: "Checking mergeability…",
     tone: "neutral",
     actions: [],
   };
+}
+
+/** "priya-shah, sam-lee" — the requested reviewers, two by name and the rest
+ *  as a count. */
+function reviewersNote(people: PR["requestedReviewers"]): string {
+  const logins = (people ?? []).map((person) => person.login);
+  const named = logins.slice(0, 2).join(", ");
+  return logins.length > 2 ? `${named} +${logins.length - 2}` : named;
 }
 
 function checkFailureNote(checks: readonly { conclusion: string | null }[], optional: boolean): string {

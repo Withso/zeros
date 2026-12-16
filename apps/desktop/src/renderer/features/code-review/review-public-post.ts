@@ -18,6 +18,7 @@ function canPostMapped(
     !captured.confirmedRevision &&
     !snapshot.confirmedRevision &&
     anchor.side !== "file" &&
+    anchor.scope !== "file" &&
     anchor.context !== undefined &&
     // The comparison still shows the captured text where it was selected.
     reviewRangeContext(snapshot, anchor.side, anchor.startLine, anchor.endLine) ===
@@ -46,6 +47,7 @@ function canPostExact(
   const anchor = captured.anchor;
   if (
     anchor.side === "file" ||
+    anchor.scope === "file" ||
     anchor.path !==
       (anchor.side === "old"
         ? (snapshot.fileDiff.prevName ?? snapshot.path)

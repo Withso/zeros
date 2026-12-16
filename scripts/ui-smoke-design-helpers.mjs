@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, innerWidth, innerHeight */
+/* global document, innerWidth, innerHeight, window */
 export async function designFrameElementBox(iframe, element) {
   // Playwright's cross-frame boundingBox applies iframe CSS zoom twice. Map
   // the authored viewport into the actual outer rectangle, including the
@@ -59,9 +59,7 @@ export async function designCanvasPoint(
           if (
             hit &&
             canvas.contains(hit) &&
-            !hit.closest(
-              "[data-design-controls], [data-design-motion-timeline]",
-            ) &&
+            !hit.closest("[data-design-controls]") &&
             (!empty || !hit.closest("[data-design-frame]")) &&
             (!selector || hit.closest(selector))
           )
@@ -90,20 +88,21 @@ export async function designCanvasSafeRect(page) {
       return rect?.width && rect.height ? rect : null;
     };
     return {
-      left: visible('[aria-label="Canvas tools"]')?.right ?? bounds.left,
+      left: bounds.left,
       top: visible("[data-design-directory-header]")?.bottom ?? bounds.top,
       right: visible("[data-design-floating-panel]")?.left ?? bounds.right,
-      bottom: visible("[data-design-motion-timeline]")?.top ?? bounds.bottom,
+      bottom: visible('[aria-label="Canvas tools"]')?.top ?? bounds.bottom,
     };
   });
 }
 
-/** Adds a Style section's first value. An empty section is one row with its
- * own plus (Stroke, Shadow, Blur, Transition, Motion, More styles), which
+/** Adds a Design tab section's first value. An empty section is one row with its
+ * own plus (Stroke, Shadow, Blur, Transition, More styles), which
  * runs the section's add: Shadow adds a drop shadow, Blur a layer blur.
  * Typography on a non-text layer and Transform draw nothing while unused and
  * are added from the Add property menu (Transform opens its editor). */
 export async function addDesignSection(page, title) {
+  await waitForDesignInspectorSelection(page);
   if (title === "Typography" || title === "Transform") {
     await page
       .locator("[data-design-add-property]")
@@ -121,26 +120,67 @@ export async function addDesignSection(page, title) {
     .click();
 }
 
-/** The Layers tree is a drawer at the foot of the Style panel, closed by
- * default. Opens it (when it is not open already) and waits for the tree.
- * The click is dispatched on the element so neither the pointer nor focus
- * moves: smokes that open the drawer as setup still assert on both. */
-/** The Style panel follows a new selection one painted frame after its
- * outline; read it only once it shows that selection. */
-export async function waitForDesignInspectorSelection(page) {
+/** The Design panel follows a new selection one painted frame after its
+ * outline; read it only once it shows that selection. A Layers tab in front
+ * gives way to `tab` (Design by default). */
+export async function waitForDesignInspectorSelection(page, tab = "Design") {
+  if (await page.locator('[data-design-floating-panel][data-design-panel-view="layers"]:visible').count()) {
+    await showPropertiesTab(page, tab);
+  }
   await page.locator("[data-design-selection-settling]").waitFor({ state: "detached" });
 }
 
+/** The Layers tree is a tab of the properties panel, which a new view keeps
+ * closed. Opens the panel and the Layers tab (when they are not open
+ * already) and waits for the tree.
+ * The tab is selected by a dispatched event so neither the pointer nor focus
+ * moves: smokes that open Layers as setup still assert on both. */
 export async function openLayersDrawer(page) {
-  const fold = page.locator("[data-design-layers-fold]:visible").first();
-  await fold.waitFor({ state: "visible", timeout: 15_000 });
-  if ((await fold.getAttribute("aria-expanded")) !== "true") {
-    await fold.evaluate((element) => element.click());
+  // Layers lives in the properties panel, which a new view keeps closed.
+  const toggle = page
+    .getByRole("button", { name: "Toggle properties panel" })
+    .locator("visible=true")
+    .first();
+  await toggle.waitFor({ state: "visible", timeout: 15_000 });
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await toggle.evaluate((element) => element.click());
+  }
+  // Layers is a tab of the panel, beside Design and Code.
+  const tab = page
+    .locator('[data-design-inspector] [role="tab"]:visible', { hasText: /^Layers$/ })
+    .first();
+  await tab.waitFor({ state: "visible", timeout: 15_000 });
+  // Radix tabs select on mousedown, not click.
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.dispatchEvent("mousedown", { button: 0 });
   }
   await page
     .locator('[data-design-sidebar-panel] [role="tree"]:visible')
     .first()
     .waitFor({ state: "visible", timeout: 15_000 });
+}
+
+/** Picks a row in the Layers tab, then shows the tab that edits it. */
+export async function editLayer(page, row, tab = "Design") {
+  await openLayersDrawer(page);
+  await row.click();
+  await showPropertiesTab(page, tab);
+}
+
+/** Leaves the Layers tab for one of the inspector's own tabs (Design by
+ * default), whose content a Layers selection then edits. */
+export async function showPropertiesTab(page, name = "Design") {
+  const tab = page
+    .locator('[data-design-inspector] [role="tab"]:visible', { hasText: new RegExp(`^${name}$`) })
+    .first();
+  await tab.waitFor({ state: "visible", timeout: 15_000 });
+  // Radix tabs select on mousedown, not click.
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.dispatchEvent("mousedown", { button: 0 });
+  }
+  await page
+    .locator('[data-design-floating-panel][data-design-panel-view="properties"]')
+    .waitFor({ state: "attached", timeout: 15_000 });
 }
 
 /** One snapshot of Layout's More layout actions menu as [text, disabled]
@@ -171,17 +211,37 @@ export async function designLayoutMenuState(page, name) {
   return !row ? "absent" : row[1] ? "disabled" : "enabled";
 }
 
-/** A frame's Play shows only while the frame has a selection or plays.
- * Select inside the frame below Play first, as a pointer does; its name may
- * lie outside the view. */
-export async function clickFramePlay(play) {
-  const shown = () => play.evaluate(button => getComputedStyle(button.parentElement).clip === "auto");
-  if (!(await shown())) {
-    const box = await play.locator("xpath=ancestor::article[@data-design-frame][1]").boundingBox();
-    await play.page().mouse.click(box.x + box.width - 12, box.y + 12);
-    await play.page().waitForFunction(button => getComputedStyle(button.parentElement).clip === "auto", await play.elementHandle());
+/** The Play or Stop toggle of a frame in the Properties panel header (Q3:
+ * frame labels carry the name only). */
+export function framePlayToggle(page, file) {
+  return page.locator(`[data-design-inspector-header] [data-design-frame-play="${file}"]`);
+}
+
+/** Toggles a frame's playback from the panel header. To play, it selects the
+ * frame and opens the Properties panel first, as a person would. */
+export async function clickFramePlay(page, file) {
+  const toggle = framePlayToggle(page, file);
+  if ((await toggle.count()) && (await toggle.getAttribute("aria-pressed")) === "true") {
+    await toggle.click();
+    return;
   }
-  await play.click();
+  // Open the panel and select the frame, as its label would.
+  await page.evaluate((file) => {
+    const { ui } = window.__zerosHarnessDesignSurface;
+    // The pages fixture runs under its own workspace id.
+    const workspaceId = Object.keys(ui.getState().byWorkspace).find((id) => id.startsWith("ws_design"));
+    ui.getState().setPanels(workspaceId, { propertiesOpen: true });
+    const view = ui.getState().byWorkspace[workspaceId];
+    if (view.selectedFrame !== file || !view.frameSelected || view.selectedNodeId) {
+      ui.getState().setSelection(workspaceId, file, null, undefined, { frameSelected: true });
+    }
+  }, file);
+  // The header, and Play in it, shows under Design, not under Layers (S4).
+  await showPropertiesTab(page);
+  if (!(await toggle.waitFor({ state: "visible", timeout: 2_000 }).then(() => true, () => false))) {
+    await page.locator(`[data-design-frame="${file}"] [data-design-frame-label]`).click();
+  }
+  await toggle.click();
 }
 
 // Press an inspector "Scrub …" label and prove its gesture began. hover() waits

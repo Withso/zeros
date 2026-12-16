@@ -147,6 +147,7 @@ export async function readClaudeSessionTools(
             .map((server) => server.name)
         : [],
     );
+    const toolCounts = claudeToolCounts(selected.servers);
     return {
       ...snapshot,
       groups: [
@@ -169,12 +170,15 @@ export async function readClaudeSessionTools(
           kind: "mcp",
           state: snapshot.state === "ready" ? "ready" : "partial",
           // The legacy top-level list stays strict; only grouped rows carry
-          // their configuration source.
-          entries: snapshot.entries.map((entry) =>
-            localNames.has(entry.id)
-              ? { ...entry, source: "local" as const }
-              : entry,
-          ),
+          // their configuration source and tool count.
+          entries: snapshot.entries.map((entry) => {
+            const toolCount = toolCounts.get(entry.id);
+            return {
+              ...entry,
+              ...(localNames.has(entry.id) ? { source: "local" as const } : {}),
+              ...(toolCount !== undefined ? { toolCount } : {}),
+            };
+          }),
           ...(snapshot.detail ? { detail: snapshot.detail } : {}),
         },
       ],
@@ -183,6 +187,14 @@ export async function readClaudeSessionTools(
     if (timer) clearTimeout(timer);
     if (accountTimer) clearTimeout(accountTimer);
   }
+}
+
+/** Tools each connected server reported, by server name. */
+export function claudeToolCounts(servers: readonly McpServerStatus[]): Map<string, number> {
+  return new Map(servers.flatMap((server) =>
+    server.status === "connected" && Array.isArray(server.tools)
+      ? [[server.name, Math.min(server.tools.length, 100_000)] as const]
+      : []));
 }
 
 /** Consume the live query's system/init receipt. Opening Tools must not call

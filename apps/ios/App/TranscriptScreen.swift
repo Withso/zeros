@@ -6,30 +6,80 @@ struct TranscriptScreen: View {
     let workspaces: WorkspaceStore
     let showStatus: () -> Void
     let select: (ChatCacheKey) -> Void
-    @State private var switching = false
     @State private var position = ScrollPosition(idType: String.self)
     @State private var placedTimeline = false
     @State private var atBottom = true
-    @Environment(\.dismiss) private var dismiss
+    /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
+    @State private var refreshing = false
+    @State private var planFailed = false
+    /// Asks already brought into view and announced here. A reconnect sends the same ones again; they stay quiet.
+    /// The screen is rebuilt for each chat, so this starts empty for every chat.
+    @State private var announced: Set<String> = []
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
+    /// You have moved the chat yourself, so opening it no longer pulls it to the end.
+    @State private var userScrolled = false
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
-    private var title: String { store.metadata.map(sessionTitle) ?? String(localized: "Untitled session") }
+    /// Only a session started here has no summary: chat routes are otherwise opened from a listed one.
+    private var isNew: Bool { store.metadata == nil }
+    private var title: String { store.metadata.map(sessionTitle) ?? String(localized: "New session") }
+
+    /// Messages on their way, or sent and not yet read back, drawn as bubbles until the transcript has them.
+    private var outgoing: [OutgoingMessage] {
+        let rows = store.transcript.value?.read.snapshot?.rows.values
+        let sender = store.sender
+        return SendCardStatus.outgoing(sender.queue, held: sender.held, confirming: sender.confirming)
+            .filter { item in !(rows?.contains { $0.msgId == item.id } ?? false) && !item.text.isEmpty }
+    }
+
+    private func bubble(_ message: OutgoingMessage) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(verbatim: message.text).font(.body).foregroundStyle(ZerosColor.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
+                .accessibilityIdentifier("outgoing-message")
+            if message.sending {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("Sending…").font(.caption).foregroundStyle(ZerosColor.secondary)
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.vertical, 6)
+        .animation(.snappy, value: message.sending)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
             if case .unavailableInThisVersion = workspaces.detail(key)?.value {
                 Label("Not available in this version", systemImage: "lock")
             }
             if store.transcript.failed {
                 Button("Couldn’t load chat. Try again") { Task { await store.open(older: store.requestedOlder) } }
             }
-            if let page = store.transcript.value {
-                if page.groups.isEmpty && page.read.nextRangeRequest == nil {
+            if isNew && store.created {
+                // On the server already: its summary is unknown, not missing.
+                if !outgoing.isEmpty {
+                    VStack(spacing: 0) { ForEach(outgoing) { bubble($0) } }
+                        .padding(.horizontal, 20).padding(.top, 12)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                } else if workspaces.sessions(in: key)?.loading == true {
+                    ProgressView("Loading chat").frame(maxHeight: .infinity)
+                } else {
+                    Button("Couldn’t load this session. Try again") { Task { await store.lookUpSummary() } }
+                        .frame(minHeight: 44).frame(maxHeight: .infinity)
+                }
+            } else if isNew && store.transcript.value == nil {
+                ContentUnavailableView("New session", systemImage: "square.and.pencil")
+                    .frame(maxHeight: .infinity)
+            } else if let page = store.transcript.value {
+                if page.groups.isEmpty && page.read.nextRangeRequest == nil && outgoing.isEmpty {
                     ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 } else {
                     timeline(page)
@@ -42,86 +92,69 @@ struct TranscriptScreen: View {
             ChatComposerArea(store: store, workspaces: workspaces)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .toolbarVisibility(.hidden, for: .navigationBar)
-        .sheet(isPresented: $switching) {
-            NavigationStack {
-                List {
-                    ForEach(workspaces.sessions(in: key)?.value?.chats ?? [], id: \.id) { chat in
-                        Button {
-                            switching = false
-                            if chat.id != store.key.chatID { select(.init(workspace: key, chatID: chat.id)) }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(sessionTitle(chat))
-                                    if case .string(let model) = chat.fields["model"] {
-                                        Text(model).font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                if chat.id == store.key.chatID { Image(systemName: "checkmark") }
-                            }
-                        }
-                        .accessibilityAddTraits(chat.id == store.key.chatID ? .isSelected : [])
-                        .accessibilityIdentifier("session-choice-" + chat.id)
-                    }
-                    if let page = store.transcript.value, !page.groups.isEmpty {
-                        Button(page.read.nextRangeRequest == nil ? "Copy transcript" : "Copy loaded transcript",
-                               systemImage: "doc.on.doc") {
-                            guard store.metadata != nil, let current = store.transcript.value else { return }
-                            copy(current.copyText)
-                            switching = false
-                        }
-                    }
-                }
-                .navigationTitle("Sessions")
-                .toolbar { Button("Done") { switching = false } }
-            }
-            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .background(ZerosColor.canvas)
+        // The system bar: back, the session title as a dropdown, and the workspace ⋯ menu, all in Liquid Glass.
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        // Listens for live questions and approvals while a turn runs or the chat ends in a question.
+        .task(id: listening) {
+            if let agent = listening { await store.asks.run(store.key, agentId: agent) }
         }
-    }
-
-    private var header: some View {
-        Group {
-            if verticalSize == .compact {
-                HStack(spacing: 8) { back; switcher; workspaceMenu }
-            } else if typeSize.isAccessibilitySize {
-                stackedHeader
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { back; switcher.fixedSize(); workspaceMenu }
-                    stackedHeader
-                }
+        .toolbar {
+            ToolbarItem(placement: .principal) { switcher }
+            if hasWorkspaceActions {
+                ToolbarItem(placement: .topBarTrailing) { workspaceMenu }
             }
         }
-        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
-        .padding(.horizontal).padding(.vertical, 4)
-        .frame(maxWidth: .infinity).background(.background)
     }
 
-    private var stackedHeader: some View {
-        VStack(spacing: 4) {
-            HStack { back; Spacer(); workspaceMenu }
-            switcher
-        }
+    private var hasWorkspaceActions: Bool {
+        if workspaces.canStartSession(in: key) { return true }
+        if case .available = workspaces.detail(key)?.value { return true }
+        return false
     }
 
-    private var back: some View {
-        Button { dismiss() } label: {
-            Label("Back", systemImage: "chevron.backward").labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-        }.fixedSize()
-    }
+    private var sessions: [CloudChatSummary] { workspaces.sessions(in: key)?.value?.chats ?? [] }
 
+    /// The session title opens a native menu of this workspace's sessions, as `toolbarTitleMenu` does,
+    /// keeping the working mark beside the title while a message is on its way.
     private var switcher: some View {
-        Button { switching = true } label: {
-            HStack(spacing: 4) {
-                Text(title).font(.headline).lineLimit(verticalSize == .compact ? 1 : 2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.down").imageScale(.small)
+        Menu {
+            Picker("Sessions", selection: Binding(
+                get: { store.key.chatID },
+                set: { id in if id != store.key.chatID { select(.init(workspace: key, chatID: id)) } }
+            )) {
+                ForEach(sessions, id: \.id) { chat in
+                    Text(sessionTitle(chat)).tag(chat.id)
+                }
             }
-            .frame(minWidth: 44, minHeight: 44)
+            .pickerStyle(.inline)
+            if let page = store.transcript.value, !page.groups.isEmpty, store.metadata != nil {
+                Section {
+                    Button {
+                        copy(page.copyText)
+                    } label: {
+                        Label {
+                            Text(page.read.nextRangeRequest == nil ? "Copy transcript" : "Copy loaded transcript")
+                        } icon: { Image("lucide-copy") }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if store.sender.busy || !outgoing.isEmpty {
+                    ActivityLead(subject: .session(id: store.key.chatID), working: true)
+                }
+                Text(title).font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.tail)
+                Image("lucide-chevron-down").font(.caption).foregroundStyle(ZerosColor.secondary)
+                    .accessibilityHidden(true)
+            }
+            // A principal item isn't narrowed by the bar, so a long title would run under back and ⋯: keep it between them.
+            .frame(maxWidth: 220, minHeight: 44).contentShape(.rect)
+            // Bar items don't grow with text size; a long press shows the title large instead.
+            .accessibilityShowsLargeContentViewer { Text(title) }
         }
+        .menuOrder(.fixed)
         .accessibilityLabel(title)
         .accessibilityHint("Switch sessions")
         .accessibilityIdentifier("session-switcher")
@@ -129,28 +162,39 @@ struct TranscriptScreen: View {
 
     private var workspaceMenu: some View {
         Menu {
-            Section("Sessions") {
-                ForEach(workspaces.sessions(in: key)?.value?.chats ?? [], id: \.id) { chat in
-                    Button {
-                        if chat.id != store.key.chatID { select(.init(workspace: key, chatID: chat.id)) }
-                    } label: {
-                        if chat.id == store.key.chatID { Label(sessionTitle(chat), systemImage: "checkmark") }
-                        else { Text(sessionTitle(chat)) }
-                    }
+            if workspaces.canStartSession(in: key) {
+                Button {
+                    if let next = workspaces.startSession(in: key) { select(next) }
+                } label: {
+                    Label { Text("New session") } icon: { Image("lucide-square-pen") }
                 }
             }
             if case .available = workspaces.detail(key)?.value {
-                Button("Workspace status", systemImage: "info.circle", action: showStatus)
+                Button(action: showStatus) {
+                    Label { Text("Workspace status") } icon: { Image("lucide-info") }
+                }
             }
         } label: {
-            Label("Workspace menu", systemImage: "ellipsis").labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-        }.fixedSize()
+            Label { Text("Workspace menu") } icon: { Image("lucide-ellipsis") }
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Workspace menu")
+    }
+
+    /// A short chat lays out every row at once. A lazy stack only measures what it shows and estimates the rest, and in
+    /// a chat about one screen tall, shrinking it during a pull to refresh (a sent message leaving the list) set its
+    /// estimates and the scroll offset chasing each other, which froze the app. A long chat still needs the lazy stack.
+    @ViewBuilder private func stack<Content: View>(lazy: Bool, @ViewBuilder _ content: () -> Content) -> some View {
+        if lazy {
+            LazyVStack(alignment: .leading, spacing: 14, content: content)
+        } else {
+            VStack(alignment: .leading, spacing: 14, content: content)
+        }
     }
 
     private func timeline(_ page: TranscriptPage) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            stack(lazy: page.groups.count > 40) {
                 if page.read.nextRangeRequest != nil {
                     Button("Load earlier messages") {
                         Task { await store.open(older: true) }
@@ -158,27 +202,29 @@ struct TranscriptScreen: View {
                 }
                 ForEach(page.groups) { group in
                     if group.entries.count >= 3 {
-                        VStack(alignment: .leading, spacing: 8) {
-                            disclosure(group.id, expanded: $expandedRuns) {
-                                let kinds = Set(group.entries.compactMap { entry -> String? in
-                                    entry.tool?.kind
-                                }).sorted().joined(separator: ", ")
-                                Label("\(group.entries.count) tools · \(kinds)", systemImage: "wrench.and.screwdriver")
+                        VStack(alignment: .leading, spacing: 0) {
+                            RunHeader(group: group, open: expandedRuns.contains(group.id)) {
+                                if !expandedRuns.insert(group.id).inserted { expandedRuns.remove(group.id) }
                             }
                             if expandedRuns.contains(group.id) {
-                                ForEach(group.entries) { entry in row(entry, page: page) }
+                                ForEach(group.entries) { entry in row(entry, page: page) }.padding(.leading, 12)
                             }
                         }
                     } else {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(group.entries) { entry in row(entry, page: page) }
                         }
                     }
                 }
+                ForEach(store.asks.asks) { ask in
+                    LiveAskCard(ask: ask, connection: store.asks).id("ask-" + ask.id).padding(.vertical, 6)
+                }
+                ForEach(outgoing) { bubble($0).id("outgoing-" + $0.id) }
             }
             .scrollTargetLayout()
         }
-        .contentMargins(16, for: .scrollContent)
+        .contentMargins(.horizontal, 20, for: .scrollContent)
+        .contentMargins(.vertical, 12, for: .scrollContent)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
@@ -186,26 +232,77 @@ struct TranscriptScreen: View {
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
             return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
         } action: { _, needsScroll in
-            guard !placedTimeline, let needsScroll, let last = page.groups.last?.id else { return }
+            // Placed once the read has settled: a cached copy can be shorter than the screen, and placing it would
+            // leave the full chat opened at its top.
+            guard !placedTimeline, !store.transcript.loading, let needsScroll, page.groups.last != nil else { return }
             placedTimeline = true
-            if needsScroll { position.scrollTo(id: last, anchor: .bottom) }
+            if needsScroll { settleAtEnd() }
         }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.visibleRect.maxY >= geometry.contentSize.height - 16
-        } action: { _, nearEnd in atBottom = nearEnd }
+        // The read settled after the first layout: open at the newest message.
+        .onChange(of: store.transcript.loading) { _, loading in
+            guard !loading, !placedTimeline, store.transcript.value?.groups.last != nil else { return }
+            placedTimeline = true
+            settleAtEnd()
+        }
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { userScrolled = true }
+        }
+        .onScrollGeometryChange(for: TimelineEnd.self) { geometry in
+            TimelineEnd(near: geometry.visibleRect.maxY >= geometry.contentSize.height - 16,
+                        height: geometry.containerSize.height)
+        } action: { old, new in
+            // When the composer grows (photos, the keyboard) the chat that was at its end stays at its end.
+            if new.height < old.height, old.near, !new.near, !refreshing {
+                position.scrollTo(edge: .bottom)
+            } else {
+                atBottom = new.near
+            }
+        }
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
-            if atBottom { position.scrollTo(edge: .bottom) }
+            if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
         }
-        .overlay(alignment: .bottomTrailing) {
+        // A new text size reflows the whole chat: one that was at its end stays at its end, once the reflow is done too.
+        .onChange(of: typeSize) {
+            guard atBottom, !refreshing else { return }
+            position.scrollTo(edge: .bottom)
+            Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                if !refreshing { position.scrollTo(edge: .bottom) }
+            }
+        }
+        // A question or approval that just arrived comes into view, and VoiceOver says so; one settling doesn't.
+        // A pull to refresh shows what is already there, so it does neither.
+        .onChange(of: store.asks.asks.map(\.id)) { _, new in
+            let fresh = new.filter { !announced.contains($0) }
+            announced.formUnion(new)
+            guard let id = fresh.last, !refreshing else { return }
+            withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
+            let words = id.hasPrefix("p:") ? String(localized: "The agent needs your approval.")
+                                           : String(localized: "The agent has a question.")
+            AccessibilityNotification.Announcement(words).post()
+        }
+        // Your own new message always brings the chat to its end; one leaving the list once delivered does not.
+        .onChange(of: outgoing.count) { old, new in
+            if new > old, !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
+        }
+        .overlay(alignment: .bottom) {
             if !atBottom {
-                Button { position.scrollTo(edge: .bottom) } label: {
-                    Label("Latest messages", systemImage: "arrow.down").labelStyle(.iconOnly)
-                        .frame(minWidth: 44, minHeight: 44)
-                }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).padding()
+                Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                    Image("lucide-arrow-down").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                        .accessibilityHidden(true)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .accessibilityLabel("Latest messages")
+                .padding(.bottom, 8)
+                .transition(.opacity)
             }
         }
         .scrollDismissesKeyboard(.immediately)
         .refreshable {
+            refreshing = true
+            defer { refreshing = false }
             await store.open()
             await store.sender.refreshDelivered()
         }
@@ -213,7 +310,61 @@ struct TranscriptScreen: View {
     }
 
     private func row(_ entry: TranscriptEntry, page: TranscriptPage) -> some View {
-        TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy)
+        VStack(alignment: .leading, spacing: 0) {
+            TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy,
+                          plan: page.parkedPlan == entry.id && canAnswer ? planActions : nil)
+                .padding(.vertical, entry.tool == nil ? 6 : 0)
+            // The newest turn shows its footer once the agent is done with it.
+            if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
+                TurnFooterBar(footer: footer, copy: copy)
+            }
+        }
+    }
+
+    /// Opens the chat at its end. Rows lay out lazily with estimated heights, so the first jump can stop short; it is
+    /// repeated while rows settle, unless you have started scrolling.
+    private func settleAtEnd() {
+        position.scrollTo(edge: .bottom)
+        Task {
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !userScrolled else { return }
+                position.scrollTo(edge: .bottom)
+            }
+        }
+    }
+
+    private nonisolated struct TimelineEnd: Equatable {
+        let near: Bool
+        let height: CGFloat
+    }
+
+    /// The chat's agent while there may be something live to answer; nil when there is nothing to listen for.
+    private var listening: String? {
+        // Not in the background: going there closes the socket, and coming back opens it again, when the workspace
+        // sends what it still waits on.
+        guard scenePhase != .background, canAnswer, let agent = store.savedAgent else { return nil }
+        let running = store.sender.live == .working || store.sender.live == .waiting
+        return running || store.transcript.value?.asksQuestion == true ? agent : nil
+    }
+
+    /// Whether you can act in this workspace: the composer's own rule.
+    private var canAnswer: Bool {
+        guard let row = workspaces.document(key), row.archivedAt == nil else { return false }
+        return row.access(for: key.account.accountID).allowsExecution
+    }
+
+    private var planActions: PlanActions {
+        PlanActions(busy: !outgoing.isEmpty || store.sender.submitting, failed: planFailed) { id, decision in
+            let text = decision == .approve ? String(localized: "Approved the plan") : String(localized: "Rejected the plan")
+            planFailed = false
+            Task {
+                do { try await store.sender.send(text, options: .plan(id, decision)) }
+                catch SendError.inProgress {}
+                // Not saved, so not sent: say so, and the card's actions stay to try again.
+                catch { planFailed = true }
+            }
+        }
     }
 
     private func copy(_ text: String) {
@@ -227,76 +378,153 @@ private struct TranscriptRow: View {
     let page: TranscriptPage
     @Binding var expanded: Set<String>
     let copy: (String) -> Void
+    /// Set on the one plan you can answer from here.
+    var plan: PlanActions?
     var ancestors: Set<String> = []
     @State private var showingPrevious = false
+    @State private var selecting = false
 
     @ViewBuilder var body: some View {
         switch entry.content {
-        case .user(let text):
-            VStack(alignment: .leading) { literal(text) }.font(.body)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(12).background(.quaternary, in: .rect(cornerRadius: 12))
-                .padding(.leading, 36).frame(maxWidth: .infinity, alignment: .trailing)
+        case let .user(text, attachments):
+            VStack(alignment: .trailing, spacing: 6) {
+                if !attachments.isEmpty { attachmentChips(attachments) }
+                if !text.full.isEmpty {
+                    VStack(alignment: .leading) { literal(text, selectable: false) }.font(.body).foregroundStyle(ZerosColor.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
+                        .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
+                        .contextMenu { messageMenu(text.full, formatted: false) }
+                        .sheet(isPresented: $selecting) { SelectTextSheet(text: text.full) }
+                }
+            }
+            .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
         case let .assistant(text, blocks):
-            TranscriptMarkdown(blocks: blocks).frame(maxWidth: .infinity, alignment: .leading)
+            TranscriptMarkdown(blocks: blocks, copy: copy).frame(maxWidth: .infinity, alignment: .leading)
+                .contextMenu { messageMenu(text.full, formatted: true) }
+                .sheet(isPresented: $selecting) { SelectTextSheet(text: plainText(markdown: text.full)) }
             if text.truncated { truncation(text.full) }
         case .tool(let tool):
-            disclosure(entry.id, expanded: $expanded) {
-                VStack(alignment: .leading) {
-                    Label(tool.title, systemImage: "wrench")
-                    if !tool.preview.isEmpty {
-                        Text(verbatim: tool.preview).font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-            }
-            .accessibilityIdentifier("tool-" + entry.id)
+            disclosure(entry.id, expanded: $expanded) { ToolRow(face: tool.face) }
+                .accessibilityIdentifier("tool-" + entry.id)
             if expanded.contains(entry.id) {
-                if tool.detail.truncated { truncation(tool.fullOutput, output: true) }
-                if !tool.detail.visible.isEmpty {
-                    Text(verbatim: tool.detail.visible).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 8) {
+                    if tool.detail.truncated { truncation(tool.fullOutput, output: true) }
+                    if !tool.detail.visible.isEmpty {
+                        Text(verbatim: tool.detail.visible).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary)
+                            .textSelection(.enabled).lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(ZerosColor.surface, in: .rect(cornerRadius: 10))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(tool.face.failed ? Color("red-text").opacity(0.5) : Color("border2"))
+                            }
+                    }
+                    if let children = page.children[tool.callID] { nested(children) }
                 }
-                if let children = page.children[tool.callID] { nested(children) }
+                .padding(.bottom, 6)
             }
             if let older = page.predecessors[entry.id] {
-                Button("+\(older.count) more") { showingPrevious.toggle() }.frame(minHeight: 44)
+                Button("+\(older.count) more") { showingPrevious.toggle() }
+                    .font(.subheadline).foregroundStyle(ZerosColor.secondary).frame(minHeight: 44)
                 if showingPrevious { nested(older) }
             }
         case .thinking(let text):
             if let text {
-                disclosure(entry.id, expanded: $expanded) { Label("Thinking", systemImage: "ellipsis.bubble") }
-                if expanded.contains(entry.id) { literal(text) }
-            } else { Label("Thinking (redacted)", systemImage: "lock").foregroundStyle(.secondary) }
-        case .system(let text): literal(text).foregroundStyle(.secondary)
+                disclosure(entry.id, expanded: $expanded) {
+                    ToolRow(face: ToolFace(icon: .thinking, label: String(localized: "Thinking"),
+                                           target: ToolFace.oneLine(text.visible, limit: 80)))
+                }
+                if expanded.contains(entry.id) {
+                    literal(text).font(.subheadline).foregroundStyle(ZerosColor.secondary).padding(.bottom, 6)
+                }
+            } else {
+                ToolRow(face: ToolFace(icon: .thinking, label: String(localized: "Thinking (redacted)"))).frame(minHeight: 44)
+            }
+        case .system(let text): literal(text).font(.subheadline).foregroundStyle(ZerosColor.secondary)
         case .question(let text):
-            Label("Question", systemImage: "questionmark.bubble")
-            literal(text)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image("lucide-circle-question-mark").foregroundStyle(Color("orange-text"))
+                    Text("Question").font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+                }
+                literal(text).foregroundStyle(ZerosColor.ink)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ZerosColor.surface, in: .rect(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color("orange-text").opacity(0.5)) }
         case let .notice(text, error):
-            Label(error ? "Error" : "Warning", systemImage: error ? "xmark.octagon" : "exclamationmark.triangle")
-                .font(.headline).foregroundStyle(error ? Color.red : Color.primary)
-            literal(text)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(error ? "lucide-circle-alert" : "lucide-triangle-alert")
+                    .foregroundStyle(error ? Color("red-text") : ZerosColor.secondary)
+                    .accessibilityLabel(error ? "Error" : "Warning")
+                VStack(alignment: .leading, spacing: 2) { literal(text) }
+                    .font(.subheadline).foregroundStyle(error ? Color("red-text") : ZerosColor.secondary)
+            }
         case let .mode(label, reason):
             if let reason {
-                disclosure(entry.id, expanded: $expanded) { Text(verbatim: label) }
-                if expanded.contains(entry.id) { literal(reason) }
-            } else { Text(verbatim: label) }
+                disclosure(entry.id, expanded: $expanded) {
+                    ToolRow(face: ToolFace(icon: .mode, label: label))
+                }
+                if expanded.contains(entry.id) { literal(reason).font(.subheadline).foregroundStyle(ZerosColor.secondary) }
+            } else {
+                ToolRow(face: ToolFace(icon: .mode, label: label)).frame(minHeight: 44)
+            }
+        case .plan(let review):
+            PlanCard(review: review, actions: plan, copy: copy)
         case .unsupported:
-            Text("This message isn’t supported in this version").font(.callout).foregroundStyle(.secondary)
+            Text("This message isn’t supported in this version").font(.subheadline).foregroundStyle(ZerosColor.secondary)
         case .hidden: EmptyView()
         }
     }
 
-    @ViewBuilder private func literal(_ text: TranscriptText) -> some View {
-        Text(verbatim: text.visible).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    /// Sent photos and files by name. History holds no bytes, so there is nothing to preview.
+    private func attachmentChips(_ attachments: [TranscriptAttachment]) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
+                Label(attachment.label, systemImage: attachment.isImage ? "photo" : "doc.text")
+                    .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.quaternary, in: .capsule)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sent-attachments")
+    }
+
+    @ViewBuilder private func literal(_ text: TranscriptText, selectable: Bool = true) -> some View {
+        // A message's own text is selected through its long-press menu, so a long press opens the menu.
+        if selectable {
+            Text(verbatim: text.visible).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(verbatim: text.visible).fixedSize(horizontal: false, vertical: true)
+        }
         if text.truncated { truncation(text.full) }
     }
 
+    /// Long-press actions on a message, as drawn on the Chat board.
+    @ViewBuilder private func messageMenu(_ source: String, formatted: Bool) -> some View {
+        let plain = formatted ? plainText(markdown: source) : source
+        Button { copy(plain) } label: { Label { Text("Copy") } icon: { Image("lucide-copy") } }
+        if formatted {
+            Button { copy(source) } label: { Label { Text("Copy as Markdown") } icon: { Image("lucide-file-text") } }
+        }
+        Button { selecting = true } label: {
+            Label { Text("Select text") } icon: { Image("lucide-square-dashed-text") }
+        }
+        ShareLink(item: plain) { Label { Text("Share…") } icon: { Image("lucide-share") } }
+    }
+
     private func truncation(_ full: String, output: Bool = false) -> some View {
-        VStack(alignment: .leading) {
-            Text(output ? "Output truncated" : "Text truncated").font(.caption)
-            Button(output ? "Copy full output" : "Copy full text") { copy(full) }.frame(minHeight: 44)
+        HStack {
+            Text(output ? "Output truncated" : "Text truncated").font(.footnote).foregroundStyle(ZerosColor.secondary)
+            Spacer()
+            Button(output ? "Copy full output" : "Copy full text") { copy(full) }
+                .font(.footnote.weight(.medium)).foregroundStyle(ZerosColor.ink).frame(minHeight: 44)
         }
     }
 
@@ -313,18 +541,238 @@ private struct TranscriptRow: View {
     }
 }
 
+/// One tool row: icon, what it did, the target, then its result, on one line, as the Mac draws it.
+private struct ToolRow: View {
+    let face: ToolFace
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(face.icon.rawValue).font(.subheadline)
+                .foregroundStyle(face.failed ? Color("red-text") : ZerosColor.secondary)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            Text(face.label).font(.subheadline).foregroundStyle(face.failed ? Color("red-text") : ZerosColor.ink)
+                .lineLimit(1).layoutPriority(1)
+            if let target = face.target {
+                if face.targetIsFile {
+                    FileTag(name: target)
+                } else {
+                    Text(verbatim: target)
+                        .font(face.targetIsCode ? ZerosType.toolTarget : .subheadline)
+                        .foregroundStyle(ZerosColor.secondary).lineLimit(1).truncationMode(.tail)
+                }
+            }
+            Spacer(minLength: 4)
+            if let added = face.added, let removed = face.removed {
+                HStack(spacing: 4) {
+                    Text(verbatim: "+\(added)").foregroundStyle(ZerosColor.additionText)
+                    Text(verbatim: "−\(removed)").foregroundStyle(ZerosColor.deletionText)
+                }
+                .font(ZerosType.toolTarget).fixedSize()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("\(added) lines added, \(removed) removed"))
+            } else if let trailing = face.trailing {
+                Text(verbatim: trailing).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary).fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A file name as a tag: a small typed letter, then the name, on a quiet chip.
+struct FileTag: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(verbatim: Self.letter(name)).font(.system(size: 9, weight: .bold)).foregroundStyle(ZerosColor.secondary)
+                .frame(width: 14, height: 14)
+                .background(Color("bg4"), in: .rect(cornerRadius: 3))
+                .accessibilityHidden(true)
+            Text(verbatim: name).font(.subheadline).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color("border2")) }
+    }
+
+    /// The extension's first letter, as the Mac's file tags show it: S for Swift, T for TypeScript.
+    static func letter(_ name: String) -> String {
+        guard let ext = name.split(separator: ".").last, ext.count < name.count else { return "F" }
+        return String(ext.prefix(1)).uppercased()
+    }
+}
+
+/// A finished run folded into one sentence: "Explored 4 files, ran 2 commands · 1m 40s". Open to see each step.
+private struct RunHeader: View {
+    let group: TranscriptGroup
+    let open: Bool
+    let toggle: () -> Void
+
+    private var summary: String {
+        let sentence = runSummary(group.entries.compactMap { $0.tool?.face })
+        let times = group.entries.compactMap(\.createdAt)
+        guard let first = times.min(), let last = times.max(), let duration = runDuration(milliseconds: last - first) else {
+            return sentence
+        }
+        return sentence + " · " + duration
+    }
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Image("lucide-chevron-right").font(.caption).foregroundStyle(ZerosColor.secondary)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .accessibilityHidden(true)
+                Text(summary).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+}
+
 private func disclosure<Label: View>(_ id: String, expanded: Binding<Set<String>>,
                                      @ViewBuilder label: () -> Label) -> some View {
     Button {
         if !expanded.wrappedValue.insert(id).inserted { expanded.wrappedValue.remove(id) }
     } label: {
-        HStack {
+        HStack(spacing: 6) {
             label()
-            Spacer()
-            Image(systemName: expanded.wrappedValue.contains(id) ? "chevron.up" : "chevron.down").accessibilityHidden(true)
+            Image(expanded.wrappedValue.contains(id) ? "lucide-chevron-up" : "lucide-chevron-down")
+                .font(.caption).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
         }
         .frame(minHeight: 44).contentShape(.rect)
     }
     .buttonStyle(.plain)
     .accessibilityValue(expanded.wrappedValue.contains(id) ? "Expanded" : "Collapsed")
+}
+
+/// Under a finished answer: copy and share it, and how long the turn took.
+private struct TurnFooterBar: View {
+    let footer: TurnFooter
+    let copy: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // Icon-only glass circles: the hidden icon leaves the label empty, so each names itself.
+            Button { copy(plainText(markdown: footer.markdown)) } label: {
+                Label { Text("Copy answer") } icon: { icon("lucide-copy") }
+            }
+            .accessibilityLabel("Copy answer")
+            ShareLink(item: plainText(markdown: footer.markdown)) {
+                Label { Text("Share answer") } icon: { icon("lucide-share") }
+            }
+            .accessibilityLabel("Share answer")
+            if let summary = footer.summary {
+                Text(summary).font(ZerosType.meta).foregroundStyle(ZerosColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 4)
+            }
+            Spacer(minLength: 0)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .padding(.top, 2).padding(.bottom, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("turn-footer")
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(name).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+            .accessibilityHidden(true)
+            .frame(width: 30, height: 30)
+    }
+}
+
+/// "Select text" from a message's menu: the whole message, free to select any part of it.
+private struct SelectTextSheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            SelectableText(text: text)
+                .padding(.horizontal, 16)
+                .background(ZerosColor.canvas)
+                .navigationTitle("Select text")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Close", systemImage: "xmark") { dismiss() }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+private struct SelectableText: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = UIColor(ZerosColor.ink)
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 0, bottom: 12, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.accessibilityIdentifier = "select-text"
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
+    }
+}
+
+/// What the plan card can do: answer the set-aside plan through the send queue, once.
+struct PlanActions {
+    /// A message of yours is still on its way, so the card waits rather than answer twice.
+    let busy: Bool
+    /// The last answer couldn't be saved to send.
+    let failed: Bool
+    let answer: (String, CloudPromptPlanDecision) -> Void
+}
+
+/// A plan from Plan mode, as drawn on the Chat board: one card with an orange edge, the numbered plan, and its
+/// actions bottom right when the phone can answer it.
+private struct PlanCard: View {
+    let review: TranscriptPlan
+    let actions: PlanActions?
+    let copy: (String) -> Void
+
+    var body: some View {
+        NeedsYouCard(icon: "lucide-list-todo", title: "Plan", waiting: review.pending) {
+            TranscriptMarkdown(blocks: review.blocks, copy: copy)
+            if review.text.truncated {
+                Text("Plan truncated").font(.footnote).foregroundStyle(ZerosColor.secondary)
+            }
+            if let actions, review.pending, let id = review.reviewID {
+                CardActions { buttons(actions, id) }.disabled(actions.busy)
+                if actions.failed {
+                    Text("Couldn’t send your answer. Try again.").font(.footnote).foregroundStyle(Color("red-text"))
+                }
+            } else if review.pending {
+                Text("Answer this plan in Zeros on your Mac.").font(.footnote).foregroundStyle(ZerosColor.secondary)
+            }
+        }
+        .accessibilityIdentifier("plan-card")
+    }
+
+    @ViewBuilder private func buttons(_ actions: PlanActions, _ id: String) -> some View {
+        Button { actions.answer(id, .reject) } label: { ActionTitle("Edit plan") }
+            .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
+            .accessibilityHint("Keeps the agent in Plan mode so you can ask for changes")
+        Button { actions.answer(id, .approve) } label: { ActionTitle("Approve and build") }
+            .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
+    }
 }

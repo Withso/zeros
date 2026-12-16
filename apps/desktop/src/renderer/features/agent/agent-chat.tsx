@@ -1,4 +1,4 @@
-import { addChildSession, canAddChildSession } from "./add-child-session";
+import { implementPlanInNewChat, loadLatestPlan, planAttachment } from "./plan-handoff";
 import { latestCodexPlan, dismissCodexPlan, implementCodexPlanHere, isCodexPlanDismissed } from "./codex-plan-review";
 import { subscribeProjectCatalogChanges } from "../../state/use-projects";
 import { localWorkspaceOrganizationId } from "../../state/workspace-store";
@@ -23,6 +23,8 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
 import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
+import { closeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
+import { CanvasComposerPlaceholder, withCanvasComposerSlot } from "./canvas-composer-placeholder";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
 import { presentLeadingPrompt } from "./transcript-leading-prompt";
 import React, {
@@ -79,7 +81,7 @@ import {
   type ChatEffort,
 } from "../../state/store";
 import { newChatId } from "../../state/chat-id";
-import { retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
+import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
 import { cloudPromptTurnActivity } from "./cloud-prompt-presentation";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
 import { promptTerminal } from "./cloud-prompt-channel";
@@ -95,6 +97,7 @@ import {
   type ComposerSegment,
 } from "./composer-editor";
 import { QueuedMessagesCard } from "./queued-messages-card";
+import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
 import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
@@ -155,6 +158,8 @@ import {
 } from "./composer-shell";
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { ComposerAttachmentMenu } from "./composer-attachment-menu";
+import { useAttachFilesShortcut } from "./use-attach-files-shortcut";
+import { ComposerResizeEdge } from "./composer-resize-edge";
 import { ComposerDesignFramePill, useComposerDesignFrame } from "./composer-design-frame";
 import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
@@ -177,14 +182,13 @@ import {
   setLiveChatDraft,
 } from "./composer-live-drafts";
 import {
-  deliverTextAttachmentToChat,
   hasPendingTextAttachmentDelivery,
   registerLiveChatTextAttachmentStager,
-  trackPendingTextAttachmentDelivery,
   waitForPendingTextAttachmentDeliveries,
 } from "./composer-text-attachment-delivery";
 import { registerLiveChatFileStager } from "./composer-file-attachment-delivery";
-import { buildForkTranscriptAttachment, createForkedChat } from "./fork-chat";
+import { createForkedChat } from "./fork-chat";
+import { forkIntoNewTab } from "./fork-chat-tab";
 import { markSideChatSeedSent, openSideChat as openSideChatFrom, publishReplacementChat, publishSideChat, sideChatHandoffFor, useSideChatSeed, warmSideChat as warmSideChatFrom, type SideChatSource } from "./side-chat";
 import { SideChatBranchBanner } from "./side-chat-banner";
 import { hasParentContext } from "./add-child-session";
@@ -202,6 +206,7 @@ import {
   slashCommandKind,
 } from "../../platform/bridge/agent-events";
 import type { ContentBlock } from "../../platform/bridge/agent-events";
+import { useSlashCommands } from "./composer-editor/use-slash-commands";
 import {
   isRecoverable,
   isTransportShaped,
@@ -216,6 +221,7 @@ import type {
 import type { RendererContext } from "./renderers";
 import type { FileRefLocation } from "./markdown-file-path";
 import { computeEditBaselines } from "./renderers/tool-edit";
+import { claudeTaskChecklist, type ClaudeTaskChecklist } from "./renderers/claude-task-list";
 import { Button, cn } from "../../shared/ui";
 import {
   EffortPill,
@@ -302,7 +308,11 @@ import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
-import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS } from "./stop-turn-shortcut";
+import {
+  listenForStopTurnShortcut,
+  STOP_TURN_ARIA_KEYSHORTCUTS,
+  STOP_TURN_SHORTCUT,
+} from "./stop-turn-shortcut";
 import {
   groupMessagesIntoTurns,
   isProviderTurnTail,
@@ -359,6 +369,8 @@ import {
   harnessSwitchTranscriptMode,
   stagedPickOnSend,
   heldSwitchSend,
+  notSentComposerContents,
+  appendComposerContent,
   handoffAppliesTo,
   type PendingHandoff,
   isHarnessChange,
@@ -462,10 +474,10 @@ function AgentChatBody({
   const childTabTriggerRef = useRef<HTMLButtonElement>(null);
   const focusChildTab = useRef(false);
   const [childTab, setChildTab] = useState<{
-    chatId: typeof chatId; cwd: typeof childScope; execution: typeof execution; toolId: string; nativeId: string; selected: boolean;
+    chatId: typeof chatId; cwd: typeof childScope; execution: typeof execution; toolId: string; nativeId?: string; selected: boolean;
   } | null>(null);
-  const openChild = useCallback((toolId: string, nativeId: string) => {
-    if (!hostSurfaceActive || isCloudWorkspace(childScope)) return;
+  const openChild = useCallback((toolId: string, nativeId?: string) => {
+    if (!hostSurfaceActive) return;
     focusChildTab.current = true;
     setChildTab({ chatId, cwd: childScope, execution, toolId, nativeId, selected: true });
   }, [chatId, childScope, execution, hostSurfaceActive]);
@@ -473,7 +485,7 @@ function AgentChatBody({
     if (!childTab || childTab.chatId !== chatId || childTab.cwd !== childScope || childTab.execution !== execution) return undefined;
     return session.messages.find((message): message is import("./use-agent-session").AgentToolMessage =>
       message.kind === "tool" && message.toolKind === "subagent" &&
-      message.toolCallId === childTab.toolId && message.childSessionId === childTab.nativeId);
+      message.toolCallId === childTab.toolId && (childTab.nativeId === undefined || message.childSessionId === childTab.nativeId));
   }, [chatId, childScope, childTab, execution, session.messages]);
   const childActive = Boolean(childTool && childTab?.selected);
   useLayoutEffect(() => {
@@ -487,6 +499,11 @@ function AgentChatBody({
   const dispatch = useWorkspaceDispatch();
   const activeChatId = useActiveChatId();
   const transcriptActive = surfaceActive && activeChatId === chatId;
+  // Ask agent on the Design canvas hosts this composer over the canvas.
+  useCanvasComposerHost(chatId, interactive);
+  const canvasComposerSlot = useCanvasComposerSlot(interactive ? chatId : null);
+  const canvasComposerSlotRef = useRef(canvasComposerSlot);
+  canvasComposerSlotRef.current = canvasComposerSlot;
   const transcriptBenchmarkEnabled = transcriptPaintBenchmarkEnabled;
   const transcriptWindowVersion = transcriptBenchmarkEnabled ? localTranscriptPerformance.windowVersion(chatId) : undefined;
   const transcriptAcceptedRevision = transcriptBenchmarkEnabled ? localTranscriptPerformance.acceptedRevision(chatId) : null;
@@ -657,6 +674,16 @@ function AgentChatBody({
         queuedMessages,
       };
     }, [session.messages, session.cwd, session.cloudPromptPending, session.foregroundTurnId]);
+  // Rebuilt per streamed chunk; the context sees a new list only when a
+  // task's subject or state, or the latest task row, changes.
+  const taskChecklistKey = useMemo(() => {
+    const list = claudeTaskChecklist(visibleMessages);
+    return list ? JSON.stringify(list) : "";
+  }, [visibleMessages]);
+  const taskChecklist = useMemo<ClaudeTaskChecklist | null>(
+    () => (taskChecklistKey ? JSON.parse(taskChecklistKey) : null),
+    [taskChecklistKey],
+  );
   const livePendingLocalTurnId = usePendingLocalTurnId(chatId);
   const pendingLocalTurnId = readOnly || isCloudWorkspace(session.cwd) && session.cloudPromptPending ? null : livePendingLocalTurnId;
   const activity = readOnly ? null : agentActivity(session, pendingLocalTurnId);
@@ -925,16 +952,26 @@ function AgentChatBody({
     setModeForCtx?.(modeId);
   });
   const setModeAvailable = setModeForCtx !== null;
+  // A plan row's hand-off; handPlanToNewChat is declared with the plan review.
+  const implementPlanThroughRef = useLatestCallback((planText: string) => { handPlanToNewChat(planText); });
+  const planHandoffAvailable = interactive && !readOnly && !transcriptReadOnly && !!chatThread;
   // Turns read this context; each TurnEventList derives its own isStreaming
   // and lastMessageId, so those two never re-render settled turns.
+  const { slashCommands: sentSlashCommands } = useSlashCommands({
+    cwd: readOnly ? null : session.cwd ?? chatThread?.folder ?? null,
+    agentId: session.agentId ?? chatThread?.agentId ?? null,
+    availableCommands: session.availableCommands,
+    active: surfaceActive,
+  });
   const transcriptCtx: RendererContext = useMemo(
     () => ({
       transcriptReadOnly,
-      openChild: isCloudWorkspace(session.cwd) ? undefined : openChild,
+      openChild,
       isStreaming: false,
       lastMessageId: null,
       activeTurnStartedAt,
       subagentChildren: stableSubagentChildren,
+      claudeTaskChecklist: taskChecklist,
       editBaselines: stableEditBaselines,
       respondToQuestion: respondToQuestionThroughRef,
       pendingQuestionToolCallIds: transcriptReadOnly
@@ -952,6 +989,7 @@ function AgentChatBody({
       previewImage: previewImageThroughRef,
       previewImages: readOnly ? undefined : previewImagesThroughRef,
       attachmentCwd: chatThread?.folder ?? session.cwd ?? null,
+      slashCommands: sentSlashCommands,
       attachmentImagesActive: surfaceActive,
       liveTextSource,
       openFile: openFileThroughRef,
@@ -960,14 +998,18 @@ function AgentChatBody({
       openPreviewUrl: readOnly ? undefined : openPreviewUrlThroughRef,
       openBrowserSettings: interactive ? openBrowserSettings : undefined,
       openMcpConnection,
+      implementPlanInNewChat: planHandoffAvailable ? implementPlanThroughRef : undefined,
     }),
     [
       openChild,
+      planHandoffAvailable,
+      implementPlanThroughRef,
       openBrowserSettings,
       openMcpConnection,
       interactive,
       activeTurnStartedAt,
       stableSubagentChildren,
+      taskChecklist,
       stableEditBaselines,
       respondToQuestionThroughRef,
       stablePendingQuestionToolCallIds,
@@ -985,6 +1027,7 @@ function AgentChatBody({
       previewImagesThroughRef,
       chatThread?.folder,
       session.cwd,
+      sentSlashCommands,
       surfaceActive,
       liveTextSource,
       readOnly,
@@ -1022,6 +1065,17 @@ function AgentChatBody({
         // The source card is hidden after navigation to the fresh chat.
         if (newChat) toast.error(error instanceof Error ? error.message : "Could not retry in a new chat.");
         throw error;
+      });
+    },
+    [agentSessions, chatId, dispatch, interactive],
+  );
+  const compactAndRetryTurn = useCallback(
+    (prompt: AgentTextMessage, events: AgentMessage[]) => {
+      if (!chatId || !interactive) return Promise.resolve();
+      return compactAndRetryAgentTurn({ chatId, prompt, events }, {
+        sessions: agentSessions,
+        getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
+        publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }),
       });
     },
     [agentSessions, chatId, dispatch, interactive],
@@ -1383,6 +1437,7 @@ function AgentChatBody({
     [chatId],
   );
 
+  const returnNotSentRef = useRef<() => boolean>(() => false);
   const switchAgentModel = useCallback(
     function selectAgentModel(sel: AgentModelPick): boolean | Promise<boolean> {
       if (!chatThread || !chatId) return false;
@@ -1423,6 +1478,7 @@ function AgentChatBody({
       const cloud = isCloudWorkspace(chatThread.folder);
       const select = () => {
         if (!isCurrent()) return false;
+        if (agentSessions.getCloseActivity(chatId).queuedCount > 0) returnNotSentRef.current();
         const slot = useSessionsStore.getState().sessions[chatId];
         const activity = agentSessions.getCloseActivity(chatId);
         if (!canSwitchPristineChat(chatThread, slot) || activity.running || activity.queuedCount > 0) {
@@ -2056,6 +2112,12 @@ function AgentChatBody({
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [queueSelectedId, setQueueSelectedId] = useState<string | null>(null);
   const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
+  const [copiedQueuedId, setCopiedQueuedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copiedQueuedId) return;
+    const timer = window.setTimeout(() => setCopiedQueuedId(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copiedQueuedId]);
   const queueSelectedRef = useRef<string | null>(null);
   queueSelectedRef.current = queueSelectedId;
   const designFrameContext = useComposerDesignFrame({
@@ -2077,6 +2139,8 @@ function AgentChatBody({
     arrowUp: (): boolean => false,
     arrowDown: (): boolean => false,
     deleteKey: (): boolean => false,
+    move: (_direction: -1 | 1): boolean => false,
+    copy: (): boolean => false,
     modEnter: (): boolean => false,
     escape: (): boolean => false,
   });
@@ -2093,6 +2157,7 @@ function AgentChatBody({
     attachmentImagesActive: interactive,
     originUrl: composerOriginUrl,
     availableCommands: session.availableCommands,
+    availableSubagents: session.availableSubagents,
     placeholder: resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
     onEscape: () => queueKeysRef.current.escape(),
@@ -2100,6 +2165,9 @@ function AgentChatBody({
     onArrowUp: () => queueKeysRef.current.arrowUp(),
     onArrowDown: () => queueKeysRef.current.arrowDown(),
     onDeleteKey: () => queueKeysRef.current.deleteKey(),
+    onMoveUp: () => queueKeysRef.current.move(-1),
+    onMoveDown: () => queueKeysRef.current.move(1),
+    onCopy: () => queueKeysRef.current.copy(),
     onShiftTab: () => permissionCycleRef.current?.() ?? false,
     onSlashCommand: runInlineSlashCommand,
     onSlashOpen: prepareSessionCommands,
@@ -2145,6 +2213,11 @@ function AgentChatBody({
   const clearComposer = clearComposerEditor;
   const queuedEditHasContent = !composerEmpty || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
   composerFocusRef.current = focusComposer;
+  // Opening Ask agent moves the composer onto the canvas and puts the caret in it.
+  // A card above the composer that holds the keyboard keeps it.
+  useEffect(() => {
+    if (canvasComposerSlot && !cardHoldsKeyboardRef.current) queueMicrotask(() => focusComposer());
+  }, [canvasComposerSlot, focusComposer]);
   // The composer stays editable in every session state, because sending from a
   // failed chat is the retry. Only saved history is read-only.
   useEffect(() => {
@@ -2350,6 +2423,31 @@ function AgentChatBody({
     [composerEditor, stageTextAttachment],
   );
 
+  const attachPlan = useCallback(
+    (summary: ChatSummaryWire) => {
+      const mayFocus = captureDeferredFocus(composerEditor?.view.dom ?? null);
+      const run = (async () => {
+        try {
+          const plan = await loadLatestPlan(summary.chatId);
+          if (!plan) {
+            toast.info("That chat has no plan yet.");
+            return;
+          }
+          const staged = stageTextAttachment(planAttachment(summary.chatId, plan), { focus: surfaceActiveRef.current && mayFocus() });
+          if (staged && !staged.ok) {
+            toast.warning(`Attached the plan, but it won't be sent — ${staged.reason ?? "it exceeds this model's attachment budget"}.`);
+          }
+        } catch (err) {
+          console.error("[Zeros] plan attach failed:", err);
+          toast.error("Couldn't read that chat's plan — try again in a moment.");
+        }
+      })();
+      transcriptAttachesRef.current.add(run);
+      void run.finally(() => transcriptAttachesRef.current.delete(run));
+    },
+    [composerEditor, stageTextAttachment],
+  );
+
   const removeTranscript = useCallback(
     (sourceChatId: string) => {
       unstageAttachment(transcriptSourceKey(sourceChatId));
@@ -2416,45 +2514,7 @@ function AgentChatBody({
       // Route + destination publish in one synchronous transition. The native
       // provider binding, execution id, messages, queues, and drafts are not
       // copied; only Zeros-owned chat settings and source lineage cross.
-      const fresh = createForkedChat(chatThread);
-      dispatch({ type: "ADD_CHAT", chat: fresh });
-
-      const delivery = transcript.promise
-        .then(async(snapshot) => {
-          // The user may permanently delete the destination while the bounded
-          // history walk is in flight. Do not retain an orphan delivery.
-          if (
-            !useWorkspaceStore
-              .getState()
-              .chats.some((candidate) => candidate.id === fresh.id)
-          ) {
-            return;
-          }
-          if (snapshot.count === 0) {
-            throw new Error("The selected turn has no concise transcript.");
-          }
-          deliverTextAttachmentToChat(
-            fresh.id,
-            buildForkTranscriptAttachment({
-              sourceChatId: chatThread.id,
-              sourceLabel: transcript.sourceLabel,
-              text: snapshot.text,
-              complete: snapshot.complete,
-            }),
-          );
-        })
-        .catch((error) => {
-          if (
-            !useWorkspaceStore
-              .getState()
-              .chats.some((candidate) => candidate.id === fresh.id)
-          ) {
-            return;
-          }
-          console.error("[Zeros] conversation fork transcript failed:", error);
-          toast.error("Couldn't fork this chat. Reopen it and try again.");
-        });
-      trackPendingTextAttachmentDelivery(fresh.id, delivery);
+      forkIntoNewTab(dispatch, chatThread, transcript.sourceLabel, transcript.promise);
     },
     [chatThread, dispatch, readForkTranscript],
   );
@@ -3243,7 +3303,9 @@ function AgentChatBody({
       const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
       const target = e.target;
       const unfocused = target === document.body || target === document.documentElement;
-      if (!owner || !(target instanceof Node) || (!unfocused && !owner.contains(target))) return;
+      // Ask agent portals this chat's composer onto the Design canvas.
+      const inSlot = target instanceof Node && Boolean(canvasComposerSlotRef.current?.contains(target));
+      if (!owner || !(target instanceof Node) || (!unfocused && !inSlot && !owner.contains(target))) return;
       if (!steps.toggle()) return;
       e.preventDefault();
       e.stopPropagation();
@@ -3469,10 +3531,24 @@ function AgentChatBody({
   const codexPlanKey = planMessage && chatThread ? JSON.stringify([chatThread.folder, chatThread.id, planMessage.messageId]) : null;
   const codexPlan = codexPlanKey && dismissedPlanReview !== codexPlanKey && !isCodexPlanDismissed(codexPlanKey) ? planMessage : null;
   const planAction = useRef<string | null>(null);
+  const claudeReviewPlan = parkedPlanReview?.text ?? readPlan(planReview?.request.toolCall.rawInput);
   const dismissPlan = (key: string) => {
     dismissCodexPlan(key);
     setDismissedPlanReview(key);
   };
+  // The new chat implements, so it starts in the mode Plan was entered from.
+  const handPlanToNewChat = useLatestCallback((planText: string) => {
+    if (!chatThread || !interactive || transcriptReadOnly) return null;
+    const mode = isPlanMode ? chatThread.prePlanModeId ?? autoAgentModeId : chatThread.lastModeId;
+    const parent = { ...chatThread, ...(mode ? { lastModeId: mode, permissionMode: permissionForAgentMode(mode, chatThread.agentId) } : {}), prePlanModeId: undefined };
+    return implementPlanInNewChat(parent, planText, {
+      publishChat: (chat, draft) => {
+        dispatch({ type: "SET_CHAT_DRAFT", chatId: chat.id, draft: { text: draft, attachments: [] } });
+        dispatch({ type: "ADD_CHAT", chat });
+      },
+      send: chatId => dispatch({ type: "REQUEST_AUTO_SEND", chatId }),
+    });
+  });
 
   // Approve the plan → allow the gate, then leave Plan mode (else the Plan pill
   // stays stuck on and the next turn re-plans instead of executing).
@@ -3508,6 +3584,23 @@ function AgentChatBody({
         : { outcome: { outcome: "cancelled" } },
     );
   }, [planReview, respondToPermission]);
+
+  // Approve with note: the composer's text goes out as the first follow-up
+  // once this exact review has left the chat, so the send never reads as a
+  // revision of the plan it just approved.
+  const [noteAfterPlan, setNoteAfterPlan] = useState<string | null>(null);
+  const reviewId = parkedPlanReview?.id ?? planReview?.permissionId ?? null;
+  const approvePlanWithNote = useCallback(() => {
+    if (!interactive || transcriptReadOnly) return;
+    if (!composerEmpty && reviewId) setNoteAfterPlan(reviewId);
+    approvePlan();
+  }, [approvePlan, composerEmpty, interactive, reviewId, transcriptReadOnly]);
+  const sendPlanNote = useLatestCallback(() => { void handleSend(); });
+  useEffect(() => {
+    if (!noteAfterPlan || noteAfterPlan === reviewId) return;
+    setNoteAfterPlan(null);
+    sendPlanNote();
+  }, [noteAfterPlan, reviewId, sendPlanNote]);
 
   const rejectPlan = useCallback(() => {
     if (!interactive || transcriptReadOnly) return;
@@ -3632,7 +3725,7 @@ function AgentChatBody({
   // In an unfocused split pane the composer is its Ask pill. Every card above
   // it stays; pressing the pill, dropping files on it or any click in the pane
   // makes this the active chat, which focuses the pane and expands it.
-  const askCollapsed = interactive && composerCollapsed;
+  const askCollapsed = interactive && composerCollapsed && !canvasComposerSlot;
   const askAgentName = askPillAgentName(
     chatThread?.agentId ?? session.agentId,
     chatThread?.agentName ?? session.agentName,
@@ -3650,6 +3743,7 @@ function AgentChatBody({
     collapsed: askCollapsed,
     revealed: surfaceActive,
     onPillFocusHandoff: () => composerFocusRef.current(),
+    mountKey: canvasComposerSlot,
   });
 
   // Focus this chat's composer when it becomes the active chat (new tab, tab or
@@ -3789,10 +3883,12 @@ function AgentChatBody({
   useEffect(() => {
     if (!stopShortcutLive) return;
     return listenForStopTurnShortcut({
+      // The dock stays in the pane while Ask agent shows the card on the canvas.
       owner: () => {
-        const card = composerCardRef.current;
-        return card?.closest("[data-pane-root]") ?? card?.closest(".zeros-agent-surface") ?? null;
+        const dock = composerDockRef.current ?? composerCardRef.current;
+        return dock?.closest("[data-pane-root]") ?? dock?.closest(".zeros-agent-surface") ?? null;
       },
+      also: () => canvasComposerSlotRef.current,
       canStop: () => {
         if (!chatId) return true;
         const { activePage, activeChatId } = useWorkspaceStore.getState();
@@ -4303,8 +4399,18 @@ function AgentChatBody({
         notifyAgentSendFailure({ folder, chatId, attemptId, agentId: chatThread?.agentId ?? session.agentId, model: chatThread?.model, error });
         return false;
       }
+      // A composer send that failed before it cleared the editor still holds
+      // the message, so Retry is the same Send.
+      let draftReady = false;
+      if (override === undefined) {
+        try {
+          const draft = serializeComposerState();
+          draftReady = !!draft && (!!draft.displayText.trim() || draft.attachments.length > 0);
+        } catch { /* the editor itself failed; nothing to resend */ }
+      }
       toast.error("Message wasn't sent", {
         description: error instanceof Error ? error.message : String(error),
+        ...(draftReady ? { action: { label: "Retry", onClick: () => submitRef.current() } } : {}),
       });
       return false;
     } finally {
@@ -4334,6 +4440,12 @@ function AgentChatBody({
       });
       if (action === "model") applyModelPick(pick);
       if (action === "blocked") {
+        if (returnNotSentRef.current()) {
+          toast.info("Your message that wasn't sent is back in the composer", {
+            description: `Review it, then send it to ${pickLabel(pick)}.`,
+          });
+          return false;
+        }
         toast.warning("Send or remove queued messages before switching agent.");
         return false;
       }
@@ -4548,6 +4660,39 @@ function AgentChatBody({
     }
   };
 
+  /** Copies a queued row's full text, not its one-line preview. */
+  const copyQueued = (id: string) => {
+    const text = queuedMessages.find((m) => m.id === id)?.text;
+    if (text === undefined) return;
+    void navigator.clipboard.writeText(text.trimEnd()).then(
+      () => setCopiedQueuedId(id),
+      () => { /* clipboard may be blocked under some sandbox configs */ },
+    );
+  };
+
+  /** Messages whose send failed never reached an agent, so they don't hold the agent where it is: an agent switch
+   *  moves them, with their attachments, back into the composer and removes them from the queue. Sends nothing. */
+  const returnNotSentToComposer = (): boolean => {
+    const removeQueued = session.removeQueued;
+    if (readOnly || !chatId || !removeQueued || editingQueuedRef.current) return false;
+    const cloud = isCloudWorkspace(chatThread?.folder ?? session.cwd);
+    const restored = notSentComposerContents({
+      notSent: session.queuePaused === true && session.queuePauseReason === "send-failed" || cloud && session.cloudSendWait?.state === "failed",
+      queuedCount: agentSessions.getCloseActivity(chatId).queuedCount,
+      messages: queuedMessages,
+      content: (message) => (cloudComputerV2 && cloud ? session.getQueuedDraft?.(message.id) : undefined) ??
+        messageToEditorContent(withoutAutomaticDesignFrames(message)),
+    });
+    if (!restored) return false;
+    const current = serializeComposerState();
+    setComposerContent(appendComposerContent(current && !current.isEmpty ? current : null, restored));
+    for (const message of [...queuedMessages]) removeQueued(message.id);
+    // setContent emits no editor change, so persist the combined draft explicitly.
+    updateLiveDraftRef.current();
+    return true;
+  };
+  returnNotSentRef.current = returnNotSentToComposer;
+
   /** "Send now": steer the running turn, or flush when idle. An edited row is
    *  saved first, so what is sent is what the composer shows. */
   const sendNowQueued = async (id: string) => {
@@ -4628,6 +4773,26 @@ function AgentChatBody({
       const selected = queueSelectedRef.current;
       if (selected == null) return false;
       deleteQueued(selected);
+      return true;
+    },
+    move: (direction) => {
+      if (editingQueuedRef.current) return false;
+      const selected = queueSelectedRef.current;
+      const idx = queuedMessages.findIndex((m) => m.id === selected);
+      if (selected == null || idx === -1) return false;
+      // The selected row has the keyboard: consume the key even at an edge.
+      const neighbour = queuedMessages[idx + direction];
+      if (!queuedMessages[idx]!.queuedDelivery && neighbour && !neighbour.queuedDelivery) {
+        session.reorderQueued?.(selected, direction < 0 ? neighbour.id : queuedMessages[idx + 2]?.id ?? null);
+      }
+      return true;
+    },
+    copy: () => {
+      if (editingQueuedRef.current) return false;
+      const selected = queueSelectedRef.current;
+      // A text selection in the composer keeps the native copy.
+      if (selected == null || composerEditor?.state.selection.empty === false) return false;
+      copyQueued(selected);
       return true;
     },
     modEnter: () => {
@@ -4902,6 +5067,12 @@ function AgentChatBody({
     () => fileInputRef.current?.click(),
     [],
   );
+  useAttachFilesShortcut(
+    composerCardRef,
+    interactive && !askCollapsed && editingMessageId === null &&
+      composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard }),
+    handleAttachFiles,
+  );
   const openTranscriptPicker = useCallback(
     () => setTranscriptPickerOpen(true),
     [],
@@ -4919,6 +5090,7 @@ function AgentChatBody({
   // every settled turn (transcript-turn.tsx). Tail-only state reaches only the
   // visual tail.
   const retryTurnThroughRef = useLatestCallback(retryTurn);
+  const compactAndRetryTurnThroughRef = useLatestCallback(compactAndRetryTurn);
   const warmRetryTranscriptThroughRef = useLatestCallback(
     (prompt: AgentTextMessage, events: AgentMessage[]) => {
       if (chatThread) warmRetryTranscript(chatThread, prompt, events);
@@ -4933,11 +5105,17 @@ function AgentChatBody({
   const warmSideChatThroughRef = useLatestCallback(warmSideChat);
   const signInThroughRef = useLatestCallback(handleSignIn);
   const chooseModelThroughRef = useLatestCallback(() => openModelPicker?.());
-  const stopWorkflow = session.stopBackgroundTask;
+  const stopBackgroundTask = session.stopBackgroundTask;
+  // The workflow snapshot shows whether Stop took effect.
+  const stopWorkflow = useCallback(
+    (taskId: string) => void stopBackgroundTask(taskId).catch(() => {}),
+    [stopBackgroundTask],
+  );
   const transcriptActions = useMemo<TranscriptTurnActions>(
     () => ({
       editAndResubmit: editAndResubmitThroughRef,
       retryTurn: retryTurnThroughRef,
+      compactAndRetryTurn: compactAndRetryTurnThroughRef,
       warmRetryTranscript: warmRetryTranscriptThroughRef,
       continueTurn: continueTurnThroughRef,
       forkToNewTab: forkToNewTabThroughRef,
@@ -4951,6 +5129,7 @@ function AgentChatBody({
     [
       editAndResubmitThroughRef,
       retryTurnThroughRef,
+      compactAndRetryTurnThroughRef,
       warmRetryTranscriptThroughRef,
       continueTurnThroughRef,
       forkToNewTabThroughRef,
@@ -4982,6 +5161,7 @@ function AgentChatBody({
       interactive,
       hasChatThread: transcriptHasChatThread,
       designRole: transcriptDesignRole,
+      compactionAvailable: supportsCompactNow,
       setEditingMessageId,
       ctx: transcriptCtx,
       actions: transcriptActions,
@@ -4999,6 +5179,7 @@ function AgentChatBody({
       interactive,
       transcriptHasChatThread,
       transcriptDesignRole,
+      supportsCompactNow,
       setEditingMessageId,
       transcriptCtx,
       transcriptActions,
@@ -5006,7 +5187,6 @@ function AgentChatBody({
   );
   const tailBackgroundStartedAt =
     session.backgroundActivity?.startedAt ?? session.backgroundTasksWaitingSince;
-  const tailBackgroundTasks = waitingForBackgroundTasks ? session.backgroundTasks : undefined;
   const transcriptTail = useMemo<TranscriptTurnTail>(
     () => ({
       failure: session.failure,
@@ -5016,7 +5196,6 @@ function AgentChatBody({
       activeTurnStartedAt: session.activeTurnStartedAt,
       backgroundContinuationActive,
       backgroundStartedAt: tailBackgroundStartedAt,
-      backgroundTasks: tailBackgroundTasks,
       workflow: activeWorkflow,
     }),
     [
@@ -5027,7 +5206,6 @@ function AgentChatBody({
       session.activeTurnStartedAt,
       backgroundContinuationActive,
       tailBackgroundStartedAt,
-      tailBackgroundTasks,
       activeWorkflow,
     ],
   );
@@ -5070,6 +5248,7 @@ function AgentChatBody({
       // Runtime-generated markdown and scrollbars require this style scope.
       // Own it here so saved history matches chats mounted through ChatDeck.
       data-zeros-root=""
+      data-composer-pane=""
       className="zeros-agent-surface text-fg1 [container-type:inline-size] flex h-full min-h-0 flex-col bg-transparent text-sm [container-name:agent-chat]"
     >
       {childTabs}
@@ -5222,6 +5401,7 @@ function AgentChatBody({
                     attachedChatIds={attachedTranscriptChatIds}
                     pendingChatIds={pendingTranscriptIds}
                     onAttach={attachTranscript}
+                    onAttachPlan={attachPlan}
                     onRemove={removeTranscript}
                     onCancel={cancelTranscriptAttach}
                     onOpenChat={openTranscriptChat}
@@ -5261,6 +5441,7 @@ function AgentChatBody({
                   receiptState={receipt.state}
                   presentation={receipt.presentation}
                   startedAt={receipt.startedAt}
+                  cloudWaitingSince={receipt.waitingSince}
                   ownsProviderFooter={isProviderTurnTail(turns, i)}
                   turnIsPendingLocal={turnIsPendingLocal}
                   turnInFlight={tailTurnInFlight({
@@ -5290,6 +5471,7 @@ function AgentChatBody({
                               ?.promptCapabilities?.image !== false,
                           modelId: chatThread.model,
                           availableCommands: session.availableCommands,
+                          availableSubagents: session.availableSubagents,
                           cwd: session.cwd ?? chatThread.folder ?? null,
                           originUrl: composerOriginUrl,
                         }
@@ -5409,6 +5591,14 @@ function AgentChatBody({
             onStatus={setGoalStatus}
             onDelete={deleteGoal}
           />}
+          <BackgroundTasksCard
+            key={chatId}
+            tasks={session.backgroundTasks}
+            waiting={waitingForBackgroundTasks}
+            cloud={isCloudWorkspace(session.cwd)}
+            active={surfaceActive}
+            onStop={stopBackgroundTask}
+          />
           {/* Sends typed mid-turn dock here as a card above the permission or
               question card. ↑ from the composer walks the list. */}
           <QueuedMessagesCard
@@ -5423,6 +5613,9 @@ function AgentChatBody({
             saveDisabled={!queuedEditHasContent}
             onDelete={deleteQueued}
             onSendNow={(id) => void sendNowQueued(id)}
+            onCopy={copyQueued}
+            copiedId={copiedQueuedId}
+            onMove={session.reorderQueued ? (id, beforeId) => { session.reorderQueued?.(id, beforeId); } : undefined}
             steeringSupported={steeringSupported}
             streaming={composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null)}
             mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" &&
@@ -5430,6 +5623,7 @@ function AgentChatBody({
             paused={session.queuePaused}
             pauseReason={session.queuePauseReason}
             waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
+            waitingForWorkspace={!readOnly && pendingAutoSend && workspaceProvisioning}
             notSent={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}
             statusMessage={isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
               ? session.cloudSendWait.message
@@ -5467,7 +5661,7 @@ function AgentChatBody({
             handleSend's plan-review branch). */}
           {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !pendingQuestion &&
             codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
-              <PlanReviewCard codex planText={codexPlan.text}
+              <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
                 onReject={() => dismissPlan(codexPlanKey)}
                 onApprove={async () => {
                   if (planAction.current === codexPlanKey) return;
@@ -5476,39 +5670,40 @@ function AgentChatBody({
                     await implementCodexPlanHere({
                       exitPlanMode,
                       stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
-                      send: () => handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) }),
+                      // With a note, the composer is the message and the
+                      // instruction leads it on the wire.
+                      send: () => composerEmpty
+                        ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
+                        : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
                       failed: message => toast.error(message),
                     });
                   } finally { planAction.current = null; }
                 }}
-                onImplementInChild={canAddChildSession(chatThread) ? () => {
+                onImplementInNewChat={() => {
                   if (planAction.current === codexPlanKey) return;
                   planAction.current = codexPlanKey;
-                  const mode = isPlanMode ? chatThread.prePlanModeId ?? autoAgentModeId : chatThread.lastModeId;
-                  const parent = { ...chatThread, ...(mode ? { lastModeId: mode, permissionMode: permissionForAgentMode(mode, chatThread.agentId) } : {}), prePlanModeId: undefined };
-                  const child = addChildSession(parent, {
-                    publishChat: chat => {
-                      dispatch({ type: "SET_CHAT_DRAFT", chatId: chat.id, draft: { text: "Implement the attached approved plan.", attachments: [] } });
-                      dispatch({ type: "ADD_CHAT", chat });
-                    },
-                    approvedPlan: { text: codexPlan.text, send: chatId => dispatch({ type: "REQUEST_AUTO_SEND", chatId }) },
-                  });
-                  if (child) dismissPlan(codexPlanKey);
+                  if (handPlanToNewChat(codexPlan.text)) dismissPlan(codexPlanKey);
                   planAction.current = null;
-                } : undefined} />
+                }} />
             )}
           {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && (
             <PlanReviewCard
-              planText={parkedPlanReview?.text ?? readPlan(planReview?.request.toolCall.rawInput)}
-              onApprove={approvePlan}
+              planText={claudeReviewPlan}
+              withNote={!composerEmpty}
+              onApprove={approvePlanWithNote}
               onReject={rejectPlan}
+              onImplementInNewChat={claudeReviewPlan ? () => handPlanToNewChat(claudeReviewPlan) : undefined}
             />
           )}
           {/* Provider (not a DOM wrapper): tells popover-bearing pills inside
             the card (ModelPill) to close while the composer is concealed —
             their portaled content would otherwise strand at the viewport
             origin once this card goes display:none. */}
-          <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
+          {canvasComposerSlot ? <CanvasComposerPlaceholder onBringBack={() => {
+            closeCanvasComposer();
+            queueMicrotask(() => focusComposer());
+          }} /> : null}
+          {withCanvasComposerSlot(canvasComposerSlot, <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
             <div
               ref={composerCardRef}
               data-composer-ask={askCollapsed ? "pill" : "composer"}
@@ -5537,6 +5732,7 @@ function AgentChatBody({
               {/* Guarded-mode dotted frame (spaced round dots) — overlays the
               card edge; anchors to this relative card. */}
               {composerGuarded && !dragActive && !askCollapsed && <PlanModeFrame />}
+              <ComposerResizeEdge enabled={interactive && !composerConcealed && !askCollapsed} />
               {/* Slash / @ / # pickers anchor to THIS card (position: relative)
               so the popover matches the composer width,
               not the full-width wrapper above. */}
@@ -5661,6 +5857,11 @@ function AgentChatBody({
                       />
                       <ContextGauge
                         usage={session.usage}
+                        planAgentId={
+                          isCloudWorkspace(chatThread?.folder)
+                            ? null
+                            : (session.agentId ?? chatThread?.agentId ?? null)
+                        }
                         onCompactNow={
                           supportsCompactNow ? handleCompactNow : undefined
                         }
@@ -5682,15 +5883,17 @@ function AgentChatBody({
                         </Button>
                       )}
                       {composerSubmit.stop && (
-                        <IconButton
-                          type="button"
-                          size="compact"
-                          label="Stop agent"
-                          aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
-                          onClick={() => void session.cancel()}
-                        >
-                          <Square className="size-3" />
-                        </IconButton>
+                        <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
+                          <IconButton
+                            type="button"
+                            size="compact"
+                            label="Stop agent"
+                            aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
+                            onClick={() => void session.cancel()}
+                          >
+                            <Square className="size-3" />
+                          </IconButton>
+                        </Tooltip>
                       )}
                       <Tooltip label={composerSendLabel} shortcut={composerSendShortcut && "↵"}>
                         <PromptInputSubmit
@@ -5718,7 +5921,7 @@ function AgentChatBody({
               </PromptInput>
               </div>
             </div>
-          </ComposerConcealedContext.Provider>
+          </ComposerConcealedContext.Provider>)}
           {/* Keeps the same height as EmptyComposer's toolbar so the chrome doesn't
               jump between them. */}
         </div>

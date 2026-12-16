@@ -74,21 +74,19 @@
 
 [data-design-workspace-surface],
 [data-design-theme-editor],
-[data-design-motion-settings],
 [data-design-popover] {
   font-family: var(--font-sans);
   font-size: 13px;
 }
 
 /* ── Design UI standard v1 ───────────────────────────────────────────────
- * One geometry for every Design surface (inspector, Layers, Motion, Theme,
+ * One geometry for every Design surface (inspector, Layers, Theme,
  * property popovers): 28px controls, 6px radii, 13px values, 12px in-field
  * labels, soft bg2 fills without resting borders, an inset focus ring. */
 
 /* Property popovers sit on bg3, so their fields, selects and tracks rest one
  * step above it. */
-[data-design-popover],
-[data-design-motion-settings] {
+[data-design-popover] {
   --zd-field-rest: var(--bg3-hover);
 }
 
@@ -330,14 +328,6 @@
   color: var(--fg1);
 }
 
-/* An animated property's diamond takes the Motion accent, under the pointer
- * too. A utility class cannot set it: this file is unlayered and outranks
- * Tailwind's utilities layer. */
-.zd-icon-button[data-motion-active],
-.zd-icon-button[data-motion-active]:hover:not(:disabled) {
-  color: var(--design-selection-stroke);
-}
-
 .zd-icon-button:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
@@ -508,14 +498,9 @@
 }
 
 /* W/H end in the word for their sizing (px, %, Hug, Fill), which opens the
- * sizing menu; the value keeps room for four digits in the 280px panel. In
- * Motion mode the keyframe diamond sits just before the word. */
+ * sizing menu; the value keeps room for four digits in the 280px panel. */
 .zd-size-control [data-design-inspector-field] input {
   padding-right: 36px;
-}
-
-.zd-size-control .zd-field-motion {
-  right: 35px;
 }
 
 /* The word is a 20px in-field button, 3px from the field's end, and changes
@@ -684,7 +669,6 @@
   .zd-field,
   .zd-segment,
   .zd-icon-button,
-  .zd-field-motion,
   .zd-field-token-detach {
     transition: none;
   }
@@ -754,36 +738,14 @@
   color: var(--fg1);
 }
 
-/* Motion mode puts a keyframe diamond at a field's trailing edge. It fades in
- * on intent, a 20px button on a 36px fade from the field's fill, and stays
- * for an animated property. */
-.zd-field-motion {
-  width: 36px;
-  justify-content: flex-end;
-  padding-right: 3px;
-  opacity: 0;
-  background-image: linear-gradient(
-    to left,
-    var(--zd-field-fill) 55%,
-    transparent
-  );
-  transition: opacity var(--duration-fast) ease-out;
-}
-
-.zd-inspector-field:hover .zd-field-motion,
-.zd-inspector-field:focus-within .zd-field-motion,
-.zd-field-motion:focus-within {
-  opacity: 1;
-}
-
 /* Detach on a field holding a token pill is laid over the field's trailing
- * edge like the keyframe diamond, so the pill keeps the full width at rest
+ * edge, so the pill keeps the full width at rest
  * and never moves under the pointer. Visibility goes with the opacity, so the
  * hidden button takes no pointer or Tab stop; it turns hidden after the fade. */
 .zd-field-token-detach {
   position: absolute;
   top: 0;
-  right: calc(var(--zd-token-detach-end, 0px) + var(--zd-token-detach-motion, 0px));
+  right: var(--zd-token-detach-end, 0px);
   bottom: 0;
   display: flex;
   width: 36px;
@@ -821,17 +783,10 @@
   position: static;
   width: auto;
   flex-shrink: 0;
-  margin-right: var(--zd-token-detach-motion, 0px);
   padding-right: 0;
   opacity: 1;
   visibility: visible;
   background-image: none;
-}
-
-/* In Motion mode the diamond keeps the field's last 36px; Detach sits
- * before it, clear of the diamond's fade. */
-.zd-field-token-detach[data-design-token-motion] {
-  --zd-token-detach-motion: 33px;
 }
 
 /* The size word sits over the field's end; a pill and Detach end before it. */
@@ -843,45 +798,18 @@
   --zd-token-detach-end: 35px;
 }
 
-/* An animated property keeps its value fully visible; its in-field label
- * takes the Motion accent instead of a permanent diamond. */
-[data-design-motion-tracked] > .zd-field-label {
-  color: var(--design-selection-stroke);
-}
-
-.zd-field-keyframe {
-  display: inline-flex;
-  width: 20px;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--fg2);
-}
-
-.zd-field-keyframe:hover,
-.zd-field-motion-active .zd-field-keyframe {
-  color: var(--design-selection-stroke);
-}
-
-.zd-field-keyframe:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
 /* Scrub handles brighten under the pointer to advertise the drag. */
 .zd-field-scrub:hover:not(:disabled) {
   color: var(--fg1);
 }
 
 /* ── Canvas chrome ──────────────────────────────────────────────────────
- * The secondary toolbar sits above the canvas. The properties panel attaches
- * to the right edge; tools and Motion float 8px inside the remaining space. */
+ * The secondary toolbar sits above the canvas. The tools and the properties
+ * panel float 8px inside it. */
 
 /* The panel's resolved width, and the distance from the surface's right edge
- * to the panel's left edge, shared with the chrome that must end beside it.
+ * to the floating panel's left edge, shared with the chrome that must end
+ * beside it.
  * Percentages resolve against the full-bleed Design surface. */
 [data-design-canvas-area] {
   --zd-design-panel-width: clamp(
@@ -893,7 +821,7 @@
 }
 
 [data-design-workspace-surface][data-design-panel="open"] > [data-design-canvas-area] {
-  --zd-design-panel-inset: var(--zd-design-panel-width);
+  --zd-design-panel-inset: calc(var(--zd-design-panel-width) + 8px);
 }
 
 /* The canvas tools follow the shared Toolbar: a 36px floating bar of 28px
@@ -920,44 +848,45 @@
   background-color: var(--border2);
 }
 
-/* Vertical at the canvas's left edge: 36px wide, as tall as its tools. */
-.zd-canvas-toolbar[aria-orientation="vertical"] {
-  width: 36px;
-  height: auto;
-}
-
-.zd-canvas-toolbar[aria-orientation="vertical"] .zd-canvas-toolbar-divider {
-  width: 16px;
-  height: 1px;
-  margin-block: 2px;
-  margin-inline: 0;
-}
-
-/* The rail spans the canvas height above an open Motion timeline. */
+/* Bottom centre of the space beside the panel. One layer above the agent
+ * chip, so open Frame presets are never covered by it. */
 .zd-design-tools-rail {
-  top: 8px;
+  z-index: calc(var(--z-chrome) + 1);
   bottom: 8px;
-  flex-direction: column;
-  transition: bottom var(--duration-slow) ease-out;
+  left: calc((100% - var(--zd-design-panel-inset)) / 2);
+  max-width: calc(100% - var(--zd-design-panel-inset) - 16px);
+  transform: translateX(-50%);
 }
 
-.zd-design-tools-rail::before,
-.zd-design-tools-rail::after {
-  flex: 1 1 0;
-  content: "";
+/* Ask agent's composer sits above the tools, centred on the same space. */
+.zd-design-ask-slot {
+  z-index: calc(var(--z-chrome) + 1);
+  bottom: 52px;
+  left: calc((100% - var(--zd-design-panel-inset)) / 2);
+  width: min(460px, calc(100% - var(--zd-design-panel-inset) - 16px));
+  transform: translateX(-50%);
 }
 
-/* Frame presets open beside the Frame tool, outside the rail's flow, so the
- * toolbar never shifts. */
+.zd-design-ask-slot > * {
+  box-shadow: var(--shadow-dropdown);
+}
+
+/* The one labelled tool: a sparkle and "Ask agent". */
+.zd-canvas-tool.zd-canvas-ask-tool {
+  width: auto;
+  gap: 6px;
+  padding-inline: 8px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+/* Frame presets open above the Frame tool, outside the toolbar's flow, so
+ * the toolbar never shifts. */
 .zd-design-frame-presets {
   position: absolute;
-  top: 30px;
-  left: calc(100% + 8px);
+  bottom: calc(100% + 8px);
+  left: 0;
   white-space: nowrap;
-}
-
-.zd-design-tools-rail[data-motion-open] {
-  bottom: calc(var(--zeros-design-motion-height, 240px) + 16px);
 }
 
 /* The former pill is now the full-width secondary workbench toolbar. */
@@ -1011,23 +940,30 @@
   opacity: 0.4;
 }
 
+/* "Directory / page": the page picker follows the directory in the top bar.
+ * The directory gives way first, so the page name stays readable. */
+[data-design-directory-trigger] {
+  flex-shrink: 2;
+}
+
+.zd-design-breadcrumb-separator {
+  flex-shrink: 0;
+  color: var(--fg3);
+  font-size: 13px;
+  user-select: none;
+}
+
 /* The agent activity chip: what a Local agent is writing on this canvas.
- * Bottom centre of the space beside the panel, clear of the 40px tool rail
- * on both sides, and above an open Motion timeline. */
+ * Centred one row above the tools. */
 .zd-design-agent-activity {
-  bottom: 8px;
+  bottom: 52px;
   left: calc((100% - var(--zd-design-panel-inset)) / 2);
-  max-width: calc(100% - var(--zd-design-panel-inset) - 112px);
+  max-width: calc(100% - var(--zd-design-panel-inset) - 16px);
   height: 36px;
   gap: 2px;
   padding: calc(var(--spacing) * 0.75);
   border-radius: var(--radius-xl);
   transform: translateX(-50%);
-  transition: bottom var(--duration-slow) ease-out;
-}
-
-.zd-design-agent-activity[data-motion-open] {
-  bottom: calc(var(--zeros-design-motion-height, 240px) + 16px);
 }
 
 .zd-design-agent-activity-status {
@@ -1049,33 +985,21 @@
   color: var(--fg3);
 }
 
-/* The Layers + Inspector panel meets the right, top and bottom content edges. */
+/* The properties panel floats over the canvas, 8px inside its edges. Its
+ * edge is a ring, not a border, so the narrowest panel keeps all its width
+ * for the fields. */
 .zd-design-floating-panel {
-  top: 0;
-  right: 0;
-  bottom: 0;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
   width: var(--zd-design-panel-width);
-  border-left: 1px solid var(--border1);
-}
-
-/* The open Layers drawer takes the height the person drags from its top
- * edge, bounded so the Style panel above keeps its header and a section in
- * view. Closed, it is its header row alone. */
-.zd-design-layers-slot {
-  height: clamp(
-    96px,
-    var(--zeros-design-layers-height, 240px),
-    max(96px, calc(100% - 200px))
-  );
-}
-
-.zd-design-layers-slot[data-collapsed] {
-  height: auto;
+  border-radius: var(--radius-xl);
+  box-shadow:
+    0 0 0 1px var(--border2),
+    var(--shadow-dropdown);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zd-design-tools-rail,
-  .zd-design-agent-activity,
   .zd-design-directory-trigger {
     transition: none;
   }
@@ -1103,7 +1027,7 @@
   height: 14px;
 }
 
-.zd-canvas-tool:hover:not(:disabled) {
+.zd-canvas-tool:hover:not(:disabled, [aria-disabled="true"]) {
   background-color: var(--selected-bg);
   color: var(--fg1);
 }
@@ -1122,7 +1046,9 @@
 }
 
 .zd-canvas-tool[data-tool][aria-pressed="true"],
-.zd-canvas-tool[data-tool][aria-pressed="true"]:hover {
+.zd-canvas-tool[data-tool][aria-pressed="true"]:hover,
+.zd-canvas-tool[data-tool][data-active],
+.zd-canvas-tool[data-tool][data-active]:hover {
   border-color: transparent;
   background-color: var(--design-selection-label-bg);
   color: var(--design-selection-label-fg);
@@ -1133,39 +1059,10 @@
   outline-offset: -1px;
 }
 
-.zd-canvas-tool:disabled {
+/* An inert tool keeps its pointer events so its tooltip can say why. */
+.zd-canvas-tool:disabled,
+.zd-canvas-tool[aria-disabled="true"] {
   opacity: 0.5;
-}
-
-/* Frame chrome is a compact 16 screen pixels at every canvas zoom, beside an
- * 11px name. Play is a bare blue glyph. Stop, while a frame plays, is a white
- * square on a fill: blue while its frame has a selection or the pointer, grey
- * while it plays unattended. */
-.zd-canvas-tool.zd-frame-play,
-.zd-canvas-tool.zd-frame-play:hover:not(:disabled) {
-  width: 16px;
-  height: 16px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background-color: transparent;
-  color: var(--design-selection-stroke);
-}
-.zd-canvas-tool.zd-frame-play svg {
-  width: 12px;
-  height: 12px;
-}
-.zd-canvas-tool.zd-frame-play[aria-pressed="true"],
-.zd-canvas-tool.zd-frame-play[aria-pressed="true"]:hover:not(:disabled) {
-  background-color: var(--design-selection-stroke);
-  color: var(--design-selection-label-fg);
-}
-.zd-canvas-tool.zd-frame-play[aria-pressed="true"] svg {
-  width: 10px;
-  height: 10px;
-  stroke-width: 2.5;
-}
-[data-design-frame][data-design-frame-playing]:not([data-design-frame-selected]):not(:hover):not([data-design-frame-pointer]) .zd-canvas-tool.zd-frame-play {
-  background-color: var(--fg3);
 }
 
 /* Camera variables belong to world geometry and inverse-scaled chrome roots.
@@ -1211,26 +1108,13 @@
   pointer-events: none;
 }
 
-/* Play appears only for a frame with a selection, playing, or holding
- * keyboard focus. The pointer does not reveal it: after a deselect the frame
- * left under the pointer kept showing Play, including through a zoom. A
- * click's leftover focus keeps it hidden too. The hidden control drops its
- * layer, and the name takes the room. */
-[data-design-frame]:not([data-design-frame-selected]):not([data-design-frame-playing]) > [data-design-frame-play-chrome]:not(:has(:focus-visible:not([data-zeros-focus-visible="false"]))) {
-  clip: rect(0px, 0px, 0px, 0px);
-  pointer-events: none;
-  will-change: auto;
-}
-[data-design-frame]:not([data-design-frame-selected]):not([data-design-frame-playing]):not(:focus-within) > [data-design-frame-chrome]:not([data-design-frame-play-chrome]) {
-  max-width: var(--design-frame-label-full-width, none) !important;
-}
 /* A small frame's name row can lie over the frame above it. Only the
  * name itself takes the pointer there; the row around it lets a hover or a
  * click reach the frame beneath. */
-[data-design-frame-compact-play] > [data-design-frame-chrome]:not([data-design-frame-play-chrome]) {
+[data-design-frame-compact-play] > [data-design-frame-chrome] {
   pointer-events: none;
 }
-[data-design-frame-compact-play] > [data-design-frame-chrome]:not([data-design-frame-play-chrome]) > * {
+[data-design-frame-compact-play] > [data-design-frame-chrome] > * {
   pointer-events: auto;
 }
 
@@ -1298,8 +1182,7 @@
   box-shadow: none;
 }
 .zd-design-frame:is([data-design-frame-gesture="move"], [data-design-frame-gesture="copy-source"])
-  > :is([data-design-frame-size-badge], [data-design-frame-layout-owner], [data-design-resize-handles]),
-.zd-design-frame[data-design-frame-gesture] > [data-design-frame-play-chrome] {
+  > :is([data-design-frame-size-badge], [data-design-frame-layout-owner], [data-design-resize-handles]) {
   visibility: hidden;
 }
 .zd-design-frame[data-design-frame-gesture="copy-source"]:not([data-design-frame-component]) [data-design-frame-label] {
@@ -1499,21 +1382,20 @@
   cursor: var(--design-tool-cursor, crosshair) !important;
 }
 
-.zd-design-motion-keyframe {
-  border-color: var(--design-selection-stroke);
-  background-color: var(--bg1);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg1) 72%, transparent);
+/* While the canvas pans (Hand tool or a held Space), handles show the hand
+ * and a selected live page lets the drag through to the canvas. */
+[data-design-canvas-viewport].cursor-grab
+  :where(
+    [data-design-element-overlay],
+    [data-design-resize-edge],
+    [data-design-resize-handle],
+    [data-design-canvas-item-handle]
+  ) {
+  cursor: grab !important;
 }
 
-.zd-design-motion-keyframe:hover,
-.zd-design-motion-keyframe-selected {
-  background-color: var(--design-selection-stroke);
-}
-
-.zd-design-motion-keyframe-selected {
-  box-shadow:
-    0 0 0 2px var(--bg1),
-    0 0 0 3px var(--design-selection-stroke);
+[data-design-canvas-viewport].cursor-grab .zd-canvas-live-body iframe {
+  pointer-events: none !important;
 }
 
 .zd-design-inline-spacing-handle,
@@ -1820,71 +1702,11 @@
   opacity: 0.6;
 }
 
-/* The Layers title folds the tree down to its header row. */
-.zd-design-layers-fold {
-  display: inline-flex;
-  height: 24px;
-  align-items: center;
-  gap: 4px;
-  margin-inline: -4px;
-  padding-inline: 4px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-
-.zd-design-layers-fold:hover {
-  background-color: var(--bg1-hover);
-}
-
-.zd-design-layers-fold:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
 /* The theme being edited is the shared selected fill, like any pressed
  * toggle; the canvas keeps the design accent. */
 .zd-design-theme-mode-active {
   background-color: var(--selected-bg);
   color: var(--fg1);
-}
-
-.zd-design-motion-inline-toolbar {
-  border-color: color-mix(
-    in srgb,
-    var(--design-selection-stroke) 48%,
-    transparent
-  );
-  background-color: color-mix(in srgb, var(--bg1) 92%, transparent);
-  color: var(--design-selection-stroke);
-}
-
-.zd-design-motion-path-line {
-  stroke: var(--design-selection-stroke);
-}
-
-.zd-design-motion-path-point {
-  background-color: var(--design-selection-handle-fill);
-  box-shadow: inset 0 0 0 1px var(--design-selection-stroke);
-}
-
-.zd-design-motion-path-point:hover,
-.zd-design-motion-path-point-selected,
-.zd-design-motion-current-point {
-  background-color: var(--design-selection-stroke);
-}
-
-.zd-design-motion-path-point-selected {
-  box-shadow:
-    0 0 0 2px var(--design-selection-handle-fill),
-    0 0 0 3px var(--design-selection-stroke);
-}
-
-.zd-design-motion-property-active {
-  background-color: var(--design-selection-soft);
-  color: var(--design-selection-stroke);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2178,7 +2000,7 @@
   display: none;
 }
 
-/* Canvas items: section titles, notes and link cards. They live in world
+/* Canvas items: section titles, notes, link cards and live pages. They live in world
    coordinates and scale with the camera; outlines and handles stay one
    screen pixel by dividing by the zoom. */
 .zd-canvas-item {
@@ -2256,6 +2078,19 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A live page: the running page in a plain box, like a frame. Its name, its
+   controls and a pick's bar are screen-size chrome outside or over the box. */
+.zd-canvas-live {
+  overflow: visible;
+  color: var(--fg1);
+}
+.zd-canvas-live-body {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: calc(1px * var(--design-canvas-inverse-zoom)) solid var(--border2);
+  background: var(--bg2);
+}
 /* The shared field primitives, reduced to the item's own text; the item
    selector outranks the primitives' own utilities. */
 .zd-canvas-item .zd-canvas-item-editor {
@@ -2305,7 +2140,7 @@
 
 /* The Style inspector is the dense column: 24px controls, 12px values and a
  * 32px section header, so more of a layer's properties fit without scrolling.
- * Popovers, Motion and Theme keep the standard 28px geometry. */
+ * Popovers and Theme keep the standard 28px geometry. */
 [data-design-inspector] .zd-field {
   height: 24px;
   font-size: 12px;
@@ -2359,4 +2194,15 @@
 
 [data-design-inspector] .zd-size-trigger {
   top: 2px;
+}
+
+/* Design system Assets (frame DS-08): a quiet checkerboard under each asset,
+ * so a transparent logo still reads. */
+.zd-design-asset-art {
+  background-color: var(--bg1-raised);
+  background-image:
+    linear-gradient(45deg, var(--bg1-hover) 25%, transparent 25%, transparent 75%, var(--bg1-hover) 75%),
+    linear-gradient(45deg, var(--bg1-hover) 25%, transparent 25%, transparent 75%, var(--bg1-hover) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
 }

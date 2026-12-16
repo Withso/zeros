@@ -73,6 +73,20 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   await expect(localDetails).toHaveCount(0);
   check("Workspace header: the Local workspace name opens its details and closes on Escape", true);
 
+  // The number copies the workspace's link from a right-click, and the
+  // details card has the same Copy link beside the title.
+  await identity.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Copy link", exact: true })).toBeVisible();
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menuitem", { name: "Copy link", exact: true })).toHaveCount(0, { timeout: 500 });
+  }).toPass();
+  await identity.click();
+  await expect(localDetails.getByRole("button", { name: "Copy link", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(localDetails).toHaveCount(0);
+  check("Workspace header: right-click on the number and the details card both offer Copy link", true);
+
   const session = header.locator("[data-session-crumb]").first();
   const sessionName = (await session.textContent()).trim();
   const sessions = page.getByRole("menu");
@@ -105,6 +119,10 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   }).toPass();
   await session.click({ button: "right" });
   await expectCopyMenu();
+  // A live session can be marked unread or forked; the focused one shows the chords.
+  await expect(copyMenu.getByRole("menuitem", { name: "Mark as unread", exact: true })).toBeVisible();
+  await expect(copyMenu.getByRole("menuitem", { name: /^Fork to new tab/ })).toContainText("⌥⌘↵");
+  await expect(copyMenu.getByRole("menuitem", { name: /^Copy link/ })).toContainText("⇧⌘C");
   await expect(session).toHaveAttribute("aria-expanded", "false");
   await closeCopyMenu();
   await session.click();

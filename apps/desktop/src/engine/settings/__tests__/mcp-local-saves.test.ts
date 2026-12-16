@@ -26,6 +26,9 @@ import {
   type McpSettingsWriters,
 } from "../mcp-local-saves";
 import { opSettingsRead } from "../ops";
+import { mcpResourceHeaders } from "../../agents/gateway/resource-headers";
+import type { CloudMcpExtension } from "../../../renderer/features/agent-extensions/mcp-cloud-api";
+import { cloudRows, localServerFromCloud } from "../../../renderer/features/agent-extensions/customize/mcp-view-sources";
 
 const SECRET = "${zeros.secret}";
 const FILES_ID = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
@@ -366,6 +369,7 @@ function existsInRepo(): boolean {
 describe("This computer MCP saves with the switch off", () => {
   it("writes the settings file exactly as before and never touches zeros.db or the store hooks", async () => {
     openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+    setFlag(MCP_LOCAL_STORE_FLAG, "0");
     const rowsBefore = listMcpServers({ includeDeleted: true });
     const locked = vi.spyOn(vault, "exclusive");
     const server = { name: "plain", transport: "http", url: "https://plain.example.test/mcp" };
@@ -499,6 +503,21 @@ describe("moving a This computer server to Zeros with the local store active", (
     expect(calls.save).toEqual([]);
   });
 
+  it.each([
+    ["a command that is a file on this Mac", { command: "/usr/local/bin/files-server" }, "command is a file on this Mac"],
+    ["a relative command", { command: "./files-server" }, "command is a file on this Mac"],
+    ["a working folder", { cwd: "/Users/me/files" }, "working folder is on this Mac"],
+  ])("refuses %s before uploading, so a stale view can't move it (D77)", async (_case, change, message) => {
+    const row = getMcpServer(FILES_ID)!;
+    updateMcpServer(row.id, row.version, change);
+    const { calls, upload } = cloud();
+    await expect(moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload })))
+      .rejects.toThrow(message);
+    expect(calls.save).toEqual([]);
+    expect(getMcpServer(FILES_ID)).not.toBeNull();
+    expect(reloads).toEqual([]);
+  });
+
   it("keeps mcp.moveToCloud on this device", async () => {
     const service = new WorkspaceService(root);
     const { upload } = cloud();
@@ -506,5 +525,62 @@ describe("moving a This computer server to Zeros with the local store active", (
     const params = { previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID };
     await expect(service.handle("mcp.moveToCloud", params, { remote: true, hostLocalResources: true })).rejects.toThrow("on this device");
     await expect(service.handle("mcp.moveToCloud", params, { hostLocalResources: true })).resolves.toMatchObject({ removedId: FILES_ID });
+  });
+});
+
+describe("moving a Myself server to This computer with the local store active", () => {
+  const ORG = "c7cfd908-52ac-49c1-b559-484388f8ff22";
+  const CLOUD_ID = "2cbe0ff4-037d-4bb8-8989-68c0a8333ac0";
+  const URL_ = "https://wiki.example.test/mcp";
+
+  /** The Myself row Customize lists once the control plane has stored `config`: like its `mergeMcpSecrets`, it seals
+   *  every env and header value and answers only their names. */
+  const myself = (config: Record<string, unknown>) => {
+    const seal = (values: unknown) => Object.fromEntries(Object.keys(values ?? {}).map((name) => [name, SECRET]));
+    const env = config.env ? seal(config.env) : undefined;
+    const headers = config.headers ? seal(config.headers) : undefined;
+    const extension: CloudMcpExtension = {
+      id: CLOUD_ID, kind: "mcp", owner: "user", repository: null, revision: 1, config: { ...config, ...(env ? { env } : {}), ...(headers ? { headers } : {}) },
+      secrets: { env: Object.keys(env ?? {}), headers: Object.keys(headers ?? {}), oauthClientSecret: false },
+      canEdit: true, updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    return cloudRows([extension], { editable: true })[0]!;
+  };
+
+  /** The headers the gateway sends for a resolved backend, composed as its transport composes them. */
+  const sentHeaders = (name: string) => {
+    const backend = resolveMcpServers().gatewayBackends.find((b) => b.name === name)!;
+    expect(backend).toBeDefined();
+    const headers: Record<string, string> = { ...backend.headers };
+    for (const header of [...(backend.sealedHeaders ?? []), ...(backend.headerNames ?? [backend.headerName ?? "Authorization"])]) headers[header] = SECRET;
+    return mcpResourceHeaders({ env: backend.variables, headers }, vault.readEntry(backend.credentialKey!));
+  };
+
+  it("sends the plain headers typed again for a server without its own sign-in", async () => {
+    const row = myself({ name: "wiki", transport: "http", url: URL_, headers: { "X-Team": "acme", "X-Mode": "fast" } });
+    expect(row.server.headers).toEqual({ "X-Team": SECRET, "X-Mode": SECRET });
+    const { server, secrets } = localServerFromCloud(row, { headers: { "X-Team": "acme", "X-Mode": "fast" } });
+    expect(server).toMatchObject({ auth: "header", header_names: ["X-Team", "X-Mode"] });
+    await saveMcpServer({ layer: "user", previous: null, server, secrets }, writers());
+
+    expect(resolveMcpServers().servers.map((s) => s.name)).not.toContain("wiki");
+    expect(sentHeaders("wiki")).toEqual({ "X-Team": "acme", "X-Mode": "fast" });
+  });
+
+  it("keeps a plain header through This computer → Myself → This computer", async () => {
+    const server = { name: "wiki", transport: "http", url: URL_, headers: { "X-Team": "acme" } };
+    await saveMcpServer({ layer: "user", previous: null, server, secrets: {} }, writers());
+    expect(resolveMcpServers().servers.find((s) => s.name === "wiki")).toMatchObject({ headers: { "X-Team": "acme" } });
+
+    const calls: Parameters<McpCloudUpload["save"]>[0][] = [];
+    const upload: McpCloudUpload = { save: async (input) => { calls.push(input); return { id: input.serverId, revision: 1 }; }, remove: async () => {} };
+    await moveStoredMcpServerToCloud({ previous: entry("wiki"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload }));
+    expect(resolveMcpServers().servers.map((s) => s.name)).not.toContain("wiki");
+
+    expect(calls[0]).toMatchObject({ config: { headers: { "X-Team": "acme" } }, secrets: {} });
+    const row = myself(calls[0]!.config);
+    const back = localServerFromCloud(row, { headers: { "X-Team": "acme" } });
+    await saveMcpServer({ layer: "user", previous: null, server: back.server, secrets: back.secrets }, writers());
+    expect(sentHeaders("wiki")).toEqual({ "X-Team": "acme" });
   });
 });

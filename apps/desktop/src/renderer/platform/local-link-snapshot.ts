@@ -3,11 +3,26 @@ import type { Project } from "../state/projects-store";
 import type { Workspace } from "./git";
 import type { RuntimeClient } from "./bridge/ws-client";
 import { WorkspaceRuntimeClient } from "./bridge/workspace-runtime-client";
+import { isRemoteDestinationValue } from "../state/remote-destination";
 
 export interface LocalLinkSnapshot {
   projects: Project[];
   workspaces: Workspace[];
   chats: ChatRowWire[];
+}
+
+const OWNER_FIELDS = [
+  "id", "folder", "path", "repoRoot", "repoSlug", "sourceChatId",
+  "parentChatId", "rootChatId", "parentWorkspaceId",
+] as const;
+
+/** A remote host's row never belongs to the Local catalog, whatever the
+ *  engine answered. */
+function isRemoteRow(row: unknown): boolean {
+  if (!row || typeof row !== "object") return false;
+  const record = row as Record<string, unknown>;
+  return record.placement === "remote" ||
+    OWNER_FIELDS.some((field) => isRemoteDestinationValue(record[field]));
 }
 
 export async function readLocalLinkSnapshot(
@@ -33,7 +48,7 @@ export async function readLocalLinkSnapshot(
       .result?.[key];
     if (!Array.isArray(rows))
       throw new Error("Couldn't read the Local catalog.");
-    return rows;
+    return rows.filter((row) => !isRemoteRow(row));
   };
   const [projects, workspaces, chats] = await Promise.all([
     read("project.list", "projects"),

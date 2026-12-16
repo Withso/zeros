@@ -18,6 +18,7 @@ import {
   ghAuthStatus,
   ghPrChecks,
   ghPrCheckAnnotations,
+  ghPrCheckLog,
   ghPrComment,
   ghPrCommits,
   ghPrGet,
@@ -30,11 +31,13 @@ import {
   type PR,
   type PrChecksResult,
   type PrCheckAnnotations,
+  type PrCheckLog,
   type PrCommitSummary,
   type PrTimelineItem,
 } from "../../platform/git";
-import { getPrReviewDiff } from "../../platform/github-review";
+import { approvePr, getPrReviewDiff } from "../../platform/github-review";
 import { retryCloudPrReviewDiff } from "../../platform/cloud-pr-direct";
+import { GITHUB_MERGE_METHOD_LABELS } from "../../platform/pr-merge-method";
 import type { PrReviewDiff } from "@zeros/protocol/github-review";
 
 export type ForgeFamily =
@@ -86,6 +89,8 @@ export interface ReviewProvider {
   getChecks(target: ReviewTarget): Promise<PrChecksResult>;
   /** A failed check run's annotations, read when someone opens a check without a reason. */
   getCheckAnnotations?(target: ReviewTarget, checkRunId: number): Promise<PrCheckAnnotations>;
+  /** A GitHub Actions job's log, read when someone opens its check. */
+  getCheckLog?(target: ReviewTarget, checkRunId: number): Promise<PrCheckLog>;
   getCommits(target: ReviewTarget): Promise<PrCommitSummary[]>;
   /** Reviews + conversation comments, oldest-first. */
   getTimeline(target: ReviewTarget): Promise<PrTimelineItem[]>;
@@ -101,9 +106,13 @@ export interface ReviewProvider {
   markReady(target: ReviewTarget): Promise<PR>;
   /** Replace the description; Description offers Edit only when present. */
   updateBody?(target: ReviewTarget, body: string): Promise<PR>;
+  /** Rename the pull request; the header title is editable only when present. */
+  updateTitle?(target: ReviewTarget, title: string): Promise<PR>;
   /** Start the head commit's failed runs again; Checks offers Re-run failed
    *  only when present. */
   rerunFailedChecks?(target: ReviewTarget, headSha: string): Promise<{ rerun: number }>;
+  /** Submit an approving review of the target's revision; Review offers Approve only when present. */
+  approve?(target: ReviewTarget): Promise<void>;
 }
 
 function githubPrNumber(target: ReviewTarget): number {
@@ -137,16 +146,16 @@ const githubProvider: ReviewProvider = {
   capabilities: {
     reviewNoun: "pull request",
     mergeMethods: [
-      // GitHub's own names for its three methods.
-      { id: "squash", label: "Squash and merge" },
-      { id: "merge", label: "Create a merge commit" },
-      { id: "rebase", label: "Rebase and merge" },
+      { id: "squash", label: GITHUB_MERGE_METHOD_LABELS.squash },
+      { id: "merge", label: GITHUB_MERGE_METHOD_LABELS.merge },
+      { id: "rebase", label: GITHUB_MERGE_METHOD_LABELS.rebase },
     ],
   },
   authStatus: (workspaceId) => ghAuthStatus(workspaceId),
   getPr: (target) => ghPrGet(githubArgs(target)),
   getChecks: (target) => ghPrChecks(githubArgs(target)),
   getCheckAnnotations: (target, checkRunId) => ghPrCheckAnnotations({ ...githubArgs(target), checkRunId }),
+  getCheckLog: (target, checkRunId) => ghPrCheckLog({ ...githubArgs(target), checkRunId }),
   getCommits: (target) => ghPrCommits(githubArgs(target)),
   getTimeline: (target) => ghPrReviews(githubArgs(target)),
   getDiff: (target) => getPrReviewDiff(githubArgs(target)),
@@ -162,7 +171,13 @@ const githubProvider: ReviewProvider = {
   },
   markReady: (target) => ghPrMarkReady(githubArgs(target)),
   updateBody: (target, body) => ghPrUpdate({ ...githubArgs(target), body }),
+  updateTitle: (target, title) => ghPrUpdate({ ...githubArgs(target), title }),
   rerunFailedChecks: (target, headSha) => ghPrRerunFailed({ ...githubArgs(target), headSha }),
+  approve: async (target) => {
+    const { headSha, baseSha } = target.revision ?? {};
+    if (!headSha || !baseSha) throw new Error("Refresh the pull request before approving it.");
+    await approvePr({ workspaceId: target.workspaceId, prNumber: githubPrNumber(target), revision: { headSha, baseSha } });
+  },
 };
 
 /** Pick the provider for an explicit workspace origin host. Unsupported hosts

@@ -69,6 +69,18 @@ it.each(["claude", "codex", "cursor"] as const)("mirrors %s's turn usage on the 
   } finally { await close(); }
 });
 
+it("records the model it ran, the chat's effort and Claude's API time on the turn and its mirrored summary", async () => {
+  const { store, driver, send, completed, close } = await setup("claude");
+  const opening = () => store.history("chat").map(row => JSON.parse(row.payload)).find(message => message.id === "opening");
+  try {
+    await send(); await expect.poll(() => driver.prompts.length).toBe(1);
+    driver.complete({ stopReason: "end_turn", effectiveModel: "claude-opus-5-5", apiDurationMs: 4200 });
+    await expect.poll(completed).toBe(true);
+    await expect.poll(() => store.turnRecord("chat", "opening")?.run).toEqual({ model: "claude-opus-5-5", apiDurationMs: 4200 });
+    await expect.poll(() => opening()?.turnSummary?.run).toEqual({ model: "claude-opus-5-5", apiDurationMs: 4200 });
+  } finally { await close(); }
+});
+
 it("mirrors no usage for a turn whose driver reported none", async () => {
   const { store, driver, send, completed, close } = await setup("codex");
   try {

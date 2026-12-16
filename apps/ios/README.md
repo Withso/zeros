@@ -53,6 +53,10 @@ in orange for Alpha and white for Production. iOS draws the dark, clear and tint
 from these layers. Regenerate them with `python3 apps/ios/Tools/app-icons.py`, and add
 `--check` to verify them.
 
+`App/PrivacyInfo.xcprivacy` declares a reason for each required-reason API the app
+calls. `python3 apps/ios/Tools/privacy-manifest.py` fails when shipped Swift calls one
+that has no reason, and, given built `.app` paths, when an app lacks the manifest.
+
 The desktop puzzle model is the oracle for the Swift starting cells and timed
 moves. Regenerate the synthetic fixture from the root with
 `pnpm exec tsx scripts/__tests__/fixtures/ios-puzzle-vectors.ts`. Nothing in

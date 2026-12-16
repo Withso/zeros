@@ -21,6 +21,7 @@ vi.mock("../../../shared/ui/primitives/elements", () => ({ toast }));
 vi.mock("../../use-git-refresh-key", () => ({ useGitRefreshKey: () => refresh.generation, triggerGitRefresh: vi.fn() }));
 vi.mock("../../git-status-reads", () => ({ changeCountsForGeneration: refresh.counts }));
 vi.mock("../../../features/settings/use-git-remote", () => ({ useGitRemote: () => "origin" }));
+vi.mock("../../../features/settings/use-open-github-settings", () => ({ useOpenGithubSettings: () => () => {} }));
 const agent = vi.hoisted(() => ({ working: false }));
 vi.mock("../use-agent-working", () => ({ useWorkspaceAgentWorking: () => agent.working, AGENT_WORKING_REASON: "Agent is working" }));
 

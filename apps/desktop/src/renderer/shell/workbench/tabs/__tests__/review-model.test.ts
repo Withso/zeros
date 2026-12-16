@@ -3,11 +3,13 @@ import { describe, it, expect } from "vitest";
 import {
   appDisplayName,
   bucketChecks,
+  checkCounts,
   checkOutcome,
   commitAuthorsLabel,
   activityCount,
   composeTimeline,
   composerChatFor,
+  approvingViewer,
   derivePrStatusView,
   isPrStatusViewChecking,
   filterTimelineEvents,
@@ -355,6 +357,22 @@ describe("latestReviewsByAuthor", () => {
   });
 });
 
+describe("approvingViewer", () => {
+  it("offers Approve to someone else on an open, ready PR they have not approved", () => {
+    expect(approvingViewer(pr({ state: "ready", authorLogin: "alex" }), "priya", [])).toBe("priya");
+    expect(approvingViewer(pr({ state: "ready", authorLogin: "alex" }), "priya", [review("priya", "CHANGES_REQUESTED", 1)])).toBe("priya");
+  });
+  it.each([
+    ["their own PR", pr({ state: "ready", authorLogin: "Priya" }), "priya", []],
+    ["a draft", pr({ state: "draft", authorLogin: "alex" }), "priya", []],
+    ["a merged PR", pr({ state: "merged", authorLogin: "alex" }), "priya", []],
+    ["an unknown viewer", pr({ state: "ready", authorLogin: "alex" }), null, []],
+    ["a PR they already approved", pr({ state: "ready", authorLogin: "alex" }), "priya", [review("priya", "APPROVED", 1)]],
+  ] as const)("hides Approve on %s", (_label, value, login, timeline) => {
+    expect(approvingViewer(value, login, timeline)).toBeNull();
+  });
+});
+
 describe("derivePrStatusView", () => {
   const branch = "zeros/x";
   it.each([[false, "Ready to merge"], [true, "Merge blocked"]] as const)(
@@ -369,6 +387,27 @@ describe("derivePrStatusView", () => {
       expect(view).toMatchObject({ title, action: "merge" });
     },
   );
+  it("holds Merge for optional checks that fail or run when Wait for every check is on", () => {
+    const failed = derivePrStatusView({
+      pr: pr({ mergeableState: "unstable", isMergeable: true }),
+      branch,
+      checks: checks([check({ name: "lint", conclusion: "failure", required: false }), check()]),
+      timeline: [],
+      waitForAllChecks: true,
+    });
+    expect([failed.title, failed.detail, failed.blockers.map((b) => b.title)]).toEqual([
+      "Merge blocked", "1 failing check", ["lint failed"],
+    ]);
+    const running = derivePrStatusView({
+      pr: pr({ mergeableState: "unstable", isMergeable: true }),
+      branch,
+      checks: checks([check({ name: "preview", status: "in_progress", conclusion: null, required: false }), check()]),
+      timeline: [],
+      waitForAllChecks: true,
+    });
+    expect([running.title, running.detail]).toEqual(["Checks running", "1 of 2 checks running"]);
+  });
+
   it("blocks Merge on a failing check and requested changes, each with Add to chat", () => {
     const view = derivePrStatusView({
       pr: pr(),
@@ -542,5 +581,87 @@ describe("composerChatFor", () => {
     expect(composerChatFor(chats, "t1")).toBeNull();
     expect(composerChatFor(chats, "gone")).toBeNull();
     expect(composerChatFor(chats, null)).toBeNull();
+  });
+});
+
+describe("checks waiting for approval", () => {
+  const approval = check({ name: "deploy", status: "waiting", conclusion: null });
+  const contributor = check({ name: "ci", conclusion: "action_required" });
+
+  it("reads GitHub's waiting status and action_required conclusion as waiting, not running or failed", () => {
+    expect(checkOutcome(approval)).toBe("waiting");
+    expect(checkOutcome(contributor)).toBe("waiting");
+    expect(checkOutcome(check({ status: "queued", conclusion: null }))).toBe("pending");
+    expect(bucketChecks([approval, contributor, check()])).toMatchObject({
+      waiting: [approval, contributor], failed: [], pending: [],
+    });
+  });
+
+  it("counts from the rows when the reply holds all of them", () => {
+    // An engine counts action_required as failed and the waiting run as pending.
+    const data = { checks: [approval, contributor, check()], deployments: [], total: 3, passed: 1, failed: 1, pending: 1 };
+    expect(checkCounts(data)).toEqual({ failed: 0, waiting: 2, pending: 0 });
+    expect(checkCounts({ ...data, checks: [] })).toEqual({ failed: 1, waiting: 0, pending: 1 });
+    expect(summarizeChecks(data)).toMatchObject({ tone: "waiting", label: "Waiting for approval" });
+    // Approval can take hours: it does not hold the fast checks lane.
+    expect(hasPendingChecks(data)).toBe(false);
+  });
+
+  it("titles Review's PR status card Waiting for approval", () => {
+    const view = derivePrStatusView({
+      pr: pr({ mergeableState: "blocked", isMergeable: null }),
+      branch: "zeros/x",
+      checks: { ...checks([approval, check()]), failed: 0, pending: 1 },
+      timeline: [],
+    });
+    expect([view.title, view.detail, view.tone, view.blockers]).toEqual([
+      "Waiting for approval", "1 of 2 checks waiting for approval", "neutral", [],
+    ]);
+  });
+});
+
+describe("derivePrStatusView — review and merge queue", () => {
+  const branch = "zeros/x";
+  it("says Waiting for review with the requested reviewers instead of unmet requirements", () => {
+    const view = derivePrStatusView({
+      pr: pr({
+        mergeableState: "blocked",
+        isMergeable: null,
+        reviewDecision: "review_required",
+        requestedReviewers: [{ login: "priya-shah", avatarUrl: null }, { login: "sam-lee", avatarUrl: null }],
+      }),
+      branch,
+      checks: checks([check()]),
+      timeline: [],
+    });
+    expect([view.title, view.tone, view.action]).toEqual(["Waiting for review", "neutral", "merge"]);
+    expect(view.blockers.map((b) => [b.kind, b.title])).toEqual([
+      ["awaiting-review", "Review requested from priya-shah and sam-lee"],
+    ]);
+    const unnamed = derivePrStatusView({
+      pr: pr({ mergeableState: "blocked", isMergeable: null, reviewDecision: "review_required" }),
+      branch, checks: null, timeline: [],
+    });
+    expect(unnamed.blockers.map((b) => b.title)).toEqual(["An approving review is required"]);
+    const other = derivePrStatusView({ pr: pr({ mergeableState: "blocked", isMergeable: null, reviewDecision: null }), branch, checks: null, timeline: [] });
+    expect([other.title, other.blockers.map((b) => b.kind)]).toEqual(["Merge blocked", ["requirements"]]);
+  });
+
+  it("shows a queued PR with its position and no Merge", () => {
+    const view = derivePrStatusView({
+      pr: pr({ mergeQueue: { position: 2 } }),
+      branch,
+      checks: checks([check({ conclusion: "failure" })]),
+      timeline: [],
+    });
+    expect([view.title, view.detail, view.tone, view.action, view.blockers]).toEqual([
+      "In merge queue", "Position 2", "neutral", null, [],
+    ]);
+  });
+
+  it("names the island's new states when Review's Merge is blocked", () => {
+    expect(reviewActionBlockReason("merge-queue", "merge")).toMatch(/merge queue/);
+    expect(reviewActionBlockReason("review-required", "merge")).toMatch(/review/);
+    expect(reviewActionBlockReason("checks-waiting", "merge")).toMatch(/approval/);
   });
 });

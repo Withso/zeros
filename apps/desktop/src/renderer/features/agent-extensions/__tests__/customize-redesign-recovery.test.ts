@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { drawerSection, openUsedIn } from "./mcp-drawer-helpers";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const SERVER = "66666666-6666-4666-8666-666666666666";
@@ -21,6 +22,7 @@ const fixture = vi.hoisted(() => ({
   saves: [] as string[],
   saved: [] as unknown[],
   choices: [] as unknown[][],
+  failRequired: false,
 }));
 vi.mock("../../../config/release-channel", async (original) => ({
   ...await original<typeof import("../../../config/release-channel")>(),
@@ -62,6 +64,11 @@ vi.mock("../mcp-cloud-api", async () => {
     removeCloudMcp: vi.fn(),
     setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
     setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return {}; },
+    setCloudMcpRequired: async (...args: unknown[]) => {
+      fixture.choices.push(["required", ...args]);
+      if (fixture.failRequired) throw new Error("Couldn’t reach Zeros.");
+      return {};
+    },
     setCloudMcpAccountRepository: async (...args: unknown[]) => { fixture.choices.push(["account", ...args]); return {}; },
   };
 });
@@ -83,6 +90,8 @@ const render = async () => {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // The owner select scrolls its picked option into view.
+  Element.prototype.scrollIntoView ??= () => {};
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(1200);
   setSetting("customize:selection", { category: "skills", provider: "zeros" });
   setSetting(`customize:view:${ORG}`, "local");
@@ -98,6 +107,7 @@ beforeEach(() => {
   fixture.saves = [];
   fixture.saved = [];
   fixture.choices = [];
+  fixture.failRequired = false;
   fixture.recovery = null;
   cloudRepositoriesCache.clear();
   mcpConnectionCache.clear();
@@ -151,11 +161,58 @@ describe("cloud MCP failure recovery in the redesign", () => {
     await render();
     await render();
     const empty = host.querySelector("[data-customize-empty]")!;
-    expect(empty.textContent).toBe(share ? "No shared servers yet.Share a server" : "No shared servers yet.");
-    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(share);
+    expect(empty.textContent).toBe(share ? "Acme hasn’t shared any servers yet.Share a server" : "Acme hasn’t shared any servers yet.");
+    // Only the empty card offers Share a server, for an admin only.
+    expect([...host.querySelectorAll("button")].filter((button) => button.textContent === "Share a server")).toHaveLength(share ? 1 : 0);
+    // An empty organization shows only its empty card (Cust-MCP-Scope #5).
+    expect(host.textContent).not.toContain("You manage these");
     if (!share) return;
     await act(async () => [...empty.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
-    expect(host.querySelector('[role="dialog"]')!.textContent).toContain("Add to Acme");
+    // Share opens its own form (Cust-MCP-Edit-flows #2); unticking "Members
+    // can turn it off" requires the new server.
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.querySelector("h2")!.textContent).toBe("Share a server with Acme");
+    const type = async (input: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://notion.example/mcp");
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    await act(async () => [...dialog.querySelectorAll("label")].find((label) => label.textContent?.includes("Members can turn it off"))!.click());
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
+    await flush();
+    expect(fixture.saved).toEqual([expect.objectContaining({ owner: "organization", repository: null })]);
+    const id = (fixture.saved[0] as { id: string }).id;
+    expect(fixture.choices).toContainEqual(["required", KEY, id, true]);
+  });
+
+  it("keeps a shared server whose required flag failed, and reads the list again instead of offering a second Share", async () => {
+    fixture.role = "admin";
+    fixture.rows = [];
+    fixture.failRequired = true;
+    let reads = 0;
+    fixture.readCloudMcp = async () => { reads++; return fixture.rows; };
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await render();
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    const type = async (input: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://notion.example/mcp");
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    await act(async () => [...dialog.querySelectorAll("label")].find((label) => label.textContent?.includes("Members can turn it off"))!.click());
+    const before = reads;
+    const { toast } = await import("../../../shared/ui/primitives/elements");
+    const error = vi.spyOn(toast, "error");
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
+    await flush();
+    expect(fixture.saved).toHaveLength(1);
+    expect(reads).toBeGreaterThan(before);
+    expect(error).toHaveBeenCalledExactlyOnceWith("Shared, but members can still turn it off. Try again in its drawer.");
   });
 
   it("keeps the request while a retained list refreshes, and opens the server the refresh finds", async () => {
@@ -210,7 +267,7 @@ describe("repositories in the redesign", () => {
     expect(host.querySelector("button[aria-label^='Install MCPs for']")!.getAttribute("aria-label")).toBe("Install MCPs for acme/app");
   });
 
-  it("reads the catalog and writes repository servers through the chosen GitHub placement", async () => {
+  it("reads the catalog and writes repository servers through the saved GitHub placement", async () => {
     fixture.features = new Set(["cloud-workspaces"]);
     fixture.rows = [repoServer];
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
@@ -220,19 +277,12 @@ describe("repositories in the redesign", () => {
     // Cloud placement: the organization's Cloud GitHub catalog admits the view.
     expect(catalogKeys).toEqual([`key:${ORG}:cloud`]);
     expect(getSetting(`customize:view:${ORG}`, null)).toBe("gh:acme/app");
-    const tabs = host.querySelector("[aria-label='GitHub connection for repository selection']")!;
-    expect(tabs.querySelector("[data-state='active']")!.textContent).toBe("Cloud");
+    // The interim Repository connection card is gone (D6).
+    expect(host.querySelector("[aria-label='GitHub connection for repository selection']")).toBeNull();
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes("repo-docs"))!.click());
     await act(async () => host.querySelector<HTMLButtonElement>('[role="dialog"] [role="switch"]')!.click());
     await flush();
     expect(fixture.saves).toEqual([`key:${ORG}:cloud`]);
-
-    // On this Mac keeps the Mac path and is remembered for this organization.
-    const mac = [...tabs.querySelectorAll<HTMLElement>("[role='tab']")].find((tab) => tab.textContent === "On this Mac")!;
-    await act(async () => mac.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
-    await render();
-    expect(getSetting(`customize:github-placement:${ORG}`, null)).toBe("local");
-    expect(catalogKeys).toContain(`key:${ORG}:local`);
   });
 
   it("offers no placement where the cloud-workspaces feature is off, and keeps the Mac path", async () => {
@@ -274,7 +324,7 @@ describe("tool checks in the redesign", () => {
     await act(async () => rememberMcpConnection(KEY, oauthServer.config, { status: "connected", stages: [] }, oauthServer));
     await flush();
     expect(probe).toHaveBeenCalledTimes(2);
-    expect([...host.querySelectorAll('[role="dialog"] li > span')].map((item) => item.textContent)).toEqual(["create_issue"]);
+    expect([...host.querySelectorAll('[role="dialog"] li > span')].map((item) => item.textContent)).toEqual(["Create issue"]);
     await flush();
     expect(probe).toHaveBeenCalledTimes(2);
   });
@@ -296,7 +346,6 @@ describe("member choices and repository views in the redesign", () => {
     use: true, usedIn: { excluded: [] }, accountRepositories: [], ...extra,
   });
   const rowButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes(name))!;
-  const drawerSection = (title: string) => [...host.querySelectorAll('[role="dialog"] section')].find((node) => node.querySelector("h3")?.textContent === title);
   beforeEach(() => {
     setSetting("customize:selection", { category: "mcp", provider: "zeros" });
     fixture.repositories = async () => [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }];
@@ -317,7 +366,7 @@ describe("member choices and repository views in the redesign", () => {
       copy.querySelectorAll("[data-mcp-letter-tile]").forEach((tile) => tile.remove());
       return copy.textContent;
     };
-    const own = host.querySelector("[aria-label='acme/app']")!;
+    const own = host.querySelector("[aria-label='Only in this repository']")!;
     expect([...own.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual(["repo-docsMyself · Needs connection"]);
     const also = host.querySelector("[aria-label='From your views']")!;
     expect([...also.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual([
@@ -325,18 +374,65 @@ describe("member choices and repository views in the redesign", () => {
     ]);
   });
 
-  it("a member turns a shared server off for themselves and reads its Used in", async () => {
+  it("a member turns a shared server off for themselves, and admins keep its Used in (Cust-MCP-Roles #2)", async () => {
     setSetting(`customize:view:${ORG}`, "org");
     await render();
     await act(async () => rowButton("notion").click());
     await flush();
-    const use = drawerSection("Use")!;
+    const use = drawerSection(host, "Use")!;
     expect([...use.querySelectorAll('[role="switch"]')].map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
     await act(async () => use.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
     await flush();
     expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
-    expect([...drawerSection("Used in")!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].map((box) => [box.checked, box.disabled]))
-      .toEqual([[true, true], [true, true]]);
+    expect(host.querySelector("[role='dialog'] button[aria-label^='Used in']")).toBeNull();
+  });
+
+  it.each([["member", false], ["admin", true]])("ends the organization list with Add a shared server for an admin (%s, Cust-MCP-Scope #3)", async (role, shown) => {
+    fixture.role = role;
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await render();
+    const add = host.querySelector<HTMLButtonElement>("[data-customize-add-row]");
+    expect(add?.textContent ?? null).toBe(shown ? "Add a shared server" : null);
+    if (!add) return;
+    await act(async () => add.click());
+    expect(host.querySelector('[role="dialog"] h2')!.textContent).toBe("Share a server with Acme");
+  });
+
+  it("keeps a shared server an admin removed open, as removed, until the member closes it (Cust-MCP-Roles #3)", async () => {
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await act(async () => rowButton("notion").click());
+    await flush();
+    fixture.rows = fixture.rows.filter((row) => (row as { id: string }).id !== SERVER);
+    await act(async () => cloudMcpCache.invalidate(KEY));
+    await flush();
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("An admin removed notion. Agents stop using it in new chats.");
+    expect(dialog.querySelector("[data-mcp-status]")!.textContent).toBe("Removed");
+    expect(dialog.querySelector('[role="switch"]')).toBeNull();
+    expect(host.querySelector("[data-customize-removed-row]")!.textContent).toContain("Removed by an admin");
+    await act(async () => dialog.querySelector<HTMLButtonElement>("button[aria-label='Close']")!.click());
+    await flush();
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector("[data-customize-removed-row]")).toBeNull();
+  });
+
+  it("offline, lists every shared server under Servers with greyed switches (Cust-MCP-Page-states #2)", async () => {
+    // notion needs a sign-in: online it sits in Needs attention.
+    fixture.rows = fixture.rows.map((row) => (row as { id: string }).id === SERVER
+      ? { ...(row as object), config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" }, oauth: { status: "needs-auth" } } : row);
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await flush();
+    expect(host.querySelector("[aria-label='Needs attention']")).not.toBeNull();
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    await act(async () => window.dispatchEvent(new Event("offline")));
+    await flush();
+    expect(host.querySelector("[aria-label='Needs attention']")).toBeNull();
+    const switches = [...host.querySelectorAll<HTMLButtonElement>("[aria-label='Servers'] [role='switch']")];
+    expect(switches.map((node) => [node.getAttribute("aria-label"), node.disabled])).toEqual([["Use notion", true], ["Use sentry", true]]);
+    expect(host.querySelector("[data-customize-add-row]")).toBeNull();
   });
 
   it("an admin changes where a shared server is used, through the chosen GitHub placement", async () => {
@@ -348,7 +444,8 @@ describe("member choices and repository views in the redesign", () => {
     await render();
     await act(async () => rowButton("notion").click());
     await flush();
-    await act(async () => drawerSection("Used in")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    const [first] = await openUsedIn(host);
+    await act(async () => first!.click());
     await flush();
     expect(fixture.choices).toEqual([["used-in", `key:${ORG}:cloud`, SERVER, "acme/app", false]]);
   });
@@ -359,19 +456,26 @@ describe("member choices and repository views in the redesign", () => {
     await render();
     await render();
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Add server")!.click());
-    const owner = host.querySelector<HTMLElement>('[role="dialog"] [aria-label="Add for"]');
-    expect(!!owner).toBe(offered);
-    if (owner) {
-      expect(owner.querySelector('[aria-checked="true"]')!.textContent).toBe("Myself");
-      await act(async () => [...owner.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((radio) => radio.textContent === "Acme")!.click());
+    // Owner is a select, fixed to Myself for members (Cust-MCP-Edit-flows #5).
+    const owner = host.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Owner"]')!;
+    expect(owner.textContent).toContain("Myself");
+    expect(owner.disabled).toBe(!offered);
+    expect(host.querySelector('[role="dialog"]')!.textContent?.includes("Admins can pick Acme")).toBe(!offered);
+    expect(host.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Repository"]')!.value).toBe("acme/app");
+    if (offered) {
+      await act(async () => owner.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      const acme = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === "Acme")!;
+      await act(async () => acme.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      expect(owner.textContent).toContain("Acme");
     }
-    const paste = host.querySelector<HTMLInputElement>('[role="dialog"] input[placeholder="https://mcp.example.com/mcp"]')!;
+    const paste = host.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Paste a URL or a config"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(paste, "https://figma.example/mcp");
       paste.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => paste.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Add server")!.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent?.startsWith("Add as a custom server"))!.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Add and sign in")!.click());
     await flush();
     expect(fixture.saved).toEqual([expect.objectContaining({ owner: offered ? "organization" : "user", repository: "acme/app" })]);
   });

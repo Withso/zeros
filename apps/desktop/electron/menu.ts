@@ -33,6 +33,31 @@ export function updateMenuItemView(status: UpdaterStatusSnapshot): {
   }
 }
 
+/** Commands the renderer runs for these items (menu-app-commands.ts). */
+type MenuAppCommand = "settings" | "toggle-sidebar" | "toggle-right-panel";
+
+function appCommandItem(
+  label: string,
+  accelerator: string,
+  command: MenuAppCommand,
+  options: { windowOwnsKey?: boolean } = {},
+): MenuItemConstructorOptions {
+  return {
+    label,
+    accelerator,
+    // The window owns this key (it skips text fields and lets the Design
+    // canvas bold text); the menu only shows it. macOS ignores this option, so
+    // `fromKey` lets the renderer apply the same rule there.
+    ...(options.windowOwnsKey ? { registerAccelerator: false } : {}),
+    click: (_item, _window, event) => {
+      emitEvent("menu-app-command", {
+        command,
+        fromKey: event?.triggeredByAccelerator === true,
+      });
+    },
+  };
+}
+
 let menuInstalled = false;
 let fixtureWorkflowRunning = false;
 
@@ -166,6 +191,8 @@ export function installAppMenu(): void {
             },
           },
           { type: "separator" },
+          appCommandItem("Settings…", "CmdOrCtrl+,", "settings"),
+          { type: "separator" },
           { role: "services" },
           { type: "separator" },
           { role: "hide", label: "Hide Zeros" },
@@ -201,6 +228,9 @@ export function installAppMenu(): void {
       {
         label: "View",
         submenu: [
+          appCommandItem("Toggle Sidebar", "CmdOrCtrl+B", "toggle-sidebar", { windowOwnsKey: true }),
+          appCommandItem("Toggle Right Panel", "Alt+CmdOrCtrl+B", "toggle-right-panel", { windowOwnsKey: true }),
+          { type: "separator" },
           {
             label: "Toggle Developer Tools",
             accelerator: devToolsAccelerator(process.platform),
@@ -223,6 +253,29 @@ export function installAppMenu(): void {
       {
         label: "Window",
         submenu: [{ role: "minimize" }, { role: "zoom" }],
+      },
+
+      // The renderer owns these dialogs and their chords. No accelerators:
+      // macOS registers one even with registerAccelerator false, and ⌥⌘/ and
+      // ⌥⌘F must keep reaching the composer and terminal. About Zeros (app
+      // menu) carries the version.
+      {
+        label: "Help",
+        role: "help",
+        submenu: [
+          {
+            label: "Keyboard Shortcuts",
+            click: () => emitEvent("menu-help", { item: "shortcuts" }),
+          },
+          {
+            label: "Send Feedback…",
+            click: () => emitEvent("menu-help", { item: "feedback" }),
+          },
+          {
+            label: "What's New",
+            click: () => emitEvent("menu-help", { item: "whats-new" }),
+          },
+        ],
       },
     ];
 

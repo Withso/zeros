@@ -48,3 +48,11 @@ export const CODE_REVIEW_DELETION_SCHEMA = `
     last_sequence INTEGER NOT NULL
   );
 `;
+
+export const CODE_REVIEW_EDIT_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS code_review_comment_edits (
+    comment_id TEXT PRIMARY KEY REFERENCES code_review_comments(id) ON DELETE CASCADE,
+    body TEXT NOT NULL CHECK (length(body) > 0 AND length(body) <= 20000),
+    edited_at INTEGER NOT NULL
+  );
+`;

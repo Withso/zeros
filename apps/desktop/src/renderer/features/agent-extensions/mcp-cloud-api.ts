@@ -8,6 +8,7 @@ import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import type { RawServer } from "./mcp-server-model";
 import type { McpSecretChanges } from "./mcp-form-save";
 import { joinBasePath } from "../../../../shared/base-url";
+import { GithubConnectionRequiredError } from "./github-connection-error";
 
 const uuid = z.string().uuid();
 /** A member's turn-off, Used in exclusions and the account each repository uses.
@@ -64,12 +65,27 @@ export async function saveCloudMcp(key: string, input: { id: string; owner: "org
   cloudMcpCache.invalidate(key);
   return result.extension;
 }
-export async function removeCloudMcp(key: string, extension: CloudMcpExtension): Promise<void> {
+/** `restorable` is true when Zeros keeps the removed server for Undo
+ * (`restoreCloudMcp`); a control plane without restore never says so. */
+export async function removeCloudMcp(key: string, extension: CloudMcpExtension): Promise<{ restorable: boolean }> {
   const organizationId = assertMcpOwnerKey(key);
-  await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(extension.id)}`, z.object({ ok: z.literal(true) }), {
-    method: "DELETE", idempotencyKey: crypto.randomUUID(), body: { expectedRevision: extension.revision },
-  });
+  const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(extension.id)}`,
+    z.object({ ok: z.literal(true), restorableUntil: z.string().optional() }), {
+      method: "DELETE", idempotencyKey: crypto.randomUUID(), body: { expectedRevision: extension.revision },
+    });
   assertMcpOwnerKey(key); cloudMcpCache.invalidate(key);
+  return { restorable: result.restorableUntil !== undefined };
+}
+/** Brings back a server `removeCloudMcp` kept: same id, keys and sign-ins. */
+export async function restoreCloudMcp(key: string, id: string): Promise<CloudMcpExtension> {
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/restore`, z.object({ extension: extensionSchema }), {
+    method: "POST", idempotencyKey: crypto.randomUUID(), body: {},
+  });
+  assertMcpOwnerKey(key);
+  if (result.extension.id !== id) throw new Error("MCP response changed identity.");
+  for (const listKey of [cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")]) cloudMcpCache.invalidate(listKey);
+  return result.extension;
 }
 /** A member's and an owner's choices about one server (control plane
  * `PUT …/:id/mcp/use|required|used-in|account-repositories`). `key` carries the GitHub
@@ -135,7 +151,7 @@ export async function readCloudMcpRepositories(key: string) {
     if (connection.fixtureOnly)
       throw new Error("Dev fixture GitHub provides repository metadata only. Cloud MCP configuration requires a full GitHub connection.");
     if (!connection.selectedMethod || connection.methods[connection.selectedMethod].health !== "connected")
-      throw new Error("Connect cloud GitHub in this organization's settings to choose repositories.");
+      throw new GithubConnectionRequiredError("Connect cloud GitHub in this organization's settings to choose repositories.");
     const repositories = new Map<string, { value: string; label: string }>();
     for (let page = 1; page <= 100;) {
       const result = await readSelectedCloudRepositories(userId, organizationId, connection.generation, page);

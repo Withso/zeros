@@ -9,6 +9,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, CloudOff, GitPullRequest, Laptop } from "lucide-react";
 import type { Workspace } from "../platform/git";
 import { shellOpenUrl } from "../platform/app";
+import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { PrBadgeMenu } from "./pr/pr-badge-menu";
 import { formatCompactAge } from "../features/agent/format-age";
 import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
@@ -24,9 +26,10 @@ import { cloudMarkState } from "./sidebar-cloud-mark";
 import {
   prMarkGroups,
   prMarkLayout,
+  prMarkTooltip,
   prMarkWidth,
+  type PrMarkDisplayTone,
   type PrMarkGroup,
-  type PrMarkTone,
   type SidebarPullRequest,
 } from "./sidebar-view-model";
 import "./sidebar-workspace-status.css";
@@ -37,15 +40,19 @@ import "./sidebar-workspace-status.css";
 export const SIDEBAR_ROW_META_TEXT_CLS =
   "text-fg3 group-hover/workspace:text-fg2 group-has-focus-visible/workspace:text-fg2 group-data-[active=true]/workspace:text-fg2";
 
-const PR_TONE_CLS: Record<PrMarkTone, string> = {
+// Only a pull request ready to merge is green; one still waiting (on checks,
+// a review or the queue) is neutral, a step above Draft.
+const PR_TONE_CLS: Record<PrMarkDisplayTone, string> = {
   draft: SIDEBAR_ROW_META_TEXT_CLS,
-  open: "text-green-text",
+  ready: "text-green-text",
+  open: "text-fg2",
   conflicts: "text-yellow-text",
   merged: "text-violet-text",
   closed: "text-red-text",
 };
-const PR_TONE_LABEL: Record<PrMarkTone, string> = {
+const PR_TONE_LABEL: Record<PrMarkDisplayTone, string> = {
   draft: "Draft",
+  ready: "Ready",
   open: "Open",
   conflicts: "Needs attention",
   merged: "Merged",
@@ -127,13 +134,17 @@ export function sidebarCompactShowsTime(args: { working: boolean; statusDot: boo
 const CLOUD_ERROR = new Set(["error", "failed", "setup_failed", "unhealthy"]);
 
 /** The status word a row shows; null leaves line 2 to the time alone. A
- * setup failure the user has acknowledged is passed in as false. */
+ * setup or run failure the user has acknowledged is passed in as false. */
 export function sidebarRowStatus(args: {
   archiving: boolean;
   setupFailed: boolean;
+  /** A run action failed since the user last saw it (run-failure-store). */
+  runFailed?: boolean;
   cloudStatus: string | null;
   awaiting: "plan" | "input" | "approval" | null;
   working: boolean;
+  /** A chat's context compaction is running: Working says Compacting. */
+  compacting?: boolean;
   unread: boolean;
 }): SidebarRowStatus | null {
   if (args.archiving) return { label: "Archiving", tone: "muted" };
@@ -146,7 +157,9 @@ export function sidebarRowStatus(args: {
   if (args.awaiting === "input") return { label: "Needs input", tone: "attention" };
   if (args.awaiting === "approval") return { label: "Needs approval", tone: "attention" };
   if (args.awaiting === "plan") return { label: "Plan ready", tone: "attention" };
-  if (args.working) return { label: "Working", tone: "working" };
+  if (args.runFailed) return { label: "Run failed", tone: "failed" };
+  // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
+  if (args.working) return { label: args.compacting ? "Compacting" : "Working", tone: "working" };
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };
   if (args.unread) return { label: "Done", tone: "done" };
@@ -171,21 +184,30 @@ function PrMark({ pulls, label, className, children }: { pulls: readonly Sidebar
     "pointer-events-auto h-4 shrink-0 gap-0.5 rounded-sm px-0.5 py-0 text-3xxs font-normal tabular-nums",
     className,
   );
+  const tooltip = prMarkTooltip(pulls);
   if (pulls.length === 1 && pulls[0]!.url) {
     return (
-      <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark
-        onClick={(event) => { stop(event); openPull(pulls[0]!); }} onKeyDown={stop} onPointerDown={stop}>
-        {children}
-      </Button>
+      <Tooltip label={tooltip} className="whitespace-pre-line">
+        <PrBadgeMenu pulls={pulls}>
+          <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark
+            onClick={(event) => { stop(event); openPull(pulls[0]!); }} onKeyDown={stop} onPointerDown={stop}>
+            {children}
+          </Button>
+        </PrBadgeMenu>
+      </Tooltip>
     );
   }
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark onClick={stop} onKeyDown={stop} onPointerDown={stop}>
-          {children}
-        </Button>
-      </DropdownMenuTrigger>
+      <Tooltip label={tooltip} className="whitespace-pre-line">
+        <PrBadgeMenu pulls={pulls}>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark onClick={stop} onKeyDown={stop} onPointerDown={stop}>
+              {children}
+            </Button>
+          </DropdownMenuTrigger>
+        </PrBadgeMenu>
+      </Tooltip>
       <DropdownMenuContent align="start" className="w-56" onClick={stop}>
         <DropdownMenuLabel className="text-fg3 text-3xxs font-medium">Pull requests</DropdownMenuLabel>
         {pulls.map((pull) => (
@@ -232,6 +254,24 @@ export function SidebarPrMarks({ groups, layout }: { groups: readonly PrMarkGrou
           <GitPullRequest strokeWidth={1.5} className="size-3" />
           <span>{group.pulls.length}</span>
         </PrMark>
+      ))}
+    </span>
+  );
+}
+
+/** The sidebar's PR marks as plain text for rows that are one control (the
+ * command palette): one tone-coloured icon and number per pull request. */
+export function StaticPrMarks({ pulls, className }: { pulls: readonly SidebarPullRequest[]; className?: string }) {
+  if (pulls.length === 0) return null;
+  return (
+    <span className={cn("text-3xxs inline-flex shrink-0 items-center gap-1.5 tabular-nums", className)}>
+      {pulls.map((pull) => (
+        <span key={`${pull.repository ?? ""}#${pull.number}`} className={cn("inline-flex items-center gap-0.5", PR_TONE_CLS[pull.tone])}
+          title={`${pull.repository ? `${pull.repository} ` : ""}#${pull.number} · ${PR_TONE_LABEL[pull.tone]}`}>
+          <GitPullRequest strokeWidth={1.5} className="size-3" aria-hidden="true" />
+          <span className="sr-only">{PR_TONE_LABEL[pull.tone]} pull request</span>
+          <span>#{pull.number}</span>
+        </span>
       ))}
     </span>
   );

@@ -83,7 +83,7 @@ describe("the one pull request mark of a workspace of several repositories", () 
   const pr = (prState: WorkspaceRepository["prState"], prNumber: number | null = prState ? 1 : null) =>
     ({ prState, prNumber, prUrl: prNumber ? `https://github.com/withso/r/pull/${prNumber}` : null });
   it("shows an open pull request first, ready over draft, then merged only when every one merged, then closed", () => {
-    expect(combinedPullRequest([pr(null), pr(null)])).toEqual({ prNumber: null, prState: null, prUrl: null });
+    expect(combinedPullRequest([pr(null), pr(null)])).toEqual({ prNumber: null, prState: null, prUrl: null, prTitle: null });
     expect(combinedPullRequest([pr("merged", 4), pr("draft", 5), pr("ready", 6)])).toMatchObject({ prState: "ready", prNumber: 6 });
     expect(combinedPullRequest([pr("closed", 4), pr("draft", 5)])).toMatchObject({ prState: "draft", prNumber: 5 });
     expect(combinedPullRequest([pr("merged", 4), pr(null), pr("merged", 7)])).toMatchObject({ prState: "merged", prNumber: 4 });

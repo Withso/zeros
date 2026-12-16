@@ -1,3 +1,4 @@
+import { onWindowClosed } from "./window-closed";
 import { app, powerMonitor, powerSaveBlocker, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { KEEP_AWAKE_ACTIVITY_REQUEST, type KeepAwakePreferences } from "../shared/keep-awake";
 import { getAppSetting, setAppSetting } from "./ipc/commands/app";
@@ -77,13 +78,13 @@ export function installKeepAwake() {
         detachWindow();
         window = null;
       };
-      next.on("closed", closed);
+      const stopClosed = onWindowClosed(next, closed);
       contents.on("did-start-navigation", navigation);
       contents.on("render-process-gone", clear);
       contents.on("unresponsive", clear);
       contents.on("responsive", resume);
       detachWindow = () => {
-        next.off("closed", closed);
+        stopClosed();
         contents.off("did-start-navigation", navigation);
         contents.off("render-process-gone", clear);
         contents.off("unresponsive", clear);

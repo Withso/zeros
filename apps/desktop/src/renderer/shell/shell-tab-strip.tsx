@@ -15,7 +15,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -27,7 +26,7 @@ import { Blocks, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "l
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
 import { useAnyChatUnread } from "../features/agent/chat-unread";
-import { useAnyChatAwaitingKind, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
+import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { setupFailureShown, useSetupFailureAcknowledged } from "../state/setup-failure-acknowledgements";
@@ -44,24 +43,22 @@ import {
 } from "../shared/ui/primitives/dropdown-menu";
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
-import { isEditableHotkeyTarget } from "./editable-target";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
-import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { SidebarPlacementIcon, sidebarRowStatus, sidebarStatusDot } from "./sidebar-workspace-row-meta";
+import { useShellTabHotkeys } from "./shell-tab-hotkeys";
 import type { ShellTab } from "./shell-tabs-model";
 import {
-  closeActiveShellTab,
   closeShellTabById,
   moveShellTabTo,
   openNewShellTab,
-  showAdjacentShellTab,
   showShellTab,
   useShellTabs,
   useShellTabsWorkspaces,
 } from "./shell-tabs-store";
 import { sidebarChatIdsByWorkspace } from "./use-sidebar-workspace-signals";
 import { workspaceLabel } from "./workspace-tabs";
-import { workbenchTerminalTarget } from "./terminal/terminal-hotkeys";
+import { useRunFailureShown } from "./terminal/run-failure-store";
 
 const TAB_MAX_PX = 184;
 const TAB_MIN_PX = 120;
@@ -84,35 +81,6 @@ const PAGE_TABS: Record<"dashboard" | "customize" | "create" | "settings", { lab
   create: { label: "New tab", icon: Plus },
   settings: { label: "Settings", icon: Settings },
 };
-
-function useShellTabHotkeys(): void {
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
-      // ⌃Tab / ⌃⇧Tab cycle tabs, as in a browser.
-      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
-        if (showAdjacentShellTab(event.shiftKey ? -1 : 1)) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-        return;
-      }
-      // ⌘W closes the tab; ⇧⌘W (the menu bar) closes the window. In a workbench
-      // terminal, the terminal panel closes that terminal instead.
-      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyW") {
-        if (target && isEditableHotkeyTarget(target) && target.closest("[data-zeros-native-overlay]")) return;
-        if (workbenchTerminalTarget(target)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closeActiveShellTab();
-      }
-    };
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, []);
-}
 
 /** ⌘1–⌘8 open tabs 1–8 and ⌘9 the last, whichever slot a tab shows in. */
 function shellTabNumber(index: number, count: number): number | null {
@@ -394,13 +362,18 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const awaiting = useAnyChatAwaitingKind(chatIds) ?? (liveTurn === "waiting" ? "input" : null);
   const unread = useAnyChatUnread(chatIds);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace?.id ?? "");
+  const runFailed = useRunFailureShown(workspace ? folder : null);
   const cloudStatus = useCloudWorkspaceStatus(cloud ? folder : null);
+  const cloudAsleep = useCloudWorkspaceAsleep(cloud ? folder : null);
+  const cloudSending = useAnyChatCloudSendInFlight(chatIds);
   const status = sidebarRowStatus({
     archiving: false,
     setupFailed: workspace ? setupFailureShown(workspace, setupAcknowledged) : false,
+    runFailed,
     cloudStatus,
     awaiting,
-    working: activity !== null,
+    // As the sidebar row: a stopped machine runs nothing unless this Mac is waking it or holds a send.
+    working: activity !== null && (!cloudAsleep || cloudSending),
     unread,
   });
   const dot = sidebarStatusDot(status);

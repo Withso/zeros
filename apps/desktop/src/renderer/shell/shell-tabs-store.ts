@@ -42,10 +42,12 @@ import {
   openSidebarHistoryRoute,
   resolveSidebarDestination,
   sidebarDestinationFor,
+  stepSidebarHistory,
   type SidebarHistoryNavigator,
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
 import { registerShellTabsActions } from "./shell-tabs-actions";
+import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 import { SHELL_TABS_STORAGE_PREFIX } from "./shell-tabs-storage";
 import { requestWorkbenchLayout } from "./workbench/workbench-visibility-controller";
 
@@ -175,7 +177,7 @@ function startObserving(): void {
       publish(recordShellTabLayout(state, { conversationRatio: ratio }));
     }),
   ];
-  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber });
+  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber, goBack, openWorkspace });
   stopObserving = () => {
     registerShellTabsActions(null);
     for (const stop of stops) stop();
@@ -296,6 +298,11 @@ export function openNewShellTab(projectId: string | null = null): void {
   }
 }
 
+function goBack(): boolean {
+  if (!navigator || !scope) return false;
+  return stepSidebarHistory(-1, scope, navigator);
+}
+
 /** Is this workspace open in a tab other than the one on screen? */
 export function shellTabForFolder(folder: string): ShellTab | null {
   const root = workspaceRootOf(folder) ?? folder;
@@ -350,6 +357,12 @@ function closeTabsForWorkspace(folder: string): (() => void) | null {
     }
   }
   return () => publish(restoreShellTabs(state, result.removed));
+}
+
+function openWorkspace(workspace: WorkspaceNavigationTarget): boolean {
+  if (!navigator) return false;
+  navigator.openWorkspace(workspace);
+  return true;
 }
 
 // --- READS ---

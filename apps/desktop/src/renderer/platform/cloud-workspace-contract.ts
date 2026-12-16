@@ -33,6 +33,8 @@ const GithubStateSchema = z.object({
   prNumber: z.number().int().positive().nullable(),
   prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(),
   prUrl: z.string().url().nullable(),
+  /** The PR's title; absent from control planes before it was recorded. */
+  prTitle: z.string().nullable().optional().catch(undefined),
 });
 const safeSegments = (value: string) => value.split("/").every(part => part !== "." && part !== "..");
 /** A checkout, two segments under the home folder (released desktops read the first's). */

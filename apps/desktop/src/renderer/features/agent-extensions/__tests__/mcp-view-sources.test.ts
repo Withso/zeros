@@ -53,7 +53,7 @@ describe("row builders", () => {
     expect(cloudRows([extension("a", "user", "mine")], { editable: false })[0]!.canEdit).toBe(false);
   });
 
-  it("join a local layer with the exact gateway status and fail managed servers when it can't start", () => {
+  it("join a local layer with the exact gateway status and pause managed servers when it can't start", () => {
     const servers = [
       { name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "oauth" },
       { name: "fs", command: "npx" },
@@ -71,7 +71,8 @@ describe("row builders", () => {
     expect(moved[0]!.toolCount).toBeUndefined();
     expect(moved[0]!.icons).toBeUndefined();
     const down = localRows({ servers, gateway: { running: false, error: "Gateway can't start", servers: [] }, view: "local", storage: "local", canEdit: true });
-    expect(down[0]).toMatchObject({ detail: "Gateway can't start", needsAttention: true });
+    // Paused, not failed: the page names the one problem (Cust-MCP-Page-states #3).
+    expect(down[0]).toMatchObject({ detail: "Gateway can't start", needsAttention: false, status: { label: "Paused on this computer" } });
     expect(down[1]!.needsAttention).toBe(false);
   });
 
@@ -81,7 +82,7 @@ describe("row builders", () => {
       .map((row) => [row.key, row.source, row.canEdit])).toEqual([["managed:it", "Managed", false]]);
     expect(foundRows([{ source: "cursor", label: "Cursor", path: "/x", exists: true, servers: [
       { name: "docs", transport: "http", url: "https://docs" }, { name: "linear", transport: "http", url: "https://linear" },
-    ] }], own).map((row) => [row.key, row.source, row.needsAttention])).toEqual([["found:cursor:linear", "Found in Cursor", false]]);
+    ] }], own).map((row) => [row.key, row.source, row.needsAttention])).toEqual([["found:cursor:linear", "From Cursor", false]]);
   });
 });
 

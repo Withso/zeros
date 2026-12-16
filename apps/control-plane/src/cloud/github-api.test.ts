@@ -73,6 +73,7 @@ describe("cloud GitHub API", () => {
         allow_rebase_merge: false,
         permissions: { pull: true, push: false },
       });
+      if (path === "/graphql") return Response.json({ data: { node: null } });
       expect(path).toBe("/repositories/42/pulls/7");
       return Response.json({ ...pull, draft: false });
     });
@@ -300,6 +301,35 @@ describe("cloud GitHub API", () => {
     });
   });
 
+  it("approves exactly the reviewed head", async () => {
+    const { api, fetch } = fixture((path, init) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (init.method === "POST")
+        return Response.json({ id: 90, html_url: `${pull.html_url}#pullrequestreview-90` });
+      return Response.json({ ...pull, draft: false });
+    });
+    await expect(api.approve(target, 7, { headSha: head, baseSha: base })).resolves.toEqual({
+      id: 90,
+      url: `${pull.html_url}#pullrequestreview-90`,
+    });
+    const write = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(String(write?.[0])).toBe("https://api.github.com/repositories/42/pulls/7/reviews");
+    expect(JSON.parse(String(write?.[1]?.body))).toEqual({ event: "APPROVE", commit_id: head });
+  });
+
+  it.each([
+    ["a moved head", { draft: false, head: { ...pull.head, sha: "c".repeat(40) } }],
+    ["a draft", { draft: true }],
+  ])("refuses to approve %s", async (_label, change) => {
+    const { api, fetch } = fixture((path) =>
+      Response.json(path === "/repositories/42" ? repository : { ...pull, ...change }),
+    );
+    await expect(api.approve(target, 7, { headSha: head, baseSha: base })).rejects.toMatchObject({
+      code: "github_pr_changed",
+    });
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
   it("checks both diff revisions before posting a line comment", async () => {
     const { api, fetch } = fixture((path) =>
       Response.json(path === "/repositories/42" ? repository : pull),
@@ -389,6 +419,40 @@ describe("cloud GitHub API", () => {
         { name: "odd", color: null },
       ],
     });
+  });
+
+  it("reads the review decision and merge queue entry of an open PR, which REST does not report", async () => {
+    let reply: () => Response = () => Response.json({ data: { node: {
+      id: pull.node_id, reviewDecision: "REVIEW_REQUIRED", mergeQueueEntry: { position: 2 },
+    } } });
+    const queries: string[] = [];
+    let current: object = { ...pull, draft: false };
+    const { api } = fixture((path, init) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/graphql") {
+        queries.push(String(init.body));
+        return reply();
+      }
+      return Response.json(current);
+    });
+    expect(await api.get(target, 7)).toMatchObject({ reviewDecision: "review_required", mergeQueue: { position: 2 } });
+    expect(JSON.parse(queries[0]!)).toMatchObject({ variables: { id: pull.node_id } });
+    // A token refused merge queue access: GitHub nulls the field beside an error.
+    reply = () => Response.json({ data: { node: { id: pull.node_id, reviewDecision: null, mergeQueueEntry: null } },
+      errors: [{ type: "FORBIDDEN", path: ["node", "mergeQueueEntry"] }] });
+    expect(await api.get(target, 7)).toMatchObject({ reviewDecision: null, mergeQueue: null });
+    // A failed read leaves both unknown without failing the PR read.
+    reply = () => new Response(null, { status: 502 });
+    const unknown = await api.get(target, 7);
+    expect(unknown).toMatchObject({ number: 7 });
+    expect(unknown).not.toHaveProperty("reviewDecision");
+    // A draft or closed PR asks nothing more.
+    const asked = queries.length;
+    for (const other of [pull, { ...pull, draft: false, state: "closed" }]) {
+      current = other;
+      expect(await api.get(target, 7)).not.toHaveProperty("mergeQueue");
+    }
+    expect(queries).toHaveLength(asked);
   });
 
   it("marks required checks, lists unreported ones and names Actions runs", async () => {
@@ -493,6 +557,35 @@ describe("cloud GitHub API", () => {
     await expect(api.checkAnnotations(target, 7, 0)).rejects.toMatchObject({ status: 422 });
   });
 
+  it("reads a job log through GitHub's redirect, keeping its end, and refuses an odd storage address", async () => {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    let location = "https://logs.example.test/job/9001?sig=synthetic";
+    const respond = (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.hostname === "logs.example.test") return new Response("line one\nline two\n");
+      if (parsed.pathname === "/repositories/42") return Response.json(repository);
+      if (parsed.pathname === "/repositories/42/actions/jobs/9001/logs") return new Response(null, { status: 302, headers: { location } });
+      if (parsed.pathname === "/repositories/42/actions/jobs/9002/logs") return new Response(null, { status: 404 });
+      return Response.json(pull);
+    };
+    const api = new CloudGithubApi({
+      apiBaseUrl: "https://api.github.com", token: "synthetic-user-token", assertCurrent: async () => {},
+      fetch: vi.fn(async (url: string | URL | Request, init?: RequestInit) => { seen.push({ url: String(url), init: init ?? {} }); return respond(String(url)); }),
+    });
+    await expect(api.checkLog(target, 7, 9001)).resolves.toEqual({ log: "line one\nline two\n", truncated: false });
+    const asked = seen.find(({ url }) => url.endsWith("/actions/jobs/9001/logs"))!;
+    expect(asked.init.redirect).toBe("manual");
+    const stored = seen.find(({ url }) => url.startsWith("https://logs.example.test/"))!;
+    expect(stored.init.redirect).toBe("error");
+    expect(new Headers(stored.init.headers).has("authorization")).toBe(false);
+    await expect(api.checkLog(target, 7, 9002)).rejects.toMatchObject({ status: 404 });
+    location = "http://logs.example.test/job/9001";
+    await expect(api.checkLog(target, 7, 9001)).rejects.toMatchObject({ code: "github_unavailable" });
+    location = "https://user:secret@logs.example.test/job/9001";
+    await expect(api.checkLog(target, 7, 9001)).rejects.toMatchObject({ code: "github_unavailable" });
+    await expect(api.checkLog(target, 7, 0)).rejects.toMatchObject({ status: 422 });
+  });
+
   it("reads no annotations for a PR that isn't the workspace branch's", async () => {
     const paths: string[] = [];
     const { api } = fixture((path) => {
@@ -533,6 +626,50 @@ describe("cloud GitHub API", () => {
     expect(result.deployments).toMatchObject([{ environment: "Preview deployment", state: "success" }]);
     expect(result.checks).toMatchObject([{ name: "Preview deployment", required: true, conclusion: "success" }]);
   });
+  it("adds the head commit's GitHub deployments without repeating a deployment status", async () => {
+    let asked: unknown;
+    const deployments = (oid: string) => Response.json({ data: { node: { commits: { nodes: [{ commit: { oid, deployments: { nodes: [
+      { environment: "staging", state: "ACTIVE", description: null,
+        latestStatus: { state: "SUCCESS", environmentUrl: "https://staging.example.test", description: "Deployed" } },
+      { environment: "staging", state: "INACTIVE", description: null, latestStatus: { state: "INACTIVE", environmentUrl: null, description: null } },
+      { environment: "Preview deployment", state: "ACTIVE", description: null, latestStatus: { state: "SUCCESS", environmentUrl: null, description: null } },
+      { environment: "docs", state: "WAITING", description: null, latestStatus: { state: "WAITING", environmentUrl: "javascript:alert(1)", description: null } },
+    ] } } }] } } } });
+    let headOid = head;
+    const { api } = fixture((path, init) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/graphql") { asked = JSON.parse(String(init.body)); return deployments(headOid); }
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([
+        { context: "Preview deployment", state: "success", target_url: "https://preview.example.test", description: null },
+      ]);
+      if (path.includes("/branches/")) return new Response(null, { status: 404 });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(asked).toMatchObject({ variables: { id: "PR_example" } });
+    expect(result.deployments).toEqual([
+      { environment: "Preview deployment", state: "success", description: null, url: "https://preview.example.test" },
+      { environment: "staging", state: "success", description: "Deployed", url: "https://staging.example.test" },
+      { environment: "docs", state: "waiting", description: null, url: null },
+    ]);
+    headOid = "c".repeat(40);
+    expect((await api.checks(target, 7)).deployments.map((d) => d.environment)).toEqual(["Preview deployment"]);
+  });
+
+  it("keeps the checks when the head commit's GitHub deployments cannot be read", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/graphql") return Response.json({ data: { node: { commits: { nodes: [{ commit: { oid: head, deployments: null } }] } } },
+        errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] });
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([]);
+      if (path.includes("/branches/")) return new Response(null, { status: 404 });
+      return Response.json(pull);
+    });
+    await expect(api.checks(target, 7)).resolves.toMatchObject({ deployments: [] });
+  });
+
   it("re-runs the failed Actions runs of the head it was asked about", async () => {
     const posted: string[] = [];
     const { api } = fixture((path, init) => {
@@ -626,13 +763,14 @@ describe("cloud GitHub API", () => {
       if (path.startsWith("/repositories/42/pulls/7/reviews")) return Response.json([{ id: 5, user: bot("coderabbitai[bot]"), body: "Looks fine",
         html_url: "https://github.com/new-owner/project/pull/7#pullrequestreview-5", state: "COMMENTED", submitted_at: "2026-01-03T00:00:00Z" }]);
       if (path.startsWith("/repositories/42/issues/7/comments")) return Response.json([{ id: 6, user: bot("coderabbitai[bot]"), body: "Summary",
-        html_url: "https://github.com/new-owner/project/pull/7#issuecomment-6", created_at: "2026-01-02T12:00:00Z" }]);
+        html_url: "https://github.com/new-owner/project/pull/7#issuecomment-6", created_at: "2026-01-02T12:00:00Z", updated_at: "2026-01-02T13:00:00Z" }]);
       if (path.startsWith("/repositories/42/pulls/7/commits")) return Response.json([{ sha: "1".repeat(40), author: bot("dependabot[bot]"),
         commit: { message: "Bump", author: { name: "dependabot[bot]", date: "2026-01-01T00:00:00Z" }, committer: null } }]);
       if (path === "/graphql") return new Response(null, { status: 502 });
       return Response.json(opened);
     });
-    expect((await api.reviews(target, 7)).map(({ kind, author }) => [kind, author])).toEqual([["comment", "coderabbitai[bot]"], ["review", "coderabbitai[bot]"]]);
+    expect((await api.reviews(target, 7)).map(({ kind, author, editedAt }) => [kind, author, editedAt])).toEqual([
+      ["comment", "coderabbitai[bot]", Date.parse("2026-01-02T13:00:00Z")], ["review", "coderabbitai[bot]", null]]);
     expect((await api.commits(target, 7))[0]).toMatchObject({ authorLogin: "dependabot[bot]", authorName: "dependabot[bot]" });
     expect(await api.get(target, 7)).toMatchObject({ authorLogin: "renovate[bot]", requestedReviewers: [{ login: "copilot-reviewer[bot]" }],
       assignees: [{ login: "copilot-swe-agent[bot]" }] });

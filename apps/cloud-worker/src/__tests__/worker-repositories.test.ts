@@ -27,11 +27,17 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean } = {}) {
+async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
   await mkdir(state);
+  // A wake: the second repository's own saved state from an earlier boot of this workspace.
+  if (options.woken) {
+    await mkdir(join(state, "repositories", "1"), { recursive: true });
+    await writeFile(join(state, "repositories", "1", "workspace.json"), JSON.stringify({ workspaceId: config.workspace.id, root: join(root, "web"),
+      baseBranch: "main", configuredBase: "main", createdAt: 1 }));
+  }
   for (const name of ["api", "web"]) {
     const checkout = join(root, name);
     await mkdir(checkout, { recursive: true });
@@ -132,6 +138,32 @@ it("reads the project folder's .context folder for a request that names it, and 
     ["file.write", { path: ".context/demo/map.html", content: "x" }], ["git.status", {}]] as const)
     expect([op, params, (await f.request(op, { ...params, project: true })).type]).toEqual([op, params, "WORKSPACE_ERROR"]);
   expect(await readFile(join(f.root, ".context", "demo", "map.html"), "utf8")).toBe("<h1>project</h1>");
+});
+
+it("renames each repository's branch on its own, refusing one that is pushed or whose new name is taken", async () => {
+  const f = await fixture();
+  const git = (name: string, ...args: string[]) => exec("git", args, { cwd: join(f.root, name), env: workerChildEnvironment(), timeout: 10_000 })
+    .then(({ stdout }) => stdout.trim());
+  const rename = (repository: string) => f.request("git.renameBranch", { repository, newName: "fix-login", expectedBranch: "zeros/app", unpublishedOnly: true });
+  // Taken in api only: api keeps its branch, web still renames, each within its own prefix.
+  await git("api", "branch", "zeros/fix-login");
+  expect(await rename("withso/api")).toMatchObject({ type: "WORKSPACE_ERROR" });
+  expect(await rename("withso/web")).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { ok: true, branch: "zeros/fix-login" } });
+  expect([await git("api", "branch", "--show-current"), await git("web", "branch", "--show-current")]).toEqual(["zeros/app", "zeros/fix-login"]);
+  // Pushed: kept.
+  await git("api", "branch", "-D", "zeros/fix-login");
+  await git("api", "config", "branch.zeros/app.remote", "origin");
+  expect(await rename("withso/api")).toMatchObject({ type: "WORKSPACE_ERROR" });
+  expect(await git("api", "branch", "--show-current")).toBe("zeros/app");
+});
+
+it("prepares a later repository's checkout knowing whether this workspace's own state is on the disk", async () => {
+  const checkoutOptions = (f: Awaited<ReturnType<typeof fixture>>) => f.prepareCheckout.mock.calls
+    .map(call => call as unknown as [{ repository: string }, unknown, unknown, unknown]).find(([repo]) => repo.repository === "withso/web")?.[3];
+  // First boot: a renamed (or switched) branch is not yet this workspace's.
+  expect(checkoutOptions(await fixture())).toEqual({ owned: false, resumed: false });
+  // A wake: kept with its work, as the first repository's is.
+  expect(checkoutOptions(await fixture({ woken: true }))).toEqual({ owned: true, resumed: true });
 });
 
 it("names each repository's own instruction files in the project folder, and never replaces one it did not write", async () => {

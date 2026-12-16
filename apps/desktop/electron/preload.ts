@@ -64,6 +64,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "notify_user_permission",
   "notify_user_open_settings",
   "notify_user_view",
+  "notify_user_badge",
   "notify_user_take_open",
   "workspace_sync_statuses",
   "workspace_sync_archived_cleanups",
@@ -88,6 +89,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "provider_subscription",
   "antigravity_settings",
   "cloud_provider_auth",
+  "cloud_provider_import_mac_key",
   "auth_cancel_signin",
   "auth_clear_session",
   "auth_get_access_token",
@@ -123,6 +125,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "cloud_pr_discover",
   "cloud_pr_review_diff",
   "cloud_pr_check_annotations",
+  "cloud_pr_check_log",
   "cloud_source_read",
   "gh_app_connect",
   "gh_method_select",
@@ -158,18 +161,44 @@ const ALLOWED_COMMANDS = new Set<string>([
   "file_media_download",
   "artifact_open",
   "artifact_close",
+  "open_media_default",
   "read_image_thumbnail",
   "write_file",
   "resolve_open_item",
   "reveal_in_finder",
+  "open_item_default",
   "shell_open_url",
   "skills_list",
   "system_idle_time",
+  "quit_confirm_report",
+  "quit_confirm_get",
+  "quit_confirm_set",
   "updater_check",
   "updater_install",
   "updater_status",
   "updater_require",
   "updater_release_candidates",
+  "remote_hosts_feature",
+  "remote_hosts_list",
+  "remote_hosts_connect",
+  "remote_hosts_operate",
+  "remote_hosts_read",
+  "remote_hosts_answer",
+  "remote_hosts_pending",
+  "remote_hosts_ssh_identity",
+  "remote_hosts_ssh_scan",
+  "remote_hosts_pair",
+  "remote_hosts_pair_answer",
+  "remote_hosts_pair_cancel",
+  "remote_hosts_pairings",
+  "remote_hosts_pair_recover",
+  "remote_hosts_pair_abandon",
+  "remote_hosts_forget",
+  "remote_hosts_resync",
+  "remote_hosts_uncertain",
+  "remote_hosts_uncertain_status",
+  "remote_hosts_uncertain_retry",
+  "remote_hosts_uncertain_dismiss",
   "window_drag_end",
   "window_drag_start",
   "window_set_background",
@@ -311,12 +340,28 @@ const bridge = {
     quitPreparers.add(prepare);
     return () => { quitPreparers.delete(prepare); };
   },
+  /** Where a dropped or pasted item lives, so a workspace folder can become a
+   * mention. Reading a path grants main nothing. */
+  pathForFile(file: File): string | null {
+    return webUtils.getPathForFile(file) || null;
+  },
   /** Accept a genuine DOM File, never a renderer-supplied filesystem path. */
   prepareAttachmentFile(file: File, id: string): Promise<string | null> {
     const path = webUtils.getPathForFile(file);
     return path
       ? ipcRenderer.invoke("zeros:attachment-source", { path, size: file.size, id })
       : Promise.resolve(null);
+  },
+  /** A dropped DOM File's path when it is a folder; null for a file. */
+  droppedFolderPath(file: File): Promise<string | null> {
+    const path = webUtils.getPathForFile(file);
+    return path
+      ? ipcRenderer.invoke("zeros:dropped-folder", path)
+      : Promise.resolve(null);
+  },
+  /** The given absolute paths that are still folders on disk. */
+  existingFolders(paths: string[]): Promise<string[]> {
+    return ipcRenderer.invoke("zeros:existing-folders", paths);
   },
   /** Numbers only, for the `[Zeros rendermem]` line: this renderer's native
    *  memory that the page's JS heap figure leaves out. */

@@ -747,17 +747,20 @@ export async function checkSidebarCloudRowStop({ page, check, harnessBase }) {
     await expect(page.getByRole("menu", { includeHidden: true })).toHaveCount(0);
   };
   for (const id of [cloud.keys[0], "ws-atlanta"]) {
-    expect(await items(id)).not.toContain("Stop workspace");
+    const listed = await items(id);
+    expect(listed).not.toContain("Stop workspace");
+    expect(listed).not.toContain("Restart workspace");
     await close();
   }
   await page.evaluate((key) => window.appSidebarSetCloudStatus(key, "ready"), cloud.keys[0]);
-  expect((await items(cloud.keys[0])).slice(-2)).toEqual(["Stop workspace", "Archive"]);
+  // Restart sits directly above Stop, for the workspace's own Creator (the details card's rule).
+  expect((await items(cloud.keys[0])).slice(-3)).toEqual(["Restart workspace", "Stop workspace", "Archive"]);
   await page.getByRole("menuitem", { name: "Stop workspace", exact: true }).click();
   // The fixture is signed out: the real stop fails before the network, with the header's toast.
   await expect(page.getByText("Couldn't stop cloud workspace", { exact: true })).toBeVisible();
   await expect(page.getByText("Sign in to use cloud workspaces", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.appSidebarRequests.some(({ op }) => op === "workspace.archive"))).toBe(false);
-  check("A running cloud row's menu stops it as the header does; stopped and Local rows offer no Stop", true);
+  check("A running cloud row's menu restarts and stops it as the header does; stopped and Local rows offer neither", true);
 }
 
 export const appSidebarRegressionChecks = [

@@ -33,6 +33,9 @@ import {
 import type { DashboardDisplay } from "./preferences";
 import type { DashboardRow } from "./dashboard-model";
 import { pullRequestTarget } from "../../state/workspace-repositories";
+import { workspaceNumberName } from "../../shared/lib/workspace-name";
+import type { SidebarRowStatus } from "../../shell/sidebar-workspace-row-meta";
+import { DashboardAgentStatusMark } from "./dashboard-agent-status";
 
 // --- CONSTANTS ---
 
@@ -227,6 +230,8 @@ interface DashboardListRowProps extends Omit<
   busy?: boolean;
   /** An archived cloud workspace's retention line, shown below its title. */
   archiveLine?: string | null;
+  /** The agent's status, as the sidebar row shows it. */
+  agentStatus?: SidebarRowStatus | null;
   measurement?: DashboardListMeasurement;
 }
 
@@ -246,6 +251,7 @@ export const DashboardListRow = forwardRef<
     actions,
     busy = false,
     archiveLine,
+    agentStatus = null,
     measurement,
     ...rowProps
   },
@@ -269,6 +275,7 @@ export const DashboardListRow = forwardRef<
       : folder
         ? "Folder"
         : statusMeta(w.status).label;
+  const number = workspaceNumberName(w);
   return (
     <tr
       {...rowProps}
@@ -291,7 +298,7 @@ export const DashboardListRow = forwardRef<
         <Button
           variant="ghost"
           disabled={busy}
-          aria-label={`Open ${row.title}${archived || missing ? " history" : ""}`}
+          aria-label={`Open ${row.title}${archived || missing ? " history" : ""}${agentStatus ? `, ${agentStatus.label}` : ""}`}
           className={cn(
             "w-full min-w-0 justify-start gap-2 border-0 px-0 hover:bg-transparent",
             archived ? "h-auto min-h-10 py-1" : "h-8",
@@ -321,12 +328,18 @@ export const DashboardListRow = forwardRef<
               >
                 {row.title}
               </span>
+              {number && (
+                <span className="text-fg3 text-3xxs shrink-0 leading-4 font-normal tabular-nums">
+                  {number}
+                </span>
+              )}
               <span className="text-fg3 text-3xxs min-w-0 shrink-[100] truncate leading-4 font-normal">
                 {row.branch}
               </span>
             </span>
           )}
           <DashboardPlacement workspace={w} active={active} />
+          <DashboardAgentStatusMark status={agentStatus} className="ml-auto" />
         </Button>
       </td>
       <td className={OPTION_CELL_CLS} onClick={(event) => event.stopPropagation()}>

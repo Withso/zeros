@@ -10,11 +10,25 @@ import {
 import { changeCloudGithubConnection, readCloudGithubConnection } from "../cloud-github-connection";
 import { getOrganizationStoreGeneration } from "../../features/team/team-store";
 import { toast } from "../../shared/ui/primitives/elements";
+import { openGithubSettings } from "../../features/settings/use-open-github-settings";
 import { ghAuthStatusCache } from "../../state/read-caches";
 import {
   trackGithubConnectCompleted,
   trackGithubMethodSelected,
 } from "../observability/analytics/github-events";
+
+/** Reasons whose next step is starting the connection again in Settings. */
+const SETTINGS_REASONS: ReadonlySet<GithubAppErrorReason> = new Set<GithubAppErrorReason>([
+  "account_mismatch",
+  "authorization_expired",
+  "handoff_expired",
+  "nonce_mismatch",
+  "invalid_callback",
+]);
+
+export function githubAppErrorOpensSettings(reason: GithubAppErrorReason): boolean {
+  return SETTINGS_REASONS.has(reason);
+}
 
 export function githubAppErrorCopy(reason: GithubAppErrorReason): {
   title: string;
@@ -160,7 +174,12 @@ export function GithubAppNotifications() {
         });
         const copy = githubAppErrorCopy(reason);
         if (copy) {
-          toast.error(copy.title, { description: copy.description });
+          toast.error(copy.title, {
+            description: copy.description,
+            ...(githubAppErrorOpensSettings(reason)
+              ? { action: { label: "Open GitHub settings", onClick: openGithubSettings } }
+              : {}),
+          });
         }
       }),
       onGithubCredentialStoreChanged(() => {

@@ -110,6 +110,27 @@ it("shares one shell, survives detach, and reattaches with a screen snapshot", a
   await service.handle(again.client, frame("PTY_WRITE", { sessionId: "shared", data: "pwd\n" })); expect(native.written).toEqual(["pwd\n"]);
 });
 
+it("keeps the client's scrollback size and replays that history on reattach", async () => {
+  const { scope } = await repositoryFixture(); const native = new FakeProcess(); const sizes: Array<number | undefined> = [];
+  const service = new Terminals(scope, { spawn: async () => native,
+    mirror: (cols, rows, scrollbackBytes) => { sizes.push(scrollbackBytes); return new TerminalMirror(cols, rows, scrollbackBytes); } }); services.push(service);
+  const a = client("a");
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "deep", cols: 120, rows: 24, scrollbackBytes: 10 * 1024 * 1024 }));
+  expect(sizes).toEqual([10 * 1024 * 1024]);
+  for (let i = 0; i < 6000; i++) native.emit(`line ${i}\r\n`);
+  await service.flush();
+  const oldest = async (fields: Record<string, unknown>) => {
+    const b = client("b"); await service.handle(b.client, frame("PTY_CREATE", { sessionId: "deep", cols: 120, rows: 24, ...fields }));
+    const created = b.frames.find(message => message.type === "PTY_CREATED");
+    if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
+    return Number(/line (\d+)/.exec(created.replay ?? "")?.[1]);
+  };
+  // 10 MB keeps all 6,000 lines at 120 columns; the default 2 MB keeps 1,456 rows of history.
+  expect(await oldest({ scrollbackBytes: 10 * 1024 * 1024 })).toBe(0);
+  expect(await oldest({})).toBe(0);
+  expect(await oldest({ scrollbackBytes: 2 * 1024 * 1024 })).toBe(6000 - 24 - 1456 + 1);
+});
+
 it("resumes a dropped view with only the output since its offset, then live output after it", async () => {
   const { scope } = await repositoryFixture(); const native = new FakeProcess();
   const service = new Terminals(scope, { spawn: async () => native }); services.push(service);

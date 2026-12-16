@@ -1,5 +1,7 @@
+import os
 from pathlib import Path
 import plistlib
+import stat
 import sys
 
 from check_release_sign_in import check_release_sign_in
@@ -13,6 +15,14 @@ if app["CFBundleIdentifier"] != "build.zeros.ios.alpha":
 
 bundle = archive / "Products" / app["ApplicationPath"]
 check_release_sign_in(bundle, "build.zeros.ios.alpha")
+try:
+    descriptor = os.open(bundle / "PrivacyInfo.xcprivacy", os.O_RDONLY | os.O_NOFOLLOW)
+except OSError:
+    sys.exit("error: archived app must carry PrivacyInfo.xcprivacy")
+regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+os.close(descriptor)
+if not regular:
+    sys.exit("error: archived app's PrivacyInfo.xcprivacy must be a regular file")
 with (bundle / "Info.plist").open("rb") as file:
     info = plistlib.load(file)
 if info.get("UIDeviceFamily") != [1]:

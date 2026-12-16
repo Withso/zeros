@@ -93,6 +93,21 @@ describe("listenForStopTurnShortcut", () => {
     expect(editor.getText()).toBe("draft");
   });
 
+  it("stops from the composer while Ask agent shows it on the Design canvas", () => {
+    const slot = document.createElement("div");
+    const field = document.createElement("input");
+    slot.append(field);
+    document.querySelector("aside")!.append(slot);
+    press(field);
+    expect(stop).not.toHaveBeenCalled();
+    release();
+    release = listenForStopTurnShortcut({ owner: () => pane, also: () => slot, canStop: () => running, stop });
+    press(field);
+    expect(stop).toHaveBeenCalledOnce();
+    press(document.getElementById("elsewhere")!);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it("stops from the chat surface and from the body", () => {
     press(document.getElementById("transcript")!);
     press(document.body);

@@ -1,0 +1,95 @@
+import type { RemoteAccessEndedReason } from "@zeros/protocol/remote-pairing";
+import type { SshCarrierEvidence } from "./ssh-carrier";
+
+/**
+ * A remote host's state on the controller, chosen strictly from evidence
+ * (gate 2 plan, 2.4 table). The carrier supplies SSH evidence; the Zeros
+ * protocol supplies the ones that need the host's own signed word.
+ *
+ * `not-set-up` and `verify-ssh-key` are enrollment states, not connection
+ * failures: there is no confirmed SSH key to check the host against. Neither
+ * is ever resolved by recording a key automatically; only the owner's
+ * independent confirmation records one.
+ */
+export type RemoteHostConnectionState =
+  /** No SSH key was ever confirmed for this host. */
+  | "not-set-up"
+  /** A paired host whose recorded SSH key is missing or can't be read as exactly one key. */
+  | "verify-ssh-key"
+  | "unreachable"
+  | "ssh-key-changed"
+  | "device-key-changed"
+  | "host-not-running"
+  | "ssh-access-denied"
+  /** Permanent: this controller's access was revoked. */
+  | "access-revoked"
+  /** The grant reached its expiry: it needs renewing. */
+  | "access-expired"
+  /** The grant changed: the controller is admitted again under the current one. */
+  | "permissions-changed";
+
+export type RemoteHostEvidence =
+  | SshCarrierEvidence
+  /** The host's challenge named a different device key than the pin (`signRemoteAdmission` refused it). */
+  | { kind: "device-key-changed" }
+  /** A signed, challenge-bound `access-ended` that verified against the pinned device key. */
+  | { kind: "access-ended"; verified: true; reason: RemoteAccessEndedReason };
+
+/** What the controller knows about the host beyond this run's evidence. */
+export interface RemoteHostContext {
+  /** The host was paired (a device key and SSH key were confirmed) at some point. */
+  paired: boolean;
+}
+
+export interface RemoteHostStateReading {
+  state: RemoteHostConnectionState;
+  /** Why, where one state has several sources. Never shown as a different state. */
+  cause?: string;
+}
+
+/** Revocation is permanent, expiry needs renewal, a grant change needs admission under the current grant. */
+const ACCESS_ENDED: Readonly<Record<RemoteAccessEndedReason, RemoteHostConnectionState>> = {
+  revoked: "access-revoked",
+  expired: "access-expired",
+  "grant-changed": "permissions-changed",
+};
+
+export function remoteHostStateOf(evidence: RemoteHostEvidence, context: RemoteHostContext): RemoteHostStateReading {
+  switch (evidence.kind) {
+    case "ssh-host-key-changed":
+      return { state: "ssh-key-changed" };
+    case "device-key-changed":
+      return { state: "device-key-changed" };
+    case "host-not-running":
+      return { state: "host-not-running" };
+    case "ssh-auth-denied":
+      return { state: "ssh-access-denied" };
+    case "access-ended":
+      return { state: ACCESS_ENDED[evidence.reason] };
+    // No key to verify the host against: never a rotation, never re-pinned here.
+    case "ssh-host-key-unpinned":
+    case "ssh-host-key-unknown":
+      return context.paired ? { state: "verify-ssh-key", cause: "ssh-host-key-missing" } : { state: "not-set-up" };
+    case "ssh-host-key-pin-unverifiable":
+      return context.paired ? { state: "verify-ssh-key", cause: "ssh-host-key-unverifiable" } : { state: "not-set-up", cause: "ssh-host-key-unverifiable" };
+    case "ssh-host-key-pin-mismatch":
+      return context.paired ? { state: "verify-ssh-key", cause: "ssh-host-key-pin-mismatch" } : { state: "not-set-up", cause: "ssh-host-key-pin-mismatch" };
+    case "ssh-host-key-unverified":
+      return { state: "unreachable", cause: "ssh-host-key-unverified" };
+    case "ssh-unreachable":
+      return { state: "unreachable", cause: evidence.cause };
+    case "ended":
+      return { state: "unreachable", cause: "disconnected" };
+  }
+}
+
+/**
+ * Whether the owner must act (pair again, verify the SSH key, renew access or
+ * be admitted again) before this controller executes on the host. The other
+ * states clear when a later connection authenticates. In every state, only a
+ * connected, authenticated and currently granted controller executes.
+ */
+export function remoteHostStateBlocksExecution(state: RemoteHostConnectionState): boolean {
+  return state === "not-set-up" || state === "verify-ssh-key" || state === "ssh-key-changed" || state === "device-key-changed" ||
+    state === "access-revoked" || state === "access-expired" || state === "permissions-changed";
+}

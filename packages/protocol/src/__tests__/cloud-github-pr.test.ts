@@ -25,6 +25,9 @@ describe("cloud GitHub protocol parity", () => {
     [{ op: "gh.prCheckAnnotations", params: { prNumber: 7 } }, false],
     [{ op: "gh.prCheckAnnotations", params: { prNumber: 7, checkRunId: 0 } }, false],
     [{ op: "gh.prCheckAnnotations", params: { prNumber: 7, checkRunId: 1.5 } }, false],
+    [{ op: "gh.prCheckLog", params: { prNumber: 7, checkRunId: 9001 } }, true],
+    [{ op: "gh.prCheckLog", params: { prNumber: 7 } }, false],
+    [{ op: "gh.prCheckLog", params: { prNumber: 7, checkRunId: 0 } }, false],
     [
       {
         op: "gh.prCreate",
@@ -71,6 +74,26 @@ describe("cloud GitHub protocol parity", () => {
           headSha: "a".repeat(40),
           baseSha: "b".repeat(40),
         },
+        expected: authority,
+      },
+      false,
+    ],
+    [
+      {
+        op: "gh.prComment",
+        params: { kind: "approve", prNumber: 7, headSha: "a".repeat(40), baseSha: "b".repeat(40) },
+        expected: authority,
+      },
+      true,
+    ],
+    [
+      { op: "gh.prComment", params: { kind: "approve", prNumber: 7 }, expected: authority },
+      false,
+    ],
+    [
+      {
+        op: "gh.prComment",
+        params: { kind: "approve", prNumber: 7, headSha: "a".repeat(40), baseSha: "b".repeat(40), body: "LGTM" },
         expected: authority,
       },
       false,

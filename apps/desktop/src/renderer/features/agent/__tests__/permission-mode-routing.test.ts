@@ -38,7 +38,7 @@ describe("permission-mode UI routing", () => {
   it("implements a Codex plan here only through the checked Plan exit", () => {
     const source = agentChatSource();
     const start = source.indexOf("<PlanReviewCard codex");
-    const end = source.indexOf("onImplementInChild", start);
+    const end = source.indexOf("onImplementInNewChat", start);
     const card = source.slice(start, end);
     expect(card).toContain("implementCodexPlanHere({");
     expect(card).toContain("exitPlanMode,");

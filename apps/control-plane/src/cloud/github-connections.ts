@@ -65,6 +65,17 @@ const installationPage = z.object({
   installations: z.array(z.object({ id: githubId, app_id: githubId, suspended_at: z.string().nullable() })).max(100),
 });
 const installationRepositories = z.object({ repositories: z.array(githubRepositorySchema).max(100) });
+/** Most recently pushed first; never-pushed last; then by full name so pages stay stable. */
+export function byRecentPush(a: z.infer<typeof githubRepositorySchema>, b: z.infer<typeof githubRepositorySchema>): number {
+  const pushed = (row: typeof a) => (row.pushed_at ? Date.parse(row.pushed_at) : NaN);
+  const left = pushed(a), right = pushed(b);
+  if (Number.isFinite(left) || Number.isFinite(right)) {
+    if (!Number.isFinite(left)) return 1;
+    if (!Number.isFinite(right)) return -1;
+    if (left !== right) return right - left;
+  }
+  return `${a.owner.login}/${a.name}`.toLowerCase().localeCompare(`${b.owner.login}/${b.name}`.toLowerCase());
+}
 const repositoryOption = (row: z.infer<typeof githubRepositorySchema>) => ({
   id: String(row.id),
   owner: row.owner.login,
@@ -671,7 +682,7 @@ export class CloudGithubConnections {
     if (access.material.method === "github-app")
       return { generation: access.generation, ...(await this.installedRepositories(access.api.http, page)) };
     const rows = await access.api.http.json(
-      `/user/repos?sort=full_name&per_page=100&page=${page}`,
+      `/user/repos?sort=pushed&direction=desc&per_page=100&page=${page}`,
       z.array(githubRepositorySchema).max(100),
     );
     return {
@@ -701,8 +712,7 @@ export class CloudGithubConnections {
         if (index === 10) { truncated = true; break; }
       }
     }
-    const sorted = [...reachable.values()].filter((row) => !row.archived && !row.disabled)
-      .sort((a, b) => `${a.owner.login}/${a.name}`.toLowerCase().localeCompare(`${b.owner.login}/${b.name}`.toLowerCase()));
+    const sorted = [...reachable.values()].filter((row) => !row.archived && !row.disabled).sort(byRecentPush);
     const more = sorted.length > page * 100;
     return {
       repositories: sorted.slice((page - 1) * 100, page * 100).map(repositoryOption),

@@ -1,12 +1,13 @@
 import { isAttentionUpdate } from "@zeros/protocol/agent-events";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey,
   type AgentNotificationKind, type NotifyUserChat } from "../../../shared/notify-user";
-import { finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
+import { chatInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
 import { chatAgentActivity } from "../features/agent/agent-activity";
 import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import type { AgentSessionState } from "../features/agent/use-agent-session";
 import { toast } from "../shared/ui/primitives/elements";
+import type { ToastAction } from "../shared/ui/primitives/elements/toast";
 import { cloudWorkspaceDocumentTitle } from "../shared/lib/workspace-name";
 import { workspaceLabel } from "../shell/workspace-tabs";
 import { cloudWorkspaceDocumentById, getCloudWorkspaceRows, refreshCloudWorkspaceCatalog } from "../state/cloud-workspace-catalog";
@@ -14,6 +15,7 @@ import { withFolderWorkspaces } from "../state/local-main-workspace";
 import { loadProjects } from "../state/projects-store";
 import { peekLiveWorkspaceUnion } from "../state/use-projects";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
+import { useWorkspaceStore } from "../state/workspace-store";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./bridge/cloud-workspace-key";
 import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
@@ -61,6 +63,12 @@ function cloudNotificationWorkspaceLabel(workspaceId: string): string {
   return (row ? workspaceLabel(row) : cloudWorkspaceDocumentTitle(doc)).slice(0, 120);
 }
 
+/** The chat's own title for the notification body; main drops an untitled one. */
+function optionalChatTitle(chatId: string): { chatTitle?: string } {
+  const title = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.title;
+  return typeof title === "string" && title.trim() ? { chatTitle: title.slice(0, 4096) } : {};
+}
+
 /** The renderer marks the chat unread; main decides whether the attached worker update merits an OS notification. */
 export function noteAttention(scopedChatId: string, update: unknown): boolean {
   if (!isAttentionUpdate(update)) return false;
@@ -70,6 +78,7 @@ export function noteAttention(scopedChatId: string, update: unknown): boolean {
   if (isElectron() && claimActiveTurn(scopedChatId, update.turnId)) {
     void nativeInvoke("notify_user_attention", { notificationId: update.notificationId, organizationId: chat.organizationId, workspaceId: chat.workspaceId, chatId: chat.id,
       kind: update.kind, workspaceName: cloudNotificationWorkspaceLabel(chat.workspaceId),
+      ...optionalChatTitle(scopedChatId),
       ...(update.turnId ? { turnId: update.turnId } : {}) }).catch(() => {});
   }
   return true;
@@ -109,6 +118,29 @@ function localNotificationWorkspaceLabel(cwd: string | null | undefined): string
   return workspace ? workspaceLabel(workspace) : undefined;
 }
 
+function chatWorkspaceLabel(chatId: string): string | undefined {
+  const target = notificationTarget(chatId);
+  if (target.workspaceId) return cloudNotificationWorkspaceLabel(target.workspaceId) || undefined;
+  const cwd = useSessionsStore.getState().sessions[chatId]?.cwd ??
+    useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.folder;
+  return localNotificationWorkspaceLabel(cwd);
+}
+
+interface BackgroundChatToast { description?: string; action?: ToastAction }
+
+/** A toast about a chat that is not on screen names its workspace and offers
+ * Open, the route a notification click takes. A caller's own action (Retry)
+ * keeps the toast's one action slot. */
+export function backgroundChatToast<T extends BackgroundChatToast>(chatId: string, options: T): T & BackgroundChatToast {
+  if (chatInView(chatId)) return options;
+  const workspace = chatWorkspaceLabel(chatId);
+  return {
+    ...options,
+    ...(workspace ? { description: options.description ? `${workspace} · ${options.description}` : workspace } : {}),
+    action: options.action ?? { label: "Open", onClick: () => { void openNotifiedChat(notificationTarget(chatId)); } },
+  };
+}
+
 function notifyAgent(chatId: string, cwd: string | null | undefined, kind: AgentNotificationKind): void {
   const previous = alertedTurns.get(chatId);
   if (previous?.pending) {
@@ -141,7 +173,7 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
     notifyAgent(chatId, slot.cwd, next);
   };
   void nativeInvoke<boolean>("notify_user_agent", {
-    ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", kind,
+    ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", ...optionalChatTitle(chatId), kind,
     ...(turnId ? { turnId } : {}),
   }).then(settle, () => settle(false));
 }

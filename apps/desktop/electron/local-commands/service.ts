@@ -207,6 +207,8 @@ export class LocalCommandService {
         if (signal.aborted) return;
         const opened = Date.now(), stream = new AbortController();
         let reason = "ended", watchdog: ReturnType<typeof setTimeout> | undefined, first = true;
+        // Why the server said it is ending the stream cleanly; only the log uses it.
+        let stated: string | undefined;
         // A half-dead socket (sleep, network change) can hang a read forever: silence ends it.
         const pet = () => { clearTimeout(watchdog); watchdog = setTimeout(() => { reason = "stale"; stream.abort(); }, STREAM_SILENCE_MS); watchdog.unref?.(); };
         pet();
@@ -215,6 +217,7 @@ export class LocalCommandService {
           for await (const event of this.deps.events(this.device!, AbortSignal.any([signal, stream.signal]))) {
             pet();
             if (event.event === "revoked") { reason = event.data.code; break; }
+            if (event.event === "ending") { stated = event.data.reason; continue; }
             if (event.event === "ready") this.streamLive = true;
             this.onEvent(event);
             if (first) {
@@ -234,7 +237,7 @@ export class LocalCommandService {
           if (reason !== "ended" || first) this.syncPushes = false;
         }
         if (signal.aborted) return;
-        this.log(`channel closed reason=${reason} open_s=${Math.round((Date.now() - opened) / 1000)}`);
+        this.log(`channel closed reason=${reason === "ended" && stated ? stated : reason} open_s=${Math.round((Date.now() - opened) / 1000)}`);
         if (reason === "device_registration_changed") { registration = { ...registration, requestId: randomUUID() }; break; }
         if (authFailure(reason) && !await stillSignedIn()) { this.log("channel stopped reason=signed_out"); return; }
         if (downgradedAt !== null && Date.now() - downgradedAt >= RENEGOTIATE_MS) {

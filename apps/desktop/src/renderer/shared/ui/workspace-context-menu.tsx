@@ -1,6 +1,6 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, CircleStop, Link, Pin, PinOff, RotateCw, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
+import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
@@ -47,6 +47,14 @@ export interface WorkspaceContextMenuProps {
   restartDisabledReason?: string;
   /** Optional placement-owned Stop; only a running cloud row passes it. */
   onStop?: () => void;
+  /** Git workspaces: start a fresh branch from the target in this workspace. */
+  onContinue?: () => void;
+  /** Shown inert while an agent works in the workspace. */
+  continueDisabled?: boolean;
+  /** Sidebar rows: turn the row's name into a field. Omit when this person
+   *  cannot rename the workspace. Runs after the menu has closed, so the field
+   *  keeps focus. */
+  onRename?: () => void;
   /** Sidebar rows: "Open in new tab", or "Go to tab" when it is already open. */
   openInTab?: { label: string; onSelect: () => void };
   /** The right-click target — wrapped as the menu trigger via `asChild`. */
@@ -78,6 +86,9 @@ export function WorkspaceContextMenu({
   onRestart,
   restartDisabledReason,
   onStop,
+  onContinue,
+  continueDisabled = false,
+  onRename,
   openInTab,
   children,
   placement = "pointer",
@@ -110,6 +121,7 @@ export function WorkspaceContextMenu({
 
   // Timestamp of the most recent menu close, used to eat the phantom click above.
   const menuClosedAtRef = useRef(0);
+  const renameRequested = useRef(false);
   // Clone the trigger to intercept its click in the CAPTURE phase — this runs
   // before the trigger's own onClick (Dashboard/Repo) and before any inner
   // "open" button's onClick (top-bar tab), so a single stopPropagation cancels
@@ -159,7 +171,14 @@ export function WorkspaceContextMenu({
       <ContextMenuTrigger asChild placement={placement}>
         {guardedTrigger}
       </ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent
+        onCloseAutoFocus={(event) => {
+          if (!renameRequested.current) return;
+          renameRequested.current = false;
+          event.preventDefault();
+          onRename?.();
+        }}
+      >
         {openInTab && (
           <>
             <ContextMenuItem onSelect={openInTab.onSelect}>
@@ -168,6 +187,12 @@ export function WorkspaceContextMenu({
             </ContextMenuItem>
             {(!folderWorkspace || canCopyLink) && <ContextMenuSeparator />}
           </>
+        )}
+        {!folderWorkspace && onRename && (
+          <ContextMenuItem onSelect={() => { renameRequested.current = true; }}>
+            <Pencil />
+            <span>Rename…</span>
+          </ContextMenuItem>
         )}
         {!folderWorkspace && !reader && <ContextMenuSub>
           <ContextMenuSubTrigger>
@@ -189,6 +214,13 @@ export function WorkspaceContextMenu({
             ))}
           </ContextMenuSubContent>
         </ContextMenuSub>}
+
+        {!folderWorkspace && !reader && onContinue && (
+          <ContextMenuItem onSelect={onContinue} disabled={continueDisabled || archiving}>
+            <GitBranchPlus />
+            <span>Continue on new branch</span>
+          </ContextMenuItem>
+        )}
 
         {(canCopyLink || canCopyCloudLink) && (
           <ContextMenuItem

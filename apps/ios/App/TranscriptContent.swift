@@ -31,21 +31,44 @@ nonisolated struct TranscriptTool: Equatable, Sendable {
     let detail: TranscriptText
     let preview: String
     let fullOutput: String
+    /// The row as the Mac draws it.
+    let face: ToolFace
+}
+
+/// A plan the agent wrote in Plan mode, waiting for approval while `pending`. A plan the workspace set aside (its
+/// turn ended before an answer) carries the review id the answer names.
+nonisolated struct TranscriptPlan: Equatable, Sendable {
+    let text: TranscriptText
+    let blocks: [MarkdownBlock]
+    let reviewID: String?
+    let pending: Bool
+}
+
+/// A photo or file sent with a message. History keeps only its name, never the bytes.
+nonisolated struct TranscriptAttachment: Equatable, Sendable {
+    /// The full name, for Copy.
+    let name: String
+    /// The name bounded for display.
+    let label: String
+    let isImage: Bool
 }
 
 nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
     enum Content: Equatable, Sendable {
-        case user(TranscriptText), assistant(TranscriptText, [MarkdownBlock]), system(TranscriptText)
-        case tool(TranscriptTool), thinking(TranscriptText?), question(TranscriptText)
+        case user(TranscriptText, [TranscriptAttachment]), assistant(TranscriptText, [MarkdownBlock]), system(TranscriptText)
+        case tool(TranscriptTool), thinking(TranscriptText?), question(TranscriptText), plan(TranscriptPlan)
         case notice(TranscriptText, error: Bool), mode(String, TranscriptText?)
         case unsupported, hidden
     }
     let id: String
     let parent: String?
     let content: Content
+    /// When the row was stored, in milliseconds; nil when unknown.
+    var createdAt: Int?
 
-    init(id: String, kind: String, payload: String, markdown: (String, String) -> [MarkdownBlock]) {
+    init(id: String, kind: String, payload: String, createdAt: Int? = nil, markdown: (String, String) -> [MarkdownBlock]) {
         self.id = id
+        self.createdAt = createdAt
         guard let f = try? JSONDecoder().decode([String: CloudJSONValue].self, from: Data(payload.utf8)) else {
             parent = nil
             content = .unsupported
@@ -67,13 +90,23 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
             guard let text = f["text"]?.string else { content = .unsupported; return }
             let bounded = TranscriptText(text)
             switch f["role"] {
-            case .string("user"): content = .user(bounded)
+            case .string("user"): content = .user(bounded, Self.attachments(f))
             case .string("agent"), .string("assistant"): content = .assistant(bounded, markdown(id, bounded.visible))
             case .string("system"): content = .system(bounded)
             default: content = .unsupported
             }
         case "tool":
             guard let title = f["title"]?.string, let callID = f["toolCallId"]?.string else { content = .unsupported; return }
+            // Claude's ExitPlanMode with a plan body is a plan to review, drawn as its own card.
+            if title.caseInsensitiveCompare("ExitPlanMode") == .orderedSame,
+               let body = f["rawInput"]?.objectValue?["plan"]?.string,
+               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let text = TranscriptText(body)
+                content = .plan(.init(text: text, blocks: markdown(id, text.visible),
+                                      reviewID: f["rawOutput"]?.objectValue?["zerosPlanReview"]?.string,
+                                      pending: f["status"] == .string("pending")))
+                return
+            }
             let input = f["rawInput"]?.toolText
             let output = [f["rawOutput"]?.toolText, f["content"]?.toolText].compactMap { $0 }.joined(separator: "\n")
             let detail = TranscriptText([input, output].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -81,7 +114,8 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
             content = .tool(.init(callID: callID, mergeKey: f["mergeKey"]?.string,
                                   title: TranscriptText(title, limit: 200).visible,
                                   kind: f["toolKind"]?.string.map { TranscriptText($0, limit: 40).visible },
-                                  detail: detail, preview: String(preview), fullOutput: output.isEmpty ? detail.full : output))
+                                  detail: detail, preview: String(preview), fullOutput: output.isEmpty ? detail.full : output,
+                                  face: ToolFace(fields: f)))
         case "question":
             guard case let .array(questions) = f["questions"] else { content = .unsupported; return }
             let prompts = questions.compactMap { question -> String? in
@@ -107,13 +141,33 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
 
     var copyText: String {
         switch content {
-        case .user(let t), .assistant(let t, _), .system(let t), .question(let t), .notice(let t, _): t.full
+        case .user(let t, let attachments):
+            ([t.full] + attachments.map(\.name)).filter { !$0.isEmpty }.joined(separator: "\n")
+        case .assistant(let t, _), .system(let t), .question(let t), .notice(let t, _): t.full
+        case .plan(let plan): plan.text.full
         case .tool(let t): [t.title, t.detail.full].filter { !$0.isEmpty }.joined(separator: "\n")
         case .thinking(let text): text?.full ?? String(localized: "Thinking (redacted)")
         case let .mode(label, reason): [label, reason?.full].compactMap { $0 }.joined(separator: "\n")
         case .unsupported: String(localized: "This message isn’t supported in this version")
         case .hidden: ""
         }
+    }
+}
+
+extension TranscriptEntry {
+    /// The message's attachment list, or the attachments among its composed segments.
+    nonisolated fileprivate static func attachments(_ fields: [String: CloudJSONValue]) -> [TranscriptAttachment] {
+        func parse(_ items: [CloudJSONValue], segments: Bool) -> [TranscriptAttachment] {
+            items.prefix(100).compactMap { item in
+                guard case .object(let field) = item, let name = field["name"]?.string,
+                      !segments || field["type"] == .string("attachment") else { return nil }
+                return TranscriptAttachment(name: name, label: TranscriptText(name, limit: 200).visible,
+                                            isImage: field["kind"] == .string("image"))
+            }
+        }
+        if case .array(let items) = fields["attachments"], !items.isEmpty { return parse(items, segments: false) }
+        if case .array(let items) = fields["segments"] { return parse(items, segments: true) }
+        return []
     }
 }
 
@@ -167,9 +221,11 @@ nonisolated struct TranscriptPage: Sendable {
         for index in snapshot.rows.keys.sorted() {
             guard let row = snapshot.rows[index] else { continue }
             if let opening = snapshot.turnOpenings[index], !ids.contains(opening.msgId), openings.insert(opening.msgId).inserted {
-                entries.append((nil, .init(id: opening.msgId, kind: opening.kind, payload: opening.payload, markdown: markdown)))
+                entries.append((nil, .init(id: opening.msgId, kind: opening.kind, payload: opening.payload,
+                                           createdAt: opening.createdAt, markdown: markdown)))
             }
-            entries.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, markdown: markdown)))
+            entries.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt,
+                                         markdown: markdown)))
         }
         struct MergeSlot: Hashable { let parent: String?; let key: String }
         var latest: [MergeSlot: String] = [:]
@@ -193,5 +249,93 @@ nonisolated struct TranscriptPage: Sendable {
                 previousTool = entry.tool != nil ? index : nil
             }
         }
+        footers = Self.footers(groups.flatMap(\.entries))
+        parkedPlan = Self.parkedPlan(groups.flatMap(\.entries))
+        asksQuestion = Self.asksQuestion(groups.flatMap(\.entries))
     }
+
+    /// The chat's newest row is a question from the agent: open the live connection to answer it.
+    private(set) var asksQuestion = false
+
+    nonisolated static func asksQuestion(_ entries: [TranscriptEntry]) -> Bool {
+        for entry in entries.reversed() {
+            switch entry.content {
+            case .question: return true
+            case .hidden, .unsupported, .thinking: continue
+            default: return false
+            }
+        }
+        return false
+    }
+
+    /// The plan the phone can answer: the newest set-aside plan with no message from you after it, as the Mac reads it.
+    private(set) var parkedPlan: String?
+
+    nonisolated static func parkedPlan(_ entries: [TranscriptEntry]) -> String? {
+        for entry in entries.reversed() {
+            switch entry.content {
+            case .user: return nil
+            case .plan(let plan) where plan.pending && plan.reviewID.map(isReviewID) == true: return entry.id
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func isReviewID(_ id: String) -> Bool { id.utf8.count == 36 && UUID(uuidString: id) != nil }
+
+    /// A footer under the last answer of each turn, keyed by that answer's entry.
+    private(set) var footers: [String: TurnFooter] = [:]
+
+    /// Turns start at each message from you; a turn's footer sits under its last answer, with the time from your
+    /// message to that answer and the tools the agent used on the way.
+    nonisolated static func footers(_ entries: [TranscriptEntry]) -> [String: TurnFooter] {
+        var turns: [(answer: TranscriptEntry, start: Int?, tools: Int, last: Bool)] = []
+        var start: Int?
+        var tools = 0
+        var answer: TranscriptEntry?
+        for entry in entries {
+            switch entry.content {
+            case .user:
+                if let answer { turns.append((answer, start, tools, false)) }
+                start = entry.createdAt
+                tools = 0
+                answer = nil
+            case .tool: tools += 1
+            case .assistant: answer = entry
+            default: break
+            }
+        }
+        if let answer { turns.append((answer, start, tools, true)) }
+        var result: [String: TurnFooter] = [:]
+        for turn in turns {
+            guard case .assistant(let text, _) = turn.answer.content else { continue }
+            var parts: [String] = []
+            if let start = turn.start, let end = turn.answer.createdAt, let duration = runDuration(milliseconds: end - start) {
+                parts.append(String(localized: "Worked for \(duration)"))
+            }
+            if turn.tools > 0 {
+                parts.append(turn.tools == 1 ? String(localized: "1 tool") : String(localized: "\(turn.tools) tools"))
+            }
+            result[turn.answer.id] = TurnFooter(markdown: text.full, summary: parts.isEmpty ? nil : parts.joined(separator: " · "),
+                                                isLast: turn.last)
+        }
+        return result
+    }
+}
+
+/// What a finished turn ends with: copy and share for its answer, and how long it took.
+nonisolated struct TurnFooter: Equatable, Sendable {
+    let markdown: String
+    let summary: String?
+    /// The newest turn on the page, with no message from you after it: it may still be running.
+    let isLast: Bool
+}
+
+/// Markdown as the reader sees it: emphasis, links and code marks dropped, line breaks kept.
+nonisolated func plainText(markdown: String) -> String {
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                                                          failurePolicy: .returnPartiallyParsedIfPossible)
+    guard let parsed = try? AttributedString(markdown: markdown, options: options) else { return markdown }
+    return String(parsed.characters)
 }

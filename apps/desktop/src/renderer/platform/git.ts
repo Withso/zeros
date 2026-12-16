@@ -9,16 +9,12 @@ import type {
 import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
+import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
-import { readCloudPr, readCloudPrCheckAnnotations } from "./cloud-pr-direct";
+import { readCloudPr, readCloudPrCheckAnnotations, readCloudPrCheckLog } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
 import { rememberPrMergeAccess } from "./pr-merge-access";
-import {
-  GITHUB_MERGE_METHODS,
-  GITHUB_REVIEW_KEY,
-  readPreferredMergeMethod,
-  selectMergeMethod,
-} from "./pr-merge-method";
+import { defaultGithubMergeMethod, rememberPrMergeMethods } from "./pr-merge-method";
 import type { DesignCanvasItemInput } from "./bridge/design-bridge";
 import type {
   WorkingDirectoriesWire,
@@ -39,6 +35,7 @@ import {
   bridgeGitBlame,
   bridgeGitBranches,
   bridgeGitRemoteBranches,
+  bridgeGitCreateBranchFrom,
   bridgeGitStage,
   bridgeGitDiscard,
   bridgeGitUnstage,
@@ -57,6 +54,7 @@ import {
   bridgeGhPrSync,
   bridgeGhPrChecks,
   bridgeGhPrCheckAnnotations,
+  bridgeGhPrCheckLog,
   bridgeGhPrRerunFailed,
   bridgeGhPrCommits,
   bridgeGhPrReviews,
@@ -78,6 +76,7 @@ import {
   bridgeGhPrComment,
   bridgeGhPrList,
   bridgeGhBranchList,
+  bridgeGhRepoList,
   bridgeWorkspaceCreate,
   bridgeWorkspaceGet,
   bridgeWorkspaceRename,
@@ -164,7 +163,7 @@ import {
   type DesignApiMutationReplyWire,
   type DesignFrameGeometryWire,
   type DesignFrameInUseWire,
-  type DesignTextFrameSeedWire,
+  type DesignFrameSeedWire,
   type DesignFrameSummaryWire,
   type DesignLintReportWire,
   type DesignMutationReplyWire,
@@ -195,6 +194,7 @@ export type {
   DesignFrameGeometryWire,
   DesignFrameInUseWire,
   DesignTextFrameSeedWire,
+  DesignFrameSeedWire,
   DesignFrameSummaryWire,
   DesignFoundationRevisionWire,
   DesignFoundationOpenWire,
@@ -274,6 +274,9 @@ export interface Workspace {
   prNumber: number | null;
   prState: PrState | null;
   prUrl: string | null;
+  /** The pull request's title as last read from GitHub; older engines and
+   * control planes omit it. */
+  prTitle?: string | null;
   agentId: string | null;
   lastActiveAt: number | null;
   /** Stopped means the run ended without a result; null or omitted means no known run. */
@@ -307,6 +310,7 @@ export interface WorkspaceRepository {
   prNumber: number | null;
   prState: PrState | null;
   prUrl: string | null;
+  prTitle?: string | null;
   /** A later repository of a cloud workspace of several: whether its environment files could be added. */
   environment?: "failed" | "unavailable";
 }
@@ -401,6 +405,19 @@ export interface PR {
   requestedReviewers?: PrPerson[];
   assignees?: PrPerson[];
   labels?: PrLabel[];
+  /** GitHub's review decision; null when the base branch requires no review.
+   *  Absent when it could not be read (older engines included). */
+  reviewDecision?: PrReviewDecision | null;
+  /** The PR's place in its base branch's merge queue; null when it is not
+   *  queued. Absent when it could not be read (older engines included). */
+  mergeQueue?: PrMergeQueueEntry | null;
+}
+
+export type PrReviewDecision = "approved" | "changes_requested" | "review_required";
+
+export interface PrMergeQueueEntry {
+  /** 1-based; null when GitHub did not report it. */
+  position: number | null;
 }
 
 export interface PrPerson {
@@ -443,6 +460,8 @@ export type CreateWorkspaceArgs = {
   /** A non-default `baseBranch` is continued: pushes go to it, the target is
    *  the repository default. */
   continueSource?: boolean;
+  /** Create's "Merge into": the target instead of the default or the PR's base. */
+  targetBranch?: string;
   prompt?: string;
   setupScript?: string;
   copyPaths?: string[];
@@ -757,7 +776,7 @@ export async function designCreateFrame(
   workspaceId: string,
   title?: string,
   geometry?: DesignFrameGeometryWire,
-  seed?: DesignTextFrameSeedWire,
+  seed?: DesignFrameSeedWire,
   pageId?: string,
 ): Promise<{
   frame: DesignFrameSummaryWire;
@@ -1081,6 +1100,8 @@ export interface ArchiveResult {
   archiveSnapshot?: string | null;
   /** Older engines can omit the row; the caller updates its existing row from these fields. */
   workspace?: Workspace;
+  /** An optional archive script failed and the archive went ahead: its error. */
+  archiveScriptError?: string;
 }
 
 export interface RestoreResult {
@@ -1158,11 +1179,22 @@ export async function workspaceContinueOnNewBranch(args: {
   workspaceId: string;
   baseBranch?: string;
   mergedSha?: string;
-}): Promise<{ branch: string; conflicts?: string[] }> {
+}): Promise<{ branch: string; conflicts?: string[]; startCommit?: string }> {
   return bridgeWorkspaceContinueOnNewBranch(
     requireBridge("continue on a new branch"),
     args,
   );
+}
+
+/** Create `newBranchName` at `sourceBranch` (a ref or commit). A cloud worker
+ * also switches to it, carrying compatible edits; the Local engine only
+ * creates the ref. */
+export async function gitCreateBranchFrom(args: {
+  workspaceId: string;
+  sourceBranch: string;
+  newBranchName: string;
+}): Promise<void> {
+  return bridgeGitCreateBranchFrom(requireBridge("create a branch"), args);
 }
 
 export async function workspaceCreateFromBranch(args: {
@@ -1296,6 +1328,7 @@ export async function workspaceInitRepo(
       "Creating a project is only available in the Zeros desktop app.",
     );
   }
+  refuseRemoteValues(args.parentFolder);
   return nativeInvoke<InitRepoResult>("workspace_init_repo", args);
 }
 
@@ -1318,6 +1351,7 @@ export async function workspaceClone(
       "Cloning a repository is only available in the Zeros desktop app.",
     );
   }
+  refuseRemoteValues(args.parentFolder);
   return nativeInvoke<CloneRepoResult>("workspace_clone", args);
 }
 
@@ -1336,6 +1370,7 @@ export interface InspectFolderResult {
 export async function workspaceInspectFolder(
   folderPath: string,
 ): Promise<InspectFolderResult> {
+  refuseRemoteValues(folderPath);
   return nativeInvoke<InspectFolderResult>("workspace_inspect_folder", {
     path: folderPath,
   });
@@ -1525,6 +1560,8 @@ async function readWorkspaceFileListing(
   } = {},
 ): Promise<WorkspaceFileListing> {
   if (!cwd) return { files: [] };
+  // A remote checkout is not on this machine: no native listing, no Local engine.
+  refuseRemoteValues(cwd);
   const listViaBridge = async (): Promise<WorkspaceFileListing> => {
     const bridge = requireBridge("list repository files");
     let workspaceId = cwd;
@@ -1561,6 +1598,7 @@ export async function listIgnoredEntries(
   dir?: string,
 ): Promise<string[]> {
   if (!cwd || !isNativeRuntime()) return [];
+  refuseRemoteFile(cwd, dir);
   const bridge = requireBridge("list ignored files");
   if (isCloudWorkspace(cwd)) return bridgeIgnoredEntries(bridge, cwd, dir, true);
   let workspaceId = cwd;
@@ -2073,7 +2111,8 @@ export async function ghPrMarkReady(args: {
 export async function ghPrUpdate(args: {
   workspaceId: string;
   prNumber: number;
-  body: string;
+  title?: string;
+  body?: string;
   revision?: PrViewRevision;
 }): Promise<PR> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prUpdate", args);
@@ -2097,8 +2136,10 @@ export async function ghPrGet(args: {
   if (cloud) {
     const scope = cloudGithubPrScope(args.workspaceId);
     const pr = await cloud as PR;
-    if (cloudGithubPrScope(args.workspaceId) === scope)
+    if (cloudGithubPrScope(args.workspaceId) === scope) {
       rememberPrMergeAccess(args.workspaceId, args.prNumber, pr.canMerge);
+      rememberPrMergeMethods(args.workspaceId, args.prNumber, pr.allowedMergeMethods);
+    }
     return pr;
   }
   const bridge = requireBridge("read the pull request");
@@ -2106,8 +2147,10 @@ export async function ghPrGet(args: {
   const pending = inflightPrGets.get(key);
   if (pending) return pending;
   const request = bridgeGhPrGet(bridge, args).then((pr) => {
-    if (getActiveBridge() === bridge)
+    if (getActiveBridge() === bridge) {
       rememberPrMergeAccess(args.workspaceId, args.prNumber, pr.canMerge);
+      rememberPrMergeMethods(args.workspaceId, args.prNumber, pr.allowedMergeMethods);
+    }
     return pr;
   }).finally(() => {
     if (inflightPrGets.get(key) === request) inflightPrGets.delete(key);
@@ -2135,6 +2178,11 @@ export async function ghPrSync(workspaceId: string): Promise<PR | null> {
 }
 
 export interface GithubBranch { name: string; isDefault: boolean }
+export interface GithubRepositoryRow { owner: string; name: string; private: boolean; pushedAt: string | null }
+/** The Mac's GitHub account's own repositories, most recently pushed first. */
+export async function ghRepoList(): Promise<GithubRepositoryRow[]> {
+  return bridgeGhRepoList(requireBridge("list GitHub repositories"));
+}
 export async function ghBranchList(args: { owner: string; repo: string }): Promise<GithubBranch[]> {
   return bridgeGhBranchList(requireBridge("list GitHub branches"), args);
 }
@@ -2161,7 +2209,11 @@ export async function ghPrMerge(args: {
 }): Promise<{ sha: string }> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMerge", args);
   if (cloud) return cloud as Promise<{ sha: string }>;
-  return bridgeGhPrMerge(requireBridge("merge the pull request"), withoutRevision(args));
+  // GitHub's own head fence: a push since the reviewed head refuses the merge instead of merging unseen commits.
+  return bridgeGhPrMerge(requireBridge("merge the pull request"), {
+    ...withoutRevision(args),
+    ...(args.revision?.headSha ? { expectedHeadSha: args.revision.headSha } : {}),
+  });
 }
 
 export async function ghPrMergeDefault(
@@ -2176,11 +2228,7 @@ export async function ghPrMergeDefault(
     throw new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
   if (pr.canMerge === false)
     throw new Error("Your GitHub connection needs write access to merge this pull request.");
-  const { allowedMergeMethods } = pr;
-  const method = selectMergeMethod(
-    GITHUB_MERGE_METHODS.filter((method) => allowedMergeMethods?.includes(method) ?? true),
-    readPreferredMergeMethod(GITHUB_REVIEW_KEY),
-  );
+  const method = defaultGithubMergeMethod(pr.allowedMergeMethods);
   if (!method)
     throw new Error("This repository has no merge method enabled.");
   return ghPrMerge({ ...args, method, revision: { headSha: pr.headSha, baseSha: pr.baseSha } });
@@ -2208,8 +2256,17 @@ export interface PrCheckAnnotations {
   reason: string | null;
 }
 
+/** The end of a GitHub Actions job's log: null when the log is too large to read; `truncated` when earlier lines were
+ *  left out. */
+export interface PrCheckLog {
+  log: string | null;
+  truncated: boolean;
+}
+
+/** A deploy-like commit status or a GitHub deployment of the head commit. */
 export interface PrDeployment {
   environment: string;
+  /** Commit status state, or a GitHub deployment's latest status state, lowercase. */
   state: string;
   description: string | null;
   url: string | null;
@@ -2259,6 +2316,8 @@ export interface PrTimelineItem {
   body: string;
   url: string | null;
   createdAt: number;
+  /** When the body was last edited; absent from older engines and control planes. */
+  editedAt?: number | null;
 }
 
 export async function ghPrChecks(args: {
@@ -2293,6 +2352,21 @@ export async function ghPrCheckAnnotations(args: {
   const reason = (reply as { reason?: unknown } | null)?.reason;
   if (reason !== null && typeof reason !== "string") throw new Error("Check details are unavailable.");
   return { reason: reason || null };
+}
+
+/** A GitHub Actions job's log, read only when someone opens its check. A reader without this read (an older engine or
+ *  control plane) rejects. */
+export async function ghPrCheckLog(args: {
+  workspaceId: string;
+  prNumber: number;
+  checkRunId: number;
+}): Promise<PrCheckLog> {
+  const cloud = readCloudPrCheckLog(args.workspaceId, args.prNumber, args.checkRunId,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prCheckLog", args));
+  const reply = (await (cloud ?? bridgeGhPrCheckLog(requireBridge("read a check's log"), args))) as
+    { log?: unknown; truncated?: unknown } | null;
+  if (!reply || (reply.log !== null && typeof reply.log !== "string")) throw new Error("The log is unavailable.");
+  return { log: reply.log, truncated: reply.truncated === true };
 }
 
 /** Refuse to rerun failures if the pull request no longer points at the displayed head. */
@@ -2359,6 +2433,13 @@ export function isGitErrorShape(err: unknown): err is GitErrorShape {
     "code" in err &&
     typeof (err as GitErrorShape).code === "string"
   );
+}
+
+/** GitHub (Local) or the control plane (cloud) refused a write because the PR moved past the reviewed head. */
+export function isPrChangedError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const { code } = err as { code?: unknown };
+  return code === "PR_CHANGED" || code === "github_pr_changed";
 }
 
 export function gitErrorDescription(err: unknown): string {

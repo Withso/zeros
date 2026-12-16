@@ -73,3 +73,15 @@ describe("Create drafts across the placement control", () => {
     expect(reopened.get(mac)).toBeUndefined();
   });
 });
+
+describe("Create drafts and remote destinations", () => {
+  it("never stores or carries a draft for a remote project", () => {
+    const store = open();
+    const remote = key("local", "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002");
+    expect(() => store.set(remote, draft("secret"))).toThrow();
+    store.set(key(), draft("here"));
+    expect(store.carry(key(), remote)).toBe(false);
+    expect(store.get(key())?.draft.text).toBe("here");
+    expect(store.carry(key(), key("local", "remote:broken"))).toBe(false);
+  });
+});

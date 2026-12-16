@@ -50,6 +50,8 @@ import {
   mutateDesignNodeStyles,
   validateDesignCssValue,
   rebaseDesignHtmlReferences,
+  designNodeHtmlInsertion,
+  healDesignHtmlIdentities,
 } from "@zeros/design-web";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { designNodeIdSchema } from "@zeros/design-core";
@@ -121,7 +123,23 @@ export interface DesignFrameCreateInput {
     fixedSize: boolean;
     /** The last typography the user chose, as CSS properties. */
     typography?: Readonly<Record<string, string | null>>;
+  } | {
+    /** Markup captured from a live page, placed inside the frame's root. */
+    kind: "capture";
+    html: string;
   };
+}
+
+/** Captured markup is checked like any authored fragment; past this it is
+ * refused rather than cut. */
+export const DESIGN_CAPTURE_HTML_MAX = 400_000;
+
+/** A new frame whose root holds captured markup. The fragment passes the same
+ * checks as any HTML write (no scripts, handlers or outside references), and
+ * only the new elements take layer ids. */
+function designCaptureFrameSource(seed: string, rootId: string, html: string, file: string): string {
+  const inserted = designNodeHtmlInsertion(seed, rootId, html, "replace-inner", file);
+  return healDesignHtmlIdentities(inserted.source, { within: inserted }).source;
 }
 
 const TEXT_SEED_TYPOGRAPHY = new Set(["font-family", "font-size", "font-weight", "font-style", "letter-spacing", "line-height"]);
@@ -225,11 +243,15 @@ async function createDesignFramesUnlocked(
       const geometry = input.geometry
         ? normalizeGeometry(input.geometry, automaticGeometry)
         : automaticGeometry;
-      const textSeed = input.seed;
+      const textSeed = input.seed?.kind === "text" ? input.seed : undefined;
+      const captureSeed = input.seed?.kind === "capture" ? input.seed : undefined;
+      if (captureSeed && captureSeed.html.length > DESIGN_CAPTURE_HTML_MAX) {
+        throw new Error("Captured markup is too large for one frame.");
+      }
       if (textSeed && textSeed.text.length > 10_000) {
         throw new Error("Design text is too long.");
       }
-      const source = textSeed
+      const seeded = textSeed
         ? TEXT_FRAME_SEED(
             title,
             assertDesignNodeId(textSeed.nodeId),
@@ -249,6 +271,7 @@ async function createDesignFramesUnlocked(
             // With synced app styles the frame shows the app's page background.
             styledFrames,
           );
+      const source = captureSeed ? designCaptureFrameSource(seeded, `${oid}-main`, captureSeed.html, file) : seeded;
       const kind = textSeed ? "text" : "frame";
       const metadata = { id: `frame_${randomUUID().replace(/-/g, "")}`, title, kind } as const;
       reserved.add(portableDesignName(file));

@@ -3,11 +3,11 @@ import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
-import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import type { SessionToolInventoryEntry, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
-import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
+import { CLAUDE_MID_RUN_CONTEXT_REFRESH_MS, mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
@@ -16,7 +16,7 @@ import { persistCompileCache } from "../../compile-cache";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { InputQueue, createDeferred, type Deferred } from "./input-queue";
 import { isClaudeBackgroundAcknowledgement, isUnownedClaudeResult } from "./result-ownership";
-import { ClaudeStreamTranslator } from "./translator";
+import { ClaudeStreamTranslator, isScheduledWakeupTaskId } from "./translator";
 import { isClaudeParentProgress } from "./event-feedback";
 import { hasClaudeModelContent } from "./first-content";
 import { normalizeProviderError } from "../shared/provider-error";
@@ -24,6 +24,7 @@ import { retainProviderFailure } from "../../provider-failure";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
 import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
+import { WorkspaceError } from "../../workspace/scope";
 
 export const CLAUDE_VERSION = "0.3.341";
 interface NativeQuery extends AsyncIterable<unknown> {
@@ -32,7 +33,9 @@ interface NativeQuery extends AsyncIterable<unknown> {
   setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
   supportedCommands?: () => Promise<unknown[]>;
+  supportedAgents?: () => Promise<unknown[]>;
   mcpServerStatus?: Query["mcpServerStatus"];
+  stopTask?: Query["stopTask"];
 }
 /** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
 let sdkQuery: Promise<NonNullable<ClaudeOptions["query"]>> | undefined;
@@ -66,6 +69,7 @@ interface Process {
   skills?: Set<string>; commandRevision?: number;
   /** The auto-compact window this query's flag layer holds; absent = none. */
   autoCompactWindow?: number;
+  contextReadAt?: number;
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
@@ -232,7 +236,8 @@ export class ClaudeDriver implements Driver {
       return mcpInventory(servers.filter(server => server.status !== "disabled").map((server): SessionToolInventoryEntry => ({
         ...mcpRowIdentity(server.name),
         // Upstream error text can carry private configuration; never show it.
-        ...(server.status === "connected" ? { status: "connected" } : server.status === "pending" ? { status: "connecting" }
+        ...(server.status === "connected" ? { status: "connected", ...(Array.isArray(server.tools) ? { toolCount: Math.min(server.tools.length, 100_000) } : {}) }
+          : server.status === "pending" ? { status: "connecting" }
           : server.status === "needs-auth" ? { status: "needs-auth", detail: "This server needs sign-in." }
           : { status: "error", detail: "Claude could not connect to this server." }),
       })), "ready");
@@ -311,6 +316,17 @@ export class ClaudeDriver implements Driver {
       });
       process.autoCompactWindow = config.autoCompactWindow;
     } catch { console.warn("[claude] Live settings update failed; selections remain set for the next query."); }
+  }
+
+  async stopBackgroundTask(taskId: string): Promise<void> {
+    const process = this.process;
+    if (!process || this.disposed) throw new WorkspaceError("VALIDATION_FAILED", "That background task is no longer running.");
+    // A wake-up is a cron entry outside the SDK task registry; Stop retires the query that holds it.
+    if (isScheduledWakeupTaskId(taskId)) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Stop the chat to cancel a wake-up.");
+    if (!process.query.stopTask) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This Claude version cannot stop background tasks.");
+    try { await process.query.stopTask(taskId); }
+    // Native error text can carry private paths or commands.
+    catch { throw new WorkspaceError("VALIDATION_FAILED", "Claude could not stop that background task."); }
   }
 
   interrupt(): Promise<void> {
@@ -544,6 +560,8 @@ export class ClaudeDriver implements Driver {
           this.resumed = true;
           this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "provider_binding_update", providerBinding: providerBindingForResume("claude", this.nativeSessionId!) } });
         }
+        // Long runs move the gauge between replies too. Child agents do not.
+        if (accepted && root && frame.type === "assistant" && !this.stopping) this.emitContextUsage(process, true);
         if (!isResult) continue;
         // Like Local, refresh after every accepted settled root run, including
         // turnless compaction/continuations. A control read never holds a turn.
@@ -572,6 +590,9 @@ export class ClaudeDriver implements Driver {
           { rawMessage: this.redact(terminalFailure.message) },
         ) : undefined, {
           stopReason: this.mapper!.stopReason, ...(usage ? { usage } : {}), ...(effectiveModel ? { effectiveModel } : {}),
+          // Claude's API time excludes tool runs, so output over it is a speed.
+          ...(typeof frame.duration_api_ms === "number" && Number.isFinite(frame.duration_api_ms) && frame.duration_api_ms > 0
+            ? { apiDurationMs: frame.duration_api_ms } : {}),
         });
       }
     } catch (error) {
@@ -616,6 +637,12 @@ export class ClaudeDriver implements Driver {
     // Best-effort metadata; provider errors can contain account information.
     try { commands = await process.query.supportedCommands(); } catch { return; }
     if (Array.isArray(commands) && process.commandRevision === revision) this.publishCommands(process, commands);
+    if (!process.query.supportedAgents) return;
+    let agents: unknown[];
+    try { agents = await process.query.supportedAgents(); } catch { return; }
+    if (!Array.isArray(agents) || this.process !== process || this.disposed) return;
+    this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "available_subagents_update",
+      availableSubagents: claudeAvailableSubagents(agents) } });
   }
   private publishCommands(process: Process, commands: unknown[]): void {
     if (this.process !== process || this.disposed) return;
@@ -641,16 +668,18 @@ export class ClaudeDriver implements Driver {
     }
   }
 
-  private emitContextUsage(process: Process): void {
+  private emitContextUsage(process: Process, midRun = false): void {
     if (this.disposed || this.process !== process || this.contextUsageModelControl?.process === process ||
         !process.query.getContextUsage) return;
+    // A mid-run refresh never queues behind or overlaps another read.
+    if (midRun && (process.contextRead || Date.now() - (process.contextReadAt ?? 0) < CLAUDE_MID_RUN_CONTEXT_REFRESH_MS)) return;
     const revision = ++this.contextUsageRevision;
     // One SDK control per query at a time. New results invalidate the old
     // reading and coalesce into one follow-up when it settles. A stuck SDK
     // promise cannot accumulate controls or prevent turns/disposal completing.
     if (process.contextRead) return;
     const pending: NonNullable<Process["contextRead"]> = { revision, expired: false };
-    process.contextRead = pending;
+    process.contextRead = pending; process.contextReadAt = Date.now();
     pending.timer = setTimeout(() => { pending.expired = true; pending.timer = undefined; }, 5_000);
     pending.timer.unref?.();
     void (async () => {

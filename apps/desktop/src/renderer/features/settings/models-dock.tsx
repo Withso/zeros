@@ -52,6 +52,7 @@ import {
   setModelPreference,
   useModelPreferencesVersion,
 } from "../agent/model-preferences";
+import { prefersReducedMotion, SOFT_EASE, SOFT_SETTLE_MS } from "@/renderer/shared/ui/motion/soft-motion";
 import { SettingsSection } from "./settings-ui";
 
 export type ProviderModels = ConnectedAgentModels;
@@ -217,6 +218,9 @@ function AgentModelItems({
   );
 }
 
+/** A favorite being dragged: its saved index and the spot it previews. */
+type TileDrag = { from: number; to: number };
+
 function FavoriteTile({
   entry,
   index,
@@ -225,25 +229,32 @@ function FavoriteTile({
   isDefault,
   providers,
   justAdded,
+  drag,
+  onDragTile,
 }: {
   entry: DockEntry;
+  /** Saved order, which every menu action names. */
   index: number;
   count: number;
   label: string;
   isDefault: boolean;
   providers: readonly ProviderModels[];
   justAdded: boolean;
+  drag: TileDrag | null;
+  onDragTile: (next: TileDrag | null) => void;
 }) {
   useModelPreferencesVersion();
   const catalog = accountCatalog(providers, entry);
   const { effort } = resolveModelConfiguration(entry.agentId, entry.model, catalog);
   const hasEffort = effortLevelsFor(entry.agentId, entry.model, catalog).length > 0;
   const iconUrl = providers.find((p) => p.agent.id === entry.agentId)?.agent.icon;
+  // The row places a dragged tile.
   const drop = useDropTarget((payload) => {
-    if (payload.kind === "tile") moveFavorite(payload.index, index);
-    else if (payload.kind === "stamp") makeDefault(index);
-    else replaceFavorite(index, payload.entry);
+    if (payload.kind === "stamp") makeDefault(index);
+    else if (payload.kind === "pill") replaceFavorite(index, payload.entry);
   });
+  const dragging = drag?.from === index;
+  const [menuOpen, setMenuOpen] = React.useState(false);
   const swapAgent = (agentId: string) => {
     if (agentId === entry.agentId) return;
     const models = providers.find((p) => p.agent.id === agentId)?.models ?? [];
@@ -252,16 +263,27 @@ function FavoriteTile({
   };
   return (
     <div className="flex w-24 flex-col items-center gap-1.5" {...drop.props}>
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
             draggable
-            onDragStart={(event) => startDrag(event, { kind: "tile", index })}
+            // A press may start a drag, so the menu opens on click. Radix opens on
+            // press and cancels the native pointerdown, which stops Chromium from
+            // starting a drag; flagging only React's event skips that handler.
+            onPointerDown={(event) => { event.defaultPrevented = true; }}
+            onClick={() => setMenuOpen((open) => !open)}
+            onDragStart={(event) => {
+              startDrag(event, { kind: "tile", index });
+              onDragTile({ from: index, to: index });
+            }}
+            // Escape or a drop outside the row ends without a drop: the saved order returns.
+            onDragEnd={() => onDragTile(null)}
             aria-label={`${label}${isDefault ? ", default" : ""}`}
             className={cn(
               "flex h-auto w-full flex-col items-center gap-1 rounded-lg px-1 pt-2 pb-1.5 font-normal whitespace-normal [&_svg]:size-7",
-              drop.over && "bg-selected-bg",
+              drop.over && !drag && "bg-selected-bg",
+              dragging && "opacity-40",
             )}
           >
             <span className="flex size-8 items-center justify-center overflow-hidden">
@@ -288,6 +310,13 @@ function FavoriteTile({
           />
           <ModelOptionsItems entry={entry} catalog={catalog} />
           <DropdownMenuSeparator />
+          <DropdownMenuItem disabled={index === 0} onSelect={() => moveFavorite(index, index - 1)}>
+            Move left
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={index >= count - 1} onSelect={() => moveFavorite(index, index + 1)}>
+            Move right
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem
             disabled={count <= 1}
             onSelect={() => removeFavorite(index)}
@@ -311,12 +340,11 @@ function FavoriteTile({
   );
 }
 
-function EmptySpot({ index, providers }: { index: number; providers: readonly ProviderModels[] }) {
+function EmptySpot({ index, providers, dragging }: { index: number; providers: readonly ProviderModels[]; dragging: boolean }) {
   const [agentId, setAgentId] = React.useState<string | null>(null);
   const shownAgent = agentId && providers.some((p) => p.agent.id === agentId) ? agentId : providers[0]?.agent.id ?? null;
   const drop = useDropTarget((payload) => {
     if (payload.kind === "pill") addFavorite(payload.entry, index);
-    else if (payload.kind === "tile") moveFavorite(payload.index, index);
   });
   return (
     <div className="flex w-24 flex-col items-center pt-2" {...drop.props}>
@@ -328,7 +356,7 @@ function EmptySpot({ index, providers }: { index: number; providers: readonly Pr
             disabled={!shownAgent}
             className={cn(
               "border-border3 text-fg3 size-8 rounded-lg border border-dashed p-0 transition-colors duration-fast ease-out [&_svg]:size-3.5",
-              drop.over && "border-accent text-accent-text",
+              drop.over && !dragging && "border-accent text-accent-text",
             )}
           >
             <Plus aria-hidden />
@@ -351,23 +379,82 @@ function EmptySpot({ index, providers }: { index: number; providers: readonly Pr
   );
 }
 
+const entryKey = (entry: DockEntry) => `${entry.agentId}:${entry.model}`;
+
+/** The saved order with one tile lifted out and set down at `to`. */
+export function previewOrder<T>(entries: readonly T[], drag: TileDrag | null): T[] {
+  if (!drag || drag.from === drag.to || !entries[drag.from]) return [...entries];
+  const next = [...entries];
+  const [moved] = next.splice(drag.from, 1);
+  next.splice(Math.max(0, Math.min(drag.to, next.length)), 0, moved!);
+  return next;
+}
+
+/** Tiles that changed place slide from where they were: transform only, and
+ *  none under reduced motion. */
+function useTileSlide(order: string) {
+  const tiles = React.useRef(new Map<string, HTMLElement>());
+  const lefts = React.useRef(new Map<string, number>());
+  React.useLayoutEffect(() => {
+    const next = new Map<string, number>();
+    for (const [key, el] of tiles.current) {
+      for (const animation of el.getAnimations?.() ?? []) animation.cancel();
+      const left = el.getBoundingClientRect().left;
+      next.set(key, left);
+      const before = lefts.current.get(key);
+      if (before === undefined || Math.abs(before - left) < 0.5 || prefersReducedMotion() || typeof el.animate !== "function") continue;
+      el.animate([{ translate: `${before - left}px 0` }, { translate: "0 0" }], { duration: SOFT_SETTLE_MS, easing: SOFT_EASE });
+    }
+    lefts.current = next;
+  }, [order]);
+  return React.useCallback((key: string) => (el: HTMLElement | null) => {
+    if (el) tiles.current.set(key, el);
+    else tiles.current.delete(key);
+  }, []);
+}
+
 export function FavoritesSection({ providers }: { providers: readonly ProviderModels[] }) {
   const favorites = useFavorites();
   // The tile a click or drop just added, for its settle motion.
   const [count, setCount] = React.useState(favorites.entries.length);
   const added = favorites.entries.length > count ? favorites.entries.length - 1 : -1;
   React.useEffect(() => setCount(favorites.entries.length), [favorites.entries.length]);
+  // A dragged tile previews its new spot; only a drop on the row saves it.
+  const [drag, setDrag] = React.useState<TileDrag | null>(null);
+  const shown = previewOrder(favorites.entries.map((entry, index) => ({ entry, index })), drag);
+  const slideRef = useTileSlide(shown.map(({ entry }) => entryKey(entry)).join("\n"));
+  // Spots are read from layout, not from what is under the pointer: a tile
+  // still sliding through the pointer would otherwise flip the preview back.
+  const onDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!drag) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
+    let to = 0;
+    Array.from(event.currentTarget.children).forEach((child, spot) => {
+      if ((child as HTMLElement).offsetLeft <= x) to = spot;
+    });
+    to = Math.min(to, favorites.entries.length - 1);
+    if (to !== drag.to) setDrag({ ...drag, to });
+  };
+  const onDrop = (event: React.DragEvent) => {
+    if (!drag) return;
+    event.preventDefault();
+    moveFavorite(drag.from, drag.to);
+    setDrag(null);
+  };
   return (
     <SettingsSection title="Favorites" description="Shown in the model picker. The one marked Default starts new chats.">
-      <div role="list" aria-label="Favorites" className="flex items-start gap-1 py-3">
-        {Array.from({ length: FAVORITES_SIZE }, (_, index) => {
-          const entry = favorites.entries[index];
-          if (!entry) return <EmptySpot key={`spot-${index}`} index={index} providers={providers} />;
+      <div role="list" aria-label="Favorites" className="relative flex items-start gap-1 py-3" onDragOver={onDragOver} onDrop={onDrop}>
+        {Array.from({ length: FAVORITES_SIZE }, (_, position) => {
+          const tile = shown[position];
+          if (!tile) return <EmptySpot key={`spot-${position}`} index={position} providers={providers} dragging={!!drag} />;
+          const { entry, index } = tile;
           return (
-            <div role="listitem" key={`${entry.agentId}:${entry.model}`}>
+            <div role="listitem" key={entryKey(entry)} ref={slideRef(entryKey(entry))}>
               <FavoriteTile entry={entry} index={index} count={favorites.entries.length}
                 label={modelLabel(providers, entry)} isDefault={index === favorites.defaultIndex}
-                providers={providers} justAdded={index === added} />
+                providers={providers} justAdded={index === added} drag={drag} onDragTile={setDrag} />
             </div>
           );
         })}

@@ -60,8 +60,8 @@ export function BehaviorRows({ part, cloud, models, disabled, value, save }: {
     </SettingsRow>
   );
   if (part === "actions") return <>
-    {toggle("Auto-run after setup", "Start the run script automatically after setup.", "scripts", "auto_run_after_setup")}
-    {!cloud && <SettingsRow label="Run mode" hint="Whether run scripts of multiple workspaces may run at once.">
+    {toggle("Auto-run after setup", "Start the default run action automatically after setup.", "scripts", "auto_run_after_setup")}
+    {!cloud && <SettingsRow label="Run mode" hint="Whether run actions of multiple workspaces may run at once.">
       <Select value={value("scripts", "run_mode") === "nonconcurrent" ? "nonconcurrent" : "concurrent"}
         disabled={disabled} onValueChange={mode => void save("scripts", "run_mode", mode)}>
         <SelectTrigger width="fixed" aria-label="Run mode"><SelectValue /></SelectTrigger>

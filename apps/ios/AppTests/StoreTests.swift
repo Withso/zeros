@@ -246,6 +246,23 @@ struct StoreTests {
         #expect(try JSONDecoder().decode(Route.self, from: JSONEncoder().encode(route)) == route)
     }
 
+    @Test func checkAgainFindsAnOrganizationMadeElsewhere() async throws {
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        await transport.hideOrganizations(true)
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        #expect(store.scope == nil && store.organizations.isEmpty && store.identity.value != nil)
+        // Another open keeps the answer it has: only Check again reads it again.
+        await transport.hideOrganizations(false)
+        await store.open()
+        #expect(store.scope == nil)
+        await store.checkAgain()
+        let scope = try #require(store.scope)
+        #expect(scope.key.organizationID == store.organizations.first?.id)
+    }
+
     @Test func latePageCannotRestoreWorkspaceAfterAccountRoundTrip() async throws {
         let gate = Gate()
         let fixture = FixtureTransport()
@@ -302,6 +319,144 @@ struct StoreTests {
         #expect(store.documents.count == 2 && store.documents.contains { $0.id == document.id })
         #expect(await transport.queries.map(\.cursor) == [nil, "next+1", nil])
         #expect(await transport.queries.map(\.archived) == [.exclude, .exclude, .only])
+    }
+
+    @Test func aSessionStartedHereOpensBeforeTheServerListsItAndFindsItsSummaryOnceAccepted() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.load()
+        let writable = scope.key.workspace(FixtureTransport.writableID)
+        await scope.workspaces.openWorkspace(writable)
+        let listed = try #require(scope.workspaces.sessions(in: writable)?.value?.chats.count)
+        let chat = try #require(scope.workspaces.startSession(in: writable))
+        #expect(chat.workspace == writable && UUID(uuidString: chat.chatID) != nil && chat.chatID == chat.chatID.lowercased())
+        #expect(scope.authorizes(.chat(chat)) && scope.workspaces.session(chat) == nil)
+        let store = try #require(scope.chats.store(for: chat))
+        store.isVisible = true
+        try await store.sender.send("Start the parity run", options: SendOptions())
+        await store.sender.posting?.value
+        #expect(store.created)
+        await store.summaryLookup?.value
+        #expect(store.metadata?.id == chat.chatID)
+        #expect(scope.workspaces.sessions(in: writable)?.value?.chats.count == listed + 1)
+        #expect(store.transcript.value?.groups.isEmpty == true)
+
+        // Only where you can send: never in a read-only or archived workspace, nor one whose access ended.
+        for id in ["44444444-4444-4444-8444-444444444444", FixtureTransport.archivedID] {
+            let other = scope.key.workspace(id)
+            await scope.workspaces.openWorkspace(other)
+            #expect(scope.workspaces.startSession(in: other) == nil)
+        }
+        let unsent = try #require(scope.workspaces.startSession(in: writable))
+        scope.workspaces.revoke(writable.workspaceID)
+        #expect(!scope.authorizes(.chat(unsent)) && scope.workspaces.startSession(in: writable) == nil)
+    }
+
+    @Test func aNewWorkspaceIsCreatedOnceAndItsFirstMessageStartsItsFirstSession() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.load()
+        #expect(scope.workspaces.agentSource == nil)
+        await scope.workspaces.openWorkspace(scope.key.workspace(FixtureTransport.writableID))
+        #expect(scope.workspaces.agentSource == scope.key.workspace(FixtureTransport.writableID))
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.branch = "release/2.0"
+        draft.text = "  "
+        #expect(!draft.canCreate)
+        draft.text = "Plan the next change"
+        let chat = try #require(await draft.create(in: scope))
+        #expect(draft.text.isEmpty && draft.failure == nil && !draft.creating)
+        #expect(scope.workspaces.document(chat.workspace)?.repository == "example/project")
+        #expect(scope.authorizes(.chat(chat)))
+        let store = try #require(scope.chats.store(for: chat))
+        await store.sender.posting?.value
+        await store.summaryLookup?.value
+        #expect(store.metadata?.id == chat.chatID)
+        #expect(store.draft.isEmpty)
+        // Choosing another repository forgets the branch picked for the last one.
+        let notes = try #require(listing.repositories?.first { $0.repository == "example/notes" })
+        draft.choose(notes)
+        #expect(draft.branch == nil)
+
+        // A refusal keeps the create's key: trying again finds the workspace the refused answer made, not a second.
+        draft.text = "Tidy the notes"
+        #expect(await draft.create(in: scope) == nil)
+        #expect(draft.failure == .refused("github_authorization_changed") && draft.text == "Tidy the notes")
+        let again = try #require(await draft.create(in: scope))
+        #expect(again.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000002")
+        #expect(scope.workspaces.document(again.workspace)?.repository == "example/notes")
+    }
+
+    @Test func aNewWorkspacesFirstMessageCarriesItsFilesAndKeepsOnesThatDidNotFit() async throws {
+        let fixture = FixtureTransport()
+        let app = AppDependencies(transport: fixture, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                  now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        let notes = try #require(AttachmentImport.text(Data("# Plan\n".utf8), name: "notes.md", id: "notes"))
+        draft.attachments = [DraftAttachment(id: "reading", name: "Photo", state: .preparing)]
+        #expect(!draft.canCreate)
+        // A file alone is a message; one still preparing holds it back.
+        draft.attachments.append(DraftAttachment(id: notes.id, name: notes.name, state: .ready(notes)))
+        #expect(!draft.canCreate)
+        draft.removeAttachment("reading")
+        let big = PromptAttachment(id: "big", name: "big.md", content: .text(String(repeating: "x", count: 9 * 1024 * 1024)))
+        draft.attachments.append(DraftAttachment(id: big.id, name: big.name, state: .ready(big)))
+        draft.refit()
+        #expect(draft.attachments.last?.ready == nil && draft.canCreate)
+        let chat = try #require(await draft.create(in: scope))
+        let store = try #require(scope.chats.store(for: chat))
+        await store.sender.posting?.value
+        #expect(await fixture.sentAttachments == [["notes.md"]])
+        #expect(draft.failure == nil && draft.attachments.map(\.id) == ["big"])
+    }
+
+    @Test func aCreateCutShortByARelaunchReusesItsKeyAndMakesNoSecondWorkspace() async throws {
+        let fixture = FixtureTransport()
+        let cache = GRDBChatCache.inMemory()
+        func launch() async throws -> (OrganizationStores, RepositoryChoice) {
+            let app = AppDependencies(transport: fixture, credentials: { FixtureTransport.account }, cache: cache,
+                                      now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
+            await app.session.open()
+            let scope = try #require(app.session.scope)
+            await scope.workspaces.loadRepositories()
+            guard case .listing(let listing) = scope.workspaces.repositories.value,
+                  let notes = listing.repositories?.first(where: { $0.repository == "example/notes" }) else {
+                throw ShellError.missingFixture
+            }
+            return (scope, notes)
+        }
+        // The fixture makes the notes workspace, then refuses the answer, as when the reply never reaches the phone.
+        let (first, notes) = try await launch()
+        first.newWorkspace.choose(notes)
+        first.newWorkspace.text = "Tidy the notes"
+        #expect(await first.newWorkspace.create(in: first) == nil)
+        let saved = try await cache.createIntent(first.key.account, organizationID: first.key.organizationID)
+        #expect(saved.key != nil && saved.request?.repository == "example/notes")
+
+        let (second, again) = try await launch()
+        second.newWorkspace.choose(again)
+        second.newWorkspace.text = "Tidy the notes"
+        let chat = try #require(await second.newWorkspace.create(in: second))
+        #expect(chat.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000001")
+        #expect(try await cache.createIntent(second.key.account, organizationID: second.key.organizationID).key == nil)
     }
 
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
@@ -386,7 +541,7 @@ struct StoreTests {
         }
         #expect(String(list.characters) == "• item")
         #expect(table.map { $0.map { String($0.characters) } } == [["H", "X"], ["a", "b"]])
-        #expect(blocks[2] == .code("*x*\n"))
+        #expect(blocks[2] == .code("*x*\n", language: nil))
     }
 
     @Test func transcriptCopiesOnlyPresentedFields() {
@@ -398,6 +553,10 @@ struct StoreTests {
             ("text", #"{"role":"thought","redacted":true,"text":"omit"}"#, "Thinking (redacted)"),
             ("text", #"{"role":"system","text":"Ready","internal":"omit"}"#, "Ready"),
             ("text", #"{"role":"user","retracted":true,"text":"omit"}"#, ""),
+            ("text", #"{"role":"user","text":"Match this","attachments":[{"name":"IMG.jpg","mimeType":"image/jpeg","kind":"image","thumbnailUri":"data:omit"}]}"#,
+             "Match this\nIMG.jpg"),
+            ("text", #"{"role":"user","text":"","segments":[{"type":"text","text":"x"},{"type":"attachment","name":"spec.md","mimeType":"text/plain","kind":"text"}]}"#,
+             "spec.md"),
             ("text", #"{"role":"agent","display":"quiet","text":"omit"}"#, ""),
             ("error_notice", #"{"severity":"warning","message":"Retry later","rawMessage":"omit"}"#, "Retry later"),
             ("error_notice", #"{"severity":"error","message":"Stop","display":"quiet"}"#, ""),
@@ -413,6 +572,18 @@ struct StoreTests {
             let entry = TranscriptEntry(id: "row", kind: kind, payload: payload) { _, _ in [] }
             #expect(entry.copyText == expected)
         }
+    }
+
+    @Test func copyKeepsAnAttachmentsFullNameWhileTheChipIsBounded() {
+        let first = String(repeating: "a", count: 201) + "-first.txt"
+        let second = String(repeating: "a", count: 201) + "-second.txt"
+        let payload = #"{"role":"user","text":"","attachments":[{"name":"\#(first)","mimeType":"text/plain","kind":"text"},"#
+            + #"{"name":"\#(second)","mimeType":"text/plain","kind":"text"}]}"#
+        let entry = TranscriptEntry(id: "row", kind: "text", payload: payload) { _, _ in [] }
+        #expect(entry.copyText == first + "\n" + second)
+        guard case .user(_, let attachments) = entry.content else { Issue.record("Expected a user message"); return }
+        #expect(attachments.map(\.name) == [first, second])
+        #expect(attachments.allSatisfy { $0.label.count < first.count })
     }
 
     @Test func missingListCountersUseAuthoritativeHistoryNotAnAssumedEmptyChat() async throws {
@@ -458,6 +629,74 @@ struct StoreTests {
         #expect(page.copyText == "Agent\n\nOld\n\nRoot\n\nNew\n\nChild error")
     }
 
+    @Test func setAsidePlanIsAnswerableUntilYouWriteAgain() throws {
+        let review = "5f0c8a2e-3b7d-4c1e-9a6f-2d8e4b1c7a90"
+        func page(_ payloads: [(String, String, String)]) throws -> TranscriptPage {
+            var rows: [Int: CloudIndexedMessage] = [:]
+            for (index, record) in payloads.enumerated() {
+                let data = try JSONSerialization.data(withJSONObject: ["index": index, "msgId": record.0,
+                    "kind": record.1, "payload": record.2, "createdAt": index * 1000])
+                rows[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
+            }
+            let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+            let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: rows, historyState: nil)
+            return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+        }
+        let ask = ("ask", "text", #"{"role":"user","text":"Plan it"}"#)
+        let plan = ("plan", "tool", #"{"title":"ExitPlanMode","toolCallId":"x","status":"pending","rawInput":{"plan":"1. Do it"},"rawOutput":{"zerosPlanReview":""# + review + #""}}"#)
+        let parked = try page([ask, plan])
+        #expect(parked.parkedPlan == "plan")
+        guard case .plan(let body)? = parked.groups.last?.entries.last?.content else { Issue.record("not a plan"); return }
+        #expect(body.reviewID == review && body.pending && body.text.full == "1. Do it")
+        #expect(try page([ask, plan, ("later", "text", #"{"role":"user","text":"Change step 1"}"#)]).parkedPlan == nil)
+        let live = ("plan", "tool", #"{"title":"ExitPlanMode","toolCallId":"x","status":"pending","rawInput":{"plan":"1. Do it"}}"#)
+        #expect(try page([ask, live]).parkedPlan == nil)
+        let done = ("plan", "tool", #"{"title":"ExitPlanMode","toolCallId":"x","status":"completed","rawInput":{"plan":"1. Do it"},"rawOutput":{"zerosPlanReview":""# + review + #""}}"#)
+        #expect(try page([ask, done]).parkedPlan == nil)
+    }
+
+    @Test func turnFooterSitsUnderTheLastAnswerWithTimeAndTools() throws {
+        let rows: [(String, String, String, Int)] = [
+            ("ask", "text", #"{"role":"user","text":"Check it"}"#, 0),
+            ("first", "text", #"{"role":"agent","text":"Looking."}"#, 1000),
+            ("t1", "tool", #"{"title":"Read","toolCallId":"a"}"#, 2000),
+            ("t2", "tool", #"{"title":"Read","toolCallId":"b"}"#, 3000),
+            ("answer", "text", #"{"role":"agent","text":"**Done.**"}"#, 12000),
+        ]
+        var indexed: [Int: CloudIndexedMessage] = [:]
+        for (index, record) in rows.enumerated() {
+            let data = try JSONSerialization.data(withJSONObject: ["index": index, "msgId": record.0,
+                "kind": record.1, "payload": record.2, "createdAt": record.3])
+            indexed[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
+        }
+        let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: indexed.count, rows: indexed, historyState: nil)
+        let page = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+        #expect(page.footers.keys.sorted() == ["answer"])
+        #expect(page.footers["answer"] == TurnFooter(markdown: "**Done.**", summary: "Worked for 12s · 2 tools", isLast: true))
+        #expect(plainText(markdown: "**Done.** See `x`") == "Done. See x")
+    }
+
+    @Test func aChatEndingInAQuestionListensForTheLiveAsk() throws {
+        func page(_ payloads: [(String, String)]) throws -> TranscriptPage {
+            var rows: [Int: CloudIndexedMessage] = [:]
+            for (index, record) in payloads.enumerated() {
+                let data = try JSONSerialization.data(withJSONObject: ["index": index, "msgId": "m\(index)",
+                    "kind": record.0, "payload": record.1, "createdAt": index * 1000])
+                rows[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
+            }
+            let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+            let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: rows, historyState: nil)
+            return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+        }
+        let ask = ("text", #"{"role":"user","text":"Fix it"}"#)
+        let question = ("question", #"{"questions":[{"id":"q","prompt":"Which one?"}]}"#)
+        #expect(try page([ask, question]).asksQuestion)
+        #expect(try page([ask, question, ("thinking", #"{"text":"Waiting"}"#)]).asksQuestion)
+        #expect(try !page([ask, question, ("text", #"{"role":"agent","text":"Done."}"#)]).asksQuestion)
+        #expect(try !page([ask]).asksQuestion)
+    }
+
     @Test func largeToolBoundsPreviewAndLayoutButKeepsFullCopy() throws {
         let output = String(repeating: "x", count: 2 * 1024 * 1024) + "End"
         let payload = try JSONEncoder().encode(["toolCallId": "t", "title": "Read", "rawOutput": output])
@@ -496,8 +735,15 @@ private actor ListTransport: ShellTransport {
         self.list = list
     }
 
+    private var withoutOrganizations = false
+    func hideOrganizations(_ hidden: Bool) { withoutOrganizations = hidden }
+
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse {
-        try await FixtureTransport().identity(for: account)
+        let me = try await FixtureTransport().identity(for: account)
+        guard withoutOrganizations else { return me }
+        var fields = try JSONDecoder().decode([String: CloudJSONValue].self, from: JSONEncoder().encode(me))
+        fields["organizations"] = .array([])
+        return try JSONDecoder().decode(CloudMeResponse.self, from: JSONEncoder().encode(fields))
     }
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {

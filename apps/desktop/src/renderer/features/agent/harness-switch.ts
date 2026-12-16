@@ -5,6 +5,7 @@ import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { AgentToolMessage } from "./use-agent-session";
 import type { TranscriptMode } from "./transcript-format";
 import type { ChatEffort } from "../../state/store";
+import type { ComposerInitialContent } from "./composer-editor";
 import { agentFamily, displayNameForModelValue } from "./model-catalog";
 
 export const HARNESS_SWITCH_TOOL_KIND = "harness_switch";
@@ -85,6 +86,44 @@ export function harnessSwitchBlockedByQueue(
   queuedCount: number,
 ): boolean {
   return harnessChanged && queuedCount > 0;
+}
+
+/** The composer content of every undelivered message, in order, when all of them are sends that failed and nothing
+ *  is delivering them. Null while any message is queued for a live turn, in delivery or not editable, or when its
+ *  content cannot be restored whole. */
+export function notSentComposerContents<M extends { id: string; queuedDelivery?: string; queuedEditable?: boolean }>(input: {
+  notSent: boolean;
+  queuedCount: number;
+  messages: readonly M[];
+  content: (message: M) => (ComposerInitialContent & { prepareAdditional?: unknown }) | null | undefined;
+}): ComposerInitialContent[] | null {
+  if (!input.notSent || input.queuedCount === 0 || input.messages.length !== input.queuedCount) return null;
+  const contents: ComposerInitialContent[] = [];
+  for (const message of input.messages) {
+    if (message.queuedDelivery || message.queuedEditable === false) return null;
+    const content = input.content(message);
+    if (!content || content.prepareAdditional) return null;
+    contents.push({ json: content.json, attachments: content.attachments });
+  }
+  return contents;
+}
+
+/** Appends restored content after the current draft, a blank line apart, keeping every attachment. */
+export function appendComposerContent(
+  current: ComposerInitialContent | null,
+  restored: readonly ComposerInitialContent[],
+): ComposerInitialContent {
+  const blocks: object[] = [];
+  for (const part of current ? [current, ...restored] : restored) {
+    const content = (part.json as { content?: object[] } | null)?.content ?? [];
+    if (content.length === 0) continue;
+    if (blocks.length > 0) blocks.push({ type: "paragraph" });
+    blocks.push(...content);
+  }
+  return {
+    json: { type: "doc", content: blocks.length > 0 ? blocks : [{ type: "paragraph" }] },
+    attachments: [...(current?.attachments ?? []), ...restored.flatMap((part) => part.attachments)],
+  };
 }
 
 /** Wire-text prefix that hands the previous harness's conversation to the new

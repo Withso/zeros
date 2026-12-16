@@ -86,7 +86,7 @@ export async function runDesignRetinaTileHandoffSmoke({ page: parent, check }) {
       const workspaceId = "ws_design_harness";
       const frame = snapshots.peekSnapshot(workspaceId).data.frames.find((frame) => frame.file === "home.html");
       frames([{ ...frame, x: 0, y: 0 }]);
-      ui.getState().setPanels(workspaceId, { layersDrawerOpen: false, inspectorVisible: false });
+      ui.getState().setPanels(workspaceId, { layersDrawerOpen: false, propertiesOpen: false });
       ui.getState().setSelectedTargets(workspaceId, [], { activeFrame: frame.file });
       ui.getState().setViewport(workspaceId, { zoom: 8, panX: -800, panY: -400 });
     });
@@ -159,7 +159,7 @@ export async function runDesignOverviewContinuitySmoke({ page: parent, check }) 
         file: `overview-${index}.html`, title: `Frame ${index + 1}`,
         x: index % 16 * 1600, y: Math.floor(index / 16) * 1100, z: index,
       })));
-      ui.getState().setPanels(workspaceId, { layersDrawerOpen: false, inspectorVisible: false });
+      ui.getState().setPanels(workspaceId, { layersDrawerOpen: false, propertiesOpen: false });
       ui.getState().setSelectedTargets(workspaceId, [], { activeFrame: null });
       ui.getState().setViewport(workspaceId, { zoom: 0.04, panX: 32, panY: 96 });
       window.__readOverviewCoverage = () => {
@@ -232,37 +232,19 @@ export async function runDesignOverviewChromeSmoke({ page: parent, check }) {
         file: `overview-${index}.html`, title: `Overview ${index}`,
         x: index % 6 * 1600, y: Math.floor(index / 6) * 1100, z: index,
       })));
-      ui.getState().setPanels(workspaceId, { layersDrawerOpen: false, inspectorVisible: false });
+      ui.getState().setPanels(workspaceId, { layersDrawerOpen: false, propertiesOpen: false });
       ui.getState().setSelectedTargets(workspaceId, [], { activeFrame: null });
       ui.getState().setViewport(workspaceId, { zoom: 0.05, panX: 80, panY: 100 });
     });
     const frames = page.locator("[data-design-frame]");
     await expect(frames).toHaveCount(24);
     const frame = page.locator('[data-design-frame="overview-7.html"]');
-    const play = frame.locator("[data-design-frame-play]");
-    const chrome = () => play.evaluate(button => {
-      const style = getComputedStyle(button.parentElement);
-      return { clip: style.clip, pointerEvents: style.pointerEvents };
-    });
-    await expect.poll(() => frames.evaluateAll(frames => {
-      const active = window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness.selectedFrame;
-      return frames.filter(frame => frame.dataset.designFrame !== active).every(frame =>
-        getComputedStyle(frame.querySelector("[data-design-frame-play]").parentElement).clip === "rect(0px, 0px, 0px, 0px)");
-    })).toBe(true);
-    // The pointer alone does not reveal Play.
+    // Labels are names only (Q3): no frame carries a Play control.
+    await expect(page.locator("[data-design-frame] [data-design-frame-play]")).toHaveCount(0);
+    // The pointer reaches a small frame under its name row.
     await frame.hover({ position: { x: 30, y: 20 } });
-    await page.waitForTimeout(100);
-    expect(await chrome()).toEqual({ clip: "rect(0px, 0px, 0px, 0px)", pointerEvents: "none" });
-    await page.mouse.move(2, 2);
-    // Keyboard navigation reveals Play; a click's leftover focus does not.
-    await page.keyboard.press("Tab");
-    await play.focus();
-    await expect.poll(chrome).toEqual({ clip: "auto", pointerEvents: "auto" });
-    await play.press("Enter");
-    await expect(play).toHaveAttribute("aria-pressed", "true");
-    await page.keyboard.press("Escape");
-    await expect(play).toHaveAttribute("aria-pressed", "false");
-    check("overview chrome leaves frames visible, keeps Play hidden under the pointer and available by keyboard", true);
+    await expect.poll(() => frame.evaluate(element => element.matches(":hover"))).toBe(true);
+    check("overview chrome leaves frames visible and puts no Play on the canvas", true);
   } finally { await page.close(); }
 }
 
@@ -280,7 +262,7 @@ export async function runDesignTextPicturesSmoke({ page: parent, check }) {
         kind: "text", file: `text-${index}.html`, title: `Text ${index}`,
         x: index % 8 * 1600, y: Math.floor(index / 8) * 1100, z: index,
       })));
-      ui.getState().setPanels(workspaceId, { layersDrawerOpen: false, inspectorVisible: false });
+      ui.getState().setPanels(workspaceId, { layersDrawerOpen: false, propertiesOpen: false });
       ui.getState().setSelectedTargets(workspaceId, [], { activeFrame: null });
       ui.getState().setViewport(workspaceId, { zoom: 0.06, panX: 80, panY: 100 });
     });

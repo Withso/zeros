@@ -43,7 +43,7 @@ const workspace: Workspace = {
   prUrl: null,
   agentId: null,
   lastActiveAt: null,
-  prNumber: params.get("action") === "resolve" ? 9 : null,
+  prNumber: params.get("action") === "resolve" || params.get("action") === "merge" ? 9 : null,
   prState: "ready",
   ...(params.has("organization") ? { organizationId: "fixture-organization", placement: "local" } : {}),
 };
@@ -299,6 +299,21 @@ RuntimeClient.prototype.request = async function <
       type: "AGENT_INITIALIZED",
       initialize: { protocolVersion: 1, agentCapabilities: {} },
     };
+  } else if (request.op === "gh.prMerge" && params.has("mergeSignedOut")) {
+    response = {
+      type: "WORKSPACE_ERROR",
+      op: request.op,
+      code: "NOT_AUTHENTICATED",
+      message: "GitHub refused the request.",
+      remediation: "GitHub refused this operation. Check Settings → Integrations, and that the connected account can access this repository.",
+    };
+  } else if (request.op === "gh.prMerge" && params.has("mergeRefused")) {
+    response = {
+      type: "WORKSPACE_ERROR",
+      op: request.op,
+      code: "PR_CHANGED",
+      message: "The pull request changed on GitHub.",
+    };
   } else {
     let result: unknown = null;
     switch (request.op) {
@@ -320,7 +335,16 @@ RuntimeClient.prototype.request = async function <
         result = { all: 1, uncommitted: params.get("summary") === "commit" ? 5 : 0, staged: 0, unstaged: 0 };
         break;
       case "gh.prGet":
-        result = {
+        result = params.get("action") === "merge" ? {
+          number: 9,
+          state: "open",
+          mergeableState: "clean",
+          isMergeable: true,
+          baseBranch: "main",
+          headSha: "head",
+          allowedMergeMethods: ["rebase", "merge"],
+          url: "https://github.com/example/fixture/pull/9",
+        } : {
           number: 9,
           state: "open",
           mergeableState: "dirty",

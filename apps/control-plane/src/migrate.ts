@@ -36,6 +36,23 @@ const MIGRATION_LOCK_KEYS = [0x5a45524f, 0x4d494752] as const;
 // Only messages authored by this runner may reach deployment logs. Driver
 // errors can include row values, SQL parameters or credential-bearing URLs.
 class MigrationDiagnosticError extends Error {}
+/** A failure that carries a fixed instruction for whoever runs the migration (MIGRATION_OPERATOR_INSTRUCTIONS). */
+export class MigrationOperatorError extends MigrationDiagnosticError {}
+
+// The one way a migration's own refusal reaches the operator: fixed text, keyed by file and the SQLSTATE that
+// migration raises for it. The database's message and hint are never printed, whatever they say.
+const POSITION_INDEX = "CREATE INDEX CONCURRENTLY IF NOT EXISTS cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)";
+const MIGRATION_OPERATOR_INSTRUCTIONS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["0318_cloud_v2_message_positions.sql", new Map([
+    ["55000", "cloud_v2_messages is too large to index inside a migration, or cloud_v2_messages_position is invalid or "
+      + "defined differently. Build it first without blocking writes, dropping a different or invalid one with "
+      + `DROP INDEX CONCURRENTLY cloud_v2_messages_position: ${POSITION_INDEX}; then run the migration again.`],
+    ["55P03", "cloud_v2_messages_position was not checked and built within 4 s, or was cancelled, most likely while waiting "
+      + "for another transaction's lock on cloud_v2_messages. Find and end long-running transactions on that table "
+      + "(pg_stat_activity, pg_locks), then run the migration again. Only if it still runs out of time on a large table, "
+      + `build the index first: ${POSITION_INDEX}.`],
+  ])],
+]);
 
 function safeSqlState(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error
@@ -908,9 +925,10 @@ async function applyMigration(
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
-    throw new MigrationDiagnosticError(
-      `Migration ${migration.file} failed${safeSqlState(error)}.`,
-    );
+    const failed = `Migration ${migration.file} failed${safeSqlState(error)}.`;
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    const instruction = typeof code === "string" ? MIGRATION_OPERATOR_INSTRUCTIONS.get(migration.file)?.get(code) : undefined;
+    throw instruction ? new MigrationOperatorError(`${failed} ${instruction}`) : new MigrationDiagnosticError(failed);
   }
 }
 

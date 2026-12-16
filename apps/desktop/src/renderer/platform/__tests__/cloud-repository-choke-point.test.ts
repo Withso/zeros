@@ -65,6 +65,7 @@ const routed: Record<string, Call> = {
   gitListBranches: id => git.gitListBranches(id),
   gitListRemoteBranches: id => git.gitListRemoteBranches(id),
   gitRenameBranch: id => git.gitRenameBranch({ workspaceId: id, newName: "next" }),
+  gitCreateBranchFrom: id => git.gitCreateBranchFrom({ workspaceId: id, sourceBranch: sha("d"), newBranchName: "next" }),
   gitStage: id => git.gitStage({ workspaceId: id, paths: ["a.ts"] }),
   gitUnstage: id => git.gitUnstage({ workspaceId: id, paths: ["a.ts"] }),
   gitCommit: id => git.gitCommit({ workspaceId: id, message: "m" }),
@@ -88,6 +89,7 @@ const routed: Record<string, Call> = {
   ghPrChecks: id => git.ghPrChecks({ workspaceId: id, prNumber: 9 }),
   ghPrRerunFailed: id => git.ghPrRerunFailed({ workspaceId: id, prNumber: 9, headSha: sha("a") }),
   ghPrCheckAnnotations: id => git.ghPrCheckAnnotations({ workspaceId: id, prNumber: 9, checkRunId: 41 }),
+  ghPrCheckLog: id => git.ghPrCheckLog({ workspaceId: id, prNumber: 9, checkRunId: 41 }),
   ghPrCommits: id => git.ghPrCommits({ workspaceId: id, prNumber: 9 }),
   ghPrReviews: id => git.ghPrReviews({ workspaceId: id, prNumber: 9 }),
   ghPrComment: id => git.ghPrComment({ workspaceId: id, prNumber: 9, body: "b" }),
@@ -96,6 +98,7 @@ const routed: Record<string, Call> = {
   postPrLineComment: id => review.postPrLineComment({ workspaceId: id, prNumber: 9, body: "b", path: "a.ts", side: "RIGHT", line: 1, commitSha: sha("a"), baseSha: sha("b") }),
   replyPrReviewThread: id => review.replyPrReviewThread({ workspaceId: id, prNumber: 9, body: "b", commentId: 1 }),
   setPrReviewThreadResolved: id => review.setPrReviewThreadResolved({ workspaceId: id, prNumber: 9, threadId: "t1", resolved: true }),
+  approvePr: id => review.approvePr({ workspaceId: id, prNumber: 9, revision: { headSha: sha("a"), baseSha: sha("b") } }),
 };
 /** Addressed by a repository root, not a workspace id: a workspace of several has no one root to honor, so it is refused. */
 const byRoot: Record<string, Call> = {
@@ -107,7 +110,7 @@ const byRoot: Record<string, Call> = {
 };
 /** Take no workspace: the account's GitHub connection, or a repository named outright. */
 const noWorkspace = new Set(["ghAuthSnapshot", "ghAgentCredentialsUseOwn", "ghMethodSelect", "ghPatConnect", "ghPatRestore", "ghAppConnect", "ghAppCancel",
-  "ghMethodDisconnect", "ghSettingsReset", "ghListOwners", "ghCheckRepoName", "ghBranchList", "gitErrorDescription"]);
+  "ghMethodDisconnect", "ghSettingsReset", "ghListOwners", "ghCheckRepoName", "ghBranchList", "ghRepoList", "gitErrorDescription"]);
 
 function sent() {
   return [
@@ -157,7 +160,7 @@ describe("the routing choke point for a workspace of several repositories", () =
   });
 
   it("refuses a pull request number on the bare workspace key: it may be another repository's", async () => {
-    for (const call of [routed.ghPrGet!, routed.ghPrMerge!, routed.ghPrMarkReady!, routed.ghPrComment!, routed.ghPrRerunFailed!, routed.getPrInlineReview!])
+    for (const call of [routed.ghPrGet!, routed.ghPrMerge!, routed.ghPrMarkReady!, routed.ghPrComment!, routed.ghPrRerunFailed!, routed.getPrInlineReview!, routed.approvePr!])
       await expect(call(root)).rejects.toThrow(/Choose which of this workspace's repositories/);
     expect(sent()).toEqual([]);
   });

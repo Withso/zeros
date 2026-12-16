@@ -9,7 +9,9 @@ import {
   agentActivity,
   agentExecutionActivity,
   chatAgentActivity,
+  chatCompacting,
   chatWorkingActivity,
+  cloudSendInFlight,
   combinedAgentActivity,
   workingActivity,
   type AgentActivity,
@@ -214,10 +216,14 @@ import {
  *  thousands of deltas. SQLite stays the source of truth; older history loads
  *  through the windowed view. */
 export const MAX_MESSAGES_PER_CHAT = 1000;
+/** A scrolled-up transcript outside the deck keeps its paged-in history while the turn streams, up to this ceiling, so
+ *  it does not grow for as long as its agent works. The oldest rows page back in on scroll. A chat on screen is never
+ *  trimmed. */
+export const MAX_EXPANDED_MESSAGES_PER_CHAT = 5 * MAX_MESSAGES_PER_CHAT;
 
-function capMessages(messages: AgentMessage[]): AgentMessage[] {
-  if (messages.length <= MAX_MESSAGES_PER_CHAT) return messages;
-  return messages.slice(-MAX_MESSAGES_PER_CHAT);
+function capMessages(messages: AgentMessage[], limit = MAX_MESSAGES_PER_CHAT): AgentMessage[] {
+  if (messages.length <= limit) return messages;
+  return messages.slice(-limit);
 }
 
 /** Keep a slot's leading prompt consistent with the front of its window
@@ -373,6 +379,8 @@ export interface SessionsStoreState {
    *  bounded retained-view deck. The live runtime shell and reverse routing
    *  index stay intact so turns, gates and scheduled work keep functioning. */
   evictTranscript: (chatId: string) => void;
+  /** Keep only the newest `limit` rows of a resident transcript (a scrolled-up chat outside the deck). */
+  capTranscript: (chatId: string, limit: number) => void;
   /** Drop the message fromMsgId and every later one from memory, for
    *  click-to-edit. The caller persists the matching SQLite truncation. */
   truncateMessagesFromInMemory: (chatId: string, fromMsgId: string) => void;
@@ -486,6 +494,21 @@ export function canBatchLocalTranscriptUpdate(state: SessionsStoreState, notific
   return !!slot?.cwd && !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId);
 }
 
+/** A cloud tool's start event for a row the transcript already holds (a stream repair took it from the worker before
+ * the event arrived) updates that row instead of adding a second one, and never moves a settled result back. */
+function repeatedToolStart(messages: AgentMessage[], notification: SessionNotification): SessionNotification {
+  const update = notification.update;
+  if (update.sessionUpdate !== "tool_call") return notification;
+  const existing = messages.find(message => message.kind === "tool" && message.toolCallId === update.toolCallId);
+  if (!existing || existing.kind !== "tool") return notification;
+  const { sessionUpdate: _start, status, ...fields } = update;
+  const settled = (value: unknown) => value === "completed" || value === "failed";
+  return { ...notification, update: {
+    ...fields, sessionUpdate: "tool_call_update",
+    ...(status && !(settled(existing.status) && !settled(status)) ? { status } : {}),
+  } as SessionNotification["update"] };
+}
+
 function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notification: SessionNotification): SessionsStoreState {
   const slot = state.sessions[chatId];
   if (!slot) return state;
@@ -524,7 +547,8 @@ function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notif
       ...(parseCloudScopedId(chatId) ? { transcriptSource: "worker" as const } : {}),
     } } };
   }
-  const updated = applyUpdate(slot.messages, notification);
+  const updated = applyUpdate(slot.messages, parseCloudScopedId(chatId) ? repeatedToolStart(slot.messages, notification) : notification);
+  // A reader who paged in older history keeps it here; a hidden copy is bounded by the provider (capTranscript).
   const messages = slot.historyExpanded ? updated : capMessages(updated);
   if (messages === slot.messages) return state;
   return { ...state, sessions: { ...state.sessions, [chatId]: settleSlotLeadingPrompt(chatId, slot, {
@@ -860,6 +884,15 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
     return applied;
   },
 
+  capTranscript: (chatId, limit) => {
+    set((state) => {
+      const slot = state.sessions[chatId];
+      if (!slot || slot.transcriptState !== "resident" || slot.messages.length <= limit) return state;
+      return { ...state, sessions: { ...state.sessions, [chatId]: settleSlotLeadingPrompt(chatId, slot, {
+        ...slot, messages: capMessages(slot.messages, limit), transcriptPresentation: null,
+      }, undefined) } };
+    });
+  },
   evictTranscript: (chatId) => {
     set((state) => {
       const slot = state.sessions[chatId];
@@ -1958,6 +1991,16 @@ export function useAnyChatWorkingActivity(chatIds: readonly string[]): AgentActi
   return useSessionsStore((state) => combinedAgentActivity(chatIds.map((id) => workingActivity(state.sessions[id], state.pendingLocalTurns[id]))));
 }
 
+/** Whether any of these chats is compacting its context (chatCompacting). */
+export function useAnyChatCompacting(chatIds: readonly string[]): boolean {
+  return useSessionsStore((state) => chatIds.some((id) => chatCompacting(state.sessions[id])));
+}
+
+/** Whether any of these chats has a cloud send this Mac still holds (cloudSendInFlight). */
+export function useAnyChatCloudSendInFlight(chatIds: readonly string[]): boolean {
+  return useSessionsStore((state) => chatIds.some((id) => cloudSendInFlight(state.sessions[id], state.pendingLocalTurns[id])));
+}
+
 /** The user-message id of the turn this renderer has in flight, or null. A
  *  primitive, so a transcript re-renders only when its own pending turn
  *  changes. Session status cannot tell a mid-send rebuild from a resume. */
@@ -2101,6 +2144,24 @@ export function anyAgentHasActiveWork(
   return Object.entries(state.pendingLocalTurns).some(
     ([chatId, turnId]) => !!turnId && !isCloudWorkspace(state.sessions[chatId]?.cwd),
   );
+}
+
+/** Local chats a quit would stop: an open turn, send, background task or
+ *  workflow. Cloud work runs on its VM and survives a quit, so it never counts. */
+export function countLocalAgentsWithActiveWork(
+  state: Pick<SessionsStoreState, "sessions" | "pendingLocalTurns">,
+): number {
+  const working = new Set<string>();
+  for (const [chatId, slot] of Object.entries(state.sessions)) {
+    if (!isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId) && (
+      slot.status === "streaming" ||
+      agentSessionHasActiveWork(slot, state.pendingLocalTurns[chatId])
+    )) working.add(chatId);
+  }
+  for (const [chatId, turnId] of Object.entries(state.pendingLocalTurns)) {
+    if (turnId && !isCloudWorkspace(state.sessions[chatId]?.cwd) && !parseCloudScopedId(chatId)) working.add(chatId);
+  }
+  return working.size;
 }
 
 /** {@link anyAgentHasActiveWork} as a primitive subscription, stable across

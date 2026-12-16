@@ -27,6 +27,7 @@ import { useSoftAppear } from "@/renderer/shared/ui/motion/soft-motion";
 import { useTurnDisclosure } from "../turn-disclosures";
 import { Badge, LIST_ROW_IN_GROUP, ListRow, ListRowGroup, Tooltip } from "@/renderer/shared/ui/primitives";
 import { ImageHoverCard, imagePreviewMimeType } from "../image-hover-card";
+import { isContextMenuKey, useChatFileLinkMenu } from "../chat-file-link-menu";
 import { filePillPath, openFilePill, warmFilePill } from "@/renderer/shell/workbench/file-pill-navigation";
 import { useLocalLinks } from "../local-links/context";
 import { LocalLinkPill } from "../local-links/pill";
@@ -105,9 +106,12 @@ export const EventRow = memo(function EventRow({
   const localCli = useMemo(() => links.enabled && message.kind === "tool" ? localCliPresentation(message, links.scheme) : null, [message, links.enabled, links.scheme]);
   const streaming = ctx.isStreaming && ctx.lastMessageId === message.id;
   const meta = useMemo(() => {
-    const original = metaOverride ?? metaForEvent(message, { streaming });
+    const computed = metaOverride ?? metaForEvent(message, { streaming });
+    const original = computed.mcp && computed.mcp.server === ctx.foldedMcpServer
+      ? { ...computed, label: computed.mcp.toolLabel, target: computed.target === computed.mcp.description ? computed.target : computed.target && computed.mcp.toolLabel }
+      : computed;
     return localCli ? { ...original, Icon: Terminal, label: localCli.label, target: localCli.preview, targetFile: false } : original;
-  }, [metaOverride, message, localCli, streaming]);
+  }, [metaOverride, message, localCli, streaming, ctx.foldedMcpServer]);
   const previewAppear = useSoftAppear(!!meta.target);
   const [localOpen, setLocalOpen] = useTurnDisclosure<boolean>(message.id, disclosureKey, defaultOpen ?? false);
   const open = controlledOpen ?? localOpen;
@@ -145,6 +149,7 @@ export const EventRow = memo(function EventRow({
   const destination = isTool && message.toolKind === "edit" ? "changes" : "file";
   const path = meta.filePath;
   const canOpen = active && !!path && !!filePillPath(ctx.attachmentCwd, path);
+  const fileMenu = useChatFileLinkMenu(ctx.attachmentCwd, active);
   const warmFile = () => {
     if (canOpen && path) warmFilePill(ctx.attachmentCwd, path, destination);
   };
@@ -158,6 +163,8 @@ export const EventRow = memo(function EventRow({
       onPointerEnter={warmFile}
       onFocus={warmFile}
       onClick={() => { if (canOpen && path) openFilePill(ctx.attachmentCwd, path, destination); }}
+      onContextMenu={event => { fileMenu.open(event, path); }}
+      onKeyDown={event => { if (isContextMenuKey(event)) fileMenu.open(event, path); }}
       className={cn(TOOL_DESCRIPTION_FIT, sTone === "fail" && "border-red-text/25 bg-red-bg text-red-on-bg hover:bg-red-bg [&_*]:text-red-on-bg!")}
     />
   ) : null;
@@ -284,6 +291,7 @@ export const EventRow = memo(function EventRow({
         {!fileRow && preview}
         {trailing}
       </ListRowGroup> : disclosure}
+      {fileMenu.menu}
       {expandable && open && (
         <div id={detailId} className={cn("min-w-0 pr-2", isThinking ? "py-1" : "pt-1.5 pb-2")}>
           {isThinking ? (

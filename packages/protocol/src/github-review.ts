@@ -9,6 +9,8 @@ export interface PrReviewComment {
   url: string | null;
   createdAt: number;
   updatedAt: number;
+  /** GitHub's `lastEditedAt`; null when never edited. Older readers omit it. */
+  editedAt?: number | null;
   commitSha: string | null;
 }
 
@@ -114,7 +116,13 @@ export const prThreadResolveSchema = githubReviewTargetSchema.extend({
     .regex(/^[A-Za-z0-9_+/=-]+$/),
   resolved: z.boolean(),
 });
+/** An approving review binds the head and base the person reviewed. */
+export const prApproveSchema = githubReviewTargetSchema.extend({
+  headSha: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
+  baseSha: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
+});
 export type PrReviewTarget = z.infer<typeof githubReviewTargetSchema>;
+export type PrApproveInput = z.infer<typeof prApproveSchema>;
 export type PrLineCommentInput = z.infer<typeof prLineCommentSchema>;
 export type PrThreadReplyInput = z.infer<typeof prThreadReplySchema>;
 export type PrThreadResolveInput = z.infer<typeof prThreadResolveSchema>;

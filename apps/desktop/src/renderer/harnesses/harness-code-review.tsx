@@ -122,7 +122,7 @@ function seedThreads(): CodeReviewThreadItem[] {
             provider: "GitHub",
           },
           createdAt: STAMP,
-          body: "This preserves both keys. Suggested form:\n\n```suggestion\nsnapshots.set(exactKey, value);\n```",
+          body: "Keep the stored value trimmed:\n\n```suggestion\n  snapshots.set(exactKey, value.trim());\n```",
         },
       ],
     },

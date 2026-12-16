@@ -133,7 +133,8 @@ export function BrowserBottomCard({
         className={cn("size-4 shrink-0", (description || body) && "mt-px", TONE_CLASS[tone])}
       />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span id={titleId} dir="auto" className="text-fg1 truncate font-medium">
+        {/* A long title wraps to a second line (frame 4, certificate card). */}
+        <span id={titleId} dir="auto" className="text-fg1 line-clamp-2 font-medium break-words">
           {title}
         </span>
         {body ??

@@ -70,13 +70,6 @@ const inspectorKitSource = readSection("design-inspector-kit.tsx");
 const typographySource = readSection("design-typography-editor.tsx");
 const effectSource = readSection("design-effect-editor.tsx");
 const strokeSource = readSection("design-stroke-editor.tsx");
-const motionTimelineSource = readFileSync(
-  resolve(
-    process.cwd(),
-    "apps/desktop/src/renderer/features/design-workspace/design-motion-timeline.tsx",
-  ),
-  "utf8",
-);
 const runtimeIframeSource = readFileSync(
   resolve(
     process.cwd(),
@@ -382,22 +375,10 @@ describe("design workspace interaction wiring", () => {
     expect(source).not.toContain("?.replaceChildren(");
   });
 
-  it("keeps the empty motion-definition identity stable while foundation data is cold", () => {
-    expect(source).toContain("EMPTY_DESIGN_KEYFRAME_DEFINITIONS");
-    expect(source).not.toContain("foundation.keyframes ?? []");
-  });
-
-  it("does not reset a motion draft when its own preview refreshes node details", () => {
-    expect(motionTimelineSource).toContain("detailsOwner");
-    expect(motionTimelineSource).toContain(
-      'const detailsOwner = details?.oid ?? ""',
-    );
-    expect(motionTimelineSource).not.toContain("[definitions, details]");
+  it("does not remount canvas chrome when a frame's source version changes", () => {
     expect(source).not.toContain(
       'key={`${selectedFrame?.sourceVersion ?? "none"}',
     );
-    expect(source).toContain("key={motionOverlayOwner}");
-    expect(source).toContain('snapshot?.directoryId ?? view.directoryId ?? ""');
   });
 
   it("keeps style generations mounted and live-buffers structural navigation", () => {
@@ -422,9 +403,7 @@ describe("design workspace interaction wiring", () => {
     expect(runtimeIframeSource).not.toContain("outgoingSourceVersion");
   });
 
-  it("localizes animation-frame and Layers-hover updates outside the canvas parent", () => {
-    expect(source).toContain("publishDesignMotionPlayhead(");
-    expect(source).toContain("useDesignMotionPlayhead(owner)");
+  it("localizes Layers-hover updates outside the canvas parent", () => {
     expect(source).toContain("DesignLayerHoverOverlay");
     expect(source).not.toContain("const hoveredFrame = useDesignRuntimeStore(");
   });
@@ -446,11 +425,6 @@ describe("design workspace interaction wiring", () => {
     expect(source).not.toContain("onToggleWorkbench");
   });
 
-  it("keeps inverse-scaled motion-path strokes stable at low canvas zoom", () => {
-    expect(source).toContain("strokeWidth: designCanvasScreenPixels(2)");
-    expect(source).not.toContain('vectorEffect="non-scaling-stroke"');
-  });
-
   it("paints camera transforms and screen-space chrome from one synchronous zoom", () => {
     expect(source).toContain("function paintDesignCanvasCamera(");
     expect(source).toContain('"--design-canvas-zoom"');
@@ -468,7 +442,7 @@ describe("design workspace interaction wiring", () => {
       "[data-design-camera-gesture] [data-design-inline-spacing-root]",
     );
     expect(source).toContain('data-design-frame-name=""');
-    expect(source).toContain('"--design-frame-label-max-width"');
+    expect(source).toContain("maxWidth: `calc(${frame.width}px * var(--design-canvas-zoom))`");
     // The frame's dimensions sit in the size badge below it, never beside
     // the name competing for the label's width.
     expect(source).not.toContain('data-design-frame-size=""');
@@ -526,10 +500,7 @@ describe("design workspace interaction wiring", () => {
     expect(source).not.toContain("-delta * 0.002");
   });
 
-  it("keeps heavy Motion and Theme surfaces outside camera-only reconciliation", () => {
-    expect(motionTimelineSource).toContain(
-      "export const DesignMotionTimeline = React.memo(",
-    );
+  it("keeps the heavy Theme surface outside camera-only reconciliation", () => {
     expect(themeSource).toContain(
       "export const DesignThemeEditor = React.memo(",
     );
@@ -666,21 +637,6 @@ describe("design workspace interaction wiring", () => {
     expect(source).not.toContain(
       'className="zd-design-inline-spacing-highlight pointer-events-none absolute inset-0"',
     );
-  });
-
-  it("keeps empty nodes motion-free and gates every preview to Motion mode", () => {
-    expect(motionTimelineSource).toContain("keyframes: []");
-    expect(motionTimelineSource).toContain("onDeleteMotion");
-    expect(motionTimelineSource).toContain(
-      "motionOwnerHash(`${ownerKey}\\u0000${details.oid}`)",
-    );
-    expect(motionTimelineSource).not.toContain(
-      "points.filter(\n                  (point) => point.property === selectedPoint.property,\n                ).length <= 2",
-    );
-    expect(source).toContain("!motionTimelineOpen ||");
-    expect(source).toContain("deleteMotion");
-    expect(source).toContain('"animation-name": "none"');
-    expect(source).toContain('"animation-duration": null');
   });
 
   it("keeps the theme editor non-modal, draggable, and isolated from canvas wheel input", () => {
@@ -937,16 +893,6 @@ describe("design workspace interaction wiring", () => {
     expect(styleEditorSource).not.toContain("showAdvancedTypography");
   });
 
-  it("exposes style keyframe actions only while Motion mode is active", () => {
-    // Ordinary inspector fields and compound controls (fill, shadow, and
-    // transform) have separate action renderers. Neither may leave an
-    // Animate/keyframe button in the hover or keyboard path outside Motion.
-    expect(source).toMatch(/motion=\{\s*motionModeActive\s*\?\s*\{/);
-    expect(styleEditorSource).toMatch(
-      /function MotionPropertyAction[\s\S]*?if \(!timelineOpen\) return null;/,
-    );
-  });
-
   it("keeps one Design control geometry for every inspector section", () => {
     // 28px fields, 36px section headers and one 13px value size, applied by
     // shared recipes rather than by overriding every child control.
@@ -987,33 +933,13 @@ describe("design workspace interaction wiring", () => {
     );
   });
 
-  it("keeps the motion timeline usable at its minimum canvas width", () => {
-    const motionStyles = readFileSync(
-      resolve(
-        process.cwd(),
-        "apps/desktop/src/renderer/features/design-workspace/design-motion-timeline.css",
-      ),
-      "utf8",
-    );
-    expect(motionTimelineSource).toContain("zd-motion-grid");
-    expect(motionStyles).toContain("grid-template-columns: subgrid");
-    expect(motionTimelineSource).toContain("designMotionPlaybackStartOffset(");
-    expect(motionTimelineSource).toContain('label="More motion settings"');
-  });
-
-  it("retains an unsaved motion draft by exact layer across selection changes", () => {
-    expect(motionTimelineSource).toContain("motionDraftCache");
-    expect(motionTimelineSource).toContain("sessionOwnerKey");
-    expect(source).toContain("sessionOwnerKey={motionOverlayOwner}");
-  });
-
   it("returns the one-shot text tool to Select after entering or finishing inline editing", () => {
     expect(source).toContain("finishInlineTextTool");
     expect(source).toContain("finishInlineTextEditing");
     expect(source).toContain("event.detail > 1");
   });
 
-  it("adds auto layout with Shift+A and moves the motion timeline to Shift+M", () => {
+  it("adds auto layout with Shift+A and keeps Shift+M unbound", () => {
     const inspector = readSection("design-inspector.tsx");
     // Never in a text field, even one that hands Command-Z to the design: a
     // capital A belongs to the focused field.
@@ -1027,10 +953,8 @@ describe("design workspace interaction wiring", () => {
     expect(inspector).toContain("designInferredAutoLayoutFlow(liveChildren)");
     // Only Shift+A turns drawn offsets into gap and padding.
     expect(inspector).toContain("{ drawnSpacing: action.infer === true })");
-    expect(source).toContain('aria-keyshortcuts="Shift+M"');
+    expect(source).not.toContain('aria-keyshortcuts="Shift+M"');
     expect(source).not.toContain('aria-keyshortcuts="Shift+A"');
-    expect(source).toContain(`event.key.toLowerCase() === "m" &&
-        motionTargetSelected`);
   });
 
   it("shows a frame's position and size in the inspector while it is dragged or resized", () => {
@@ -1059,7 +983,7 @@ describe("design workspace interaction wiring", () => {
 
   it("supports Figma-style frame and text insertion without per-keystroke React state", () => {
     expect(source).toContain(
-      'type DesignCanvasTool = "select" | "frame" | "rectangle" | "text"',
+      'type DesignCanvasTool = "select" | "hand" | "frame" | "rectangle" | "text"',
     );
     expect(source).toContain("startFrameCreation");
     expect(source).toContain("startTextInsertion");

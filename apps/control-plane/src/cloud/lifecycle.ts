@@ -324,6 +324,8 @@ const checkpointCode = (error: unknown): CloudV2CheckpointError =>
  * invalid or not permitted, or Boat certified the refusal. */
 const neverCreated = (error: unknown) => sandboxLost(error) || error instanceof BoatCreateRejectedError || error instanceof BoatForkRefusedError ||
   (error instanceof CloudProviderError && [400, 401, 402, 403, 422].includes(error.httpStatus ?? 0));
+const createRefused = (error: unknown): error is CloudProviderError =>
+  error instanceof CloudProviderError && !error.retryable && (error.httpStatus === 400 || error.httpStatus === 422);
 /** One key per attempt: a replay returns that attempt's fork, never a second one. */
 const forkKey = (workspaceId: string, attempt: string) => `checkpoint:${workspaceId}:${attempt}`;
 const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
@@ -905,9 +907,18 @@ export class CloudV2Lifecycle {
         }
         if (!sandboxId) {
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());
-          ({ sandboxId } = await this.measure(workspace, "boat_create", () => compute.create({
-            key: workspace.id, ...(image.from ? { from: image.from } : {}), name: this.deps.sandboxName(workspace), env: boot.env,
-          })));
+          try {
+            ({ sandboxId } = await this.measure(workspace, "boat_create", () => compute.create({
+              key: workspace.id, ...(image.from ? { from: image.from } : {}), name: this.deps.sandboxName(workspace), env: boot.env,
+            })));
+          } catch (error) {
+            // Boat refused the request itself and made nothing: the same request is refused again, so it ends now
+            // instead of waiting out the boot deadline or a breaker hold.
+            if (!createRefused(error)) throw error;
+            this.deps.logger?.warn(`[cloud-v2] creating step failed (${error.code} status=${error.httpStatus})`);
+            await store.transition(workspace.id, ["creating"], "failed", { errorCode: "cloud_create_refused" });
+            return;
+          }
           const recorded = await store.recordInitialSandbox(workspace.id, workspace.stopGeneration, sandboxId, renewedAt);
           if (!recorded || recorded.state !== "creating") {
             if (recorded?.state === "deleting") await this.runStep(recorded, now);

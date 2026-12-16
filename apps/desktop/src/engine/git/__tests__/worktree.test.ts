@@ -3774,6 +3774,28 @@ printf ran > '${sentinel}'
     }
   });
 
+  it("archives past a failed optional archive script and returns its error", async () => {
+    const created = await createWorkspace({ repoRoot });
+    opSettingsWrite(
+      "workspace-local",
+      { scripts: { archive: "exit 1" } },
+      created.path,
+    );
+    const hook = vi
+      .spyOn(setupHooks, "runInlineScript")
+      .mockRejectedValue(new Error("archive script exited with code 1"));
+    try {
+      const result = await archiveWorkspace({
+        workspaceId: created.workspaceId,
+        stashUncommitted: true,
+      });
+      expect(result.workspace.archivedAt).not.toBeNull();
+      expect(result.archiveScriptError).toBe("archive script exited with code 1");
+    } finally {
+      hook.mockRestore();
+    }
+  });
+
   it("keeps a tracked legacy filename in archive snapshots while restoring the private fallback", async () => {
     const created = await createWorkspace({ repoRoot });
     const legacy = path.join(created.path, ".zeros/settings.toml");

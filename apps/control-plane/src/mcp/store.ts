@@ -54,6 +54,18 @@ export interface McpResolution {
   servers: RuntimeMcpServer[]; accounts: Map<string, string>;
   omitted: { id: string; name: string; reason: McpOmission }[];
 }
+/** Organization servers that both run delivers under a generated name, with
+ * the name they are configured with. Kept beside the object, never sent: a
+ * workspace of several repositories reads it so a name configured in one
+ * repository wins over a name generated in another. */
+const generatedNames = new WeakMap<RuntimeMcpServer, string>();
+export function withMcpGeneratedName(server: RuntimeMcpServer, name: string): RuntimeMcpServer {
+  const renamed = { ...server, name };
+  generatedNames.set(renamed, generatedNames.get(server) ?? server.name);
+  return renamed;
+}
+/** The configured name of a server delivered under a generated name; undefined for every other server. */
+export const mcpConfiguredName = (server: RuntimeMcpServer): string | undefined => generatedNames.get(server);
 export type AttachOAuth = (tx: Tx, organizationId: string, userId: string, attemptId: string, row: McpRow) => Promise<void>;
 export type CloudMcpRepositoryTarget = { repositoryId: string };
 export type CloudMcpRepositoryAdmission = (organizationId: string, userId: string, repository: string) => Promise<
@@ -75,6 +87,42 @@ const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts
   updatedAt: row.updated_at.toISOString(), oauth: { status: row.connected ? "connected" : "needs-auth" }, accounts, ...choices,
 });
 const connected = MCP_GRANT_CONNECTED;
+/** How long a removed server can be restored (migration 0316). */
+export const MCP_RESTORE_DAYS = 30;
+/** Inserts rows that to_jsonb wrote earlier into `table` as it is now: only
+ * the columns both the rows and the table have, so a column added since takes
+ * its default and a dropped one is ignored. `table` is a fixed name, never input. */
+async function insertSnapshot<T extends pg.QueryResultRow = pg.QueryResultRow>(tx: Tx, table: string, rows: Record<string, unknown>[]) {
+  const columns = (await tx.query<{ name: string }>(`SELECT attname AS name FROM pg_attribute
+    WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum`, [table])).rows.map(r => r.name)
+    .filter(name => rows.some(row => Object.hasOwn(row, name)));
+  const list = columns.map(name => `"${name.replaceAll('"', '""')}"`).join(",");
+  return tx.query<T>(`INSERT INTO ${table}(${list}) SELECT ${list} FROM jsonb_populate_recordset(NULL::${table}, $1::jsonb) RETURNING *`,
+    [JSON.stringify(rows)]);
+}
+/** Erases removed servers past their restore window, oldest first and a
+ * bounded batch at a time; `restore` refuses them even before this runs. */
+export async function purgeRemovedMcp(tx: Tx, limit = 100): Promise<number> {
+  return (await tx.query(`DELETE FROM organization_mcp_removed WHERE id IN (SELECT id FROM organization_mcp_removed
+    WHERE removed_at<=clock_timestamp()-make_interval(days=>$1) ORDER BY removed_at LIMIT $2)`, [MCP_RESTORE_DAYS, limit])).rowCount ?? 0;
+}
+export const MCP_REMOVED_PURGE_MS = 60 * 60_000;
+/** Removed servers hold sealed keys and sign-ins: erase them on time even in
+ * an organization that never removes another server. */
+export function startRemovedMcpPurge(pool: pg.Pool, intervalMs = MCP_REMOVED_PURGE_MS): () => void {
+  let running = false;
+  const sweep = async () => {
+    if (running) return;
+    running = true;
+    try { while (await withSystemTx(pool, tx => purgeRemovedMcp(tx)) === 100); }
+    catch { console.warn("[mcp] removed server purge failed"); }
+    finally { running = false; }
+  };
+  void sweep();
+  const timer = setInterval(() => void sweep(), intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
 export const mcpServerRequired = () => new HttpError(409, "mcp_server_required", "Your organization's admins require this server, so it stays on");
 /** D87: an older one-per-person cloud workspace receives its servers in its
  * worker configuration, which follows login_revision. A member choice that
@@ -235,6 +283,10 @@ export class McpStore {
         if (input.owner === "organization" && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
         const existing = (await tx.query<McpRow>("SELECT * FROM organization_extensions WHERE id=$1 FOR UPDATE", [id])).rows[0];
         if (existing && (existing.org_id !== organizationId || (existing.owner_user_id !== null && existing.owner_user_id !== userId))) throw mcpNotFound();
+        // An id that another owner's removed server still holds stays theirs
+        // until it is restored or purged, so removing a copy here can't erase their Undo.
+        if (!existing && (await tx.query(`SELECT 1 FROM organization_mcp_removed WHERE id=$1
+          AND (org_id<>$2 OR owner_user_id IS DISTINCT FROM $3::uuid)`, [id, organizationId, input.owner === "user" ? userId : null])).rowCount) throw mcpNotFound();
         if (existing?.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
         if (existing ? existing.revision !== input.expectedRevision : input.expectedRevision !== null) throw mcpConflict();
         // Never downgrade recorded identity, or silently rebind retained secrets
@@ -270,12 +322,7 @@ export class McpStore {
           if (!this.attachOAuth) throw new HttpError(409, "mcp_auth_unavailable", "OAuth is unavailable");
           await this.attachOAuth(tx, organizationId, userId, input.oauthAttemptId, row);
         }
-        row.connected = (await tx.query<{ connected: boolean }>(`SELECT EXISTS(SELECT 1 FROM organization_mcp_oauth g
-          WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.binding=$3 AND ${connected}) AS connected`, [id, userId, row.oauth_binding])).rows[0]!.connected;
-        // As in list: a sign-in an older replica saved has no account yet.
-        if ((await tx.query("SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id IS NULL", [id, userId])).rowCount)
-          await defaultMcpAccount(tx, id, organizationId, userId);
-        return publicRow(row, userId, role, (await mcpAccounts(tx, userId, [id])).get(id) ?? [], (await mcpChoices(tx, userId, [id])).get(id) ?? noChoices());
+        return this.present(tx, row, userId, role);
       });
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "23505")
@@ -424,13 +471,97 @@ export class McpStore {
       } catch (error) { return unavailable(error); }
     };
   }
-  async remove(organizationId: string, userId: string, id: string, revision: number): Promise<void> {
-    await withSystemTx(this.pool, async tx => {
+  /** Removes a server from every list, resolve, sign-in and cloud delivery at
+   * once, keeping it with its keys, sign-ins, accounts and choices for
+   * MCP_RESTORE_DAYS so `restore` can bring it back. */
+  async remove(organizationId: string, userId: string, id: string, revision: number): Promise<{ restorableUntil: string }> {
+    return withSystemTx(this.pool, async tx => {
       const role = await this.mutation(tx, organizationId, userId), row = await this.read(tx, organizationId, userId, id, true);
       if (row.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
       if (row.revision !== revision) throw mcpConflict();
-      await tx.query("DELETE FROM organization_extensions WHERE id=$1", [id]);
+      // A server added again under a removed one's id and removed once more replaces that earlier removal.
+      await tx.query("DELETE FROM organization_mcp_removed WHERE id=$1 AND org_id=$2 AND owner_user_id IS NOT DISTINCT FROM $3::uuid",
+        [row.id, row.org_id, row.owner_user_id]);
+      const removed = await tx.query<{ removed_at: Date }>(`INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server,exclusions,required)
+        SELECT e.id,e.org_id,e.owner_user_id,to_jsonb(e),coalesce((SELECT jsonb_agg(to_jsonb(x)) FROM organization_mcp_repository_exclusions x
+          WHERE x.extension_id=e.id),'[]'::jsonb),EXISTS(SELECT 1 FROM organization_mcp_required r WHERE r.extension_id=e.id)
+        FROM organization_extensions e WHERE e.id=$1 RETURNING removed_at`, [row.id]);
+      await tx.query(`INSERT INTO organization_mcp_removed_members(server_id,org_id,user_id,accounts,oauth,account_repositories,member_off)
+        SELECT $1,$2,u.user_id,
+          coalesce((SELECT jsonb_agg(to_jsonb(a)) FROM organization_mcp_accounts a WHERE a.extension_id=$1 AND a.owner_user_id=u.user_id),'[]'::jsonb),
+          coalesce((SELECT jsonb_agg(to_jsonb(g)) FROM organization_mcp_oauth g WHERE g.extension_id=$1 AND g.owner_user_id=u.user_id),'[]'::jsonb),
+          coalesce((SELECT jsonb_agg(to_jsonb(m)) FROM organization_mcp_account_repositories m WHERE m.extension_id=$1 AND m.owner_user_id=u.user_id),'[]'::jsonb),
+          coalesce((SELECT jsonb_agg(to_jsonb(o)) FROM organization_mcp_member_off o WHERE o.extension_id=$1 AND o.user_id=u.user_id),'[]'::jsonb)
+        FROM (SELECT owner_user_id AS user_id FROM organization_mcp_accounts WHERE extension_id=$1
+          UNION SELECT owner_user_id FROM organization_mcp_oauth WHERE extension_id=$1
+          UNION SELECT owner_user_id FROM organization_mcp_account_repositories WHERE extension_id=$1
+          UNION SELECT user_id FROM organization_mcp_member_off WHERE extension_id=$1) u`, [row.id, row.org_id]);
+      await tx.query("DELETE FROM organization_extensions WHERE id=$1", [row.id]);
+      await purgeRemovedMcp(tx);
+      return { restorableUntil: new Date(removed.rows[0]!.removed_at.getTime() + MCP_RESTORE_DAYS * 86_400_000).toISOString() };
     });
+  }
+  /** Brings a removed server back as it was: the same id, keys, sign-ins,
+   * accounts and choices, at the next revision, as an edit would save it.
+   * Cloud workspaces receive it from their next configuration, as a re-add. */
+  async restore(organizationId: string, userId: string, id: string): Promise<McpExtension> {
+    organizationId = uuid(organizationId); userId = uuid(userId); id = uuid(id);
+    try {
+      return await withSystemTx(this.pool, async tx => {
+        const role = await this.mutation(tx, organizationId, userId);
+        const removed = (await tx.query<{ server: Record<string, unknown> & { org_id: string; owner_user_id: string | null; revision: number; repository_identity_revision: number | null }; exclusions: unknown[]; required: boolean }>(
+          `SELECT server,exclusions,required FROM organization_mcp_removed WHERE id=$1 AND org_id=$2 AND (owner_user_id IS NULL OR owner_user_id=$3)
+           AND removed_at>clock_timestamp()-make_interval(days=>$4) FOR UPDATE`, [id, organizationId, userId, MCP_RESTORE_DAYS])).rows[0];
+        if (!removed) throw new HttpError(404, "mcp_restore_unavailable", "This MCP server can no longer be restored");
+        const { server } = removed;
+        if (server.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
+        if ((await tx.query("SELECT 1 FROM organization_extensions WHERE id=$1", [id])).rowCount)
+          throw new HttpError(409, "mcp_restore_conflict", "This MCP server was added again. Remove that copy to restore this one.");
+        const count = await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM organization_extensions
+          WHERE org_id=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`, [organizationId, server.owner_user_id]);
+        if (count.rows[0]!.count >= 64) throw new HttpError(409, "mcp_limit", "This owner already has 64 MCP configurations");
+        // The key envelope is sealed to its revision; sign-ins are sealed to
+        // their own grant or account, so they return as they were.
+        const previous = server as unknown as McpRow, revision = server.revision + 1;
+        const envelope = sealMcpMaterial(this.secrets(previous), { ...this.binding(previous), revision }, this.keys);
+        const identity = server.repository_identity_revision === server.revision ? revision : server.repository_identity_revision;
+        const restored = (await insertSnapshot<McpRow>(tx, "organization_extensions",
+          [{ ...server, revision, secret_envelope: envelope, repository_identity_revision: identity, updated_at: new Date().toISOString() }])).rows[0]!;
+        const children = async (column: string, table: string, patch: Record<string, unknown> = {}) => {
+          const rows = (await tx.query<{ value: Record<string, unknown> }>(`SELECT value FROM organization_mcp_removed_members m,
+            jsonb_array_elements(m.${column}) WHERE m.server_id=$1`, [id])).rows.map(r => ({ ...r.value, ...patch }));
+          if (rows.length) await insertSnapshot(tx, table, rows);
+        };
+        await children("accounts", "organization_mcp_accounts");
+        // A renewal that was under way when the server was removed never finished.
+        await children("oauth", "organization_mcp_oauth", { refresh_claim: null, refresh_started_at: null });
+        await children("account_repositories", "organization_mcp_account_repositories");
+        await children("member_off", "organization_mcp_member_off");
+        if (removed.required) await tx.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1)", [id]);
+        if (removed.exclusions.length) await insertSnapshot(tx, "organization_mcp_repository_exclusions", removed.exclusions as Record<string, unknown>[]);
+        await tx.query("DELETE FROM organization_mcp_removed WHERE id=$1 AND org_id=$2", [id, organizationId]);
+        return this.present(tx, restored, userId, role);
+      });
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : null;
+      if (code === "23505" && "constraint" in (error as object) && String((error as { constraint?: unknown }).constraint ?? "").includes("name"))
+        throw new HttpError(409, "mcp_name_conflict", "That owner and project already have an MCP server with this name");
+      // A column added since the removal that needs a value it has no default for,
+      // or a row it pointed at that is gone: restoring would invent data, so refuse.
+      if (code === "23505" || code === "23502" || code === "23503" || code === "23514")
+        throw new HttpError(409, "mcp_restore_unavailable", "This MCP server can no longer be restored");
+      throw error;
+    }
+  }
+  /** A saved row as the caller sees it, with their sign-in, accounts and choices. */
+  private async present(tx: Tx, row: McpRow, userId: string, role: OrganizationRole): Promise<McpExtension> {
+    const id = row.id;
+    row.connected = (await tx.query<{ connected: boolean }>(`SELECT EXISTS(SELECT 1 FROM organization_mcp_oauth g
+      WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.binding=$3 AND ${connected}) AS connected`, [id, userId, row.oauth_binding])).rows[0]!.connected;
+    // As in list: a sign-in an older replica saved has no account yet.
+    if ((await tx.query("SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id IS NULL", [id, userId])).rowCount)
+      await defaultMcpAccount(tx, id, row.org_id, userId);
+    return publicRow(row, userId, role, (await mcpAccounts(tx, userId, [id])).get(id) ?? [], (await mcpChoices(tx, userId, [id])).get(id) ?? noChoices());
   }
   async draft(organizationId: string, userId: string, raw: unknown): Promise<{ input: McpDraft; config: McpConfig; secrets: McpSecrets; binding: string }> {
     const parsed = McpDraftSchema.safeParse(raw);
@@ -504,7 +635,7 @@ export class McpStore {
       }
       if (bothRun) {
         const names = mcpBothRunNames(result.servers.map(server => ({ id: server.id, name: server.name, owner: owners.get(server.id)! })));
-        result.servers = result.servers.map(server => names.has(server.id) ? { ...server, name: names.get(server.id)! } : server);
+        result.servers = result.servers.map(server => names.has(server.id) ? withMcpGeneratedName(server, names.get(server.id)!) : server);
       }
       return result;
     };

@@ -9,6 +9,18 @@ const cache = new Map<string, ReadonlySet<string>>();
 const listeners = new Map<string, Set<() => void>>();
 
 const PREFIX = "zeros.review.hidden-comments.";
+const EDITED = "#edited:";
+
+/** What a hidden comment is remembered by: its key and, once edited, its
+ *  edit time, so a later edit shows it again. Entries saved before edit
+ *  times were read are the bare key, which still matches an unedited one. */
+export function hiddenReviewCommentKey(reference: { key: string; editedAt?: number }): string {
+  return reference.editedAt ? `${reference.key}${EDITED}${reference.editedAt}` : reference.key;
+}
+const baseKey = (entry: string) => {
+  const at = entry.lastIndexOf(EDITED);
+  return at === -1 ? entry : entry.slice(0, at);
+};
 
 function storageKey(owner: string, prNumber: number): string {
   return `${PREFIX}${JSON.stringify([owner, prNumber])}`;
@@ -65,8 +77,10 @@ export function setReviewCommentHidden(
   const key = storageKey(owner, prNumber);
   const next = new Set(read(key));
   if (hidden === next.has(commentKey)) return;
+  // An entry for an earlier version of the comment can never match again.
+  const base = baseKey(commentKey);
+  for (const entry of next) if (baseKey(entry) === base) next.delete(entry);
   if (hidden) next.add(commentKey);
-  else next.delete(commentKey);
   // Oldest entries go first once the bound is reached.
   const bounded = new Set([...next].slice(-MAX_HIDDEN));
   cache.set(key, bounded);

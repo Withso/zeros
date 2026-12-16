@@ -12,7 +12,7 @@ export function cloudCreateRequest(source: {
   organization: Pick<OrganizationSummary, "id"> | null;
   repository: { owner: string; repo: string } | null;
   baseBranch: string | null;
-  /** A picked pull request's base branch. */
+  /** Create's "Merge into", else a picked pull request's base branch. */
   targetBranch?: string | null;
   project?: { id: string; repositories: readonly { repository: string }[] } | null;
   /** Lowercased `owner/name` → branch, for repositories after the first. */
@@ -35,6 +35,8 @@ export function cloudCreateRequest(source: {
     // A project of several repositories gives each a new branch, so its pick is only where they start.
     ...(source.baseBranch && several ? { baseBranch: source.baseBranch } : {}),
     ...(source.baseBranch && !several ? { sourceBranch: source.baseBranch, ...(source.targetBranch ? { baseBranch: source.targetBranch } : {}) } : {}),
+    // No source: a fresh branch starts from the chosen target.
+    ...(!source.baseBranch && !several && source.targetBranch ? { baseBranch: source.targetBranch } : {}),
     ...(source.project ? { projectId: source.project.id } : {}),
     ...(others.length ? { repositories: others } : {}),
     ...(source.project && source.project.repositories.length > 1 ? { severalRepositories: true } : {}),

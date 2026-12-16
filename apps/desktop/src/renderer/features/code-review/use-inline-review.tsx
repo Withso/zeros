@@ -13,7 +13,8 @@ import type {
   DiffLineAnnotation,
   LineAnnotation,
 } from "@pierre/diffs";
-import { anchorFromSelection, type ReviewCodeSnapshot } from "./review-anchors";
+import type { CodeReviewAnchor } from "@zeros/protocol/code-review";
+import { anchorFromSelection, snapshotAnchorRevision, type ReviewCodeSnapshot } from "./review-anchors";
 import {
   ReviewAnnotationCache,
   reviewSelectionKey,
@@ -157,6 +158,20 @@ export function useInlineReview(
     },
     [],
   );
+  /** Opens the review box at the top of a file for a whole-file comment. */
+  const commentOnFile = useCallback((itemId: string) => {
+    const current = latest.current;
+    if (!current.active || current.review.fileCommentsAvailable !== true || !current.visibleItems.has(itemId)) return;
+    const snapshot = current.snapshots.get(itemId);
+    const anchor: CodeReviewAnchor = {
+      path: itemId, side: "new", startLine: 1, endLine: 1, scope: "file",
+      revision: snapshot ? snapshotAnchorRevision(snapshot, "new") : "file",
+    };
+    const target: ReviewSelectionTarget = { itemId, anchor, mode: "composer" };
+    current.review.drafts.requestFocus(`new:${reviewSelectionKey(target)}`);
+    setRecord({ owner: current.review.ownerKey, target });
+    setIssue(null);
+  }, []);
   const setSelection = useCallback((target: ReviewSelectionTarget) => {
     if (latest.current.review.commentsAvailable === false || !latest.current.visibleItems.has(target.itemId)) return;
     setRecord({ owner: latest.current.review.ownerKey, target });
@@ -396,6 +411,7 @@ export function useInlineReview(
     issue,
     select,
     setSelection,
+    commentOnFile,
     cancel,
     annotationsForDiff,
     annotationsForFile,

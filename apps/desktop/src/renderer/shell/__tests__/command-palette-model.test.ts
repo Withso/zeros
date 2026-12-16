@@ -13,6 +13,7 @@ import {
   settingsPaletteEntries,
   workspacePaletteEntries,
 } from "../command-palette-model";
+import type { GitShortcut } from "../pr/git-shortcuts";
 
 vi.mock("../../config/release-channel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/release-channel")>()),
@@ -126,7 +127,7 @@ describe("command palette owner isolation", () => {
     ).toEqual(["mine"]);
   });
 
-  it("handles cloud identity and skips archived chats and Design-only workspaces", () => {
+  it("handles cloud identity, lists closed chats last and skips Design-only workspaces", () => {
     const design = workspace("design", { kind: "design" });
     const chats = [
       chat("cloud chat", cloud.path),
@@ -138,9 +139,13 @@ describe("command palette owner isolation", () => {
       chats,
       [cloud, design],
       [...rows, design],
-      1_000,
+      40 * 86_400_000,
     );
-    expect(entries.map((entry) => entry.label)).toEqual(["cloud chat"]);
+    expect(entries.map((entry) => [entry.label, entry.group])).toEqual([
+      ["cloud chat", "Older"],
+      ["archived", "Closed chats"],
+    ]);
+    expect(entries[1].target).toMatchObject({ type: "chat", closed: true });
     expect(entries[0].target).toMatchObject({
       type: "chat",
       folder: cloud.path,
@@ -176,6 +181,27 @@ const capabilityInput = {
   chatSteps: false,
 };
 describe("supported command availability", () => {
+  it("offers the Git steps the PR row and Changes can take, with their chords, in Local and cloud", () => {
+    for (const placement of [{}, { workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" }]) {
+      const rows = (gitShortcuts: ReadonlySet<GitShortcut>, input: Partial<typeof capabilityInput> = {}) =>
+        actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...placement, ...input, gitShortcuts }))
+          .filter((entry) => entry.group === "Git")
+          .map((entry) => [entry.label, entry.shortcut]);
+      expect(rows(new Set(["show-uncommitted", "create-pr", "open-on-github"]))).toEqual([
+        ["Show uncommitted changes", "⇧⌘C"],
+        ["Create pull request", "⇧⌘P"],
+        ["Open on GitHub", "⇧⌘G"],
+      ]);
+      expect(rows(new Set(["commit-and-push", "pull", "merge", "fix-checks"]))).toEqual([
+        ["Commit and push", "⇧⌘K"],
+        ["Pull", "⌥⌘L"],
+        ["Merge pull request", "⇧⌘M"],
+        ["Fix failing checks", "⇧⌘X"],
+      ]);
+      expect(rows(new Set(["merge"]), { onWorkspacePage: false })).toEqual([]);
+    }
+  });
+
   it("shows the Go Home chord on Go to Dashboard", () => {
     const home = actionPaletteEntries(paletteCapabilities(capabilityInput)).find(
       (entry) => entry.id === "action:home",
@@ -201,6 +227,18 @@ describe("supported command availability", () => {
     expect(ids).toContain("action:new-chat");
     expect(ids).not.toContain("action:new-terminal-agent");
     expect(ids).not.toContain("action:feedback");
+  });
+
+  it("offers the next chat that needs you for Local and cloud, on any page", () => {
+    for (const input of [
+      capabilityInput,
+      { ...capabilityInput, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" },
+      { ...capabilityInput, workspace: null, folder: null, onWorkspacePage: false },
+    ]) {
+      const entry = actionPaletteEntries(paletteCapabilities(input))
+        .find((row) => row.id === "action:next-chat-needs-you");
+      expect(entry).toMatchObject({ label: "Next chat that needs you", shortcut: "⇧⌘U" });
+    }
   });
 
   it.each(["ready", "busy"])(
@@ -242,11 +280,13 @@ describe("supported command availability", () => {
         cloudStatus: status,
       });
       expect(capabilities.workspace).toBe(false);
+      // Archive is a lifecycle request, not a worker action: it stays offered
+      // while the machine is unavailable, as in the right-click menu.
       expect(
-        actionPaletteEntries(capabilities).some(
+        actionPaletteEntries(capabilities).filter(
           (entry) => entry.group === "Workspace actions",
-        ),
-      ).toBe(false);
+        ).map((entry) => entry.id),
+      ).toEqual(["action:archive-workspace"]);
     },
   );
 
@@ -286,6 +326,18 @@ describe("supported command availability", () => {
         (entry) => entry.id === "action:copy-chat",
       ),
     ).toMatchObject({ label: "Copy chat as Markdown", shortcut: "⌥⌘C" });
+  });
+
+  it("offers Review changes for an active chat in an editable Local or cloud code workspace", () => {
+    const ids = (change: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...change })).map((entry) => entry.id);
+    expect(ids({})).not.toContain("action:review-changes");
+    expect(ids({ activeChat: true })).toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" }))
+      .toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" }))
+      .not.toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: { ...local, archivedAt: 100 } })).not.toContain("action:review-changes");
   });
 
   it("does not offer coding-chat actions in Design", () => {

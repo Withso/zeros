@@ -184,7 +184,7 @@ import {
   type ExecutionBoundary,
   type PreparedBoundary,
 } from "./containment/types";
-import { HostExecutionBoundary } from "./containment/host-boundary";
+import { HostExecutionBoundary, hostOwnedLifecycleSnapshot } from "./containment/host-boundary";
 import { RoutingExecutionBoundary } from "./containment/routing-boundary";
 import { UtilityBoundaryPool, type UtilityLeasePurpose } from "./containment/utility-boundary-pool";
 import {
@@ -4160,6 +4160,23 @@ export class AgentGateway {
    *  one extra http server pointing at the gateway, which fronts the auth:"oauth"
    *  backends (they're held out of direct injection by resolveMcpServers). */
   private gatewayServer: McpGatewayEndpoint | null = null;
+  /** Live Local agent process-group roots and the workspace each belongs to,
+   *  for the trusted desktop's Resources census. PIDs only, never argv. */
+  agentProcessRoots(): { pid: number; workspaceId: string | null; cwd: string | null }[] {
+    const roots: { pid: number; workspaceId: string | null; cwd: string | null }[] = [];
+    for (const [executionId, boundary] of this.executionBoundaries) {
+      const lifecycle = hostOwnedLifecycleSnapshot(boundary);
+      for (const group of lifecycle?.groups ?? []) {
+        roots.push({
+          pid: group.pid,
+          workspaceId: this.executionToWorkspace.get(executionId) ?? null,
+          cwd: this.executionToCwd.get(executionId) ?? null,
+        });
+      }
+    }
+    return roots;
+  }
+
   private readonly gatewayCatalogs = new Map<string, () => string>();
   private scopedMcpGateway?: (root: string, backends: import("./mcp-registry").GatewayBackend[]) => Promise<McpGatewayEndpoint | null>;
   setScopedMcpGateway(resolve: NonNullable<AgentGateway["scopedMcpGateway"]>): void { this.scopedMcpGateway = resolve; }

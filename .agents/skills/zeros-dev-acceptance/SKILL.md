@@ -52,6 +52,14 @@ are limited to `zd-fixture-1` on a branch prefixed `zd-<preview id>-`. The runne
 attempts to close its draft fixture PR before tearing down the preview.
 Use the same-user command to exercise Home independently.
 
+Outside the runner, `pnpm electron:dev --env zd-<id>/<lease> --instances N
+--fixture a[,b...]` opens each copy already signed in as its fixture, with no
+browser step. The launcher keeps one random proof per copy in a private 0600
+file and prints only `workos_dev_desktop_session_prepare` arguments: fill in the
+full lease generation from `zeros_dev_status` and call it within 15 minutes.
+Copies wait while signed out and sign in once their challenge is registered.
+Proofs are single-use; relaunch for new ones.
+
 Exit 0 means every requested check passed, 1 means a check failed, and 2 means
 evidence was unavailable. After confirmed deletion, the runner asks the same
 Dev gateway connection for fresh inventory counts for that preview and lease.

@@ -63,5 +63,5 @@ export function createNodePtyShell(req: PtySpawnRequest): PtyHandle {
 }
 
 /** The pure-JS scrollback mirror stays in Bun; only the native driver runs in Node. */
-export const createTerminalMirror: PtyMirrorFactory = (cols, rows) =>
-  new TerminalMirror(cols, rows);
+export const createTerminalMirror: PtyMirrorFactory = (cols, rows, scrollbackBytes) =>
+  new TerminalMirror(cols, rows, scrollbackBytes);

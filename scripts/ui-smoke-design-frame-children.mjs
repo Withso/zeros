@@ -1,4 +1,4 @@
-import { designFrameElementBox, designLayoutMenuState, openLayersDrawer, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, designLayoutMenuState, editLayer, openLayersDrawer, showPropertiesTab, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
 
 // An empty authored frame exercises the real creation path, unlike the seeded
 // landing page. All source edits go through the harness's in-memory Design API.
@@ -111,7 +111,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     JSON.stringify(creation),
   );
   const childRow = layers.locator(`[data-design-layer-id="${childId}"]`);
-  await childRow.click();
+  await editLayer(page, childRow);
   check(
     "the new empty child starts with None and offers no children's actions",
     (await layout
@@ -132,7 +132,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
   ]) {
     if (targetId === "home-main")
       await frame.locator("[data-design-frame-label]").click();
-    else await childRow.click();
+    else await editLayer(page, childRow);
     const other = runtime().locator(`[data-oid="${otherId}"]`);
     const before = await other.evaluate((el) => el.style.display);
     await committed(() =>
@@ -161,7 +161,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
   const root = runtime().locator('[data-oid="home-main"]');
   const child = runtime().locator(`[data-oid="${childId}"]`);
   const rootStyle = await root.evaluate((el) => el.style.cssText);
-  await childRow.click();
+  await editLayer(page, childRow);
   await committed(() =>
     page.locator("[data-design-position-section]").getByRole("button", { name: "Rotate 90° clockwise" }).click(),
   );
@@ -172,9 +172,11 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     "rotation and clipping on a child leave the parent's declarations unchanged",
     await root.evaluate((el, before) => el.style.cssText === before, rootStyle),
   );
+  await openLayersDrawer(page);
   await layers
     .locator('[data-design-frame-row="home.html"]')
     .click({ position: { x: 80, y: 14 } });
+  await showPropertiesTab(page);
   const childStyle = await child.evaluate((el) => el.style.cssText);
   await committed(() =>
     layout.getByText("Clip content", { exact: true }).click(),
@@ -195,7 +197,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     await layout
       .getByRole("button", { name: "Auto layout: Vertical", exact: true })
       .evaluate((button) => button.click());
-    await childRow.click();
+    await editLayer(page, childRow);
   });
   check(
     "switching selection during a style commit preserves the original target",
@@ -232,7 +234,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
           el.style.display === "block" && el.style.position === "relative",
       ),
   );
-  await childRow.click();
+  await editLayer(page, childRow);
   await waitForDesignInspectorSelection(page);
   check(
     "the grid child exposes its child alignment pad",
@@ -281,11 +283,15 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
   await page.mouse.down();
   await page.mouse.move(empty.x + 160, empty.y + 140, { steps: 6 });
   await page.mouse.up();
-  await waitFor(async () => {
+  // The Design tab stays shown, so the selection is read on the canvas and
+  // the inspector; its Layers row is checked once the probe ends.
+  const createdSelected = await waitFor(async () => {
     const created = await page.evaluate(() => window.__designFrameCreation.created);
-    return created && (await page.locator(`[data-design-frame-row="${created}"][aria-selected="true"]`).count()) === 1 &&
+    return created && (await page.locator(`[data-design-frame="${created}"][data-design-frame-selected]`).count()) === 1 &&
+      (await page.locator('[data-design-inspector-header][data-design-selection-type="Frame"]').count()) === 1 &&
       (await layout.count()) === 1;
   }, "top-level-frame-selected");
+  check("a new top-level frame is selected with its Layout section", createdSelected);
   await page.waitForTimeout(300);
   const topLevel = await page.evaluate(() => {
     const probe = window.__designFrameCreation;
@@ -296,5 +302,10 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     "a new top-level frame never blinks empty or shows the fallback inspector",
     Boolean(topLevel.created) && topLevel.blank === 0 && topLevel.fallback === 0,
     JSON.stringify(topLevel),
+  );
+  await openLayersDrawer(page);
+  check(
+    "the new top-level frame's Layers row is selected",
+    (await page.locator(`[data-design-frame-row="${topLevel.created}"][aria-selected="true"]`).count()) === 1,
   );
 }

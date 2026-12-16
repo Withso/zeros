@@ -8,6 +8,7 @@ import { designToolLabel } from "./design-tool-presentation";
 import { visualizationLabel } from "./visualization-result";
 import { workspaceToolMeta } from "./workspace-tool-presentation";
 import { thoughtPreview } from "./thought-preview";
+import { mcpErrorLine, mcpToolCall, type McpToolCall } from "./mcp-tool-presentation";
 import { ChromeIcon } from "@/renderer/shared/ui/chrome-icon";
 import { formatWorkingElapsed } from "@/renderer/shared/ui/loading/live-duration";
 // ──────────────────────────────────────────────────────────
@@ -48,6 +49,8 @@ import {
   TriangleAlert,
   Wrench,
   ArrowLeftRight,
+  CircleStop,
+  SquareCheckBig,
 } from "lucide-react";
 
 import type { ComponentType } from "react";
@@ -91,6 +94,8 @@ export interface EventMeta {
   expandable: boolean;
   /** Overrides the status tone, e.g. a local command's ending told in words on a neutral row. */
   tone?: "ok" | "fail" | "run" | "pending";
+  /** A generic MCP call: consecutive calls to one server fold together. */
+  mcp?: McpToolCall;
 }
 
 // Image extensions a Read can return — drives the "Read image" label (no line
@@ -242,6 +247,9 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
     return { Icon: ChromeIcon, label: "Chrome setup", target: pickString(input.reason) ?? undefined,
       expandable: tool.status === "failed" || toolCompletionUnreported(tool.rawOutput) };
   }
+
+  const claudeTask = claudeTaskToolMeta(tool, input);
+  if (claudeTask) return claudeTask;
 
   if (isImageGenerationTool(tool)) {
     const path = generatedImagePath(tool);
@@ -452,6 +460,19 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
     const artwork = toolRecord(input._zerosToolArtwork);
     const appName = pickString(app.appName, artwork.name);
     const actionName = pickString(app.actionName);
+    const call = appName ? null : mcpToolCall(tool);
+    if (call) {
+      // A failed row reads "Error", so its target keeps the server and tool.
+      const failed = tool.status === "failed";
+      return {
+        Icon: Plug,
+        label: `${call.serverLabel} · ${call.toolLabel}`,
+        target: failed ? `${call.serverLabel} · ${call.toolLabel}` : call.description,
+        trailing: mcpErrorLine(tool) ?? undefined,
+        expandable: true,
+        mcp: call,
+      };
+    }
     return {
       Icon: Plug,
       label: appName ?? "MCP",
@@ -527,6 +548,30 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
     trailing: undefined,
     expandable: true,
   };
+}
+
+/** Claude's background-task and to-do tools. Both Claude translators title a
+ *  tool they don't describe with its native name; KillShell and KillBash are
+ *  TaskStop's older names. */
+function claudeTaskToolMeta(tool: AgentToolMessage, input: Record<string, unknown>): EventMeta | null {
+  if (tool.toolKind !== "other" && tool.toolKind !== undefined) return null;
+  switch (tool.title) {
+    case "Monitor":
+      return { Icon: Terminal, label: "Watching task output", target: pickString(input.description) ?? undefined, expandable: true };
+    case "TaskStop":
+    case "KillShell":
+    case "KillBash":
+      return { Icon: CircleStop, label: "Stopped task", target: pickString(input.task_id, input.shell_id) ?? undefined, expandable: true };
+    case "TaskList":
+      return { Icon: SquareCheckBig, label: "Listed tasks", expandable: true };
+    case "TaskGet":
+      return { Icon: SquareCheckBig, label: "Checked task", target: pickString(input.taskId) ?? undefined, expandable: true };
+    case "Updating plan":
+    case "TodoWrite":
+      return Array.isArray(input.todos) ? { Icon: SquareCheckBig, label: "Plan updated", expandable: true } : null;
+    default:
+      return null;
+  }
 }
 
 /** Detect the official Codex Browser plugin's batched Node REPL calls without

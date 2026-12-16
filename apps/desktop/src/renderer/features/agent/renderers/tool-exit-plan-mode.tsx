@@ -11,8 +11,9 @@
 // can Approve, Copy, or type a follow-up to refine the plan (see
 // <PlanReviewCard>, a standalone card above the composer while a plan pends).
 //
-// So this card's only job is to DISPLAY the plan markdown + a status header.
-// The approve / copy / follow-up actions live in the composer bar, not here.
+// So this card DISPLAYS the plan markdown + a status header. Approve and
+// follow-up live in the composer bar; the row keeps Copy and the new-chat
+// hand-off, so an approved plan can still be reused.
 //
 // Rendered on EventRow, like QuestionRecordCard: the 12px icon cell, the 14px
 // fg1 label tier and the
@@ -24,8 +25,10 @@
 // createPlan. A Codex permission escalation follows the generic tool path.
 // ──────────────────────────────────────────────────────────
 
-import { memo, useMemo } from "react";
-import { CircleX, ClipboardList } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Check, CircleX, ClipboardList, Copy, MessageSquarePlus } from "lucide-react";
+
+import { Button } from "@/renderer/shared/ui/primitives/button";
 
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 
@@ -37,6 +40,39 @@ import { isCursorPlan, readPlan } from "./plan-body";
 import { EventRow, type EventMeta } from "./event-row";
 
 type ExitPlanStatus = "pending" | "approved" | "rejected" | "dismissed";
+
+/** Copy and the new-chat hand-off under the plan body. */
+export function PlanRowActions({ planText, onImplementInNewChat }: {
+  planText: string;
+  onImplementInNewChat?: (planText: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current) window.clearTimeout(timer.current);
+  }, []);
+  const copy = () => {
+    void navigator.clipboard?.writeText(planText).then(() => {
+      setCopied(true);
+      if (timer.current) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), 1500);
+    }, () => {});
+  };
+  return (
+    <div data-plan-row-actions="" className="flex items-center gap-1 px-1.5 pb-1">
+      <Button type="button" variant="ghost" size="compact" onClick={copy}>
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied" : "Copy"}
+      </Button>
+      {onImplementInNewChat && (
+        <Button type="button" variant="ghost" size="compact" onClick={() => onImplementInNewChat(planText)}>
+          <MessageSquarePlus />
+          Implement in new chat
+        </Button>
+      )}
+    </div>
+  );
+}
 
 export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
   function ExitPlanModeCard({ message, ctx }) {
@@ -119,7 +155,14 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
         message={message}
         ctx={ctx}
         meta={meta}
-        detail={<>{dismissal ? <div className="text-fg3 mb-2 text-xs">{dismissal}</div> : null}{detail}</>}
+        detail={<>
+          {dismissal ? <div className="text-fg3 mb-2 text-xs">{dismissal}</div> : null}
+          {detail}
+          {planText && (!cursor || tool.status === "completed") && (
+            <PlanRowActions planText={planText}
+              onImplementInNewChat={status === "pending" || status === "approved" ? ctx.implementPlanInNewChat : undefined} />
+          )}
+        </>}
         trailingNode={trailing}
         // Rejection is DELIVERED via a deny tool_result (a transport detail,
         // same as the question record) — never tint the plan row red.

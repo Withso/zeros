@@ -486,6 +486,22 @@ export class WorkOSDesktopClient {
     };
   }
 
+  /** Verify a WorkOS authentication response this process did not request
+   * itself (a Zeros Dev preview's fixture session issued by Zeros Internal)
+   * exactly as a code exchange response is verified: the bearer must be a
+   * signed token for this desktop client, issuer and audience, and match the
+   * verified user. */
+  async verifyIssuedSession(body: unknown): Promise<WorkOSDesktopSession> {
+    const response = record(body);
+    if (!response) {
+      throw new WorkOSDesktopClientError(
+        "bad_response",
+        "WorkOS returned an incomplete authentication response",
+      );
+    }
+    return this.verifiedSession(response);
+  }
+
   async exchangeCode(input: {
     code: string;
     codeVerifier: string;

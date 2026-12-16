@@ -31,6 +31,8 @@ import {
   probeCloudMcp,
   readCloudMcp,
   readCloudMcpRepositories,
+  removeCloudMcp,
+  restoreCloudMcp,
   setCloudMcpAccountRepository,
   setCloudMcpRequired,
   setCloudMcpUse,
@@ -243,5 +245,42 @@ describe("MCP member choices", () => {
   it("refuses a malformed reply", async () => {
     mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ use: "off" }));
     await expect(setCloudMcpUse(cloudMcpKey(organization), server, false)).rejects.toThrow();
+  });
+});
+
+describe("removing a Zeros server with Undo", () => {
+  const server = "33333333-3333-4333-8333-333333333333";
+  const listed: CloudMcpExtension = { id: server, kind: "mcp", owner: "user", repository: null, revision: 3,
+    config: { name: "service" }, secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-12-10T00:00:00.000Z" };
+  const reply = (value: unknown) => mocks.request.mockImplementation(async (_path: string, schema: { parse(input: unknown): unknown }) => schema.parse(value));
+  beforeEach(() => { vi.clearAllMocks(); mocks.account = "account-a"; mocks.generation = 1; cloudMcpCache.clear(); });
+
+  it("offers Undo only when Zeros says it keeps the removed server", async () => {
+    reply({ ok: true, restorableUntil: "2027-01-11T00:00:00.000Z" });
+    await expect(removeCloudMcp(cloudMcpKey(organization), listed)).resolves.toEqual({ restorable: true });
+    expect(mocks.request).toHaveBeenCalledWith(`/v1/organizations/${organization}/extensions/${server}`, expect.anything(),
+      expect.objectContaining({ method: "DELETE", body: { expectedRevision: 3 } }));
+    // A control plane from before restore answers only ok.
+    reply({ ok: true });
+    await expect(removeCloudMcp(cloudMcpKey(organization), listed)).resolves.toEqual({ restorable: false });
+  });
+
+  it("restores on its route and reads both lists again", async () => {
+    reply({ extension: { ...listed, revision: 4 } });
+    const local = cloudMcpKey(organization), cloud = cloudMcpKey(organization, "cloud");
+    cloudMcpCache.setData(local, []); cloudMcpCache.setData(cloud, []);
+    const version = (key: string) => cloudMcpCache.getSnapshot(key).invalidationVersion;
+    const before = [version(local), version(cloud)];
+    await expect(restoreCloudMcp(local, server)).resolves.toMatchObject({ id: server, revision: 4 });
+    expect(mocks.request).toHaveBeenCalledWith(`/v1/organizations/${organization}/extensions/${server}/mcp/restore`, expect.anything(),
+      expect.objectContaining({ method: "POST", body: {} }));
+    expect([version(local), version(cloud)]).toEqual(before.map((value) => value + 1));
+  });
+
+  it("refuses a reply for another server or account", async () => {
+    reply({ extension: { ...listed, id: "44444444-4444-4444-8444-444444444444" } });
+    await expect(restoreCloudMcp(cloudMcpKey(organization), server)).rejects.toThrow("changed identity");
+    mocks.request.mockImplementation(async () => { mocks.generation += 2; return { extension: listed }; });
+    await expect(restoreCloudMcp(cloudMcpKey(organization), server)).rejects.toThrow("account changed");
   });
 });

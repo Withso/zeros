@@ -40,7 +40,7 @@ export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 export const MCP_BOTH_RUN_FEATURE = "both-run-v1";
 /** Both run ships with the Customize redesign: the same channels as the
  * renderer's `customize-redesign` flag (release-channel.ts), kept in step. */
-const BOTH_RUN_CHANNELS: readonly Channel[] = ["dev"];
+const BOTH_RUN_CHANNELS: readonly Channel[] = ["dev", "alpha"];
 export function mcpResolveFeatures(channel: Channel): string[] {
   return BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE] : [];
 }

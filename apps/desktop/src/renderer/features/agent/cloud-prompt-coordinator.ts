@@ -9,6 +9,10 @@ type Job = { waiters: Waiter[]; channel: CloudPromptChannel; current(): boolean;
   cause?: CloudPromptReadCause;
   /** A pushed stream left this Mac a read it must complete, retried until one succeeds. */
   owed?: CloudPromptRepairCause; repairing?: boolean; retryMs: number;
+  /** A cause read owed by a conversation no longer open: it resumes when the conversation is opened again. */
+  causeSuspended?: boolean;
+  /** The last owed read left a cancellation's cause unread and its one immediate follow-up was granted. */
+  causeFollowed?: boolean;
   /** The receipt stream the last complete status read was made on; its revision is proof only on that stream. */
   provenStream?: number };
 /** Refresh signals that land together (hydrate, ENGINE_READY, chat focus) share one follow-up read. */
@@ -26,7 +30,7 @@ const PROVEN_SAFETY_MS = 600_000;
 const FOCUS_READ_MS = 30_000;
 /** An owed read that failed is retried after a growing delay, up to this bound. */
 const REPAIR_RETRY_MAX_MS = 60_000;
-const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync", attach: "focus" };
+const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync", attach: "focus", cause: "cause" };
 
 /** One bounded scheduler for explicit durable work, shared by every chat view.
  * It never opens a bridge or wakes a VM. Idle conversations have no timer. */
@@ -43,7 +47,9 @@ export class CloudPromptCoordinator {
     private readonly live: (owner: CloudPromptOwner) => boolean = () => false,
     private readonly push: (owner: CloudPromptOwner) => boolean = () => false,
     private readonly metrics: CloudPromptSyncMetrics = cloudPromptSyncMetrics,
-    private readonly stream: (owner: CloudPromptOwner) => number | undefined = () => undefined) {}
+    private readonly stream: (owner: CloudPromptOwner) => number | undefined = () => undefined,
+    /** The conversation is open on this Mac. Only a cancellation's cause read waits for it; delivery and Stop never do. */
+    private readonly open: (owner: CloudPromptOwner) => boolean = () => true) {}
   private parked(job: Job): boolean { return !job.channel.needsDelivery && this.waiting(job.channel.owner); }
   /** A plain status poll (nothing requested it) waits longer while the live connection is up. Checked at each tick,
    * so a dropped connection returns to the short interval at once. A Send or Stop still to deliver keeps the short
@@ -66,6 +72,7 @@ export class CloudPromptCoordinator {
     if (old?.current()) return old.channel;
     if (old) { this.retire(old); this.jobs.delete(key); }
     if (this.jobs.size >= 64) {
+      // An evicted conversation's suspended cause read is rebuilt from its journal when it is opened again (tick).
       for (const [key, job] of this.jobs) if (!job.running && !job.committing && (!job.current() || !job.requested && !job.owed && !job.channel.pending)) { this.retire(job); this.jobs.delete(key); break; }
       if (this.jobs.size >= 64) throw new Error("Finish an active cloud conversation before opening another.");
     }
@@ -79,6 +86,7 @@ export class CloudPromptCoordinator {
   wake(channel: CloudPromptChannel, recover = false, cause?: CloudPromptReadCause): void {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
     if (!job || job.channel !== channel || !job.current()) return;
+    if (job.causeSuspended && this.open(channel.owner)) { job.causeSuspended = false; this.repair(job, "cause"); }
     // A chat whose queue the live stream already proves needs no read to be shown: its receipts arrive pushed, and an
     // unknown, gapped or resynced one owes a read of its own. One with an unsettled turn still reads, spaced out, so
     // opening it recovers a final receipt lost with no such signal.
@@ -140,8 +148,10 @@ export class CloudPromptCoordinator {
   private repair(job: Job, cause: CloudPromptRepairCause): void {
     if (!job.current()) return;
     this.metrics.repair(cause);
-    // Another device's message needs its payload; that read also covers a gap or resync.
-    if (job.owed && (job.owed === "unknown" || cause !== "unknown")) return;
+    // Another device's message needs its payload; that read also covers a gap or resync. A cause read gives way to any
+    // other: a read that leaves a cancellation's cause unread owes one after it (tick).
+    if (cause === "cause" && !job.owed && !this.open(job.channel.owner)) { job.causeSuspended = true; return; }
+    if (job.owed && (cause === "cause" || job.owed !== "cause" && (job.owed === "unknown" || cause !== "unknown"))) return;
     const waiting = job.owed !== undefined;
     job.owed = cause;
     if (waiting) return; // Keeps its retry delay; the pending read already covers this request.
@@ -164,6 +174,10 @@ export class CloudPromptCoordinator {
     const now = Date.now(), ready: Job[] = [];
     for (const [key, job] of this.jobs) {
       if (!job.current()) { this.retire(job); this.jobs.delete(key); continue; }
+      // A closed conversation's cause waits for it to open again, so a failing read does not retry for it meanwhile.
+      if (!job.running && job.owed === "cause" && !this.open(job.channel.owner)) {
+        job.owed = undefined; job.causeSuspended = true; job.retryMs = 0; job.causeFollowed = false;
+      }
       if (!job.committing && ((!job.running && this.dueAt(job) <= now && this.wanted(job)) ||
           job.refreshing && job.waiters.length > 0)) ready.push(job);
     }
@@ -176,7 +190,9 @@ export class CloudPromptCoordinator {
       const commitOnly = job.running;
       if (commitOnly) job.committing = true; else job.running = true;
       this.inFlight++;
-      const waiters = job.waiters.splice(0), recover = job.recover, requested = job.requested, owed = job.owed;
+      const waiters = job.waiters.splice(0), recover = job.recover, requested = job.requested;
+      let owed = job.owed;
+      const unreadBefore = job.channel.unreadCauses;
       const pushed = this.push(job.channel.owner);
       // Under push a read is made only when something asked for one; without push, every run reads.
       const cause: CloudPromptReadCause | undefined = owed ? REPAIR_READS[owed] : job.cause ??
@@ -208,14 +224,33 @@ export class CloudPromptCoordinator {
         finally {
           if (commitOnly) job.committing = false; else { job.running = false; job.refreshing = false; job.repairing = false; }
           this.inFlight--;
-          if (!commitOnly && owed && !read) {
+          // The journal may hold a cancellation still missing its cause that no read is owed for: a new channel's (a
+          // relaunch, or a conversation evicted at the bound and opened again), or one a Stop reply settled (this Mac's
+          // own Stop proves no cause). That read is owed as if this run had been it, so a failure retries it.
+          if (!commitOnly && !owed && !job.owed && !job.causeSuspended && job.channel.hasSnapshot && job.channel.causeUnread) {
+            this.metrics.repair("cause");
+            if (this.open(job.channel.owner)) owed = "cause"; else job.causeSuspended = true;
+          }
+          // A cause read has nothing left to look for once the journal holds no cancellation without one.
+          const moot = owed === "cause" && !job.owed && job.channel.hasSnapshot && !job.channel.causeUnread;
+          if (!commitOnly && owed && !read && !moot) {
             // Stays owed until a read succeeds, whether or not this Mac still has a pending receipt.
-            if (!job.owed || job.owed !== "unknown" && owed === "unknown") job.owed = owed;
+            if (!job.owed || job.owed === "cause" || job.owed !== "unknown" && owed === "unknown") job.owed = owed;
             job.retryMs = Math.min(REPAIR_RETRY_MAX_MS, Math.max(POLL_MS, job.retryMs * 2));
             job.due = Date.now() + job.retryMs;
           } else {
-            if (!commitOnly && owed) job.retryMs = 0;
-            job.due = job.requested || job.owed ? this.followUp(job) : this.parked(job) ? Infinity : Date.now() + POLL_MS;
+            let backoff = false;
+            if (!commitOnly && owed) {
+              // A payload read, or a stale one, left a cancellation's cause unread: one payload-free read follows at once.
+              // Should it learn no cause either (every page stale), later ones wait as a failed read does.
+              const unread = read && !job.owed ? job.channel.unreadCauses : 0;
+              backoff = unread > 0 && !!job.causeFollowed && unread >= unreadBefore;
+              job.retryMs = backoff ? Math.min(REPAIR_RETRY_MAX_MS, Math.max(POLL_MS, job.retryMs * 2)) : 0;
+              job.causeFollowed = unread > 0;
+              if (unread > 0) this.repair(job, "cause");
+            }
+            const due = job.requested || job.owed ? this.followUp(job) : this.parked(job) ? Infinity : Date.now() + POLL_MS;
+            job.due = backoff && job.owed ? Math.max(due, Date.now() + job.retryMs) : due;
           }
           if (job.current() && !job.running && !job.committing && !job.channel.pending && !job.owed) this.idle();
           if ([...this.jobs.values()].some(candidate => candidate.current() && !candidate.committing &&

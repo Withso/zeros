@@ -80,3 +80,25 @@ it.each([false, true])("reads only the requested bytes and fences replaced media
   fs.symlinkSync(".ssh/private.mp4", path.join(root, "shortcut.mp4"));
   await expect(readWorkspaceMediaRange(root, { ...args, path: "shortcut.mp4" }, true)).rejects.toThrow();
 });
+
+it.each([false, true])("streams any file without a preview for download, bounded (remote=%s)", async remote => {
+  const root = fixture("build.zip", 0);
+  const bytes = Buffer.from([80, 75, 3, 4, 0, 0, 1, 2]);
+  fs.writeFileSync(path.join(root, "build.zip"), bytes);
+  const result = readWorkspaceFile(root, "build.zip", { remote, streamMedia: true });
+  expect(result).toMatchObject({ kind: "binary", bytes: bytes.length,
+    media: { mimeType: "application/octet-stream", version: expect.any(String) } });
+  expect(await readWorkspaceMediaRange(root, { path: "build.zip", version: result.media!.version, offset: 0, length: bytes.length }, remote))
+    .toEqual({ base64: bytes.toString("base64"), bytes: bytes.length });
+  // Only a streaming reader gets the descriptor; older callers see the same result as before.
+  expect(readWorkspaceFile(root, "build.zip", { remote })).toEqual({ kind: "binary", path: "build.zip", bytes: bytes.length });
+  // Text too large to show also downloads; over the media cap it does not.
+  fs.writeFileSync(path.join(root, "server.log"), "x".repeat(2_000_001));
+  expect(readWorkspaceFile(root, "server.log", { remote, streamMedia: true }))
+    .toMatchObject({ kind: "too-large", media: { mimeType: "application/octet-stream" } });
+  fs.truncateSync(path.join(root, "server.log"), 200_000_001);
+  expect(readWorkspaceFile(root, "server.log", { remote, streamMedia: true }).media).toBeUndefined();
+  // Remote secrets stay unreadable through the range path too.
+  fs.writeFileSync(path.join(root, ".env"), "SECRET=1");
+  if (remote) await expect(readWorkspaceMediaRange(root, { path: ".env", version: "1:1:1:1:1", offset: 0, length: 1 }, true)).rejects.toThrow();
+});

@@ -43,7 +43,7 @@ async function setup(agentId: "claude" | "cursor") {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fixture", version: "1" } } }) });
     await response.arrayBuffer(); await worker.flush();
   };
-  return { inventory, connect };
+  return { inventory, connect, relay };
 }
 
 it.each(["claude", "cursor"] as const)("lists %s's organization MCP servers by name with the gateway's connection failure on every device", async agentId => {
@@ -55,4 +55,12 @@ it.each(["claude", "cursor"] as const)("lists %s's organization MCP servers by n
     detail: "This MCP server requires sign-in. Connect the server to continue." }]);
   expect(JSON.stringify(after)).not.toContain("PRIVATE_SERVER_DIAGNOSTIC");
   expect(await f.inventory(CLIENT_B)).toEqual(after);
+});
+
+it("names the server in the chat's sign-in note", async () => {
+  const f = await setup("claude");
+  await f.connect();
+  const notes = JSON.stringify(f.relay.frames).match(/[^"\\]*needs sign-in[^"\\]*/g) ?? [];
+  expect(notes.length).toBeGreaterThan(0);
+  expect(new Set(notes)).toEqual(new Set(["Team docs needs sign-in. Connect the server to continue."]));
 });

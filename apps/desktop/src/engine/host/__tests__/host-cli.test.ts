@@ -1,0 +1,814 @@
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RemoteGrant } from "@zeros/protocol/remote-host";
+import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
+import { setHostGitEnvironment } from "../../git/host-git-environment";
+import { callHostAdmin, HostAdminChannel, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
+import { HOST_CLI_EXIT, parseHostArgs, runHostCli } from "../cli";
+import { HostControllers } from "../controllers";
+import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, readHostIdentity } from "../host-db";
+import { hostProfileEnv, hostProfileLayout } from "../profile";
+import { HostRepositories } from "../repositories";
+import { openHostProfile } from "../start";
+import { markHostFixtureProfile } from "../device-key-store";
+import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
+import { cleanUpHostProcesses, connectController, createRequest, markFixtureProfile, provisioned, remoteRequest } from "./host-process-fixtures";
+import { openSqlite } from "../../db/sqlite";
+import { hostStateDbFile } from "../profile";
+import { randomUUID } from "node:crypto";
+import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
+import {
+  remoteComparisonCode, signRemotePairConfirm, signRemotePairRequest, verifyRemotePairOffer, verifyRemotePairVerdict,
+  type RemoteChallenge, type RemoteIntroduction,
+} from "@zeros/protocol/remote-pairing";
+import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../device-keys";
+import { readHostDeviceKey } from "../device-key-store";
+
+const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR", "ZEROS_HOST_DEVICE_ADMISSION"];
+const savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
+const dirs: string[] = [];
+const running: Array<() => Promise<unknown>> = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const stop of running.splice(0)) await stop();
+  await cleanUpHostProcesses();
+  setHostGitEnvironment(null);
+  for (const [name, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function tempProfile(): string {
+  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zh-cli-")));
+  dirs.push(t);
+  return path.join(t, "p");
+}
+
+function git(cwd: string, ...args: string[]) {
+  execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
+    cwd, env: { PATH: process.env.PATH ?? "", HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  });
+}
+
+/** Approves a repository and admits one controller with the profile closed, as an administrator would before serving. */
+function provision(profile: string) {
+  const repo = path.join(path.dirname(profile), "repo");
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(repo, "README.md"), "x\n");
+  git(repo, "add", "README.md");
+  git(repo, "commit", "-q", "-m", "x");
+  const opened = openHostProfile({ root: profile });
+  try {
+    const identity = ensureHostIdentity(opened.hostDb);
+    markHostFixtureProfile(opened.layout.stateRoot);
+    const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
+    repositories.approve("web", repo);
+    const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) });
+    return { identity, issued: controllers.issue({ repositories: { web: FULL } }) };
+  } finally {
+    opened.release();
+  }
+}
+
+/** Runs `zeros host start` in this process until the returned stop is called. */
+async function startHost(profile: string) {
+  const out: string[] = [];
+  const err: string[] = [];
+  let stop!: () => void;
+  const stopped = new Promise<void>(resolve => (stop = resolve));
+  let ready!: (status: HostStatus) => void;
+  const readyAt = new Promise<HostStatus>(resolve => (ready = resolve));
+  const exit = runHostCli(["start", "--profile", profile], {
+    io: { out: line => out.push(line), err: line => err.push(line) },
+    untilStopped: () => stopped,
+    onReady: ready,
+  });
+  const status = await Promise.race([readyAt, exit.then(code => {
+    throw new Error(`host start exited ${code}: ${err.join("\n")}`);
+  })]);
+  const end = async () => {
+    stop();
+    return exit;
+  };
+  running.push(end);
+  return { status, end, out, err };
+}
+
+async function cli(...args: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runHostCli(args, { io: { out: line => out.push(line), err: line => err.push(line) } });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+function hello(identity: { hostId: string; profileId: string }, controllerId: string, credential: string) {
+  return { type: "hello", hello: { protocol: "zeros.remote", versions: [1], hostId: identity.hostId, profileId: identity.profileId }, controllerId, credential };
+}
+
+/** Sends raw frames on the admin socket and collects what comes back until it closes. */
+async function adminExchange(socketPath: string, frames: unknown[]): Promise<{ results: unknown[]; closed: boolean }> {
+  const socket = net.createConnection(socketPath);
+  const decoder = new RemoteFrameDecoder();
+  const results: unknown[] = [];
+  socket.on("data", chunk => results.push(...decoder.push(chunk)));
+  socket.on("error", () => undefined);
+  await new Promise<void>(resolve => socket.once("connect", () => resolve()));
+  for (const frame of frames) socket.write(encodeRemoteFrame(frame));
+  const closed = await new Promise<boolean>(resolve => {
+    socket.once("close", () => resolve(true));
+    setTimeout(() => resolve(false), 300);
+  });
+  socket.destroy();
+  return { results, closed };
+}
+
+describe("zeros host arguments", () => {
+  it("accepts only its own grammar", () => {
+    expect(parseHostArgs(["start", "--profile", "/tmp/p"])).toEqual({ kind: "start", profile: "/tmp/p" });
+    expect(parseHostArgs(["status", "--profile", "/tmp/p", "--json"])).toEqual({ kind: "status", profile: "/tmp/p", json: true });
+    expect(parseHostArgs(["grants", "list", "--profile", "/tmp/p"])).toEqual({ kind: "grants-list", profile: "/tmp/p", json: false });
+    const id = "0b9a7c3e-1d2f-4a5b-8c6d-7e8f9a0b1c2d";
+    expect(parseHostArgs(["grants", "revoke", id, "--profile", "/tmp/p"])).toEqual({ kind: "grants-revoke", profile: "/tmp/p", controllerId: id });
+    expect(parseHostArgs([])).toEqual({ kind: "help" });
+    for (const bad of [
+      ["start"], ["start", "--profile"], ["start", "--profile", "/a", "--profile", "/b"], ["start", "--port", "1", "--profile", "/a"],
+      ["serve", "--profile", "/a"], ["grants", "revoke", "not-a-uuid", "--profile", "/a"], ["grants", "issue", "--profile", "/a"],
+      ["start", "extra", "--profile", "/a"], ["grants", "revoke", id.toUpperCase(), "--profile", "/a"],
+    ]) expect(() => parseHostArgs(bad), bad.join(" ")).toThrow();
+  });
+
+  it("reports usage, a missing profile and a stopped host with distinct exit codes", async () => {
+    expect((await cli("bogus")).code).toBe(HOST_CLI_EXIT.usage);
+    const profile = tempProfile();
+    const stopped = await cli("status", "--profile", profile);
+    expect(stopped.code).toBe(HOST_CLI_EXIT.notRunning);
+    expect((await cli("grants", "list", "--profile", profile)).code).toBe(HOST_CLI_EXIT.failed);
+    // Asking never creates a profile.
+    expect(fs.existsSync(profile)).toBe(false);
+  });
+});
+
+describe("zeros host start and the admin channel", () => {
+  it("keeps the same host and profile ids across restarts, with a new boot id each run", async () => {
+    const profile = markFixtureProfile(tempProfile());
+    const first = await startHost(profile);
+    await first.end();
+    const second = await startHost(profile);
+    expect(second.status.hostId).toBe(first.status.hostId);
+    expect(second.status.profileId).toBe(first.status.profileId);
+    expect(second.status.bootId).not.toBe(first.status.bootId);
+    const reported = await callHostAdmin(profile, { op: "status" });
+    expect(reported).toMatchObject({ ok: true, status: { hostId: first.status.hostId, pid: process.pid, services: { localTransport: false, mcpGateway: false } } });
+    await second.end();
+  });
+
+  it("listens in an owner-only folder, refuses a wrong or earlier run's token, and leaves nothing behind when it stops", async () => {
+    const profile = markFixtureProfile(tempProfile());
+    const host = await startHost(profile);
+    const paths = hostAdminPaths(hostProfileLayout(profile).runtimeDir);
+    expect(fs.statSync(paths.dir).mode & 0o777).toBe(0o700);
+    expect(fs.lstatSync(paths.socketPath).mode & 0o777).toBe(0o600);
+    const tokenFd = fs.openSync(paths.tokenFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    let token: string;
+    try {
+      expect(fs.fstatSync(tokenFd).mode & 0o777).toBe(0o600);
+      token = fs.readFileSync(tokenFd, "utf8");
+    } finally {
+      fs.closeSync(tokenFd);
+    }
+
+    const good = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: profile, op: "grants.list" }]);
+    expect(good.results).toEqual([{ type: "result", id: "a", result: { ok: true, grants: [] } }]);
+    const wrong = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token: "0".repeat(64), profileRoot: profile, op: "status" }]);
+    expect(wrong).toEqual({ results: [], closed: true });
+    const unknown = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: profile, op: "grants.issue" }]);
+    expect(unknown).toEqual({ results: [], closed: true });
+    const controllerFrame = await adminExchange(paths.socketPath, [{ type: "hello", hello: {}, controllerId: "x", credential: "y" }]);
+    expect(controllerFrame).toEqual({ results: [], closed: true });
+
+    await host.end();
+    expect(fs.existsSync(paths.socketPath)).toBe(false);
+    expect(fs.existsSync(paths.tokenFile)).toBe(false);
+    await expect(callHostAdmin(profile, { op: "status" })).rejects.toBeInstanceOf(HostNotRunningError);
+
+    await startHost(profile);
+    const stale = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: profile, op: "status" }]);
+    expect(stale).toEqual({ results: [], closed: true });
+  });
+
+  it("prints why a create failed on the host's error output once, and never tells the controller", async () => {
+    const profile = tempProfile();
+    const { identity } = provision(profile);
+    // A repository with no commits: the engine refuses to create a workspace in it.
+    const empty = path.join(path.dirname(profile), "empty");
+    fs.mkdirSync(empty);
+    git(empty, "init", "-q", "-b", "main");
+    const opened = openHostProfile({ root: profile });
+    let issued: { controllerId: string; secret: string };
+    try {
+      const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
+      repositories.approve("empty", empty);
+      issued = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) })
+        .issue({ repositories: { empty: FULL } });
+    } finally {
+      opened.release();
+    }
+    const host = await startHost(profile);
+    const { client, principal } = await connectController(host.status.controllerSocket!, identity, issued);
+    const operationId = randomUUID();
+    const create = remoteRequest(principal, "workspace.create", { kind: "repository", hostId: principal.hostId, repositoryId: "empty" }, {}, operationId);
+    const first = await client.call("operate", create, 10_000);
+    expect(first).toMatchObject({ ok: false, reason: "failed" });
+    // The replayed receipt and the status read say the same, and nothing more.
+    expect(await client.call("operate", create, 10_000)).toMatchObject({ ok: false, reason: "failed" });
+    await client.call("status", create, 10_000);
+    const told = JSON.stringify(client.frames);
+    expect(told).toContain("host-operation-failed");
+    expect(told).not.toMatch(/VALIDATION_FAILED|host-diagnostic|engine-create|empty\/|commits/i);
+
+    const diagnostics = host.err.filter(line => line.includes("host-diagnostic")).map(line => JSON.parse(line));
+    expect(diagnostics).toEqual([{
+      type: "host-diagnostic", operationId, operation: "workspace.create", stage: "engine-create", category: "VALIDATION_FAILED", outcome: "failed",
+    }]);
+    expect(host.err.join("\n")).not.toContain(empty);
+    await client.close();
+    await host.end();
+  });
+
+  it("revokes a connected controller through the running host: its session closes and its credential stops admitting", async () => {
+    const profile = tempProfile();
+    const { identity, issued } = provision(profile);
+    const host = await startHost(profile);
+    const socket = host.status.controllerSocket!;
+    const client = await Client.connect(socket);
+    client.send(hello(identity, issued.controllerId, issued.secret));
+    await client.waitFor(frame => frame.type === "welcome");
+
+    const revoked = await cli("grants", "revoke", issued.controllerId, "--profile", profile);
+    expect(revoked).toMatchObject({ code: HOST_CLI_EXIT.ok });
+    await client.done;
+    const retry = await Client.connect(socket);
+    retry.send(hello(identity, issued.controllerId, issued.secret));
+    await retry.done;
+    expect(retry.frames.find(frame => frame.type === "welcome")).toBeUndefined();
+
+    const listed = await cli("grants", "list", "--profile", profile, "--json");
+    const grants = (JSON.parse(listed.out) as { grants: RemoteGrant[] }).grants;
+    expect(grants).toEqual([expect.objectContaining({ controllerId: issued.controllerId, epoch: 2, revokedAt: expect.any(Number) })]);
+    expect(listed.out).not.toContain(issued.secret);
+    expect((await cli("grants", "revoke", "0b9a7c3e-1d2f-4a5b-8c6d-7e8f9a0b1c2d", "--profile", profile)).code).toBe(HOST_CLI_EXIT.failed);
+    await host.end();
+  });
+
+  it("revokes with no host running, under the profile's lock, and the next start refuses the controller", async () => {
+    const profile = tempProfile();
+    const { identity, issued } = provision(profile);
+    expect((await cli("grants", "revoke", issued.controllerId, "--profile", profile)).code).toBe(HOST_CLI_EXIT.ok);
+    const host = await startHost(profile);
+    expect(host.status.hostId).toBe(identity.hostId);
+    const client = await Client.connect(host.status.controllerSocket!);
+    client.send(hello(identity, issued.controllerId, issued.secret));
+    await client.done;
+    expect(client.frames.find(frame => frame.type === "welcome")).toBeUndefined();
+    expect(host.status.controllers).toEqual({ active: 0, expired: 0, revoked: 1 });
+  });
+});
+
+describe("zeros host administers only the profile it names", () => {
+  async function grantsOf(profile: string): Promise<RemoteGrant[]> {
+    const listed = await callHostAdmin(profile, { op: "grants.list" });
+    if (!listed.ok || !("grants" in listed)) throw new Error("no grants");
+    return listed.grants;
+  }
+
+  it("refuses a profile whose runtime folder links to another profile's, before touching its sockets", async () => {
+    const b = tempProfile();
+    const { issued } = provision(b);
+    await startHost(b);
+    const a = tempProfile();
+    fs.mkdirSync(a);
+    fs.symlinkSync(hostProfileLayout(b).runtimeDir, hostProfileLayout(a).runtimeDir);
+
+    const status = await cli("status", "--profile", a);
+    expect(status.code).toBe(HOST_CLI_EXIT.failed);
+    expect(status.err).toMatch(/is a link/);
+    expect(status.out).toBe("");
+    const revoke = await cli("grants", "revoke", issued.controllerId, "--profile", a);
+    expect(revoke.code).toBe(HOST_CLI_EXIT.failed);
+    expect((await cli("grants", "list", "--profile", a)).code).toBe(HOST_CLI_EXIT.failed);
+    await expect(callHostAdmin(a, { op: "status" })).rejects.toThrow(/is a link/);
+    expect((await grantsOf(b))[0]?.revokedAt).toBeUndefined();
+  });
+
+  it("refuses an admin socket or token that is another profile's under a second name", async () => {
+    const b = tempProfile();
+    const { issued } = provision(b);
+    await startHost(b);
+    const a = tempProfile();
+    const aPaths = hostAdminPaths(hostProfileLayout(a).runtimeDir);
+    const bPaths = hostAdminPaths(hostProfileLayout(b).runtimeDir);
+    fs.mkdirSync(aPaths.dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(aPaths.dir, 0o700);
+    fs.linkSync(bPaths.socketPath, aPaths.socketPath);
+    fs.linkSync(bPaths.tokenFile, aPaths.tokenFile);
+    await expect(callHostAdmin(a, { op: "status" })).rejects.toThrow(/admin token is not a private file/);
+    fs.rmSync(aPaths.tokenFile);
+    fs.copyFileSync(bPaths.tokenFile, aPaths.tokenFile);
+    fs.chmodSync(aPaths.tokenFile, 0o600);
+    await expect(callHostAdmin(a, { op: "status" })).rejects.toThrow(/admin socket is not a private socket/);
+    expect((await cli("grants", "revoke", issued.controllerId, "--profile", a)).code).toBe(HOST_CLI_EXIT.failed);
+    // While the second name exists B's own socket has two names too, so even B's administrator is refused.
+    await expect(callHostAdmin(b, { op: "status" })).rejects.toThrow(/admin socket is not a private socket/);
+    fs.rmSync(aPaths.socketPath);
+    expect((await grantsOf(b))[0]?.revokedAt).toBeUndefined();
+  });
+
+  it("refuses a FIFO in place of the admin token without blocking", async () => {
+    const b = tempProfile();
+    provision(b);
+    await startHost(b);
+    const paths = hostAdminPaths(hostProfileLayout(b).runtimeDir);
+    fs.rmSync(paths.tokenFile);
+    execFileSync("mkfifo", ["-m", "600", paths.tokenFile]);
+    await expect(callHostAdmin(b, { op: "status" })).rejects.toThrow(/admin token is not a private file/);
+  });
+
+  it("answers no request that names another profile, even with this run's token", async () => {
+    const b = tempProfile();
+    const { issued } = provision(b);
+    await startHost(b);
+    const a = tempProfile();
+    const paths = hostAdminPaths(hostProfileLayout(b).runtimeDir);
+    const token = fs.readFileSync(paths.tokenFile, "utf8");
+    for (const profileRoot of [a, `${b}/`, path.dirname(b)]) {
+      const refused = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot, op: "grants.revoke", controllerId: issued.controllerId }]);
+      expect(refused).toEqual({ results: [], closed: true });
+    }
+    const missing = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, op: "status" }]);
+    expect(missing).toEqual({ results: [], closed: true });
+    expect((await grantsOf(b))[0]?.revokedAt).toBeUndefined();
+    const own = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: b, op: "grants.list" }]);
+    expect(own.results).toEqual([{ type: "result", id: "a", result: { ok: true, grants: [expect.objectContaining({ controllerId: issued.controllerId })] } }]);
+  });
+});
+
+describe("zeros host start cleanup and status", () => {
+  it("drains controllers and releases the profile even when closing the admin channel fails", async () => {
+    const profile = tempProfile();
+    const { identity, issued } = provision(profile);
+    const close = HostAdminChannel.prototype.stop;
+    vi.spyOn(HostAdminChannel.prototype, "stop").mockImplementationOnce(async function (this: HostAdminChannel) {
+      await close.call(this);
+      throw new Error("admin cleanup failed");
+    });
+    const host = await startHost(profile);
+    const controllerSocket = host.status.controllerSocket!;
+    const client = await Client.connect(controllerSocket);
+    client.send(hello(identity, issued.controllerId, issued.secret));
+    await client.waitFor(frame => frame.type === "welcome");
+
+    expect(await host.end()).toBe(HOST_CLI_EXIT.failed);
+    expect(host.err.join("\n")).toMatch(/admin cleanup failed/);
+    await client.done;
+    expect(fs.existsSync(controllerSocket)).toBe(false);
+    // The profile was released: the next start owns it.
+    const again = await startHost(profile);
+    expect(again.status.hostId).toBe(identity.hostId);
+  });
+
+  it("counts an expired grant as expired, not active, and reports both listening sockets", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const opened = openHostProfile({ root: profile });
+    try {
+      const identity = ensureHostIdentity(opened.hostDb);
+      const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
+      const past = Date.now() - 2 * 60 * 60_000;
+      const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id), now: () => past });
+      controllers.issue({ repositories: { web: FULL }, expiresAt: past + 60 * 60_000 });
+    } finally {
+      opened.release();
+    }
+    const host = await startHost(profile);
+    expect(host.status.controllers).toEqual({ active: 1, expired: 1, revoked: 0 });
+    const paths = hostAdminPaths(hostProfileLayout(profile).runtimeDir);
+    expect(host.status.adminSocket).toBe(paths.socketPath);
+    const shown = await cli("status", "--profile", profile);
+    expect(shown.out).toContain("1 active, 1 expired, 0 revoked");
+    expect(shown.out).toContain(`Listening only on ${host.status.controllerSocket} and ${paths.socketPath}`);
+  });
+});
+
+/** Takes a served profile's host.db back to schema 3, as a host from before identities were recorded left it. */
+function downgradeToVersion3(profile: string): void {
+  const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+  try {
+    downgradeHostDbToVersion4(db);
+    db.exec(`
+      DROP TRIGGER host_identity_once; DROP TRIGGER host_identity_fixed; DROP TRIGGER host_identity_kept;
+      DROP TABLE host_identity;
+      DELETE FROM schema_migrations WHERE version = 4;
+    `);
+  } finally {
+    db.close();
+  }
+}
+
+describe("host identity across the schema 4 upgrade", () => {
+  it("keeps a populated schema 3 profile's ids, so its grants still authenticate and its receipts replay", async () => {
+    const { profile, identity, issued } = provisioned();
+    const first = await startHost(profile);
+    const A = await connectController(first.status.controllerSocket!, identity, issued);
+    const create = createRequest(A.principal, randomUUID());
+    const created = await A.client.call("operate", create);
+    expect(created).toMatchObject({ ok: true });
+    await A.client.close();
+    await first.end();
+    downgradeToVersion3(profile);
+
+    const second = await startHost(profile);
+    expect({ hostId: second.status.hostId, profileId: second.status.profileId }).toEqual(identity);
+    const again = await connectController(second.status.controllerSocket!, identity, issued);
+    expect(await again.client.call("operate", create)).toEqual({ ...created, replayed: true });
+    await again.client.close();
+    await second.end();
+    const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+    try {
+      expect(readHostIdentity(db)).toEqual(identity);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("refuses to start a schema 3 profile whose rows name more than one identity", async () => {
+    const profile = tempProfile();
+    const { identity } = provision(profile);
+    const opened = openHostProfile({ root: profile });
+    try {
+      const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
+      const other = { hostId: randomUUID(), profileId: identity.profileId };
+      new HostControllers(opened.hostDb, other, { repositoryActive: id => repositories.isActive(id) }).issue({ repositories: { web: FULL } });
+    } finally {
+      opened.release();
+    }
+    downgradeToVersion3(profile);
+    const err: string[] = [];
+    const code = await runHostCli(["start", "--profile", profile], {
+      io: { out: () => undefined, err: line => err.push(line) }, untilStopped: () => Promise.resolve(),
+    });
+    expect(code).toBe(HOST_CLI_EXIT.failed);
+    expect(err.join("\n")).toMatch(/more than one host or profile id/);
+    const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+    try {
+      expect(() => ensureHostIdentity(db)).toThrow(HostIdentityAmbiguousError);
+      expect(readHostIdentity(db)).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("host identity", () => {
+  it("is recorded once, never changes, and refuses a different seed", () => {
+    const profile = tempProfile();
+    const opened = openHostProfile({ root: profile });
+    try {
+      expect(readHostIdentity(opened.hostDb)).toBeNull();
+      const seed = { hostId: "0b9a7c3e-1d2f-4a5b-8c6d-7e8f9a0b1c2d", profileId: "1b9a7c3e-1d2f-4a5b-8c6d-7e8f9a0b1c2d" };
+      expect(ensureHostIdentity(opened.hostDb, seed)).toEqual(seed);
+      expect(ensureHostIdentity(opened.hostDb)).toEqual(seed);
+      expect(() => ensureHostIdentity(opened.hostDb, { hostId: "2b9a7c3e-1d2f-4a5b-8c6d-7e8f9a0b1c2d" })).toThrow(HostIdentityMismatchError);
+      expect(() => ensureHostIdentity(opened.hostDb, { hostId: seed.hostId.toUpperCase() })).toThrow(HostIdentityMismatchError);
+      expect(() => opened.hostDb.prepare("UPDATE host_identity SET host_id = ?").run(seed.profileId)).toThrow(/cannot change/);
+      expect(() => opened.hostDb.prepare("DELETE FROM host_identity").run()).toThrow(/cannot be removed/);
+      expect(readHostIdentity(opened.hostDb)).toEqual(seed);
+    } finally {
+      opened.release();
+    }
+  });
+});
+
+describe("host controllers across the schema 5 rebuild", () => {
+  it("keeps a populated schema 4 profile's credentials, epochs, revocation and receipts through real startup", async () => {
+    const { profile, identity, issued } = provisioned();
+    const opened = openHostProfile({ root: profile });
+    let revokedId: string;
+    try {
+      const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
+      const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) });
+      const second = controllers.issue({ repositories: { web: FULL } });
+      controllers.regrant(second.controllerId, { repositories: { web: ["read"] } });
+      revokedId = controllers.revoke(second.controllerId)!.controllerId;
+    } finally {
+      opened.release();
+    }
+    const first = await startHost(profile);
+    const A = await connectController(first.status.controllerSocket!, identity, issued);
+    const create = createRequest(A.principal, randomUUID());
+    const created = await A.client.call("operate", create);
+    expect(created).toMatchObject({ ok: true });
+    await A.client.close();
+    await first.end();
+    const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+    try {
+      downgradeHostDbToVersion4(db);
+    } finally {
+      db.close();
+    }
+
+    const second = await startHost(profile);
+    expect(second.status.controllers).toEqual({ active: 1, expired: 0, revoked: 1 });
+    const again = await connectController(second.status.controllerSocket!, identity, issued);
+    expect(await again.client.call("operate", create)).toEqual({ ...created, replayed: true });
+    await again.client.close();
+    await second.end();
+    const after = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+    try {
+      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(8);
+      expect(after.prepare("SELECT grant_epoch, revoked_at IS NOT NULL AS revoked FROM host_controllers WHERE controller_id = ?").get(revokedId))
+        .toEqual({ grant_epoch: 3, revoked: 1 });
+      // Fixture admission never needed a device key, so none was created.
+      expect(readHostDeviceKey(after)).toBeNull();
+    } finally {
+      after.close();
+    }
+  });
+});
+
+describe("zeros host pairing review and repositories", () => {
+  async function review(profile: string, answers: string[]) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const asked: string[] = [];
+    /** Printed lines and prompts, in the order the owner saw them. */
+    const seen: string[] = [];
+    const code = await runHostCli(["pairing", "review", "--profile", profile], {
+      io: { out: line => { out.push(line); seen.push(line); }, err: line => err.push(line) },
+      prompt: async question => {
+        asked.push(question);
+        seen.push(question);
+        return answers.shift() ?? "";
+      },
+    });
+    return { code, out: out.join("\n"), err: err.join("\n"), asked, seen };
+  }
+
+  /** A controller asks to pair over the host's socket and confirms the offer, as the desktop would. */
+  async function requestPairing(socketPath: string, key = generateDeviceKey().signer) {
+    const client = await Client.connect(socketPath);
+    const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode: "pair", versions: [2], nonce: newRemoteNonce() };
+    client.send(intro);
+    const challenge = await client.waitFor(frame => frame.type === "challenge") as unknown as RemoteChallenge;
+    const signed = signRemotePairRequest(nodeRemoteCrypto, key, intro, challenge, null, "Studio Mac");
+    if (!signed.ok) throw new Error(signed.reason);
+    client.send(signed.request);
+    const offer = verifyRemotePairOffer(nodeRemoteCrypto, challenge.hostKey, signed.transcript, await client.waitFor(frame => frame.type === "pair-offer"));
+    if (!offer.ok) throw new Error(offer.reason);
+    client.send(signRemotePairConfirm(nodeRemoteCrypto, key, signed.transcript, offer.pairingId));
+    const verdict = async () => verifyRemotePairVerdict(nodeRemoteCrypto, challenge.hostKey, signed.transcript, offer.pairingId,
+      await client.waitFor(frame => frame.type === "pair-verdict"));
+    return { client, code: remoteComparisonCode(nodeRemoteCrypto, signed.transcript, offer.pairingId), verdict };
+  }
+
+  async function confirmed(profile: string) {
+    for (let i = 0; i < 100; i += 1) {
+      const listed = await callHostAdmin(hostProfileLayout(profile).root, { op: "pairing.pending" });
+      if (listed.ok && "pairings" in listed && listed.pairings[0]?.state === "confirmed") return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error("The pairing was never confirmed.");
+  }
+
+  it("approves only after the owner types the controller's code and picks capabilities from nothing", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const host = await startHost(profile);
+    expect(await review(profile, [])).toMatchObject({ code: HOST_CLI_EXIT.ok, out: "No pairing request is waiting." });
+
+    const pairing = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    const approved = await review(profile, [pairing.code.toLowerCase(), "read run-agent", "yes"]);
+    expect(approved.code).toBe(HOST_CLI_EXIT.ok);
+    // The host never prints the code; every capability prompt starts empty.
+    expect(approved.out).not.toContain(pairing.code);
+    expect(approved.asked[1]).toMatch(/Capabilities for web \(Enter for none\)/);
+    // What Read covers is said right after the capability list, before any repository's capabilities are chosen.
+    const listed = approved.seen.findIndex(line => line.startsWith("Capabilities: "));
+    expect(approved.seen[listed + 1]).toBe(
+      "Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.",
+    );
+    expect(approved.seen[listed + 2]).toMatch(/^Capabilities for web /);
+    expect(await pairing.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved", grant: { repositories: { web: ["read", "run-agent"] } } } });
+    await pairing.client.close();
+
+    for (const answers of [[""], ["ZZZZZZ"], ["CODE", "", ""], ["CODE", "bogus"], ["CODE", "read", "no"], ["CODE", "run-agent edit"]]) {
+      const next = await requestPairing(host.status.controllerSocket!);
+      await confirmed(profile);
+      const refused = await review(profile, answers.map(answer => (answer === "CODE" ? next.code : answer)));
+      expect(refused.code).toBe(HOST_CLI_EXIT.failed);
+      // Read is never added for the owner: Run agent alone is refused before anything is approved.
+      if (answers.includes("run-agent edit")) expect(refused.err).toMatch(/Pairing refused: run-agent on web needs read/);
+      expect(await next.verdict()).toMatchObject({ ok: true, verdict: { kind: "refused" } });
+      await next.client.close();
+    }
+    const grants = await cli("grants", "list", "--profile", profile, "--json");
+    expect((JSON.parse(grants.out) as { grants: RemoteGrant[] }).grants).toHaveLength(2);
+  });
+
+  /** The same key asks again after its verdict was lost: the host answers at once, with no confirm or review. */
+  async function recoverPairing(socketPath: string, key: ReturnType<typeof generateDeviceKey>["signer"]) {
+    const client = await Client.connect(socketPath);
+    const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode: "pair", versions: [2], nonce: newRemoteNonce() };
+    client.send(intro);
+    const challenge = await client.waitFor(frame => frame.type === "challenge") as unknown as RemoteChallenge;
+    const signed = signRemotePairRequest(nodeRemoteCrypto, key, intro, challenge, null, "Studio Mac");
+    if (!signed.ok) throw new Error(signed.reason);
+    client.send(signed.request);
+    const offer = verifyRemotePairOffer(nodeRemoteCrypto, challenge.hostKey, signed.transcript, await client.waitFor(frame => frame.type === "pair-offer"));
+    if (!offer.ok) throw new Error(offer.reason);
+    const verdict = verifyRemotePairVerdict(nodeRemoteCrypto, challenge.hostKey, signed.transcript, offer.pairingId,
+      await client.waitFor(frame => frame.type === "pair-verdict"));
+    await client.close();
+    return verdict;
+  }
+
+  /** Changes a stored grant with the host stopped, as the passage of time or an offline administrator would. */
+  function withHostDb(profile: string, change: (db: ReturnType<typeof openSqlite>) => void) {
+    const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+    try {
+      change(db);
+    } finally {
+      db.close();
+    }
+  }
+
+  it("reports a refusal only when the host confirmed it", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    let host = await startHost(profile);
+
+    // Approval won while the owner was still typing: nothing was refused, and the CLI says so.
+    const raced = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    const lateErr: string[] = [];
+    const late = await runHostCli(["pairing", "review", "--profile", profile], {
+      io: { out: () => undefined, err: line => lateErr.push(line) },
+      prompt: async () => {
+        const [pending] = (await callHostAdmin(hostProfileLayout(profile).root, { op: "pairing.pending" }) as { pairings: Array<{ pairingId: string }> }).pairings;
+        expect(await callHostAdmin(hostProfileLayout(profile).root, { op: "pairing.approve", pairingId: pending!.pairingId, repositories: { web: ["read"] } }))
+          .toMatchObject({ ok: true });
+        return "";
+      },
+    });
+    expect(late).toBe(HOST_CLI_EXIT.failed);
+    expect(lateErr.join("\n")).toMatch(/Nothing was refused: the pairing had already ended/);
+    expect(lateErr.join("\n")).not.toMatch(/Pairing refused/);
+    expect(await raced.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved" } });
+    await raced.client.close();
+
+    // The host went away before the refusal reached it: the outcome is unknown, not "refused".
+    const orphan = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    const lostErr: string[] = [];
+    const lost = await runHostCli(["pairing", "review", "--profile", profile], {
+      io: { out: () => undefined, err: line => lostErr.push(line) },
+      prompt: async () => {
+        await host.end();
+        return "";
+      },
+    });
+    expect(lost).toBe(HOST_CLI_EXIT.failed);
+    expect(lostErr.join("\n")).toMatch(/Could not confirm that the pairing was refused/);
+    expect(lostErr.join("\n")).not.toMatch(/Pairing refused/);
+    await orphan.client.close();
+
+    host = await startHost(profile);
+    const refused = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    const plain = await review(profile, [""]);
+    expect(plain.err).toMatch(/Pairing refused: no code was entered/);
+    expect(await refused.verdict()).toMatchObject({ ok: true, verdict: { kind: "refused" } });
+    await refused.client.close();
+  });
+
+  it("recovers a committed approval whose verdict was lost across a restart, only while its grant still stands", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const key = generateDeviceKey().signer;
+    let host = await startHost(profile);
+    const lost = await requestPairing(host.status.controllerSocket!, key);
+    await confirmed(profile);
+    expect((await review(profile, [lost.code, "read", "yes"])).code).toBe(HOST_CLI_EXIT.ok);
+    // The verdict is never read: the controller drops the connection and the host restarts.
+    await lost.client.close();
+    await host.end();
+    const listed = JSON.parse((await cli("grants", "list", "--profile", profile, "--json")).out) as { grants: RemoteGrant[] };
+    const controllerId = listed.grants.find(grant => grant.repositories.web?.length === 1)!.controllerId;
+
+    host = await startHost(profile);
+    expect(await recoverPairing(host.status.controllerSocket!, key)).toMatchObject({
+      ok: true, verdict: { kind: "approved", controllerId, grant: { grantEpoch: 1, repositories: { web: ["read"] } } },
+    });
+    await host.end();
+
+    // Its lifetime ran out while nobody was connected: the same key learns nothing but a refusal.
+    withHostDb(profile, db => db.prepare("UPDATE host_controllers SET expires_at = ?, grant_epoch = grant_epoch + 1 WHERE controller_id = ?").run(Date.now() - 1, controllerId));
+    host = await startHost(profile);
+    expect(await recoverPairing(host.status.controllerSocket!, key)).toMatchObject({ ok: true, verdict: { kind: "refused" } });
+    await host.end();
+
+    withHostDb(profile, db => db.prepare("UPDATE host_controllers SET expires_at = NULL, grant_epoch = grant_epoch + 1 WHERE controller_id = ?").run(controllerId));
+    expect((await cli("grants", "revoke", controllerId, "--profile", profile)).code).toBe(HOST_CLI_EXIT.ok);
+    host = await startHost(profile);
+    expect(await recoverPairing(host.status.controllerSocket!, key)).toMatchObject({ ok: true, verdict: { kind: "refused" } });
+    await host.end();
+  });
+
+  it("keeps a device profile on device admission across restarts without the flag, and never falls back", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const first = await startHost(profile);
+    const paired = await requestPairing(first.status.controllerSocket!);
+    await confirmed(profile);
+    expect((await review(profile, [paired.code, "read", "yes"])).code).toBe(HOST_CLI_EXIT.ok);
+    expect(await paired.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved" } });
+    await paired.client.close();
+    await first.end();
+
+    // Without the flag the profile still pairs by device key: a v2 challenge, not a fixture hello.
+    delete process.env.ZEROS_HOST_DEVICE_ADMISSION;
+    const second = await startHost(profile);
+    const again = await requestPairing(second.status.controllerSocket!);
+    await again.client.close();
+    await second.end();
+
+    const stateRoot = hostProfileLayout(profile).stateRoot;
+    const keyFile = path.join(stateRoot, "fixture-device-key.pem");
+    const original = fs.readFileSync(keyFile);
+    // A compiled build refuses the profile even with the flag back on.
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    vi.stubGlobal("__ZEROS_HOST_FIXTURE_KEYS_BAKED__", false);
+    try {
+      await expect(startHost(profile)).rejects.toThrow(/never falls back to fixture credentials/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    delete process.env.ZEROS_HOST_DEVICE_ADMISSION;
+
+    fs.rmSync(keyFile);
+    await expect(startHost(profile)).rejects.toThrow(/device key|missing/i);
+    expect(fs.readdirSync(stateRoot)).not.toContain("fixture-device-key.pem");
+
+    const other = generateDeviceKey().privateKey.export({ type: "pkcs8", format: "pem" });
+    fs.writeFileSync(keyFile, other, { mode: 0o600, flag: "wx" });
+    await expect(startHost(profile)).rejects.toThrow(/device key|match/i);
+    expect(fs.readFileSync(keyFile, "utf8")).toBe(other);
+
+    // Neither a missing nor a different key ever replaced the recorded one.
+    fs.rmSync(keyFile);
+    fs.writeFileSync(keyFile, original, { mode: 0o600, flag: "wx" });
+    const restored = await startHost(profile);
+    await restored.end();
+
+    // An unmarked profile serves nothing, flag or not.
+    fs.rmSync(path.join(stateRoot, "fixture-profile"));
+    await expect(startHost(profile)).rejects.toThrow(/fixture/);
+  });
+
+  it("approves, lists and retires repositories online and offline", async () => {
+    const { profile, t } = provisioned();
+    const other = path.join(t, "other");
+    fs.mkdirSync(other);
+    git(other, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(other, "README.md"), "x\n");
+    git(other, "add", "README.md");
+    git(other, "commit", "-q", "-m", "x");
+    expect(await cli("repositories", "approve", "docs", other, "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok });
+    const offline = JSON.parse((await cli("repositories", "list", "--profile", profile, "--json")).out) as { repositories: Array<{ repositoryId: string; retired: boolean }> };
+    expect(offline.repositories.map(row => [row.repositoryId, row.retired])).toEqual([["docs", false], ["web", false]]);
+    // The list checks every folder again: a moved one reads as unavailable, not approved.
+    fs.renameSync(other, `${other}-moved`);
+    expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+unavailable/);
+    fs.renameSync(`${other}-moved`, other);
+    expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+approved/);
+
+    await startHost(profile);
+    expect(await cli("repositories", "retire", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok });
+    expect(await cli("repositories", "retire", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
+    const reused = await cli("repositories", "approve", "docs", other, "--profile", profile);
+    expect(reused.code).toBe(HOST_CLI_EXIT.failed);
+    expect(reused.err).toMatch(/already used/);
+    expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+retired/);
+    expect(() => parseHostArgs(["repositories", "approve", "../x", "/tmp", "--profile", "/p"])).toThrow(/repository id/);
+    expect(() => parseHostArgs(["repositories", "approve", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
+    expect(() => parseHostArgs(["repositories", "confirm", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
+  });
+});

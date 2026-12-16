@@ -18,7 +18,8 @@ if (LOCAL_DEVELOPMENT_BUILD_ERROR) {
 
 import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
-import { appDocumentPolicy } from "./app-document-security";
+import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document-security";
+import { onWindowClosed } from "./window-closed";
 import { rendererProcessOwners } from "./renderer-process-owners";
 import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
@@ -59,6 +60,8 @@ import {
 } from "@zeros/protocol/computer-use-tools";
 import { registerIpcHandlers } from "./ipc/router";
 import { installKeepAwake } from "./keep-awake-runtime";
+import { installQuitConfirm } from "./quit-confirm-runtime";
+import { holdQuitForConfirm, skipQuitConfirm } from "./quit-confirm";
 import { installLocalCommands } from "./local-commands/install";
 import { installDirectTerminals } from "./cloud-terminal/install";
 import { installDirectReads } from "./cloud-reads/install";
@@ -107,11 +110,16 @@ import {
   startEngineCodeWatcher,
   startWatchdog,
   pushGithubCredentialToEngine,
+  resolveClaudeCliPaths,
+  resolveCodexCliPaths,
+  resolveCursorSdkVersion,
 } from "./sidecar";
+import { agentRuntimeCredits } from "./agent-runtime-versions";
 import { seedCloudWorkspaceDesktopCapabilityEnvironment } from "../src/engine/cloud-workspace-capability";
 import { installAppMenu } from "./menu";
 import { appendLogRecord, flushLogStore, initLogStore } from "./log-store";
 import { setupContextMenu } from "./context-menu";
+import { installMediaSaveNotices } from "./media-saves";
 import { installDevToolsGuard } from "./devtools";
 import { installDevMainRestartCheck } from "./dev-main-restart";
 import { setupDeepLink } from "./deep-link";
@@ -143,6 +151,7 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
+import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
@@ -216,6 +225,12 @@ import {
   createSimulatorRuntime,
   type SimulatorRuntime,
 } from "./devices/simulator-runtime";
+import { takeDevSessionAssignmentPath } from "./dev-workos-desktop-session";
+import { importDevFixtureSession } from "./ipc/commands/workos-auth";
+
+// A Dev copy launched with `--fixture` names its private session assignment.
+// Take it before any child process starts, so none inherits the path.
+const devSessionAssignment = takeDevSessionAssignmentPath();
 
 let browserService: ZerosBrowserServiceHandle | null = null;
 let agentControlRuntime: AgentControlRuntime | null = null;
@@ -913,34 +928,8 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   else if (windowState?.maximized) win.maximize();
   attachWindowStatePersistence(win, app.getPath("userData"));
 
-  // Native ownership and frame identity are required even for an app URL.
-  // Browser preview frames may also ask for the camera or microphone through
-  // the tab's card (ipc/iframe-frame-asks.ts); everything else is denied.
-  const SAFE_PREVIEW_PERMISSIONS = new Set(["fullscreen", "pointerLock"]);
   const frameAsks = attachIframeFrameAsks(win, isAppDocumentUrl);
-  win.webContents.session.setPermissionRequestHandler(
-    (wc, permission, callback, details) => {
-      const owned = wc === win.webContents && !wc.isDestroyed();
-      if (appDocument.request({ owned, currentUrl: owned ? wc.mainFrame.url : undefined,
-        requestingUrl: details?.requestingUrl, isMainFrame: details?.isMainFrame }) ||
-        (owned && SAFE_PREVIEW_PERMISSIONS.has(permission))) {
-        callback(true);
-        return;
-      }
-      if (owned && details && frameAsks.request(permission, details, callback)) return;
-      callback(false);
-    },
-  );
-  win.webContents.session.setPermissionCheckHandler(
-    (wc, permission, requestingOrigin, details) => {
-      const owned = wc === win.webContents && !wc.isDestroyed();
-      return appDocument.request({ owned, currentUrl: owned ? wc.mainFrame.url : undefined,
-        requestingOrigin, requestingUrl: details?.requestingUrl,
-        isMainFrame: details?.isMainFrame, securityOrigin: details?.securityOrigin }) ||
-        (owned && SAFE_PREVIEW_PERMISSIONS.has(permission)) ||
-        (owned && Boolean(details) && frameAsks.check(permission, requestingOrigin, details));
-    },
-  );
+  installAppDocumentPermissions(win, appDocument, frameAsks);
 
   // Defense-in-depth: the renderer must never navigate away from the app or
   // spawn new windows. A vetted external http(s) link from the app's own UI
@@ -1124,6 +1113,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   // Right-click menu; links that resolve back into the app document get no
   // link actions. Identical in dev and prod.
   setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
+  installMediaSaveNotices(win);
 
   return win;
 }
@@ -1218,7 +1208,7 @@ app.whenReady().then(async () => {
   // setAboutPanelOptions overrides the bundle's NSHumanReadableCopyright, so an
   // empty string shows no copyright row at all. Name + version still render
   // (macOS fills them from the bundle).
-  app.setAboutPanelOptions({ copyright: "" });
+  app.setAboutPanelOptions({ copyright: "", ...aboutRuntimeCredits() });
 
   // IPC plumbing BEFORE the window loads so any command fired during
   // boot (ws-client's `get_engine_port` probe, store rehydrate, etc.)
@@ -1226,6 +1216,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   registerAllCommands();
   const keepAwake = installKeepAwake();
+  installQuitConfirm();
   const notifyUser = installNotifyUser();
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
   // Running commands end with their process groups; the journal reports them as interrupted next start.
@@ -1934,7 +1925,12 @@ app.whenReady().then(async () => {
       fetch: controlPlaneFetch,
       getSession: getValidSessionForMain,
       clearSession: clearWorkOSSessionAfterServerRevocation,
-      emit: emitEvent,
+      emit: (name, payload) => {
+        // Remote workspaces read the account's entitlement again; nothing else about them goes through here.
+        if (remoteHostsAuthorizationSignal(name, payload))
+          void remoteHostsAuthorizationChanged().catch(() => console.warn("[remote-hosts] entitlement refresh failed"));
+        emitEvent(name, payload);
+      },
       accountStream: accountStreamOffer,
       securityTopic: handler => accountStreamTopic("security", handler),
     });
@@ -1970,6 +1966,8 @@ app.whenReady().then(async () => {
       void syncGithubAccountConnection();
     });
     startAuthSecurityMonitor = () => authSecurityMonitor.start();
+    // Dev channel and preview control plane only; inert without an assignment.
+    void importDevFixtureSession(devSessionAssignment);
     app.on("will-quit", () => {
       disposeGithubSessionSync();
       app.off("browser-window-focus", onAuthWindowFocus);
@@ -1999,7 +1997,10 @@ app.whenReady().then(async () => {
     enabled: isDev && !IS_PACKAGED,
     port: process,
     currentRoot,
-    quit: () => app.quit(),
+    quit: () => {
+      skipQuitConfirm();
+      app.quit();
+    },
   });
   app.on("will-quit", disposeDevMainRestart);
 
@@ -2016,7 +2017,7 @@ app.whenReady().then(async () => {
   browserRendererEpoch += 1;
   setMainWindow(win);
   startAuthSecurityMonitor();
-  win.on("closed", () => {
+  onWindowClosed(win, () => {
     browserRendererEpoch += 1;
     revokeConfirmationSurfaces();
   });
@@ -2086,7 +2087,7 @@ app.whenReady().then(async () => {
     keepAwake.attachWindow(next);
     browserRendererEpoch += 1;
     setMainWindow(next);
-    next.on("closed", () => {
+    onWindowClosed(next, () => {
       browserRendererEpoch += 1;
       revokeConfirmationSurfaces();
     });
@@ -2125,6 +2126,7 @@ app.on("window-all-closed", () => {
 let subscriptionShutdown: Promise<void> | null = null;
 let subscriptionsStopped = false;
 app.on("before-quit", (event) => {
+  if (holdQuitForConfirm(event)) return;
   if (!subscriptionsStopped) {
     event.preventDefault();
     // Recordings are saved, then DeviceHub shuts down the simulators Zeros
@@ -2157,3 +2159,20 @@ app.on("before-quit", (event) => {
   // Flush after sidecar shutdown so the final coalesced count reaches the log.
   flushLogStore();
 });
+
+/** The bundled agent runtimes for About Zeros; omitted when none resolve. */
+function aboutRuntimeCredits(): { credits?: string } {
+  const read = (resolve: () => string | null) => {
+    try {
+      return resolve();
+    } catch {
+      return null;
+    }
+  };
+  const credits = agentRuntimeCredits({
+    claude: read(() => resolveClaudeCliPaths().version),
+    codex: read(() => resolveCodexCliPaths().version),
+    cursor: read(resolveCursorSdkVersion),
+  });
+  return credits ? { credits } : {};
+}

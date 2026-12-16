@@ -2,19 +2,21 @@
 // ReviewChecksSection — the Review tab's Checks sub-tab
 // ──────────────────────────────────────────────────────────
 //
-// A summary card counts the run (failed, running, expected, passed) over one
-// bar and offers Re-run failed and Add failures to chat. CI checks follow in
-// Failed → Expected → Running → Passed groups (failures first — they're why
-// you're here); a check the base branch requires carries Required, and a
+// A summary card counts the run (failed, waiting, running, expected, passed)
+// over one bar and offers Re-run failed and Add failures to chat. CI checks
+// follow in Failed → Waiting → Expected → Running → Passed groups (failures
+// first — they're why you're here); a run waiting for someone's approval on
+// GitHub says so in place of its duration; a check the base branch requires carries Required, and a
 // required check that hasn't reported waits in Expected. A failed row's Add to
 // chat drops a fix-it brief (buildFixCheckPrompt) into the active composer. A
 // failed check run opens to show why: its run output's reason, or else its
-// annotations, read from GitHub only when it first opens.
+// annotations, read from GitHub only when it first opens. A finished GitHub
+// Actions run also opens to its job log, read the same way.
 // Durations come from the check-run timing the engine forwards, and the
 // section re-renders live off the store's fast checks lane, so runs complete
 // in place. Deployments close the tab as cards with their state and Open.
 
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useState, type ReactNode } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -39,7 +41,9 @@ import {
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { buildFixCheckPrompt } from "../../pr/pr-action-prompts";
-import { bucketChecks, checkOutcome, formatDuration } from "./review-model";
+import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "../../pr/git-shortcuts";
+import { bucketChecks, checkOutcome, deploymentState, formatDuration } from "./review-model";
+import { toast } from "../../../shared/ui/primitives/elements";
 import {
   CheckGlyph,
   ErrorCallout,
@@ -47,11 +51,16 @@ import {
   OutcomeGlyph,
 } from "./review-shared-components";
 import { REVIEW_CARD, ReviewSection } from "./review-overview";
-import type { CheckAnnotationsReader } from "./review-check-annotations";
+import type { CheckAnnotationsReader, CheckLogReader } from "./review-check-annotations";
+import { CheckLogPanel } from "./review-check-log";
+import "./review-check-log.css";
 import { checkRunExplained } from "../../../../../shared/check-run-reason";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 
+const FIX_CHECKS_SHORTCUT: readonly SurfaceGitShortcut[] = ["fix-checks"];
+
 function checkDuration(c: PrCheck, now = Date.now()): string {
+  if (checkOutcome(c) === "waiting") return "Waiting for approval";
   if (!c.startedAt) return "";
   const end = c.completedAt ?? now;
   return formatDuration(end - c.startedAt);
@@ -67,6 +76,9 @@ export function ReviewChecksSection({
   onRetry,
   onRerunFailed,
   checkAnnotations,
+  fixInstructions,
+  active = false,
+  checkLogs,
 }: {
   data: PrChecksResult | null;
   loading: boolean;
@@ -75,47 +87,83 @@ export function ReviewChecksSection({
   branch: string;
   onAddToChat: (text: string) => void;
   onRetry: () => void;
+  /** The repository's Fix errors prompt, appended to each fix brief. */
+  fixInstructions?: string;
   /** Present when the provider can start failed runs again. Reports its own
    *  failure and resolves once the write settles. */
   onRerunFailed?: () => Promise<void>;
   /** Reads a failed check run's annotations when it opens without a reason. */
   checkAnnotations?: CheckAnnotationsReader;
+  /** Visible: ⇧⌘X adds the failures to the chat, as Add failures to chat does. */
+  active?: boolean;
+  /** Reads a finished GitHub Actions run's job log when it opens. */
+  checkLogs?: CheckLogReader;
 }) {
   // Groups with failures open failed+running and tuck passed away; an
   // all-green run shows everything.
   const [closedGroups, setClosedGroups] = useState<Set<string>>(
     () => new Set(),
   );
-  const [openReasons, setOpenReasons] = useState<ReadonlySet<string>>(
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // The row toggled last from the keyboard opens and closes at once.
+  const [instantRow, setInstantRow] = useState<string | null>(null);
   const reasonIdBase = useId();
-  const expandable = (c: PrCheck) =>
+  const explained = (c: PrCheck) =>
     !!c.reason ||
     (!!checkAnnotations && c.checkRunId !== undefined && checkRunExplained(c.conclusion));
-  // A check that stops failing forgets it was open, so failing again starts closed.
-  const explainedFailures = (data?.checks ?? [])
-    .filter((c) => expandable(c) && checkOutcome(c) === "failed")
-    .map((c) => c.name)
-    .join("\n");
+  const logged = (c: PrCheck) =>
+    !!checkLogs && c.checkRunId !== undefined && c.rerunnable === true && c.status === "completed";
+  const failedRow = (c: PrCheck) => checkOutcome(c) === "failed";
+  const opens = (c: PrCheck) => (failedRow(c) && explained(c)) || logged(c);
+  // Keyed by outcome too: a check that stops failing forgets it was open, so failing again starts closed.
+  const rowKey = (c: PrCheck) => `${checkOutcome(c)}\n${c.name}`;
+  const openable = (data?.checks ?? []).filter(opens).map(rowKey).join("\n\n");
   useEffect(() => {
-    const keep = new Set(explainedFailures.split("\n"));
-    setOpenReasons((prev) => {
-      const next = new Set([...prev].filter((name) => keep.has(name)));
+    const keep = new Set(openable.split("\n\n"));
+    setOpenRows((prev) => {
+      const next = new Set([...prev].filter((key) => keep.has(key)));
       return next.size === prev.size ? prev : next;
     });
-  }, [explainedFailures]);
+  }, [openable]);
 
-  // An open check whose run changed (a new head or re-run) reads the new run's annotations.
+  // An open check whose run changed (a new head or re-run) reads the new run's annotations and log.
   const unreadOpen = (data?.checks ?? [])
-    .filter((c) => openReasons.has(c.name) && !c.reason && c.checkRunId !== undefined && expandable(c) &&
-      checkOutcome(c) === "failed" && !checkAnnotations?.get(c.checkRunId))
+    .filter((c) => openRows.has(rowKey(c)) && !c.reason && c.checkRunId !== undefined && failedRow(c) && explained(c) &&
+      !checkAnnotations?.get(c.checkRunId))
     .map((c) => c.checkRunId)
     .join(",");
   useEffect(() => {
     if (!unreadOpen || !checkAnnotations) return;
     for (const id of unreadOpen.split(",")) checkAnnotations.load(Number(id));
   }, [unreadOpen, checkAnnotations]);
+  const unreadLogs = (data?.checks ?? [])
+    .filter((c) => openRows.has(rowKey(c)) && logged(c) && !checkLogs?.get(c.checkRunId!))
+    .map((c) => c.checkRunId)
+    .join(",");
+  useEffect(() => {
+    if (!unreadLogs || !checkLogs) return;
+    for (const id of unreadLogs.split(",")) checkLogs.load(Number(id));
+  }, [unreadLogs, checkLogs]);
+
+  const fixPrompt = (checks: PrCheck[]) =>
+    buildFixCheckPrompt({
+      checkName: checks.map((c) => c.name).join("`, `"),
+      prNumber,
+      branch,
+      detailsUrl: checks[0]?.detailsUrl ?? null,
+      instructions: fixInstructions,
+    });
+  // ⇧⌘X adds the failures to the chat, as Add failures to chat does.
+  useGitShortcutRequests(FIX_CHECKS_SHORTCUT, active && !!data, () => {
+    const failed = bucketChecks(data?.checks ?? []).failed;
+    if (failed.length === 0) {
+      toast.error(`${GIT_SHORTCUTS["fix-checks"].label} isn't available`, { description: "No checks are failing." });
+      return;
+    }
+    onAddToChat(fixPrompt(failed));
+  });
 
   if (loading && !data) return <div className="min-h-24" aria-busy="true" />;
   if (error && !data) return <ErrorCallout text={error} onRetry={onRetry} />;
@@ -137,37 +185,35 @@ export function ReviewChecksSection({
       else next.add(id);
       return next;
     });
-  const toggleReason = (c: PrCheck) => {
-    const opening = !openReasons.has(c.name);
-    setOpenReasons((prev) => {
+  const toggleRow = (c: PrCheck, fromKeyboard: boolean) => {
+    const key = rowKey(c);
+    const opening = !openRows.has(key);
+    setInstantRow(fromKeyboard ? key : null);
+    setOpenRows((prev) => {
       const next = new Set(prev);
-      if (next.has(c.name)) next.delete(c.name);
-      else next.add(c.name);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
-    if (!opening || c.reason || c.checkRunId === undefined || !checkAnnotations) return;
-    const state = checkAnnotations.get(c.checkRunId);
-    if (!state || state.status === "error") checkAnnotations.load(c.checkRunId);
+    if (!opening || c.checkRunId === undefined) return;
+    const annotations = !c.reason && failedRow(c) && checkAnnotations?.get(c.checkRunId);
+    if (!c.reason && failedRow(c) && checkAnnotations && (!annotations || annotations.status === "error"))
+      checkAnnotations.load(c.checkRunId);
+    const log = logged(c) ? checkLogs?.get(c.checkRunId) : undefined;
+    if (logged(c) && checkLogs && (!log || log.status === "error")) checkLogs.load(c.checkRunId);
   };
   // Passed is collapsed by default only while something else needs attention;
   // a required check that hasn't reported still blocks the merge.
   const passedDefaultClosed =
-    buckets.failed.length > 0 || buckets.pending.length > 0 || expected.length > 0;
+    buckets.failed.length > 0 || buckets.waiting.length > 0 || buckets.pending.length > 0 || expected.length > 0;
   const isOpen = (id: string, defaultClosed = false) =>
     defaultClosed ? closedGroups.has(id) : !closedGroups.has(id);
-  const fixPrompt = (checks: PrCheck[]) =>
-    buildFixCheckPrompt({
-      checkName: checks.map((c) => c.name).join("`, `"),
-      prNumber,
-      branch,
-      detailsUrl: checks[0]?.detailsUrl ?? null,
-    });
 
   const row = (c: PrCheck, i: number, failed = false) => {
     const key = `${c.name}-${i}`;
-    const disclosure = failed && expandable(c);
-    const reasonOpen = disclosure && openReasons.has(c.name);
-    const reasonId = `${reasonIdBase}-${i}`;
+    const disclosure = opens(c);
+    const reasonOpen = disclosure && openRows.has(rowKey(c));
+    const reasonId = `${reasonIdBase}-${checkOutcome(c)}-${i}`;
     const label = (
       <>
         <span className="text-fg1 min-w-0 truncate text-xs">{c.name}</span>
@@ -190,8 +236,8 @@ export function ReviewChecksSection({
             data-review-check-disclosure=""
             aria-expanded={reasonOpen}
             aria-controls={reasonOpen ? reasonId : undefined}
-            aria-description="Why it failed"
-            onClick={() => toggleReason(c)}
+            aria-description={failed && explained(c) ? "Why it failed" : "Log"}
+            onClick={(event) => toggleRow(c, event.detail === 0)}
             className={cn(LIST_ROW_IN_GROUP, "flex-1 gap-2.5 self-stretch")}
           >
             <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
@@ -238,29 +284,41 @@ export function ReviewChecksSection({
       </div>
     );
     if (!disclosure) return line;
-    const details = reasonOpen ? checkDetails(c, checkAnnotations) : null;
+    const details = failed && explained(c) ? checkDetails(c, checkAnnotations) : null;
+    const log = logged(c) && checkLogs ? (
+      <CheckLogPanel
+        id={details ? undefined : reasonId}
+        state={checkLogs.get(c.checkRunId!)}
+        onRetry={() => checkLogs.load(c.checkRunId!)}
+      />
+    ) : null;
     return (
       <div key={key} className="flex min-w-0 flex-col">
         {line}
-        {details && (
+        <CheckRowDetails open={reasonOpen} instant={instantRow === rowKey(c)}>
           <div className="flex min-w-0 gap-2.5 px-2.5 pb-2">
             <span aria-hidden className="size-3.5 shrink-0" />
-            <p
-              id={reasonId}
-              data-review-check-reason=""
-              data-review-check-details={details.state}
-              role="status"
-              aria-live="polite"
-              aria-busy={details.state === "loading" || undefined}
-              className={cn(
-                "m-0 min-w-0 text-xs break-words whitespace-pre-line",
-                details.state === "reason" ? "text-fg2" : "text-fg3",
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              {details && (
+                <p
+                  id={reasonId}
+                  data-review-check-reason=""
+                  data-review-check-details={details.state}
+                  role="status"
+                  aria-live="polite"
+                  aria-busy={details.state === "loading" || undefined}
+                  className={cn(
+                    "m-0 min-w-0 text-xs break-words whitespace-pre-line",
+                    details.state === "reason" ? "text-fg2" : "text-fg3",
+                  )}
+                >
+                  {details.text}
+                </p>
               )}
-            >
-              {details.text}
-            </p>
+              {log}
+            </div>
           </div>
-        )}
+        </CheckRowDetails>
       </div>
     );
   };
@@ -272,6 +330,7 @@ export function ReviewChecksSection({
       {(data.checks.length > 0 || expected.length > 0) && (
         <ChecksSummaryCard
           failed={buckets.failed.length}
+          waiting={buckets.waiting.length}
           running={buckets.pending.length}
           expected={expected.length}
           passed={buckets.passed.length}
@@ -290,6 +349,17 @@ export function ReviewChecksSection({
                 onToggle={() => toggle("failed")}
               />
               {isOpen("failed") && buckets.failed.map((c, i) => row(c, i, true))}
+            </section>
+          )}
+          {buckets.waiting.length > 0 && (
+            <section aria-label="Checks waiting for approval">
+              <GroupHeader
+                label="Waiting for approval"
+                count={buckets.waiting.length}
+                open={isOpen("waiting")}
+                onToggle={() => toggle("waiting")}
+              />
+              {isOpen("waiting") && buckets.waiting.map((c, i) => row(c, i))}
             </section>
           )}
           {expected.length > 0 && (
@@ -354,6 +424,40 @@ export function ReviewChecksSection({
   );
 }
 
+/** How long a closing row's details stay to finish closing: the base duration and a frame. */
+const DETAILS_CLOSE_MS = 200;
+
+const motionAllowed = () =>
+  typeof window.matchMedia === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** A check row's details, opening and closing by their own height. Closed details leave the page once closed. */
+function CheckRowDetails({ open, instant, children }: { open: boolean; instant: boolean; children: ReactNode }) {
+  const [shownOpen, setShownOpen] = useState(open);
+  const [closing, setClosing] = useState(false);
+  if (open !== shownOpen) {
+    setShownOpen(open);
+    setClosing(!open && !instant && motionAllowed());
+  }
+  useEffect(() => {
+    if (!closing) return;
+    const timer = setTimeout(() => setClosing(false), DETAILS_CLOSE_MS);
+    return () => clearTimeout(timer);
+  }, [closing]);
+  if (!open && !closing) return null;
+  return (
+    <div
+      data-review-check-row-details=""
+      data-open={open ? "" : undefined}
+      data-instant={instant ? "" : undefined}
+      aria-hidden={open ? undefined : true}
+      {...(open ? {} : { inert: "" })}
+      className="review-check-details"
+    >
+      <div>{children}</div>
+    </div>
+  );
+}
+
 /** What an open failed check shows: its run output's reason, else what its annotations read found. */
 function checkDetails(
   c: PrCheck,
@@ -363,13 +467,14 @@ function checkDetails(
   const read = c.checkRunId === undefined ? undefined : annotations?.get(c.checkRunId);
   if (!read || read.status === "loading") return { state: "loading", text: "Loading…" };
   if (read.status === "error") return { state: "error", text: "Couldn’t load details." };
-  return read.reason
-    ? { state: "reason", text: read.reason }
+  return read.value
+    ? { state: "reason", text: read.value }
     : { state: "empty", text: "No details from GitHub." };
 }
 
 const SUMMARY_PARTS = [
   { key: "failed", label: "failed", outcome: "failed", bar: "bg-red-text" },
+  { key: "waiting", label: "waiting", outcome: "waiting", bar: "bg-fg3" },
   { key: "running", label: "running", outcome: "pending", bar: "bg-yellow-text" },
   { key: "expected", label: "expected", outcome: "expected", bar: "bg-border3" },
   { key: "passed", label: "passed", outcome: "passed", bar: "bg-green-text" },
@@ -378,6 +483,7 @@ const SUMMARY_PARTS = [
 /** Counts per state over a bar whose segments share its width by count. */
 function ChecksSummaryCard({
   failed,
+  waiting,
   running,
   expected,
   passed,
@@ -385,6 +491,7 @@ function ChecksSummaryCard({
   onRerunFailed,
 }: {
   failed: number;
+  waiting: number;
   running: number;
   expected: number;
   passed: number;
@@ -392,7 +499,7 @@ function ChecksSummaryCard({
   onRerunFailed?: () => Promise<void>;
 }) {
   const [rerunning, setRerunning] = useState(false);
-  const counts = { failed, running, expected, passed };
+  const counts = { failed, waiting, running, expected, passed };
   const parts = SUMMARY_PARTS.filter((part) => counts[part.key] > 0);
   return (
     <div
@@ -451,20 +558,8 @@ function ChecksSummaryCard({
   );
 }
 
-const DEPLOYMENT_STATE: Record<
-  string,
-  { label: string; variant: "success" | "failure" | "neutral" }
-> = {
-  success: { label: "Ready", variant: "success" },
-  failure: { label: "Failed", variant: "failure" },
-  error: { label: "Failed", variant: "failure" },
-};
-
 function DeploymentCard({ deployment: d }: { deployment: PrDeployment }) {
-  const state = DEPLOYMENT_STATE[d.state] ?? {
-    label: "Deploying",
-    variant: "neutral" as const,
-  };
+  const state = deploymentState(d);
   return (
     <div
       data-review-deployment={d.environment}

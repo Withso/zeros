@@ -17,6 +17,8 @@ vi.mock("../../state/store", () => ({
 vi.mock("../../features/team/team-store", () => ({
   getActiveOrganizationIdSnapshot: () => harness.organizationId,
 }));
+const openNextChatNeedingYou = vi.hoisted(() => vi.fn(() => true));
+vi.mock("../next-chat-needs-you", () => ({ openNextChatNeedingYou }));
 
 import { useWorkspaceNavigationHotkeys } from "../use-workspace-navigation-hotkeys";
 import { claimShortcutPriority } from "../../features/agent/shortcut-priority";
@@ -59,7 +61,8 @@ beforeEach(() => {
   harness.state = { activePage: "workspace", folder: null };
   harness.organizationId = null;
   showTabNumber.mockClear();
-  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber });
+  openNextChatNeedingYou.mockClear();
+  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber, goBack: () => false, openWorkspace: () => false });
 });
 afterEach(() => {
   registerShellTabsActions(null);
@@ -148,6 +151,19 @@ describe("workspace navigation from the current sidebar projection", () => {
     expect(onCreate).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
     expect(showTabNumber).not.toHaveBeenCalled();
+  });
+
+  it("opens the next chat that needs you with Shift+Command+U, editor focused or not", () => {
+    useWorkspaceNavigationHotkeys({ workspaces: [], onSelect: vi.fn(), onCreate: vi.fn() });
+    expect(key("KeyU", { key: "U", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(key("KeyU", { key: "U", shiftKey: true }, new Target(false, true)).defaultPrevented).toBe(true);
+    expect(openNextChatNeedingYou).toHaveBeenCalledTimes(2);
+    key("KeyU");
+    key("KeyU", { key: "U", shiftKey: true, altKey: true });
+    key("KeyU", { key: "U", shiftKey: true, metaKey: false, ctrlKey: true });
+    key("KeyU", { key: "U", shiftKey: true, isComposing: true });
+    key("KeyU", { key: "U", shiftKey: true }, new Target(true));
+    expect(openNextChatNeedingYou).toHaveBeenCalledTimes(2);
   });
 
   it("refuses the previous owner's list before the new owner has rendered", () => {

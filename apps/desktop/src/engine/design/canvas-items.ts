@@ -121,7 +121,7 @@ export async function designCanvasItemViolations(
         message: `Page ${page.title}, item ${issue.id ?? issue.index + 1}: ${issue.message}`,
         file, line: 1, column: 1,
         fix: issue.kind === "unsafe-link"
-          ? "Point the link card at a workspace-relative file outside private folders, or remove it."
+          ? "Point a link card at a workspace-relative file outside private folders, or a live page at a local http(s) address, or remove it."
           : issue.kind === "unknown" ? "This kind is kept as written; remove it if it is a typo."
           : `Fix or remove the item in pages[].items of ${file}.`,
       });

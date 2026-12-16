@@ -232,6 +232,8 @@ export function reviewThreadPlacement(
   if (thread.anchorMissing) return { lineNumber: 0, state: "unavailable" };
   if (!threadBelongsToSnapshot(thread, snapshot))
     return { lineNumber: 0, state: "unavailable" };
+  // A discussion about the whole file sits in the file's own slot.
+  if (anchor.scope === "file") return { lineNumber: 0, state: "current" };
   const context = reviewRangeContext(
     snapshot,
     anchor.side,

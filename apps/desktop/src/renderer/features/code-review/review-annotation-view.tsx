@@ -51,6 +51,7 @@ export function ReviewAnnotationView({
           active={active}
           viewerActorId={review.viewerActorId}
           localViewerActorId={review.localViewerActorId}
+          mentionCwd={review.cwd}
         />
       ))}
       {selection &&
@@ -71,9 +72,10 @@ export function ReviewAnnotationView({
             <ReviewComposer
               store={review.drafts}
               draftKey={`new:${reviewSelectionKey(selection)}`}
-              label={`Comment on ${reviewRangeLabel(selection.anchor)}`}
+              label={selection.anchor.scope === "file" ? "Comment on file" : `Comment on ${reviewRangeLabel(selection.anchor)}`}
               submitLabel={selection.postToPr ? "Post to PR" : "Comment"}
               active={active}
+              mentionCwd={review.cwd}
               onSubmit={async (body, requestId) => {
                 if (selection.postToPr) {
                   if (!postComment)

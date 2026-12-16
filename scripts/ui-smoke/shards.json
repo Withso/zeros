@@ -38,7 +38,10 @@
     "customize-redesign"
   ],
   [
-    "design-motion-refinements",
+    "design-playback",
+    "design-system",
+    "design-live-page",
+    "design-ask-agent",
     "local-storage",
     "app-sidebar",
     "terminal-workbench",

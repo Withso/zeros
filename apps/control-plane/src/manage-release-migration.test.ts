@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
+import { MigrationOperatorError } from "./migrate.js";
 
 import {
   parseReleaseMigrationArgs,
@@ -261,6 +262,17 @@ describe("release migration runner", () => {
     expect(failure).toBeInstanceOf(ReleaseMigrationError);
     expect(failure.message).toBe("Migration step failed: database error");
     expect(calls.slice(-2)).toEqual(["pool.end", `DELETE ${BRANCH}/roles/role1`]);
+  });
+
+  it("passes on a migration's fixed operator instruction, never driver text", async () => {
+    const instruction = "Migration 0101_next.sql failed (SQLSTATE 55000). Build the index first.";
+    const { deps } = harness({ pending: ["0101_next.sql"], runError: new MigrationOperatorError(instruction) });
+    const failure = await releaseMigration(
+      { database: "zeros-control-plane-alpha", branch: "main", execute: true, confirm: "zeros-control-plane-alpha" },
+      deps,
+    ).catch((error: unknown) => error as Error);
+    expect(failure).toBeInstanceOf(ReleaseMigrationError);
+    expect(failure.message).toBe(`Migration step failed: ${instruction}`);
   });
 
   it("reports a role that could not be deleted with its expiry", async () => {

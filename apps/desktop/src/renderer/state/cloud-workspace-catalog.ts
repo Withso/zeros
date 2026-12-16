@@ -112,6 +112,14 @@ export const subscribeCloudWorkspaces = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
+/** A lifecycle request this Mac starts or settles (cloudWorkspaceLifecycleTask): a row reads a wake as waking, not
+ * asleep, before the catalog reports the machine waking, and holds Restart while a stop or restart is in flight. Kept
+ * apart from catalog observers, which reconcile work. */
+const lifecycleRequestListeners = new Set<() => void>();
+export const subscribeCloudWorkspaceLifecycleRequests = (listener: () => void) => {
+  lifecycleRequestListeners.add(listener);
+  return () => { lifecycleRequestListeners.delete(listener); };
+};
 export const subscribeCloudWorkspaceRows = (listener: (change: CloudWorkspaceRowsChange) => void) => {
   rowListeners.add(listener);
   return () => { rowListeners.delete(listener); };
@@ -292,6 +300,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
         prNumber: github ? github.prNumber : engine?.prNumber ?? null,
         prState: github ? github.prState : engine?.prState ?? null,
         prUrl: github ? github.prUrl : engine?.prUrl ?? null,
+        prTitle: github ? github.prTitle ?? null : engine?.prTitle ?? null,
         agentId: engine?.agentId ?? null,
         lastActiveAt: engine?.lastActiveAt ?? null,
         present: true,
@@ -299,7 +308,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
         ...(several ? { repositories: several.map((entry, index) => index === 0 ? { ...entry, branch: doc.github?.branch || engine?.branch || entry.branch,
           baseBranch: github?.baseBranch || engine?.baseBranch || entry.baseBranch,
           prNumber: github ? github.prNumber : engine?.prNumber ?? null, prState: github ? github.prState : engine?.prState ?? null,
-          prUrl: github ? github.prUrl : engine?.prUrl ?? null } : entry) } : {}),
+          prUrl: github ? github.prUrl : engine?.prUrl ?? null, prTitle: github ? github.prTitle ?? null : engine?.prTitle ?? null } : entry) } : {}),
         setupState:
           ["failed", "error"].includes(doc.status)
             ? "failed"
@@ -645,11 +654,14 @@ export function isCloudWorkspaceArchiveUndone(error: unknown): boolean {
   return error instanceof Error && error.name === ARCHIVE_UNDONE;
 }
 
+/** Why a lifecycle action waits: this Mac's earlier request for the workspace has not settled. */
+export const CLOUD_LIFECYCLE_STILL_RUNNING = "The cloud workspace operation is still running. Its status will update when it finishes.";
+
 type LifecycleIntent = { id: string; task?: Promise<CloudWorkspaceDocument>; owner?: number; generation?: number; version?: number; reason?: "interaction" };
 const lifecycleIntents = new Map<string, LifecycleIntent>();
 export function cloudWorkspaceLifecycleTask(
   target: CloudWorkspaceTarget,
-  operation: "wake" | "stop" | "archive" | "delete",
+  operation: "wake" | "stop" | "restart" | "recover" | "archive" | "delete",
 ): Promise<CloudWorkspaceDocument> | undefined {
   return lifecycleIntents.get(`${epoch}:${cloudWorkspaceKey(target)}:${operation}`)?.task;
 }
@@ -679,9 +691,7 @@ export async function waitForCloudWorkspaceLifecycle(
     let settled = false;
     let reading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const safety = setTimeout(() => fail(new Error(
-      "The cloud workspace operation is still running. Its status will update when it finishes.",
-    )), 60_000);
+    const safety = setTimeout(() => fail(new Error(CLOUD_LIFECYCLE_STILL_RUNNING)), 60_000);
     const cleanup = () => {
       settled = true;
       clearTimeout(timer);
@@ -858,9 +868,11 @@ export async function manageCloudWorkspace(
     throw error;
   }).finally(() => {
     if (intent.task === task) delete intent.task;
+    for (const listener of lifecycleRequestListeners) listener();
   });
   intent.task = task;
   lifecycleIntents.set(key, intent);
+  for (const listener of lifecycleRequestListeners) listener();
   const doc = await task;
   return wait ? waitForCloudWorkspaceLifecycle(target, operation, doc) : doc;
 }
@@ -906,7 +918,7 @@ subscribeWorkspaceReadOnly(workspaceId => {
 
 /** A workspace of several repositories' repositories, each a folder of its project
  * folder keyed `<workspace key>/<folder>`; undefined for one repository. */
-function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): WorkspaceRepository[] | undefined {
+export function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): WorkspaceRepository[] | undefined {
   const root = doc.root, list = doc.repositories;
   if (!root || !list || list.length < 2) return undefined;
   const entries = list.map(entry => {
@@ -916,7 +928,8 @@ function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): W
     const github = entry.github && entry.github.branch === branch ? entry.github : undefined;
     const environment = entry.environment?.state === "failed" || entry.environment?.state === "unavailable" ? entry.environment.state : undefined;
     return { repository: entry.repository, folder, target: `${key}/${folder}`, branch, baseBranch: entry.github?.baseBranch ?? entry.baseBranch,
-      prNumber: github?.prNumber ?? null, prState: github?.prState ?? null, prUrl: github?.prUrl ?? null, ...(environment ? { environment } : {}) };
+      prNumber: github?.prNumber ?? null, prState: github?.prState ?? null, prUrl: github?.prUrl ?? null, prTitle: github?.prTitle ?? null,
+      ...(environment ? { environment } : {}) };
   });
   return entries.every(entry => entry.folder && !entry.folder.includes("/")) && new Set(entries.map(entry => entry.folder)).size === entries.length
     ? entries : undefined;

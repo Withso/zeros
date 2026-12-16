@@ -10,7 +10,7 @@
 // everywhere instead of a generic folder glyph in one place.
 // ──────────────────────────────────────────────────────────
 
-import { Code, Folder, Terminal as TerminalIcon } from "lucide-react";
+import { Code, Folder, GitBranch, Terminal as TerminalIcon } from "lucide-react";
 
 import {
   FINDER_APP_ID,
@@ -18,6 +18,10 @@ import {
   type DetectedOpenApp,
 } from "../../platform/open-apps";
 import { AgentIcon } from "./agent-icon";
+
+// Generic glyphs for when a bundle has no extractable icon; never brand look-alikes.
+const TERMINAL_IDS = new Set([TERMINAL_APP_ID, "iterm", "warp", "ghostty"]);
+const GIT_CLIENT_IDS = new Set(["github-desktop", "fork", "sourcetree", "tower"]);
 
 /** An app's mark: the real installed-app icon when detection extracted
  *  one, else a bundled/lucide fallback per app. */
@@ -33,8 +37,10 @@ export function OpenAppIcon({ app }: { app: DetectedOpenApp }) {
     );
   }
   if (app.id === FINDER_APP_ID) return <Folder className="text-fg2 size-3.5" />;
-  if (app.id === TERMINAL_APP_ID)
+  if (TERMINAL_IDS.has(app.id))
     return <TerminalIcon className="text-fg2 size-3.5" />;
+  if (GIT_CLIENT_IDS.has(app.id))
+    return <GitBranch className="text-fg2 size-3.5" />;
   // Reuse bundled monochrome marks when a CLI has no application bundle or
   // native icon extraction misses.
   if (app.id === "opencode" || app.id === "cursor") {

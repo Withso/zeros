@@ -10,7 +10,11 @@ const TOKENS = ["styles/zeros-tokens.css", "styles/semantic-tokens.css", "styles
 
 /** The real editable Pierre diff under the real Zeros diff theme and document
  *  CSS; only data, status and scroll owners are replaced. */
-export async function buildEditableDiffFixture(patch: string, draft: string): Promise<string> {
+export async function buildEditableDiffFixture(
+  patch: string,
+  draft: string,
+  { comments = false, diffStyle = "unified" }: { comments?: boolean; diffStyle?: "unified" | "split" } = {},
+): Promise<string> {
   const result = await build({
     stdin: {
       resolveDir: editorDir,
@@ -19,12 +23,17 @@ export async function buildEditableDiffFixture(patch: string, draft: string): Pr
         import { createRoot } from "react-dom/client";
         import { flushSync } from "react-dom";
         import { EditableDiffEditor } from "./editable-diff-editor";
-        const fixture = window.diffFixture = { value: ${JSON.stringify(draft)} };
+        import { ReviewDraftStore } from "@/renderer/features/code-review/review-draft-store";
+        const fixture = window.diffFixture = { value: ${JSON.stringify(draft)}, diffStyle: ${JSON.stringify(diffStyle)}, active: true, created: [] };
+        const review = { ownerKey: "fixture", commentsAvailable: ${comments}, workspaceCommentsAvailable: ${comments},
+          threads: [], drafts: new ReviewDraftStore(), loading: false, error: null, refresh: () => {},
+          operations: { create: async (anchor, body) => { fixture.created.push({ anchor, body }); },
+            reply: async () => {}, setResolved: async () => {} } };
         const app = createRoot(document.getElementById("root"));
         const query = { workspaceId: "workspace", cwd: window.fixtureCwd, path: "file.ts", filter: "all" };
         fixture.render = () => flushSync(() => app.render(<EditableDiffEditor query={query}
-          value={fixture.value} savedContent={${JSON.stringify(draft)}} isNewFile={false} active
-          revision={0} refreshKey={0} onChange={value => { fixture.value = value; fixture.render(); }}
+          value={fixture.value} savedContent={${JSON.stringify(draft)}} isNewFile={false} active={fixture.active}
+          revision={0} refreshKey={0} diffStyle={fixture.diffStyle} review={review} onChange={value => { fixture.value = value; fixture.render(); }}
           onSave={() => {}} scrollMemoryKey="fixture" />));
         fixture.render();
       `,
@@ -41,6 +50,9 @@ export async function buildEditableDiffFixture(patch: string, draft: string): Pr
       name: "editable-diff-data",
       setup(builder) {
         builder.onResolve({ filter: /(?:workspace-file-data-cache|tab-status|scroll-memory|use-code-theme)$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
+        // Vite asset imports (agent icons reached through the review composer).
+        builder.onResolve({ filter: /\?(?:raw|url)$/ }, (args) => ({ path: args.path, namespace: "asset" }));
+        builder.onLoad({ filter: /.*/, namespace: "asset" }, () => ({ contents: 'export default "";' }));
         builder.onLoad({ filter: /.*/, namespace: "fixture" }, (args) => ({
           contents: args.path.endsWith("workspace-file-data-cache")
             ? `const snapshot = { data: ${JSON.stringify(patch)}, updatedAt: 1, loading: false, refreshing: false, error: null };
@@ -53,7 +65,7 @@ export async function buildEditableDiffFixture(patch: string, draft: string): Pr
         }));
       },
     }],
-    logLevel: "silent",
+    logLevel: "error",
   });
   return result.outputFiles[0].text;
 }

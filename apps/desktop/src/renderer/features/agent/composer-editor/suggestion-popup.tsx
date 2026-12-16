@@ -110,6 +110,7 @@ export function ComposerSuggestionPopup({
       <SlashCommandPicker
         commands={state.items as AvailableCommand[]}
         agentId={agentId}
+        query={state.query}
         slashTab={state.slashTab}
         onTab={(t) => store.setSlashTab(t)}
         highlightIndex={state.selectedIndex}

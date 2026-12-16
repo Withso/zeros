@@ -66,6 +66,7 @@ import { createWorkOSManagementEventRoutes } from "./workos-sync-events.js";
 import type { MigrationStatus } from "./migrate.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS, observeBackgroundDatabaseTiming, requestTiming, type RequestCostObserverStatus, type RequestDatabaseCost } from "./request-timing.js";
 import { createDatabaseTimingReporter } from "./database-timing.js";
+import { observeDatabaseWireActivity, takeDatabaseWireCensus } from "./database-wire-census.js";
 import { observeDatabaseTiming, tracingMiddleware } from "./tracing.js";
 import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
 import { createCloudApiRoutes, type CloudApiDependencies } from "./cloud/api/routes.js";
@@ -123,9 +124,11 @@ export function createApp(
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   const app: ControlPlaneApp = new Hono();
-  const databaseTimingReporter = createDatabaseTimingReporter();
+  const databaseTimingReporter = createDatabaseTimingReporter({ wire: takeDatabaseWireCensus });
   // Background loops, timers and stream callbacks report beside requests, so every transaction has an owner.
   observeBackgroundDatabaseTiming(summary => databaseTimingReporter.observe(summary));
+  // Every transaction this process sends, helper or not, per pool: a commit burst outside the helpers names its code.
+  observeDatabaseWireActivity(databaseTimingReporter.arm);
   const timing = requestTiming({ slowMs: config.slowRequestLogMs ?? DEFAULT_SLOW_REQUEST_LOG_MS,
     timingObserver: summary => { databaseTimingReporter.observe(summary); observeDatabaseTiming(summary); },
     ...(dependencies.requestCostObserver ? { costObserver: dependencies.requestCostObserver, databasePool: pool } : {}) });

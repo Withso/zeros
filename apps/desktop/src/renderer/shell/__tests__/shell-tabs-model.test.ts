@@ -179,4 +179,18 @@ describe("persistence", () => {
     expect(parsed.activeId).toBe("x");
     expect(parseShellTabs("{")).toEqual(EMPTY_SHELL_TABS);
   });
+
+  it("never saves or restores a remote host's workspace as a Local tab", () => {
+    const remote = "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
+    const raw = JSON.stringify({
+      tabs: [{ id: "r", destination: ws(remote) }, { id: "m", destination: ws("remote:bad") }, { id: "a", destination: ws("/a") }],
+      activeId: "r",
+    });
+    const parsed = parseShellTabs(raw);
+    expect(kinds(parsed)).toEqual(["/a"]);
+    expect(parsed.activeId).toBe("a");
+    const saved = serializeShellTabs({ tabs: [{ id: "r", destination: ws(remote), layout }, { id: "a", destination: ws("/a"), layout }], activeId: "r", settingsReturnId: null });
+    expect(saved).not.toContain("remote:");
+    expect(kinds(parseShellTabs(saved))).toEqual(["/a"]);
+  });
 });

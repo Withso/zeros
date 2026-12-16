@@ -41,9 +41,9 @@ import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../team/organization-capabilities";
 import { projectGroupLookup } from "../../state/project-identity";
-import React, { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
-import { Folder, FolderX } from "lucide-react";
+import { Folder, FolderX, RotateCcw } from "lucide-react";
 import { ArchiveIcon } from "../../shared/ui/archive-icon";
 
 import { Switch } from "@/renderer/shared/ui/primitives";
@@ -95,7 +95,9 @@ import {
   setRepoHistoryVisible,
 } from "../../state/repo-history-preferences";
 import { useOpenWorkspace } from "../../state/use-open-workspace";
-import { useArchiveWorkspace } from "../../state/archive-actions";
+import { restoreWorkspaceWithFeedback, useArchiveWorkspace } from "../../state/archive-actions";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { formatCompactAge } from "../agent/format-age";
 import type { Workspace } from "../../platform/git";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
@@ -183,15 +185,19 @@ function dayGroupLabel(ms: number, now: number): string {
 }
 
 /** One workspace row — status, title, branch, PR link, age. Click opens the
- *  workspace; right-click carries the shared Set-status/Archive menu.
+ *  workspace; right-click carries the shared Set-status/Archive menu. An
+ *  archived row opens its history and offers Unarchive on hover.
  *  Deliberately lighter than the Dashboard card (no primary-action state
  *  machine) — the Dashboard stays the cross-repo work surface. */
-function RepoWorkspaceRow({
+export function RepoWorkspaceRow({
   row,
   onOpen,
+  onRestored,
 }: {
   row: ListRow;
   onOpen: () => void;
+  /** Opens the workspace an Unarchive brought back. */
+  onRestored: (workspace: Workspace) => void;
 }) {
   const warmHistory = useWarmWorkspaceHistory();
   const w = row.workspace;
@@ -200,6 +206,17 @@ function RepoWorkspaceRow({
   const archiving = useWorkspaceArchiving(w.id);
   const historyOnly = workspaceIsReadOnly(w);
   const archiveLine = useCloudArchiveLine(w.path);
+  const archived = w.archivedAt != null;
+  const [restoring, setRestoring] = useState(false);
+  const unarchive = () => {
+    if (restoring) return;
+    setRestoring(true);
+    void restoreWorkspaceWithFeedback(w, {
+      label: row.title,
+      onSettled: () => setRestoring(false),
+      onRestored: (result) => onRestored(result.workspace),
+    });
+  };
   const content = (
     <div
       role="button"
@@ -215,8 +232,8 @@ function RepoWorkspaceRow({
           if (!archiving) onOpen();
         }
       }}
-      aria-busy={archiving || undefined}
-      className={`hover:bg-bg2 flex min-w-0 cursor-pointer gap-3 rounded-md px-3 py-2 transition-colors select-none ${archiveLine ? "items-start" : "items-center"}`}
+      aria-busy={archiving || restoring || undefined}
+      className={`${archived ? "group-hover/repo-row:bg-bg2" : "hover:bg-bg2"} flex min-w-0 cursor-pointer gap-3 rounded-md px-3 py-2 transition-colors select-none ${archiveLine ? "items-start" : "items-center"}`}
     >
       {historyOnly ? (
         w.archivedAt == null ? (
@@ -259,6 +276,22 @@ function RepoWorkspaceRow({
       </span>
     </div>
   );
+  if (archived) {
+    return (
+      <div className="group/repo-row relative" data-repo-archived-row={w.id}>
+        {content}
+        <span
+          className={`bg-bg2 pointer-events-none absolute inset-y-0 right-0 flex rounded-r-md pr-2 pl-2 ${archiveLine ? "items-start pt-1.5" : "items-center"} ${restoring ? "opacity-100" : "opacity-0 group-hover/repo-row:opacity-100 focus-within:opacity-100"}`}
+        >
+          <Tooltip label="Unarchive">
+            <IconButton size="compact" className="pointer-events-auto" label={`Unarchive ${row.title}`} disabled={restoring} onClick={unarchive}>
+              {restoring ? <ZerosSpinner size={12} /> : <RotateCcw />}
+            </IconButton>
+          </Tooltip>
+        </span>
+      </div>
+    );
+  }
   return historyOnly ? (
     content
   ) : (
@@ -454,6 +487,7 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
               key={row.workspace.id}
               row={row}
               onOpen={() => openWorkspace(row.workspace)}
+              onRestored={openWorkspace}
             />
           ))}
         </section>

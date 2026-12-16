@@ -154,20 +154,26 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   app.get(`${path}/events`, async c => {
     const user = c.get("user"), identity = binding(c);
     const opened = await openDeviceStream(deps, user, identity);
+    // Keyed by the person and the device their registration was just checked for. A stream opened while the process
+    // drains is taken and ends with the window; the drain counts a Mac it already ended that comes back.
+    const key = `device:${user.id}:${identity.deviceId.toLowerCase()}`;
     return streamSSE(c, async stream => {
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
       let drained = false;
-      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); });
+      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); }, key);
       const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
       // An access token lives minutes and the session outlives it. The channel
       // ends cleanly just before its token does, so the Mac reconnects with a
       // fresh one; "revoked" is kept for a session that is really gone.
       const expiresAt = user.authentication.tokenExpiresAt, tokenEnd = expiresAt ? expiresAt*1000 : Number.POSITIVE_INFINITY;
       try {
-        await runDeviceStream(deps, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
+        const ended = await runDeviceStream(deps, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
           abortedAs: () => drained ? "deploy_drain" : undefined, write: (event, data) => stream.writeSSE({ event, data }),
           options: { notifyTurnKey: c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1", syncWanted: c.req.header(SYNC_WANTED_HEADER) === "1",
             syncHints: c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1", heldHeartbeat: c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1" } });
+        // A clean end names its reason, so the Mac's log says why; the Mac reopens as for any clean end.
+        if ((ended === "deploy_drain" || ended === "token_end") && !stream.aborted && !c.req.raw.signal.aborted)
+          await stream.writeSSE({ event: "ending", data: JSON.stringify({ reason: ended }) }).catch(() => {});
       } finally { controller.abort(); leaveDrain?.(); }
     });
   });

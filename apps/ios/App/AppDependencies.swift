@@ -19,9 +19,7 @@ nonisolated enum HomeList: Hashable, Codable {
 }
 
 nonisolated enum Route: Hashable, Codable {
-    #if DEBUG
-    case newWorkspace(OrganizationKey)
-    #endif
+    case createWorkspace(OrganizationKey)
     case list(OrganizationKey, HomeList)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
@@ -40,6 +38,29 @@ protocol ShellTransport: Actor {
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome
     /// The agents, models and modes a send to this workspace may name; nil from a server without the route.
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions?
+    /// A repository's branches, read as the organization's cloud GitHub connection.
+    func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch]
+    /// Creates a cloud workspace. The same key answers with the workspace a lost earlier try already made.
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply
+    /// Opens the workspace's bridge for live questions and approvals, without waking it.
+    func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket
+}
+
+/// Reading scripts in tests that never create a workspace.
+extension ShellTransport {
+    nonisolated func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
+        throw ShellError.missingFixture
+    }
+
+    nonisolated func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply {
+        throw ShellError.missingFixture
+    }
+
+    nonisolated func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
+        throw ShellError.missingFixture
+    }
 }
 
 @MainActor
@@ -129,7 +150,15 @@ final class SessionStore {
         uuid = UUID.init
     }
 
-    func open() async {
+    /// Reads the account's organizations again, as on the no-organization screen after one was made elsewhere.
+    func checkAgain() async {
+        // The answer on screen stays while the new one is read, and stays if that read fails.
+        guard scope == nil, identity.value != nil else { return }
+        await open(fresh: true)
+    }
+
+    /// `fresh` reads the server even when sign-in already gave the app this account's organizations.
+    func open(fresh: Bool = false) async {
         let current: ChatCacheKey.Account
         let transport: any ShellTransport
         var bound: CloudMeResponse?
@@ -152,14 +181,14 @@ final class SessionStore {
             account = current
         }
         let request = identity
-        if let bound { request.retain(bound) }
-        if request.value == nil {
-            await request.load { [transport] in
-                let result = try await transport.identity(for: current)
-                guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
-                return result
-            }
+        // Sign-in's copy only seeds an empty read: a later open must not put it back over a newer server answer.
+        if let bound, !fresh, request.value == nil { request.retain(bound) }
+        let read: @MainActor @Sendable () async throws -> CloudMeResponse = { [transport] in
+            let result = try await transport.identity(for: current)
+            guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
+            return result
         }
+        if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
         guard identity === request, scope == nil, let id = organizations.first?.id else { return }
         // The server's complete membership list: chats and queued messages of an organization it no longer names go
         // before any of this account's queues can resume.
@@ -192,7 +221,7 @@ final class SessionStore {
 }
 
 /// The app keeps queued messages in the same per-account store as transcripts, so sign-out removes both.
-typealias AppCache = ChatCache & SendJournal
+typealias AppCache = ChatCache & SendJournal & CreateJournal
 
 enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
@@ -202,6 +231,8 @@ final class OrganizationStores {
     let generation: UUID
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
+    /// The new workspace being written on Home, for this organization only.
+    let newWorkspace: WorkspaceDraft
     private let cache: any AppCache
     /// Purges and reactivations of saved workspace data, one at a time in the order access changed.
     private var accessChanges: Task<Void, Never>?
@@ -212,9 +243,11 @@ final class OrganizationStores {
         self.key = key
         self.generation = generation
         self.cache = cache
+        newWorkspace = WorkspaceDraft(journal: cache, owner: key)
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
         self.workspaces = workspaces
-        chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session)
+        chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
+                             findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) })
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.
         workspaces.accessConfirmed = { [weak self] workspace in await self?.changeAccess { try await $0.activate(workspace) }.value }
@@ -237,13 +270,11 @@ final class OrganizationStores {
     func authorizes(_ route: Route) -> Bool {
         guard valid else { return false }
         switch route {
-        #if DEBUG
-        case .newWorkspace(let owner): return owner == key
-        #endif
+        case .createWorkspace(let owner): return owner == key
         case .list(let owner, _): return owner == key
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)
-        case .chat(let chat): return workspaces.session(chat) != nil
+        case .chat(let chat): return workspaces.session(chat) != nil || workspaces.isStarted(chat)
         }
     }
 
@@ -251,6 +282,7 @@ final class OrganizationStores {
         valid = false
         workspaces.invalidate()
         chats.invalidate()
+        newWorkspace.invalidate()
     }
 
     /// Account-stream notices for this organization. Each names only what changed; reads stay with the stores.
@@ -273,7 +305,13 @@ final class OrganizationStores {
             chats.invalidate(workspace: workspace)
             changeAccess { try await $0.purge(workspace) }
         case .resynced:
-            if let visibleChat { Task { await visibleChat.open() } }
+            // A turn may have ended while the stream was away; without a read its message would hold the queue.
+            if let visibleChat {
+                Task {
+                    await visibleChat.open()
+                    await visibleChat.sender.refreshDelivered()
+                }
+            }
         case let .receipt(target, chatID, _):
             guard target.organizationId == key.organizationID.lowercased(),
                   let workspaceID = workspaces.workspaceID(matching: target.workspaceId),

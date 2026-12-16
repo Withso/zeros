@@ -4,7 +4,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
-import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { TurnUsageLedger } from "../shared/turn-usage";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
@@ -92,7 +92,7 @@ import type {
   AdvertisedModel,
 } from "@zeros/protocol/agent-events";
 import type { AccountDetails } from "@zeros/protocol/messages";
-import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv, mapClaudeContextUsage } from "@zeros/protocol/context-usage";
+import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, CLAUDE_MID_RUN_CONTEXT_REFRESH_MS, claudeAutoCompactWindowFromEnv, mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { buildQuestionStamp } from "@zeros/protocol/agent-messages";
 import { BROWSER_TOOL_NAMESPACE } from "@zeros/protocol/browser-tools";
 import { LOCAL_ORCHESTRATION_TOOL_SERVER } from "@zeros/protocol/local-orchestration";
@@ -663,6 +663,15 @@ interface SdkSession {
    * generation. Neither resets at ordinary per-turn system/init boundaries. */
   contextUsageRevision: number;
   contextUsageModelControl?: { query: NonNullable<SdkSession["query"]> };
+  /** Reads in flight and the last read start for one query generation. A
+   * mid-run read starts only when none is pending; a settled-run read waits
+   * for a pending mid-run read (at most 5s), so reads never overlap. */
+  contextUsageReads?: {
+    query: NonNullable<SdkSession["query"]>;
+    pending: number;
+    startedAt: number;
+    midRun?: { followUp: boolean; timer?: ReturnType<typeof setTimeout> };
+  };
   /** Push channel feeding the query's prompt iterable. */
   input: InputQueue<SDKUserMessage>;
   /** Long-lived consumer loop draining the query's output. */
@@ -686,12 +695,12 @@ interface SdkSession {
   sawFirstContent: boolean;
   /** The in-flight turn's deferred, settled when the consumer sees `result`
    *  (or the query errors). Null when idle. */
-  turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage }> | null;
+  turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage; apiDurationMs?: number }> | null;
   /** Passive exact foreground observation. Query+turn+UUID fence late native
    * writes/receipts; enqueue and startup never stand in for transport receipt. */
   nativePromptObservation?: {
     query: Query;
-    turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage }>;
+    turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage; apiDurationMs?: number }>;
     uuid: string;
     callback?: (stage: NativePromptStage) => void;
     outputCallback?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void;
@@ -1696,6 +1705,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       const turn = createDeferred<{
         stopReason: StopReason;
         usage?: TurnUsage;
+        apiDurationMs?: number;
       }>();
       const turnIdle = createDeferred<void>();
       state.turn = turn;
@@ -1726,7 +1736,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           parent_tool_use_id: null,
           uuid: userMessageUuid,
         } as SDKUserMessage);
-        const { stopReason, usage } = await turn.promise;
+        const { stopReason, usage, apiDurationMs } = await turn.promise;
         // Prefer the session's configured model. Claude's perModel list is
         // sorted priciest-first for the usage popover and can lead with an
         // expensive subagent/fallback instead of the foreground turn model.
@@ -1748,6 +1758,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             stopReason,
             ...(effectiveModel ? { effectiveModel } : {}),
             ...(usage ? { usage } : {}),
+            ...(apiDurationMs ? { apiDurationMs } : {}),
           } as PromptResponse,
         };
       } finally {
@@ -1915,13 +1926,40 @@ export class ClaudeSdkAdapter implements AgentAdapter {
    * the SDK's last-response usage/local estimates without per-category token
    * counting calls. Only the current query generation's latest refresh may
    * publish; failures leave the last confirmed renderer snapshot untouched.
-   * Older CLIs may lack this optional control, so refreshes are best-effort. */
-  private async emitContextUsage(state: SdkSession): Promise<void> {
+   * Older CLIs may lack this optional control, so refreshes are best-effort.
+   * A mid-run refresh is skipped while a read is pending or one started
+   * within CLAUDE_MID_RUN_CONTEXT_REFRESH_MS; other refreshes queue one
+   * follow-up behind it. */
+  private async emitContextUsage(state: SdkSession, midRun = false): Promise<void> {
     const query = state.query;
     const q = query as unknown as {
       getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
     } | null;
-    if (state.disposed || !q || state.contextUsageModelControl?.query === query || typeof q.getContextUsage !== "function") return;
+    if (state.disposed || !query || !q || state.contextUsageModelControl?.query === query || typeof q.getContextUsage !== "function") return;
+    const reads = state.contextUsageReads?.query === query
+      ? state.contextUsageReads
+      : (state.contextUsageReads = { query, pending: 0, startedAt: 0 });
+    if (midRun) {
+      if (reads.pending > 0 || Date.now() - reads.startedAt < CLAUDE_MID_RUN_CONTEXT_REFRESH_MS) return;
+    } else if (reads.midRun) {
+      reads.midRun.followUp = true;
+      state.contextUsageRevision++;
+      return;
+    }
+    const mid: NonNullable<typeof reads.midRun> | undefined = midRun ? (reads.midRun = { followUp: false }) : undefined;
+    // A stuck mid-run read releases its queued follow-up after 5s.
+    const release = () => {
+      if (!mid || reads.midRun !== mid) return;
+      clearTimeout(mid.timer);
+      reads.midRun = undefined;
+      if (mid.followUp && !state.disposed && state.query === query) void this.emitContextUsage(state);
+    };
+    if (mid) {
+      mid.timer = setTimeout(release, 5_000);
+      mid.timer.unref?.();
+    }
+    reads.pending++;
+    reads.startedAt = Date.now();
     const revision = ++state.contextUsageRevision;
     try {
       const usage = await q.getContextUsage({ detail: "summary" });
@@ -1937,6 +1975,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       });
     } catch {
       /* best-effort — the gauge just keeps its previous reading */
+    } finally {
+      reads.pending--;
+      release();
     }
   }
 
@@ -2370,6 +2411,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           }
         }
 
+        // Long runs move the gauge between replies too. Child agents do not.
+        if (m.type === "assistant" && !m.parent_tool_use_id && !m.agent_id && !state.cancelRequested) {
+          void this.emitContextUsage(state, true);
+        }
+
         if (result && correlatedMessageUuids) {
           // Refresh the real context-window reading for the
           // gauge on EVERY settled run — including turnless ones (the
@@ -2493,7 +2539,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           const stopReason: StopReason = state.cancelRequested
             ? ("cancelled" as StopReason)
             : (state.translator.stopReason as StopReason);
-          turn.resolve({ stopReason, usage: accountedUsage });
+          // Claude's API time excludes tool runs, so output over it is a speed.
+          const apiDurationMs = typeof result?.duration_api_ms === "number" && Number.isFinite(result.duration_api_ms) &&
+            result.duration_api_ms > 0 ? result.duration_api_ms : undefined;
+          turn.resolve({ stopReason, usage: accountedUsage, ...(apiDurationMs ? { apiDurationMs } : {}) });
         }
       }
     } catch (err) {
@@ -2636,6 +2685,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       if (!refreshSkills || skills || typeof q.reloadSkills !== "function")
         state.commandsReadyQuery = q;
       this.emitCommands(state, cmds);
+      const agents = typeof q.supportedAgents === "function" ? await q.supportedAgents() : null;
+      if (!Array.isArray(agents) || !this.commandReadCurrent(state, q, revision)) return;
+      this.ctx.emit.onSessionUpdate(this.agentId, {
+        sessionId: state.zerosSessionId,
+        update: { sessionUpdate: "available_subagents_update", availableSubagents: claudeAvailableSubagents(agents) },
+      });
     } catch {
       // Best-effort metadata; provider errors can contain account information.
     }

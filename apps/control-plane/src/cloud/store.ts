@@ -112,6 +112,8 @@ const IDLE_STOP_UNBLOCKED = sql`
   (NOT ${CLOUD_V2_LIVE_ACCESS_SQL} OR NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
     AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch))
   AND ${NO_ACTIVE_BOOTSTRAP}`;
+/** Names an automatic stop's cause to the prompt fence (0317) for the rest of this transaction. */
+const PROMPT_CANCEL_CAUSE = "SELECT set_config('app.prompt_cancel_cause',$1,true)";
 /** Running workspaces due for either stop deadline: the machine-person cap, or idle since `before`. */
 const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL} OR
   coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
@@ -687,7 +689,33 @@ export type CloudV2HealCandidate = { id: string; stopGeneration: string; fence: 
   interruptedStop: boolean };
 
 /** `recover`: only a recoverable failed workspace (failure-retry.ts) may start (store.recoverFailedWorkspace). */
-type LifecycleOptions = { recover?: boolean };
+/** cause: who asked, recorded on the sends a stop cancels. Only a person's or an admin's request names one. */
+type LifecycleOptions = { recover?: boolean; cause?: "user" };
+
+/** A replacement frame (`messages.replace`) makes the chat's rows exactly `rows`, in order, with later frames of the same
+ * replacement appending. A worker replaces a whole chat on every reconnect after any change since its last digest stamp,
+ * so most replacements resend rows the mirror already holds. The stored rows that match the replacement's leading rows
+ * (same position, id, kind, payload and time) stay as they are; the first differing stored row and every row after it
+ * are deleted, and the rows from that position are returned to be inserted. The result equals deleting the chat and
+ * inserting `rows`: the kept rows are its prefix in order, and an insert orders after them. An unchanged chat writes no
+ * message row, so its history cache revision and its readers' snapshots stay put. The caller holds the workspace lock. */
+async function replaceStoredMessages(tx: Tx, workspaceId: string, chatId: string, rows: readonly CloudV2MessageRow[]): Promise<readonly CloudV2MessageRow[]> {
+  // One row past the replacement shows whether stored rows remain after it.
+  const { rows: stored } = await tx.query<{ msg_id: string; kind: string; created_at_ms: string; payload_sha256: string; ord: string }>(
+    `SELECT msg_id,kind,created_at_ms::text,encode(sha256(convert_to(payload,'UTF8')),'hex') AS payload_sha256,ord::text
+     FROM cloud_v2_messages m WHERE workspace_id=$1 AND chat_id=$2 ORDER BY m.ord LIMIT $3`,
+    [workspaceId, chatId, rows.length + 1]);
+  let kept = 0;
+  while (kept < rows.length && kept < stored.length) {
+    const row = rows[kept]!, existing = stored[kept]!;
+    if (existing.msg_id !== row.msgId || existing.kind !== row.kind || existing.created_at_ms !== String(row.createdAt)
+      || existing.payload_sha256 !== createHash("sha256").update(row.payload, "utf8").digest("hex")) break;
+    kept++;
+  }
+  const cut = stored[kept];
+  if (cut) await tx.query(`DELETE FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND ord>=$3::bigint`, [workspaceId, chatId, cut.ord]);
+  return rows.slice(kept);
+}
 
 /** Creator-only paths remain closed to members even after shared execution
  * activates; those callers use the separate per-person admission. */
@@ -1085,7 +1113,7 @@ export class CloudV2Store {
     return withSystemTx(this.pool, async tx => {
       const current = await ownedRow(tx, id, userId, true);
       await ownedRow(tx, id, userId);
-      const result = await this.lifecycleIntent(tx,id,current,action,undefined,undefined,options);
+      const result = await this.lifecycleIntent(tx,id,current,action,undefined,undefined,{ ...options, cause: "user" });
       if (action === "stop" || action === "archive") await clearStoppedExecutionTransition(tx, id);
       return result;
     });
@@ -1106,7 +1134,7 @@ export class CloudV2Store {
       if (!ownership && row.creator_user_id === null) throw teamOwnershipRequired();
       if (action === "archive") requireArchiveManager(before.role, row.creator_user_id, userId);
       if (unarchived && row.archived_at) throw new HttpError(409, "cloud_workspace_not_running", "This cloud workspace is not ready for a connection");
-      const result = await this.lifecycleIntent(tx, id, row, action, userId, admission ? executionIntentAuthority(admission) : undefined, options);
+      const result = await this.lifecycleIntent(tx, id, row, action, userId, admission ? executionIntentAuthority(admission) : undefined, { ...options, cause: "user" });
       if (admission) await authority.assert(admission, tx, true);
       else if ((await authority.snapshot(tx, id, userId)).permissionSignature !== before.permissionSignature) throw new HttpError(409, "actor_changed", "Execution authority changed");
       if (user) await authority.session(tx, user, userId);
@@ -1126,7 +1154,7 @@ export class CloudV2Store {
       if (!row) throw notFound();
       await authorize(tx);
       if (action === "stop" || action === "archive") {
-        const result = await this.lifecycleIntent(tx,id,row,action);
+        const result = await this.lifecycleIntent(tx,id,row,action,undefined,undefined,{ cause: "user" });
         await authorize(tx);
         await clearStoppedExecutionTransition(tx, id);
         return result;
@@ -1199,6 +1227,10 @@ export class CloudV2Store {
         : state === "stopping" && action === "restart" ? (BigInt(intent.stop_generation) + (moved ? 1n : 0n)).toString()
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
       if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) return { workspace: workspace(current), moved };
+      // A person's Stop, Restart or Archive (or an admin's, through manage): the sends the stopping fence cancels name it,
+      // as a conversation Stop does. A system archive (archiveForSystem) names none. Recovery finishing an interrupted
+      // stop cancels nothing (the fence skips a failed row).
+      if (options.cause && moved && state === "stopping" && !interruptedStop) await tx.query(PROMPT_CANCEL_CAUSE, [options.cause]);
       const { rows } = await tx.query<Row>(
         `UPDATE cloud_v2_workspaces SET
            archived_at = CASE WHEN $3::boolean THEN coalesce(archived_at, clock_timestamp()) ELSE NULL END,
@@ -1838,6 +1870,7 @@ export class CloudV2Store {
   async stopSilentWorker(id: string, before: Date): Promise<boolean> {
     return withSystemTx(this.pool, async tx => {
       await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [id]);
+      await tx.query(PROMPT_CANCEL_CAUSE, ["worker_silent"]);
       const moved = await tx.query(`UPDATE cloud_v2_workspaces SET state='stopping',attempts=0,stop_generation=stop_generation+1,
         next_attempt_at=NULL,updated_at=clock_timestamp()
         WHERE id=$1 AND EXISTS (SELECT 1 ${cloudV2SilentWorkers(sql`$2`).text} AND w.id=$1)`, [id, before]);
@@ -1849,6 +1882,7 @@ export class CloudV2Store {
   async stopIdle(id: string, before: Date): Promise<void> {
     await withSystemTx(this.pool, async tx => {
       await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [id]);
+      await tx.query(PROMPT_CANCEL_CAUSE, ["idle_stop"]);
       await tx.query(`UPDATE cloud_v2_workspaces w SET state='stopping',attempts=0,stop_generation=stop_generation+1,
       next_attempt_at=NULL,updated_at=clock_timestamp()
       WHERE id=$1 AND ${idleRunning(sql`$2`).text}`, [id, before]);
@@ -2885,20 +2919,20 @@ export class CloudV2Store {
         );
       }
       const batch = input.messages;
-      if (batch?.replace) await tx.query(`DELETE FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2`, [workspaceId, batch.chatId]);
+      const rows = batch?.replace ? await replaceStoredMessages(tx, workspaceId, batch.chatId, batch.rows) : batch?.rows;
       if (batch?.historyState) await tx.query(
         `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row) VALUES ($1, $2, jsonb_build_object('id', $2::text, 'historyState', $3::jsonb))
          ON CONFLICT (workspace_id, chat_id) DO UPDATE SET row = jsonb_set(cloud_v2_chats.row, '{historyState}', $3::jsonb), updated_at = clock_timestamp()`,
         [workspaceId, batch.chatId, JSON.stringify(batch.historyState)],
       );
-      if (batch?.rows.length) {
+      if (batch && rows?.length) {
         await tx.query(
           `INSERT INTO cloud_v2_messages (workspace_id, chat_id, msg_id, kind, payload, created_at_ms)
            SELECT $1, $2, r.msg_id, r.kind, r.payload, r.created_at_ms
            FROM jsonb_to_recordset($3::jsonb) AS r(msg_id text, kind text, payload text, created_at_ms bigint)
            ON CONFLICT (workspace_id, chat_id, msg_id) DO UPDATE
              SET kind = EXCLUDED.kind, payload = EXCLUDED.payload, created_at_ms = EXCLUDED.created_at_ms`,
-          [workspaceId, batch.chatId, JSON.stringify(batch.rows.map(row => ({
+          [workspaceId, batch.chatId, JSON.stringify(rows.map(row => ({
             msg_id: row.msgId, kind: row.kind, payload: row.payload, created_at_ms: row.createdAt,
           })))],
         );

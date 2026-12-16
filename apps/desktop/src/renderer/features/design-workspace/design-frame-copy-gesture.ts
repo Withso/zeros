@@ -239,7 +239,7 @@ export function startDesignFrameCopy(input: {
         if (destination) {
           const details = await sourceDetails();
           if (!current()) return;
-          if (!details) throw new Error("The source frame is still preparing. Try the copy again.");
+          if (!details) throw new Error("The source frame is still loading. Copy it again when it’s ready.");
           const transferred = await transferDesignLayerOnCanvas({ workspaceId, folder: input.folder, frame, details,
             duplicateNodeId: `copy-${crypto.randomUUID()}`, frames: designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data),
             componentCopy, statePreview,

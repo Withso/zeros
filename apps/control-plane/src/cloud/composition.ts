@@ -214,7 +214,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // One lease per process, whichever flags use it.
   const processLease = v2.devicePresenceLease || v2.relayClientLease ? new ProcessLease(leasePool, PROCESS_LEASE_HOLDERS, { logger: console }) : undefined;
   const presenceLease = v2.devicePresenceLease ? processLease : undefined;
-  const deployDrain = v2.deployDrain ? new DeployDrain() : undefined;
+  const deployDrain = v2.deployDrain ? new DeployDrain({ log: line => console.log(line) }) : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
@@ -310,7 +310,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const projectRoutes = repositoryLevels && projects ? {
     levels: repositoryLevels,
     projects,
-    warm: (organizationId: string, userId: string, targets: readonly CloudSourceTarget[]) => github.source.targets(organizationId, userId, targets, true),
+    // The same named check a project create runs, so Create can show which repository is out of reach.
+    warm: (organizationId: string, userId: string, targets: readonly CloudSourceTarget[]) =>
+      github.source.targets(organizationId, userId, targets, true, { nameDenied: true, parallel: true }),
     resolveMemberRepository,
     visibleInstallation: async (organizationId: string, userId: string, installationId: number) => {
       const http = (await memberGithub(organizationId, userId)).api.http;
@@ -666,7 +668,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const appAccessCache = roles.relay ? startAppAccessCache(v2.appAccessCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
-    apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}),
+    apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}), ...(deployDrain ? { drain: deployDrain } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
     liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",
@@ -708,7 +710,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       await withSystemTx(pool, tx => notifyCloudV2WorkerBoot(tx, id, boot, "applied"));
     },
     recovery: recoveryStore,
-    outboundProof: binding => liveSignals.worker(binding),
+    outboundProof: binding => { connections?.workerActive(binding.workspaceId); return liveSignals.worker(binding); },
     ...(providerStop ? { providerStop } : {}),
     apiConfiguration,
     localCommands: { requests: localCommands, signals: localCommandSignals },
@@ -812,7 +814,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.environmentReloadQuiet ? { onDisconnect: () => environmentSignals.wakeAll() } : {}),
     onReady: () => { environmentSignals.wakeAll(); source.invalidate(); relay?.revalidateSources({}); void relay?.refreshLogins(); void executionScope({}).catch(() => {}); void executionSweep().catch(() => {}); },
     onNotification: notice => {
-      if (notice.channel === CLOUD_V2_BOOT_CHANNEL) { readySignals.notification(notice.payload ?? ""); return; }
+      if (notice.channel === CLOUD_V2_BOOT_CHANNEL) {
+        // A new boot's hello ends a relay connect waiting out a boot that refused its grant (an in-VM worker restart).
+        const hello = readySignals.notification(notice.payload ?? "");
+        if (hello) connections?.hintBoot(hello);
+        return;
+      }
       if (notice.channel === CLOUD_ENVIRONMENT_RELOAD_CHANNEL) {
         if (/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) environmentSignals.wake(notice.payload!);
         return;

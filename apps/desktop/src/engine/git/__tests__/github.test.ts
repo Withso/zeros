@@ -35,7 +35,7 @@ import {
 } from "..";
 // Not on the barrel: the process-local login cache is an internal hint for
 // branch prefixing, not part of the git layer's public surface.
-import { canDeletePublishedBranch, listRepositoryBranches, cachedGithubLogin } from "../github";
+import { canDeletePublishedBranch, listRepositoryBranches, listUserRepositories, cachedGithubLogin } from "../github";
 
 const execFileAsync = promisify(execFile);
 
@@ -217,10 +217,16 @@ function makeOctokitMock() {
         repo: string;
         pull_number: number;
         merge_method: string;
+        sha?: string;
       }) {
         calls.push({ method: "pulls.merge", args });
         const pr = prs.get(args.pull_number);
         if (!pr) throw Object.assign(new Error("Not Found"), { status: 404 });
+        if (args.sha !== undefined && args.sha !== pr.head.sha)
+          throw Object.assign(new Error("Head branch was modified. Review and try the merge again."), {
+            status: 409,
+            response: { data: { message: "Head branch was modified. Review and try the merge again." } },
+          });
         pr.state = "closed";
         pr.merged_at = new Date().toISOString();
         pr.merge_commit_sha = "0".repeat(40);
@@ -1006,6 +1012,26 @@ describe("github", () => {
     });
   });
 
+  describe("the account's repositories", () => {
+    beforeEach(() => { store.setToken("test-read-credential"); });
+    it("asks GitHub for the most recently pushed first and leaves out archived and disabled ones", async () => {
+      const calls: unknown[] = [];
+      (mock.octokit.repos as Record<string, unknown>).listForAuthenticatedUser = async (args: unknown) => {
+        calls.push(args);
+        return { data: [
+          { owner: { login: "acme" }, name: "atlas", private: true, archived: false, disabled: false, pushed_at: "2026-12-15T10:00:00Z" },
+          { owner: { login: "acme" }, name: "old", private: false, archived: true, disabled: false, pushed_at: "2020-01-01T00:00:00Z" },
+          { owner: { login: "ada" }, name: "dotfiles", private: false, archived: false, disabled: false, pushed_at: null },
+        ] };
+      };
+      expect(await listUserRepositories()).toEqual([
+        { owner: "acme", name: "atlas", private: true, pushedAt: "2026-12-15T10:00:00Z" },
+        { owner: "ada", name: "dotfiles", private: false, pushedAt: null },
+      ]);
+      expect(calls).toEqual([{ sort: "pushed", direction: "desc", per_page: 100, page: 1 }]);
+    });
+  });
+
   describe("remote repository branches", () => {
     beforeEach(() => { store.setToken("test-read-credential"); });
     it("returns GitHub names with the actual remote default and a bounded first page", async () => {
@@ -1039,6 +1065,45 @@ describe("github", () => {
       expect(got.number).toBe(pr.number);
       expect(got.title).toBe("t");
       expect(got.headSha).toBe("a".repeat(40));
+    });
+
+    it("reads GitHub's review decision and merge queue entry, which REST does not report", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      Object.assign(mock.getPr(pr.number)!, { draft: false, mergeable_state: "blocked" });
+      const original = mock.octokit.graphql;
+      const reply = (pullRequest: unknown) => async (query: string, vars: unknown) =>
+        query.includes("mergeQueueEntry") ? { repository: { pullRequest } } : original(query, vars);
+      try {
+        mock.octokit.graphql = reply({ reviewDecision: "REVIEW_REQUIRED", mergeQueueEntry: { position: 2 } });
+        await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+          reviewDecision: "review_required",
+          mergeQueue: { position: 2 },
+        });
+        mock.octokit.graphql = reply({ reviewDecision: null, mergeQueueEntry: null });
+        await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+          reviewDecision: null,
+          mergeQueue: null,
+        });
+        // A token refused merge queue access: GitHub nulls that field and reports an error beside the data.
+        mock.octokit.graphql = async () => {
+          throw Object.assign(new Error("Resource not accessible by integration"), {
+            data: { repository: { pullRequest: { reviewDecision: "APPROVED", mergeQueueEntry: null } } },
+          });
+        };
+        await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+          reviewDecision: "approved",
+          mergeQueue: null,
+        });
+        // A failed read leaves both unknown without failing the PR read.
+        mock.octokit.graphql = async () => {
+          throw new Error("GraphQL unavailable");
+        };
+        const unknown = await getPr({ workspaceId, prNumber: pr.number });
+        expect(unknown).not.toHaveProperty("reviewDecision");
+        expect(unknown).not.toHaveProperty("mergeQueue");
+      } finally {
+        mock.octokit.graphql = original;
+      }
     });
 
     it("reports the base repository's allowed merge method and the connected user's permission", async () => {
@@ -1413,6 +1478,26 @@ describe("github", () => {
       const refreshed = getWorkspace(workspaceId);
       expect(refreshed.status).toBe("done");
       expect(refreshed.prState).toBe("merged");
+    });
+
+    it("sends the reviewed head so GitHub merges only those commits", async () => {
+      const pr = await createPr({ workspaceId, title: "fenced", body: "" });
+      await mergePr({ workspaceId, prNumber: pr.number, method: "squash", expectedHeadSha: pr.headSha });
+      expect(mock.calls).toContainEqual({
+        method: "pulls.merge",
+        args: expect.objectContaining({ pull_number: pr.number, sha: pr.headSha }),
+      });
+    });
+
+    it("explains a refusal when the PR moved past the reviewed head", async () => {
+      const pr = await createPr({ workspaceId, title: "moved", body: "" });
+      await expect(
+        mergePr({ workspaceId, prNumber: pr.number, method: "squash", expectedHeadSha: "b".repeat(40) }),
+      ).rejects.toMatchObject({
+        code: "PR_CHANGED",
+        message: "The pull request changed on GitHub.",
+      });
+      expect(getWorkspace(workspaceId).prState).not.toBe("merged");
     });
   });
 

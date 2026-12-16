@@ -133,6 +133,20 @@ describe("on-demand main-process resource observations", () => {
     expect(b.processes.find((row) => row.pid === 300)?.name).toBe("Engine");
   });
 
+  it("names the owning workspace on a labelled root in the snapshot and the copied report", async () => {
+    const { processDiagnosticsReport, processMetricsSnapshot } = await import("../process-metrics");
+    const labelled = { ...request, processWorkspaces: [{ pid: 400, workspace: "w-310 · zeros" }, { pid: 300, workspace: "/Users/dev" }] };
+    const snapshot = await processMetricsSnapshot(labelled);
+    expect(snapshot.processes.find(row => row.pid === 400)?.name).toBe("zsh · w-310 · zeros");
+    expect(snapshot.processes.find(row => row.pid === 300)?.name).toBe("Engine");
+    const pending = processDiagnosticsReport(labelled);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const report = await pending;
+    expect(report.text).toContain("zsh · w-310 · zeros [terminal]");
+    expect(report.text).not.toContain("/Users/dev");
+  });
+
   it("keeps an explicit diagnostics copy complete, including descendants and detached helpers", async () => {
     const { processDiagnosticsReport } = await import("../process-metrics");
     const pending = processDiagnosticsReport(request);

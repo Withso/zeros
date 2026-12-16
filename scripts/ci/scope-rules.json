@@ -186,9 +186,19 @@
       "lanes": ["desktop-engine", "electron", "cloud-runtime"]
     },
     {
+      "id": "desktop-pr-deployments",
+      "include": ["apps/desktop/shared/pr-deployments.ts"],
+      "lanes": ["desktop-engine", "electron", "cloud-runtime"]
+    },
+    {
       "id": "desktop-base-url",
       "include": ["apps/desktop/shared/base-url.ts"],
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]
+    },
+    {
+      "id": "desktop-check-run-log",
+      "include": ["apps/desktop/shared/check-run-log.ts"],
+      "lanes": ["desktop-engine", "electron", "cloud-runtime"]
     },
     {
       "id": "renderer-sources-imported-by-electron",

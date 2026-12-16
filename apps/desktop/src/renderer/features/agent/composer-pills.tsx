@@ -15,6 +15,7 @@ import {
   type MutableRefObject,
 } from "react";
 import {
+  ChevronDown,
   Map as MapIcon,
   Shield,
   ShieldEllipsis,
@@ -226,13 +227,12 @@ export function ModelPill({
         }
       }}
     >
-      {/* 12px logo and no ChevronDown caret; the pill is just logo + label. */}
+      {/* The agent's coloured 12px logo, the label, then a caret (Chat-Pick-01). */}
       <button type="button" className={`${TOOLBAR_PILL} min-w-0`} disabled={disabled}>
         <AgentIcon
           agentId={agentId}
           iconUrl={iconUrl ?? null}
           size={12}
-          monochrome
           className="shrink-0"
         />
         <span className="sr-only">
@@ -245,11 +245,12 @@ export function ModelPill({
         >
           <span data-model-pill-name>{displayLabel.model} </span>
           {displayLabel.metadata.length > 0 && (
-            <span data-model-pill-metadata className="text-fg2 opacity-80">
+            <span data-model-pill-metadata className="text-fg2">
               <ModelMetadata parts={displayLabel.metadata} />
             </span>
           )}
         </span>
+        <ChevronDown aria-hidden="true" data-model-pill-caret className="text-fg3 size-3 shrink-0" />
       </button>
     </AgentModelMenu>
   );

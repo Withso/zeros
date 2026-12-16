@@ -44,6 +44,9 @@ const HELP = `Usage: zeros cloud <command> [options]
   message send --session id (--message text | --message-file path|-) [--message-id id]
   message get --session id <message-id>
 
+Workspaces and sessions carry a link: quote it in a reply and Zeros shows the
+workspace or chat by name.
+
 Options for every command: --json (print the API object unchanged), --limit,
 --offset, --debug (request lines without credentials). A workspace id defaults
 to ZEROS_WORKSPACE_ID. The credential is ZEROS_API_KEY, else ZEROS_API_TOKEN.
@@ -275,7 +278,7 @@ function human(value: unknown): string {
     const lines = list.map(item => {
       if (!item || typeof item !== "object") return String(item);
       const row = item as Record<string, unknown>;
-      return ["id", "number", "status", "state", "name", "title", "repository", "branch", "agent", "model", "type", "defaultBranch"]
+      return ["id", "number", "status", "state", "name", "title", "repository", "branch", "agent", "model", "type", "defaultBranch", "link"]
         .filter(key => row[key] !== undefined && row[key] !== null && typeof row[key] !== "object").map(key => key === "number" ? `#${row[key]}` : String(row[key])).join("  ");
     });
     const more = !Array.isArray(value) && (value as { hasMore?: unknown }).hasMore === true ? ["(more: use --offset)"] : [];

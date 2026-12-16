@@ -352,7 +352,7 @@ describe("unified Settings rail", () => {
       "Personal",
       expect.stringContaining("General"),
       "Withso",
-      "GeneralMembersCloud Computer",
+      "GeneralMembersAPI keysBillingCloud Computer",
       "Projects",
       "zeros",
     ]);
@@ -369,6 +369,21 @@ describe("unified Settings rail", () => {
     const url = new URL(state.openUrl.mock.calls[0][0] as string);
     expect(url.searchParams.get("organization")).toBe("org-a");
     expect(url.searchParams.get("section")).toBe("members");
+    expect(state.writes).toEqual([]);
+  });
+
+  it.each([["API keys", "api-keys"], ["Billing", "billing"]])("opens %s on the organization's web dashboard", (label, section) => {
+    state.organization = ORGANIZATION;
+    state.openUrl.mockClear();
+    render();
+    const row = [...container.querySelectorAll('nav [role="tab"]')].find(
+      (node) => node.textContent === label,
+    ) as HTMLElement;
+    expect(row.getAttribute("aria-description")).toBe("Opens in your browser");
+    act(() => row.click());
+    const url = new URL(state.openUrl.mock.calls[0][0] as string);
+    expect(url.searchParams.get("organization")).toBe("org-a");
+    expect(url.searchParams.get("section")).toBe(section);
     expect(state.writes).toEqual([]);
   });
 
@@ -487,6 +502,18 @@ describe("unified Settings rail", () => {
     state.githubLevels = null;
   });
 
+  it("opens Personal's GitHub for a link to a one-person organization's connections", () => {
+    state.organization = ORGANIZATION;
+    state.githubLevels = { solo: true };
+    state.saved.set(`${ORGANIZATION_OWNER}:section`, "user:org-github");
+    render();
+    expect(activeEntry()).toBe("Integrations");
+    expect(heading()).toBe("GitHub");
+    // The request is kept: once the organization has more members it opens Connections.
+    expect(state.saved.get(`${ORGANIZATION_OWNER}:section`)).toBe("user:org-github");
+    state.githubLevels = null;
+  });
+
   it("hides Connections under an organization-local owner even if levels were previously cached", () => {
     state.organization = { ...ORGANIZATION, workspaceCapabilities: { local: true, cloud: false } };
     state.githubLevels = { solo: false };
@@ -531,7 +558,7 @@ describe("unified Settings rail", () => {
     const groups = rail();
     expect(groups.slice(groups.indexOf("Withso"), groups.indexOf("Withso") + 2)).toEqual([
       "Withso",
-      "MembersCloud Computer",
+      "MembersAPI keysBillingCloud Computer",
     ]);
   });
 

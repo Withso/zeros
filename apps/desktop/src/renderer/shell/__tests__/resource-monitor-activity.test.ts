@@ -45,7 +45,7 @@ vi.mock("../../features/settings/internal-features", () => ({
 }));
 vi.mock("../../platform/process-metrics", () => ({ processMetricsSnapshot: native.snapshot, processDiagnosticsReport: native.diagnostics }));
 vi.mock("../../platform/pty", () => ({
-  ptyProcessPids: native.census,
+  ptyProcessCensus: native.census,
   onPtyTerminalsChanged: (fn: () => void) => { native.terminals.add(fn); return () => native.terminals.delete(fn); },
 }));
 vi.mock("../../platform/bridge/active-bridge", () => ({
@@ -112,7 +112,7 @@ beforeEach(() => {
   hooks.states.length = hooks.refs.length = hooks.callbacks.length = hooks.pending.length = 0;
   hooks.ready = hooks.internal = true; hooks.writes.mockClear();
   native.snapshot.mockReset().mockResolvedValue(snapshot(1));
-  native.census.mockReset().mockResolvedValue([10]);
+  native.census.mockReset().mockResolvedValue({ pids: [10], workspaces: new Map([[10, "w-3 · zeros"]]) });
   native.diagnostics.mockReset();
 });
 afterEach(() => {
@@ -145,7 +145,7 @@ describe("resource monitor activity", () => {
   it("keeps full-app memory live every five seconds without PTY reads while closed", async () => {
     render(false); await settle();
     expect(native.snapshot).toHaveBeenCalledOnce();
-    expect(native.snapshot).toHaveBeenLastCalledWith({ terminalPids: [], terminalRootsKnown: false, detail: true });
+    expect(native.snapshot).toHaveBeenLastCalledWith({ terminalPids: [], terminalRootsKnown: false, processWorkspaces: [], detail: true });
     await vi.advanceTimersByTimeAsync(4_999);
     expect(native.snapshot).toHaveBeenCalledOnce();
     native.snapshot.mockResolvedValueOnce(snapshot(2));
@@ -273,7 +273,9 @@ describe("resource monitor activity", () => {
     native.snapshot.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     render(true); await settle();
     expect(native.snapshot).toHaveBeenCalledOnce();
-    expect(native.snapshot).toHaveBeenLastCalledWith({ terminalPids: [10], terminalRootsKnown: true, detail: true });
+    expect(native.snapshot).toHaveBeenLastCalledWith({
+      terminalPids: [10], terminalRootsKnown: true, processWorkspaces: [{ pid: 10, workspace: "w-3 · zeros" }], detail: true,
+    });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(native.snapshot).toHaveBeenCalledOnce();
     finish(snapshot(2)); await settle();

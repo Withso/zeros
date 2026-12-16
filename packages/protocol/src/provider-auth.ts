@@ -158,6 +158,8 @@ export const providerSubscriptionStatusSchema = z
     organization: z.string().max(320).optional(),
     expiresAtMs: z.number().finite().positive().optional(),
     error: z.string().max(500).optional(),
+    /** The provider's own short reason, with links and tokens removed. */
+    errorReason: z.string().max(200).optional(),
     accounts: z.array(subscriptionAccountSchema).max(20).optional(),
     activeAccountId: z.string().uuid().optional(),
     method: z.enum(["account", "cli", "apiKey"]).optional(),
@@ -187,6 +189,13 @@ export const cloudProviderAuthStatusSchema = z.object({
   error: z.string().max(256).optional(),
 }).strict();
 export type CloudProviderAuthStatus = z.infer<typeof cloudProviderAuthStatusSchema>;
+/** Saves this Mac's stored API key as a cloud credential. Electron main reads
+ * the key and sends it; the renderer passes only identifiers. */
+export const cloudProviderMacKeyImportSchema = z.object({
+  organizationId: z.string().uuid(), provider: browserSubscriptionProviderSchema,
+  credentialId: z.string().uuid(), operationId: z.string().uuid(), displayName: z.string().trim().min(1).max(80),
+}).strict();
+export type CloudProviderMacKeyImport = z.infer<typeof cloudProviderMacKeyImportSchema>;
 
 export const cursorSubscriptionActionSchema = z
   .object({

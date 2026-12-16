@@ -49,17 +49,21 @@ import {
   postPrLineComment,
   replyPrReviewThread,
   setPrReviewThreadResolved,
+  approvePr,
 } from "../git/github";
 import {
   prLineCommentSchema,
   prThreadReplySchema,
   prThreadResolveSchema,
+  prApproveSchema,
 } from "@zeros/protocol/github-review";
 
 import {
   sessionToolQuerySchema,
   SCOPED_SESSION_INVENTORY_OP,
+  COUNTED_SESSION_INVENTORY_OP,
   legacySessionToolInventory,
+  scopedSessionToolInventory,
   sessionToolAuthSchema,
   type SessionToolsSnapshot,
   type SessionToolsInventorySnapshot,
@@ -97,6 +101,7 @@ import {
   extensionQuerySchema,
   saveZerosSkillSchema,
   removeZerosSkillSchema,
+  setZerosSkillEnabledSchema,
   type ExtensionInventory,
   type ExtensionQuery,
 } from "@zeros/protocol/agent-extensions";
@@ -118,6 +123,7 @@ import {
   effectiveZerosSkills,
   saveZerosSkill,
   removeZerosSkill,
+  setZerosSkillEnabled,
 } from "../agents/zeros-skills";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -142,6 +148,7 @@ import {
   getAuthStatus,
   getPrChecks,
   getCheckRunAnnotations,
+  getCheckRunLog,
   rerunFailedPrChecks,
   getPrCommits,
   getPrReviews,
@@ -243,6 +250,7 @@ import {
   proposeBranchRename,
   listPrs,
   listRepositoryBranches,
+  listUserRepositories,
   parseGitHubRemote,
   detachStart,
   detachStop,
@@ -571,6 +579,7 @@ const WRITE_OPS = new Set<string>([
   "codeReview.reply",
   "codeReview.setResolved",
   "codeReview.deleteComment",
+  "codeReview.editComment",
   // Workspace lifecycle — create a worktree (remote == local for trusted devices).
   "workspace.create",
   "workspace.setStatus",
@@ -1240,6 +1249,7 @@ const REMOTE_READABLE = new Set<string>([
   "gh.prGet",
   "gh.prChecks",
   "gh.prCheckAnnotations",
+  "gh.prCheckLog",
   "gh.prCommits",
   "gh.prReviews",
   "gh.prInlineReview",
@@ -1261,6 +1271,7 @@ const REMOTE_READABLE = new Set<string>([
   "tools.session.list",
   "tools.session.inventory",
   SCOPED_SESSION_INVENTORY_OP,
+  COUNTED_SESSION_INVENTORY_OP,
 ]);
 
 /** Chat/transcript LIST mutations a remote client may issue without host
@@ -1792,6 +1803,10 @@ export class WorkspaceService {
   private setupActivityGetter: (() => boolean) | null = null;
   setSetupActivityGetter(fn: () => boolean): void {
     this.setupActivityGetter = fn;
+  }
+  private runActivityGetter: (() => boolean) | null = null;
+  setRunActivityGetter(fn: () => boolean): void {
+    this.runActivityGetter = fn;
   }
   /** Starts a run-action PTY (RunManager). Wired by the engine; driven by the
    *  LOCAL-ONLY workspace.startRun op. */
@@ -2945,6 +2960,7 @@ export class WorkspaceService {
           baseBranch: optStr(params, "baseBranch"),
           basePullRequest: localCreatePullRequest(params.basePullRequest),
           continueSource: params.continueSource === true,
+          targetBranch: optStr(params, "targetBranch"),
           prompt: optStr(params, "prompt"),
           setupScript: optStr(params, "setupScript"),
           copyPaths: optStrArr(params, "copyPaths"),
@@ -3004,9 +3020,13 @@ export class WorkspaceService {
         });
       }
 
-      // App-wide activity includes rowless trunk setup. This op is local-only.
+      // App-wide activity includes rowless trunk setup and run actions. This op
+      // is local-only; `running` stays setup-only for older renderers.
       case "workspace.localSetupActivity":
-        return { running: this.setupActivityGetter?.() ?? null };
+        return {
+          running: this.setupActivityGetter?.() ?? null,
+          runActions: this.runActivityGetter?.() ?? null,
+        };
 
       // ── Setup tab: live setup output + state. LOCAL-ONLY (absent from every
       // remote allowlist) so a remote client can't read host setup output. The
@@ -3428,7 +3448,8 @@ export class WorkspaceService {
       case "extensions.list":
       case "skills.listZeros":
       case "skills.saveZeros":
-      case "skills.removeZeros": {
+      case "skills.removeZeros":
+      case "skills.setZerosEnabled": {
         if (remote)
           throw new Error(
             "Local customization is available only on this device.",
@@ -3447,6 +3468,11 @@ export class WorkspaceService {
         if (op === "skills.removeZeros") {
           const input = removeZerosSkillSchema.parse({ ...params, repoRoot });
           removeZerosSkill(input.name, repoRoot, input.expectedRevision);
+          return { ok: true };
+        }
+        if (op === "skills.setZerosEnabled") {
+          const input = setZerosSkillEnabledSchema.parse({ ...params, repoRoot });
+          setZerosSkillEnabled(input.name, repoRoot, input.enabled);
           return { ok: true };
         }
         const query = extensionQuerySchema.parse({ ...params, repoRoot });
@@ -3879,7 +3905,8 @@ export class WorkspaceService {
       // Gateway status is credential-free and shared with qualified cloud UI.
       case "tools.session.list":
       case "tools.session.inventory":
-      case SCOPED_SESSION_INVENTORY_OP: {
+      case SCOPED_SESSION_INVENTORY_OP:
+      case COUNTED_SESSION_INVENTORY_OP: {
         const query = sessionToolQuerySchema.parse(params);
         const cwd = this.resolveSessionToolCwd(query.workspaceId, remote);
         if (!this.sessionToolAccess)
@@ -3894,7 +3921,8 @@ export class WorkspaceService {
           query.sessionId,
           cwd,
         );
-        const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot) : snapshot;
+        const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot)
+          : op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot) : snapshot;
         return remote || !hostLocalResources
           ? {
               ...result,
@@ -4978,6 +5006,9 @@ export class WorkspaceService {
       case "gh.authStatus":
         // No workspaceId: probes the host's token, never leaks repo paths.
         return getAuthStatus();
+      case "gh.repoList":
+        // Local only: the Mac's GitHub account. Absent from REMOTE_READABLE, so a remote client is refused.
+        return listUserRepositories();
       case "gh.repoOwnerAvatar": {
         // Automatic repository-icon fallback. Resolve the origin from the
         // already-open checkout instead of trusting an arbitrary owner/repo
@@ -5080,6 +5111,12 @@ export class WorkspaceService {
           throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prCheckAnnotations requires a check run ID" });
         return getCheckRunAnnotations({ workspaceId: reqStr(params, "workspaceId"), checkRunId });
       }
+      case "gh.prCheckLog": {
+        const checkRunId = reqNum(params, "checkRunId");
+        if (!Number.isSafeInteger(checkRunId) || checkRunId <= 0)
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prCheckLog requires a check run ID" });
+        return getCheckRunLog({ workspaceId: reqStr(params, "workspaceId"), checkRunId });
+      }
       case "gh.prRerunFailed": {
         const headSha = reqStr(params, "headSha");
         if (!/^[a-f0-9]{40}$/.test(headSha))
@@ -5163,6 +5200,13 @@ export class WorkspaceService {
             message: `gh.prMerge: 'method' must be 'squash', 'merge', or 'rebase', got "${method}"`,
           });
         }
+        const expectedHeadSha = optStr(params, "expectedHeadSha");
+        if (expectedHeadSha !== undefined && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(expectedHeadSha)) {
+          throw new GitError({
+            code: "VALIDATION_FAILED",
+            message: "gh.prMerge: 'expectedHeadSha' must be a full commit ID",
+          });
+        }
         const workspaceId = reqStr(params, "workspaceId");
         const repository =
           await githubForgeAdapter.resolveRepository(workspaceId);
@@ -5171,6 +5215,7 @@ export class WorkspaceService {
           repository,
           number: reqNum(params, "prNumber"),
           method,
+          ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
           commitTitle: optStr(params, "commitTitle"),
           commitMessage: optStr(params, "commitMessage"),
         });
@@ -5186,6 +5231,9 @@ export class WorkspaceService {
         if (params.kind === "resolve") {
           await setPrReviewThreadResolved(prThreadResolveSchema.parse(params));
           return { ok: true };
+        }
+        if (params.kind === "approve") {
+          return approvePr(prApproveSchema.parse(params));
         }
         if (params.kind !== undefined) {
           throw new GitError({ code: "VALIDATION_FAILED", message: "Unknown review comment action." });

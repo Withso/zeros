@@ -66,7 +66,7 @@ export function useAskDesignAgent(
         hooks?.onSent?.(chat.id);
       })().catch((error: unknown) => {
         hooks?.onFailed?.();
-        toast.error("Couldn't ask the agent", {
+        toast.error("Couldn’t ask the agent", {
           description: error instanceof Error ? error.message : String(error),
         });
       });

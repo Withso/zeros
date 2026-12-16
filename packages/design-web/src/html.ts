@@ -789,6 +789,11 @@ function assertSafeElements(records: readonly Element[], sourceFile: string): vo
       if (name === "srcdoc") {
         throw new Error("The srcdoc attribute is not allowed in design HTML.");
       }
+      // SVG animation can set a URL attribute (`<set attributeName="href"
+      // to="https://…">`), which the URL checks below never see.
+      if (name === "attributename" && /^(?:xlink:)?href$/i.test(attribute.value.trim())) {
+        throw new Error("Animating a link attribute is not allowed in design HTML.");
+      }
       if (name === "style") {
         assertSafeInlineStyle(attribute.value, sourceFile);
         continue;

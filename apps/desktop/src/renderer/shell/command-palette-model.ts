@@ -13,9 +13,18 @@ import { projectDisplayName } from "../state/project-identity";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
 import { workspaceIsReadOnly } from "../state/workspace-history";
+import { isLocalMainWorkspace } from "../state/local-main-workspace";
+import type { DetectedOpenApp } from "../platform/open-apps";
+import {
+  workspacePullRequests,
+  workspaceUpdatedAt,
+  type SidebarPullRequest,
+} from "./sidebar-view-model";
 import { workspaceLabel } from "./workspace-tabs";
 import { workspaceNumberName } from "../shared/lib/workspace-name";
+import { branchDisplayName } from "../shared/lib/branch-name";
 import { searchWorkspaceFiles } from "./workbench/quick-open";
+import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
 
 export const PALETTE_CATEGORIES = [
   {
@@ -24,6 +33,7 @@ export const PALETTE_CATEGORIES = [
     placeholder: "Search workspaces, chats, files, and actions…",
   },
   { id: "workspaces", label: "Workspaces", placeholder: "Search workspaces…" },
+  { id: "projects", label: "Projects", placeholder: "Search projects…" },
   { id: "chats", label: "Chats", placeholder: "Search chats…" },
   {
     id: "files",
@@ -56,7 +66,13 @@ export type PaletteIcon =
   | "customize"
   | "sun"
   | "moon"
-  | "system";
+  | "system"
+  | "archive"
+  | "unarchive"
+  | "run"
+  | "open"
+  | "update"
+  | "news";
 
 export interface PaletteCapabilities {
   createWorkspace: boolean;
@@ -68,10 +84,25 @@ export interface PaletteCapabilities {
   terminalAgent: boolean;
   browser: boolean;
   review: boolean;
+  requestReview: boolean;
   activeFile: boolean;
   activeChat: boolean;
   revealFolder: boolean;
   feedback: boolean;
+  gitCreatePr: boolean;
+  gitCommitAndPush: boolean;
+  gitPull: boolean;
+  gitMerge: boolean;
+  gitFixChecks: boolean;
+  gitOpenOnGithub: boolean;
+  gitShowUncommitted: boolean;
+  archive: boolean;
+  unarchive: boolean;
+  run: boolean;
+  /** The active workspace has a folder on this Mac: Local, or a synced cloud copy. */
+  macFolder: boolean;
+  updates: boolean;
+  addRepository: boolean;
 }
 
 export function paletteCapabilities(input: {
@@ -90,6 +121,18 @@ export function paletteCapabilities(input: {
   activeChat: boolean;
   feedback: boolean;
   chatSteps: boolean;
+  /** Git steps the side panel's PR row and Changes can take (git-shortcuts.ts). */
+  gitShortcuts?: ReadonlySet<GitShortcut>;
+  /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
+  canManage?: boolean;
+  /** The workspace's default run action can start (⌘R). */
+  run?: boolean;
+  /** The active workspace's folder on this Mac, when it has one. */
+  macFolder?: string | null;
+  /** The native app can check for updates. */
+  updates?: boolean;
+  /** Cloud organizations add repositories in Settings › Cloud Computer. */
+  addRepository?: boolean;
 }): PaletteCapabilities {
   const cloud = isCloudWorkspace(input.folder ?? undefined);
   const workspace =
@@ -102,6 +145,9 @@ export function paletteCapabilities(input: {
       (input.cloudCanEdit &&
         ["ready", "busy"].includes(input.cloudStatus ?? "")));
   const codeWorkspace = workspace && input.workspace?.kind !== "design";
+  const git = (shortcut: GitShortcut) => codeWorkspace && !!input.gitShortcuts?.has(shortcut);
+  const managed =
+    input.onWorkspacePage && input.canManage !== false ? input.workspace : null;
   return {
     createWorkspace: input.createWorkspace,
     localOwner: input.localOwner,
@@ -112,10 +158,35 @@ export function paletteCapabilities(input: {
     terminalAgent: codeWorkspace && input.terminalAgents,
     browser: workspace && !cloud,
     review: workspace && !!input.workspace?.prNumber,
+    requestReview: codeWorkspace && input.activeChat,
     activeFile: workspace && input.activeFile,
     activeChat: input.onWorkspacePage && input.activeChat,
     revealFolder: workspace && !cloud && input.native,
     feedback: input.feedback,
+    gitCreatePr: git("create-pr"),
+    gitCommitAndPush: git("commit-and-push"),
+    gitPull: git("pull"),
+    gitMerge: git("merge"),
+    gitFixChecks: git("fix-checks"),
+    gitOpenOnGithub: git("open-on-github"),
+    gitShowUncommitted: git("show-uncommitted"),
+    // The right-click menu's rules: the folder row has nothing to archive.
+    archive:
+      !!managed &&
+      !input.loading &&
+      !workspaceIsReadOnly(managed) &&
+      !isLocalMainWorkspace(managed),
+    unarchive: managed?.archivedAt != null,
+    run: codeWorkspace && !!input.run,
+    macFolder:
+      input.onWorkspacePage &&
+      !!input.workspace &&
+      !input.loading &&
+      !workspaceIsReadOnly(input.workspace) &&
+      !!input.macFolder &&
+      input.native,
+    updates: !!input.updates,
+    addRepository: !!input.addRepository,
   };
 }
 
@@ -127,6 +198,14 @@ const ACTIONS = [
     icon: "home",
     shortcut: "⇧⌘H",
     keywords: ["home"],
+  },
+  {
+    id: "next-chat-needs-you",
+    label: "Next chat that needs you",
+    group: "Navigation",
+    icon: "chat",
+    shortcut: "⇧⌘U",
+    keywords: ["unread", "question", "approval", "attention", "waiting"],
   },
   {
     id: "create-workspace",
@@ -176,12 +255,28 @@ const ACTIONS = [
     when: "feedback",
   },
   {
+    id: "check-updates",
+    label: "Check for updates",
+    group: "App",
+    icon: "update",
+    when: "updates",
+    keywords: ["upgrade", "version", "release"],
+  },
+  {
+    id: "whats-new",
+    label: "What's new",
+    group: "App",
+    icon: "news",
+    keywords: ["changelog", "release notes", "whats new", "updates"],
+  },
+  {
     id: "open-folder",
     label: "Open folder…",
     group: "Projects",
     icon: "folder",
     shortcut: "⇧⌘O",
     when: "localNative",
+    keywords: ["add project", "import", "repository"],
   },
   {
     id: "clone-repository",
@@ -189,7 +284,7 @@ const ACTIONS = [
     group: "Projects",
     icon: "folder",
     when: "localNative",
-    keywords: ["clone", "repository"],
+    keywords: ["clone", "repository", "add project", "import"],
   },
   {
     id: "quick-start",
@@ -197,7 +292,15 @@ const ACTIONS = [
     group: "Projects",
     icon: "plus",
     when: "localNative",
-    keywords: ["quick start", "scratch"],
+    keywords: ["quick start", "scratch", "add project", "repository"],
+  },
+  {
+    id: "add-repository",
+    label: "Add repository…",
+    group: "Projects",
+    icon: "plus",
+    when: "addRepository",
+    keywords: ["add project", "import", "github", "cloud computer"],
   },
   {
     id: "new-chat",
@@ -246,6 +349,14 @@ const ACTIONS = [
     when: "review",
   },
   {
+    id: "review-changes",
+    label: "Review changes",
+    group: "Workspace actions",
+    icon: "review",
+    when: "requestReview",
+    keywords: ["code review", "/review", "audit"],
+  },
+  {
     id: "new-terminal",
     label: "New terminal",
     group: "Workspace actions",
@@ -275,6 +386,112 @@ const ACTIONS = [
     when: "revealFolder",
   },
   {
+    id: "git-show-uncommitted",
+    label: GIT_SHORTCUTS["show-uncommitted"].label,
+    group: "Git",
+    icon: "changes",
+    shortcut: GIT_SHORTCUTS["show-uncommitted"].keys,
+    when: "gitShowUncommitted",
+    keywords: ["changes", "diff", "working tree", "status"],
+  },
+  {
+    id: "git-create-pr",
+    label: GIT_SHORTCUTS["create-pr"].label,
+    group: "Git",
+    icon: "review",
+    shortcut: GIT_SHORTCUTS["create-pr"].keys,
+    when: "gitCreatePr",
+    keywords: ["pr", "open", "new"],
+  },
+  {
+    id: "git-commit-and-push",
+    label: GIT_SHORTCUTS["commit-and-push"].label,
+    group: "Git",
+    icon: "changes",
+    shortcut: GIT_SHORTCUTS["commit-and-push"].keys,
+    when: "gitCommitAndPush",
+    keywords: ["commit", "push", "publish"],
+  },
+  {
+    id: "git-pull",
+    label: GIT_SHORTCUTS.pull.label,
+    group: "Git",
+    icon: "changes",
+    shortcut: GIT_SHORTCUTS.pull.keys,
+    when: "gitPull",
+    keywords: ["fetch", "update", "latest", "rebase"],
+  },
+  {
+    id: "git-merge",
+    label: GIT_SHORTCUTS.merge.label,
+    group: "Git",
+    icon: "review",
+    shortcut: GIT_SHORTCUTS.merge.keys,
+    when: "gitMerge",
+    keywords: ["pr", "squash", "land"],
+  },
+  {
+    id: "git-fix-checks",
+    label: GIT_SHORTCUTS["fix-checks"].label,
+    group: "Git",
+    icon: "review",
+    shortcut: GIT_SHORTCUTS["fix-checks"].keys,
+    when: "gitFixChecks",
+    keywords: ["ci", "failing", "errors", "tests"],
+  },
+  {
+    id: "git-open-on-github",
+    label: GIT_SHORTCUTS["open-on-github"].label,
+    group: "Git",
+    icon: "browser",
+    shortcut: GIT_SHORTCUTS["open-on-github"].keys,
+    when: "gitOpenOnGithub",
+    keywords: ["pr", "repository", "browser", "web"],
+  },
+  {
+    id: "run",
+    label: "Run",
+    group: "Workspace actions",
+    icon: "run",
+    shortcut: "⌘R",
+    when: "run",
+    keywords: ["build", "start", "dev", "execute"],
+  },
+  {
+    id: "open-default-app",
+    label: "Open in default app",
+    group: "Workspace actions",
+    icon: "open",
+    shortcut: "⌘O",
+    when: "macFolder",
+    keywords: ["editor", "external", "worktree"],
+  },
+  {
+    id: "copy-workspace-path",
+    label: "Copy workspace path",
+    group: "Workspace actions",
+    icon: "copy",
+    shortcut: "⌘C",
+    when: "macFolder",
+    keywords: ["worktree", "clipboard", "directory", "folder"],
+  },
+  {
+    id: "archive-workspace",
+    label: "Archive workspace",
+    group: "Workspace actions",
+    icon: "archive",
+    when: "archive",
+    keywords: ["done", "finish", "close"],
+  },
+  {
+    id: "unarchive-workspace",
+    label: "Unarchive workspace",
+    group: "Workspace actions",
+    icon: "unarchive",
+    when: "unarchive",
+    keywords: ["restore"],
+  },
+  {
     id: "toggle-all-steps",
     label: "Open or fold all steps",
     group: "View",
@@ -288,6 +505,7 @@ const ACTIONS = [
     label: "Toggle sidebar",
     group: "View",
     icon: "sidebar",
+    shortcut: "⌘B",
   },
   {
     id: "toggle-workbench",
@@ -307,6 +525,11 @@ const ACTIONS = [
   keywords?: readonly string[];
 }[];
 export type PaletteAction = (typeof ACTIONS)[number]["id"];
+
+/** Every chord a palette row can show, for the shortcuts list's drift check. */
+export const PALETTE_ACTION_SHORTCUTS: readonly string[] = ACTIONS.flatMap(
+  (action) => ("shortcut" in action ? [action.shortcut] : []),
+);
 
 const SETTINGS = [
   {
@@ -390,6 +613,8 @@ const SETTINGS = [
     label: "Organization",
     keywords: ["general", "workspace api access", "local commands"],
   },
+  { id: "org-members", label: "Members", keywords: ["organization", "people", "team", "roles"] },
+  { id: "org-github", label: "Connections", keywords: ["organization", "github", "repositories", "projects"] },
   { id: "account", label: "Profile", keywords: ["account", "name"] },
   { id: "experimental", label: "Experimental", keywords: ["features"] },
 ] as const;
@@ -397,11 +622,21 @@ export type PaletteSettingsSection = (typeof SETTINGS)[number]["id"];
 
 export type PaletteTarget =
   | { type: "workspace"; workspace: Workspace }
-  | { type: "chat"; chatId: string; folder: string; workspace: Workspace }
+  | {
+      type: "chat";
+      chatId: string;
+      folder: string;
+      workspace: Workspace;
+      /** A closed chat: opening it reopens it, as the session list does. */
+      closed?: boolean;
+    }
+  | { type: "project"; projectId: string }
+  | { type: "project-settings"; projectId: string }
   | { type: "file"; folder: string; path: string }
   | { type: "action"; action: PaletteAction }
   | { type: "settings"; section: PaletteSettingsSection }
-  | { type: "theme"; mode: "light" | "dark" | "system" };
+  | { type: "theme"; mode: "light" | "dark" | "system" }
+  | { type: "open-in"; app: DetectedOpenApp };
 
 export interface PaletteEntry {
   id: string;
@@ -413,12 +648,32 @@ export interface PaletteEntry {
   shortcut?: string;
   keywords?: readonly string[];
   timestamp?: number;
+  /** Matched outside the palette (message search): shown for any query. */
+  matched?: boolean;
   target: PaletteTarget;
+  /** Workspace rows: what the row draws besides its label and detail. */
+  workspace?: PaletteWorkspaceMeta;
+  /** ⌘Enter's action on this row, named in the footer. */
+  secondary?: "unarchive";
+}
+
+export interface PaletteWorkspaceMeta {
+  project: Project | null;
+  /** The detail's parts; the project drops first when the palette is narrow. */
+  number?: string;
+  branch?: string;
+  projectName: string;
+  placement: string;
+  state?: string;
+  pulls: readonly SidebarPullRequest[];
 }
 
 /** cmdk trims values. Encode identity parts so literal trailing spaces and
  * separators remain distinct while the target keeps the original path/ID. */
-function dynamicEntryId(kind: "workspace" | "chat" | "file", ...parts: string[]) {
+function dynamicEntryId(
+  kind: "workspace" | "chat" | "file" | "project" | "project-settings" | "message",
+  ...parts: string[]
+) {
   return [kind, ...parts.map((part) => encodeURIComponent(part))].join(":");
 }
 
@@ -440,50 +695,110 @@ export function paletteWorkspacesForOwner(
   return filterRowsForOrganization(rows, organization ?? PERSONAL_ORGANIZATION);
 }
 
+export interface WorkspacePaletteOptions {
+  /** The sidebar's activity clock per workspace id (chat and metadata activity). */
+  activeAt?: ReadonlyMap<string, number>;
+  /** The PR island's live state for a workspace's primary pull request. */
+  islandOf?: (workspace: Workspace) => string | null;
+  /** Whether ⌘Enter may unarchive this archived workspace. */
+  canRestore?: (workspace: Workspace) => boolean;
+}
+
+/** The sidebar's activity time; an archive counts as the archived row's last use. */
+export function paletteWorkspaceUpdatedAt(
+  workspace: Workspace,
+  activeAt?: number,
+): number {
+  return Math.max(workspaceUpdatedAt(workspace, activeAt), workspace.archivedAt ?? 0);
+}
+
+/** Every pull request number a workspace holds, as `1234` and `#1234`, and
+ * every repository's branch. */
+function workspaceSearchWords(workspace: Workspace): string[] {
+  const words = [workspace.branch];
+  const numbers = new Set<number>();
+  if (workspace.prNumber != null) numbers.add(workspace.prNumber);
+  for (const repository of workspace.repositories ?? []) {
+    words.push(repository.branch);
+    if (repository.prNumber != null) numbers.add(repository.prNumber);
+  }
+  for (const number of numbers) words.push(String(number), `#${number}`);
+  return [...new Set(words.filter(Boolean))];
+}
+
 export function workspacePaletteEntries(
   rows: Workspace[],
   projects: readonly Project[],
   filter: PaletteWorkspaceFilter,
   /** unified-workspaces: a repository's sides read as its default folder. */
   projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+  options: WorkspacePaletteOptions = {},
 ): PaletteEntry[] {
+  const updatedAt = (workspace: Workspace) =>
+    paletteWorkspaceUpdatedAt(workspace, options.activeAt?.get(workspace.id));
   return [...new Map(rows.map((row) => [row.id, row])).values()]
     .filter(
       (row) =>
         filter === "all" ||
         workspaceIsReadOnly(row) === (filter === "archived"),
     )
-    .sort(
-      (a, b) =>
-        (b.lastActiveAt ?? b.createdAt) - (a.lastActiveAt ?? a.createdAt) ||
-        a.id.localeCompare(b.id),
-    )
-    .map((workspace) => ({
-      id: dynamicEntryId("workspace", workspace.id),
-      category: "workspaces",
-      label: workspaceLabel(workspace),
-      group: workspaceIsReadOnly(workspace)
-        ? "Archived workspaces"
-        : "Workspaces",
-      detail: [
-        workspaceNumberName(workspace),
-        ((project) => project && projectDisplayName(projectGroupOf?.(project.id)?.[0] ?? project, projectGroupOf))(
-          projects.find((project) => project.repoSlug === workspace.repoSlug),
-        ) ?? workspace.repoSlug,
-        isCloudWorkspace(workspace.path) ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local",
-        workspace.present === false
-          ? "Folder missing"
-          : workspace.archivedAt != null
-            ? "Archived"
-            : undefined,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      keywords: [workspace.branch, workspace.repoSlug, workspaceNumberName(workspace) ?? ""],
-      icon: isCloudWorkspace(workspace.path) ? "cloud" : "workspace",
-      timestamp: workspace.lastActiveAt ?? workspace.createdAt,
-      target: { type: "workspace", workspace },
-    }));
+    .map((workspace) => ({ workspace, at: updatedAt(workspace) }))
+    .sort((a, b) => b.at - a.at || a.workspace.id.localeCompare(b.workspace.id))
+    .map(({ workspace, at }) => {
+      const label = workspaceLabel(workspace);
+      const own = projects.find((project) => project.repoSlug === workspace.repoSlug);
+      const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
+      const branch = branchDisplayName(workspace.branch);
+      const meta: PaletteWorkspaceMeta = {
+        project,
+        number: workspaceNumberName(workspace) || undefined,
+        branch: branch && branch !== label ? branch : undefined,
+        projectName: project ? projectDisplayName(project, projectGroupOf) : workspace.repoSlug,
+        placement: isCloudWorkspace(workspace.path) ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local",
+        state:
+          workspace.present === false
+            ? "Folder missing"
+            : workspace.archivedAt != null
+              ? "Archived"
+              : undefined,
+        pulls: workspacePullRequests(workspace, options.islandOf?.(workspace) ?? null),
+      };
+      return {
+        id: dynamicEntryId("workspace", workspace.id),
+        category: "workspaces" as const,
+        label,
+        group: workspaceIsReadOnly(workspace)
+          ? "Archived workspaces"
+          : "Workspaces",
+        detail: [meta.number, meta.branch, meta.projectName, meta.placement, meta.state]
+          .filter(Boolean)
+          .join(" · "),
+        keywords: [...workspaceSearchWords(workspace), workspace.repoSlug, meta.number ?? ""],
+        icon: isCloudWorkspace(workspace.path) ? ("cloud" as const) : ("workspace" as const),
+        timestamp: at,
+        target: { type: "workspace" as const, workspace },
+        workspace: meta,
+        ...(workspace.archivedAt != null && options.canRestore?.(workspace) !== false
+          ? { secondary: "unarchive" as const }
+          : {}),
+      };
+    });
+}
+
+/** One row per app that can open the workspace's Mac folder, as the Open in
+ * menu lists them. */
+export function openInPaletteEntries(
+  apps: readonly DetectedOpenApp[],
+): PaletteEntry[] {
+  return apps.map((app) => ({
+    id: `open-in:${encodeURIComponent(app.id)}`,
+    category: "actions",
+    group: "Workspace actions",
+    label: `Open in ${app.name}`,
+    icon: "open",
+    keywords: ["editor", "external", app.id],
+    target: { type: "open-in", app },
+  }));
 }
 
 export function chatPaletteEntries(
@@ -498,8 +813,7 @@ export function chatPaletteEntries(
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   const day = 86_400_000;
-  return chats
-    .filter((chat) => !chat.archived)
+  const entries = chats
     .flatMap((chat) => {
       // Resolve against ALL owners before filtering. An unrelated nested
       // workspace must not be absorbed by a visible parent checkout.
@@ -507,7 +821,9 @@ export function chatPaletteEntries(
       if (
         !workspace ||
         !visibleIds.has(workspace.id) ||
-        workspace.kind === "design"
+        workspace.kind === "design" ||
+        // Reopening edits the chat, which an archived workspace cannot take.
+        (chat.archived && workspaceIsReadOnly(workspace))
       )
         return [];
       const age = today.getTime() - chat.updatedAt;
@@ -515,8 +831,9 @@ export function chatPaletteEntries(
         {
           id: dynamicEntryId("chat", chat.id),
           category: "chats" as const,
-          group:
-            age <= 0
+          group: chat.archived
+            ? "Closed chats"
+            : age <= 0
               ? "Today"
               : age <= day
                 ? "Yesterday"
@@ -540,11 +857,126 @@ export function chatPaletteEntries(
             chatId: chat.id,
             folder: chat.folder,
             workspace,
+            ...(chat.archived ? { closed: true } : {}),
           },
         },
       ];
     })
     .sort((a, b) => b.timestamp - a.timestamp || a.id.localeCompare(b.id));
+  return [
+    ...entries.filter((entry) => !entry.target.closed),
+    ...entries.filter((entry) => entry.target.closed),
+  ];
+}
+
+/** A message search hit, already resolved to a visible chat. */
+export interface PaletteMessageHit {
+  chatId: string;
+  msgId: string;
+  /** The matching line of the message. */
+  line: string;
+  createdAt: number;
+}
+
+/** One row per chat: its newest matching message, newest chats first. */
+export function messagePaletteEntries(
+  hits: readonly PaletteMessageHit[],
+  chats: readonly ChatThread[],
+  visibleWorkspaces: readonly Workspace[],
+  allWorkspaces: readonly Workspace[],
+): PaletteEntry[] {
+  const visibleIds = new Set(visibleWorkspaces.map((workspace) => workspace.id));
+  const byId = new Map(chats.map((chat) => [chat.id, chat]));
+  const seen = new Set<string>();
+  const entries: PaletteEntry[] = [];
+  for (const hit of [...hits].sort(
+    (a, b) => b.createdAt - a.createdAt || a.msgId.localeCompare(b.msgId),
+  )) {
+    const chat = byId.get(hit.chatId);
+    if (!chat || seen.has(chat.id)) continue;
+    const workspace = paletteWorkspaceForFolder(chat.folder, allWorkspaces);
+    if (
+      !workspace ||
+      !visibleIds.has(workspace.id) ||
+      workspace.kind === "design" ||
+      (chat.archived && workspaceIsReadOnly(workspace))
+    )
+      continue;
+    seen.add(chat.id);
+    entries.push({
+      id: dynamicEntryId("message", chat.id, hit.msgId),
+      category: "chats",
+      group: "Messages",
+      label: chat.title || "Untitled chat",
+      detail: hit.line,
+      // The engine matched the text; the query need not appear in the row.
+      matched: true,
+      icon: chat.kind === "terminal" ? "terminal" : "chat",
+      timestamp: hit.createdAt,
+      target: {
+        type: "chat",
+        chatId: chat.id,
+        folder: chat.folder,
+        workspace,
+        ...(chat.archived ? { closed: true } : {}),
+      },
+    });
+  }
+  return entries;
+}
+
+/** The line of a message that holds the first query word, trimmed around it. */
+export function messageMatchLine(text: string, query: string): string {
+  const word = foldSearchText(query.trim().split(/\s+/)[0] ?? "");
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const line =
+    (word && lines.find((row) => foldSearchText(row).includes(word))) ??
+    lines[0] ??
+    "";
+  const at = word ? foldSearchText(line).indexOf(word) : -1;
+  const start = at > 40 ? at - 30 : 0;
+  const clipped = line.slice(start, start + 120);
+  return `${start > 0 ? "…" : ""}${clipped}${start + 120 < line.length ? "…" : ""}`;
+}
+
+/** Projects by name. Enter opens Create on the project. */
+export function projectPaletteEntries(
+  projects: readonly Project[],
+  canCreateIn: (project: Project) => boolean,
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+): PaletteEntry[] {
+  return projects.filter(canCreateIn).map((project) => {
+    const cloud = isCloudWorkspace(project.repoRoot);
+    return {
+      id: dynamicEntryId("project", project.id),
+      category: "projects",
+      group: "Projects",
+      label: projectDisplayName(project, projectGroupOf),
+      detail: [project.repoSlug, cloud ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local"]
+        .filter(Boolean)
+        .join(" · "),
+      keywords: [project.name],
+      icon: cloud ? "cloud" : "folder",
+      target: { type: "project", projectId: project.id },
+    };
+  });
+}
+
+/** Each project's own settings, as the sidebar's Repository Settings opens. */
+export function projectSettingsPaletteEntries(
+  projects: readonly Project[],
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+): PaletteEntry[] {
+  return projects.map((project) => ({
+    id: dynamicEntryId("project-settings", project.id),
+    category: "settings",
+    group: "Project settings",
+    label: projectDisplayName(project, projectGroupOf),
+    detail: isCloudWorkspace(project.repoRoot) ? "Cloud" : undefined,
+    keywords: [project.name, project.repoSlug, "repository", "environment", "setup script"],
+    icon: "settings",
+    target: { type: "project-settings", projectId: project.id },
+  }));
 }
 
 /** Resolve the most specific registered owner before applying visibility. */
@@ -706,7 +1138,7 @@ export function selectPaletteEntries(
   const words = foldSearchText(query).split(/\s+/).filter(Boolean);
   const phrase = words.join(" ");
   const searching = words.length > 0;
-  const counts = new Map<PaletteEntry["category"], number>();
+  const counts = new Map<PaletteEntry["category"] | "messages", number>();
   // Files keep the shared quick-open order. On All, the group follows other
   // matches of its best file's tier, so it neither ties exact names nor reorders.
   let fileRank = 0;
@@ -724,26 +1156,34 @@ export function selectPaletteEntries(
     [];
   for (const entry of entries) {
     if (category !== "all" && entry.category !== category) continue;
-    const rank = !searching
+    let rank = !searching
       ? 0
-      : entry.category === "files"
-        ? fileRank
-        : paletteMatchRank(phrase, words, paletteSearchText(entry));
-    if (rank !== null) matches.push({ entry, index: matches.length, rank });
+      : entry.matched
+        ? 2 * UNRANKED
+        : entry.category === "files"
+          ? fileRank
+          : paletteMatchRank(phrase, words, paletteSearchText(entry));
+    if (rank === null) continue;
+    // Open chats, then closed chats, then message matches.
+    if (searching && entry.target.type === "chat" && entry.target.closed && !entry.matched)
+      rank += UNRANKED;
+    matches.push({ entry, index: matches.length, rank });
   }
   if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
   return matches
     .filter(({ entry }) => {
-      const count = counts.get(entry.category) ?? 0;
+      // Message matches have their own budget beside the chats found by name.
+      const key = entry.matched ? "messages" : entry.category;
+      const count = counts.get(key) ?? 0;
       const limit =
         category !== "all"
           ? 100
           : searching
             ? 20
-            : ["workspaces", "chats", "files"].includes(entry.category)
+            : ["workspaces", "projects", "chats", "files"].includes(entry.category)
               ? 5
               : 30;
-      counts.set(entry.category, count + 1);
+      counts.set(key, count + 1);
       return count < limit;
     })
     .slice(0, 100)

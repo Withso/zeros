@@ -54,6 +54,16 @@ describe("Home board and list projection", () => {
     }
   });
 
+  it("finds a workspace by its number, for Local and cloud rows alike", () => {
+    const local = row(workspace("local", { number: 310 }));
+    const cloud = row(workspace("cloud", { number: 31, path: "cloud://org/cloud" }));
+    const unnumbered = row(workspace("folder"));
+    const rows = [local, cloud, unnumbered];
+    expect(filterDashboardRows(rows, null, "w-310", "activity")).toEqual([local]);
+    expect(filterDashboardRows(rows, null, "W-31", "activity")).toEqual(expect.arrayContaining([local, cloud]));
+    expect(filterDashboardRows(rows, null, "W-31", "activity")).toHaveLength(2);
+  });
+
   it("distinguishes missing line counts from a confirmed clean comparison", () => {
     expect(dashboardLineChanges(undefined)).toBeNull();
     expect(dashboardLineChanges([])).toEqual({ additions: 0, deletions: 0 });

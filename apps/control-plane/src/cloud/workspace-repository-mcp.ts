@@ -7,9 +7,12 @@
 // delivered it, so a server only a later repository has still signs in.
 // With both run, one server can be renamed in one repository and not in
 // another, so a server already delivered under another name is not repeated.
+// A name configured in any of the repositories wins over a name both run
+// generated in another: the generated one moves on to its next free name.
 import { withSystemTx, type Tx } from "../db.js";
+import { mcpNameNamespace, mcpOrganizationAlias } from "../mcp/model.js";
 import type { McpAuthorization, McpOAuth } from "../mcp/oauth.js";
-import { mcpNotFound, uuid, type CloudMcpRepositoryTarget, type McpStore } from "../mcp/store.js";
+import { mcpConfiguredName, mcpNotFound, uuid, withMcpGeneratedName, type CloudMcpRepositoryTarget, type McpStore } from "../mcp/store.js";
 import type { RuntimeMcpServer } from "./contract.js";
 import type { CloudV2Workspace } from "./store.js";
 import { otherRepositories } from "./workspace-repositories.js";
@@ -22,8 +25,15 @@ const CLOUD_DELIVERY = { bothRun: true } as const;
 type RepositoryServers = { repository: string; admitted: CloudMcpRepositoryTarget | undefined; servers: readonly RuntimeMcpServer[] };
 
 function merged<T extends Pick<RepositoryServers, "repository" | "servers">>(perRepository: readonly T[], log: (line: string) => void) {
+  const configured = new Set(perRepository.flatMap(source => source.servers)
+    .filter(server => mcpConfiguredName(server) === undefined).map(server => mcpNameNamespace(server.name)));
   const byName = new Map<string, { server: RuntimeMcpServer; source: T }>(), ids = new Set<string>();
-  for (const source of perRepository) for (const server of source.servers) {
+  for (const source of perRepository) for (let server of source.servers) {
+    const original = mcpConfiguredName(server);
+    if (original !== undefined && !ids.has(server.id)) {
+      const taken = new Set([...configured, ...[...byName.keys()].map(mcpNameNamespace)]);
+      if (taken.has(mcpNameNamespace(server.name))) server = withMcpGeneratedName(server, mcpOrganizationAlias(original, server.id, taken));
+    }
     const kept = byName.get(server.name);
     if (!kept) {
       if (!ids.has(server.id)) { byName.set(server.name, { server, source }); ids.add(server.id); }

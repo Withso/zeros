@@ -6,6 +6,8 @@ actor FixtureTransport: ShellTransport {
     static let account = ChatCacheKey.Account(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
+    /// An organization with cloud workspaces turned off.
+    private let localOnlyID = "66666666-6666-4666-8666-666666666666"
     private let workspaceID = "44444444-4444-4444-8444-444444444444"
 
     func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse {
@@ -22,7 +24,7 @@ actor FixtureTransport: ShellTransport {
 
     private func rows(_ owner: OrganizationKey) throws -> [[String: Any]] {
         guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
-        if owner.organizationID == emptyID { return [] }
+        if owner.organizationID == emptyID || owner.organizationID == localOnlyID { return [] }
         let page: CloudWorkspaceListResponse = try decode("FixtureWorkspaces")
         guard let sample = page.workspaces.first,
               let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]
@@ -57,7 +59,45 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived, revisited]
+        return [template, shared, archived, revisited] + created
+    }
+
+    /// Workspaces made by createWorkspace, newest first, by key.
+    private var created: [[String: Any]] = []
+    private var createKeys: [String: String] = [:]
+
+    func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
+        guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
+        guard repository == "example/project" else { throw CloudRefusal(status: 404, code: "github_repository_unavailable") }
+        return [.init(name: "trunk", isDefault: true), .init(name: "release/2.0", isDefault: false)]
+    }
+
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) throws
+        -> CloudWorkspaceCreateReply {
+        guard owner.account == Self.account, owner.organizationID == organizationID,
+              request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
+        if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
+            return try decode(["workspace": row])
+        }
+        // The notes repository is made, then its answer refused, as a replay can be after GitHub access changes: the
+        // same key finds it next time.
+        let refuse = request.repository == "example/notes"
+        var row = try rows(owner).first(where: { $0["id"] as? String == Self.writableID }) ?? [:]
+        let id = String(format: "99999999-aaaa-4999-8999-%012d", created.count + 1)
+        row["id"] = id
+        row["name"] = "New workspace"
+        row["repository"] = request.repository
+        row["branch"] = "zeros/new-workspace-" + String(id.prefix(8))
+        row["createdAt"] = "2026-03-01T00:00:00.000Z"
+        row["activeAt"] = "2026-03-01T00:00:00.000Z"
+        created.insert(row, at: 0)
+        createKeys[key] = id
+        if refuse { throw CloudRefusal(status: 409, code: "github_authorization_changed") }
+        return try decode(["workspace": row])
+    }
+
+    private func writable(_ workspaceID: String) -> Bool {
+        workspaceID == Self.writableID || created.contains { $0["id"] as? String == workspaceID }
     }
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
@@ -111,12 +151,22 @@ actor FixtureTransport: ShellTransport {
 
     func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
-        if workspace.organizationID == organizationID &&
-            [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID, Self.writableID].contains(workspace.workspaceID) {
-            return try decode("FixtureSessions")
+        guard list.contains(where: { $0["id"] as? String == workspace.workspaceID })
+            || (workspace.organizationID == organizationID && [Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID))
+        else { throw ShellError.mismatchedOwner }
+        var chats: [[String: Any]] = []
+        if workspace.organizationID == organizationID, !created.contains(where: { $0["id"] as? String == workspace.workspaceID }),
+           [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID, Self.writableID].contains(workspace.workspaceID),
+           let url = Bundle.main.url(forResource: "FixtureSessions", withExtension: "json"),
+           let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+           let result = fixture["result"] as? [String: Any] {
+            chats = result["chats"] as? [[String: Any]] ?? []
         }
-        guard list.contains(where: { $0["id"] as? String == workspace.workspaceID }) else { throw ShellError.mismatchedOwner }
-        return try decode(["result": ["chats": [], "chatDeletions": []]])
+        // A session started on the phone is listed once its first message is accepted, as the server does.
+        var started: [String] = []
+        for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
+            && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
+        return try decode(["result": ["chats": started.map { ["id": $0, "title": ""] } + chats, "chatDeletions": []]])
     }
 
     private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
@@ -131,7 +181,9 @@ actor FixtureTransport: ShellTransport {
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let sample: [CloudMessageRow] = try decode("FixtureTranscript")
+        let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
+                                                     "chat-7": "FixtureNeedsYou"][key.chatID]
+            ?? "FixtureTranscript")
         func row(_ index: Int) throws -> [String: Any] {
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
@@ -139,7 +191,7 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if key.chatID == "chat-1" {
+            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
                 let item = sample[index]
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
@@ -169,12 +221,25 @@ actor FixtureTransport: ShellTransport {
     }
 
     private var sent: [CloudPromptReceipt] = []
+    /// Names of the photos and files each accepted message carried, in order.
+    private(set) var sentAttachments: [[String]] = []
     private var epoch = 0
 
     private func ownsChat(_ key: ChatCacheKey) -> Bool {
         key.workspace.account == Self.account && key.workspace.organizationID == organizationID
-            && [workspaceID, Self.writableID].contains(key.workspace.workspaceID)
+            && (key.workspace.workspaceID == workspaceID || writable(key.workspace.workspaceID))
     }
+
+    /// The writable workspace's bridge: "Needs you" waits on a question and an approval until each is answered.
+    func openBridge(_ key: ChatCacheKey.Workspace) throws -> any BridgeSocket {
+        guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
+            throw CloudRefusal(status: 403, code: "forbidden")
+        }
+        return FixtureBridge(answered: answeredAsks)
+    }
+
+    /// Asks answered in this run, so a reconnect doesn't ask them again.
+    private let answeredAsks = FixtureBridge.Answered()
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
@@ -202,12 +267,13 @@ actor FixtureTransport: ShellTransport {
             "workspaceState": "running",
         ]) else { return .lost }
         sent.append(receipt)
+        sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
         return .accepted(receipt)
     }
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         guard key.account == Self.account, key.organizationID == organizationID,
-              [workspaceID, Self.writableID].contains(key.workspaceID) else { throw ShellError.mismatchedOwner }
+              key.workspaceID == workspaceID || writable(key.workspaceID) else { throw ShellError.mismatchedOwner }
         func model(_ id: String, _ label: String, _ levels: [String], _ effort: String? = nil) -> [String: Any] {
             ["id": id, "label": label, "effortLevels": levels, "defaultEffort": effort ?? NSNull()] as [String: Any]
         }
@@ -232,6 +298,97 @@ actor FixtureTransport: ShellTransport {
         guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         return .epochAdvanced
+    }
+}
+/// A scripted bridge: ready at once, the asks after the load, and each answer taken and settled.
+nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
+    nonisolated final class Answered: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<String> = []
+        func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+        func contains(_ id: String) -> Bool { lock.withLock { ids.contains(id) } }
+    }
+
+    private let feed: AsyncStream<Data>.Continuation
+    private var frames: AsyncStream<Data>.Iterator
+    private let answered: Answered
+
+    init(answered: Answered) {
+        let (stream, feed) = AsyncStream<Data>.makeStream()
+        self.feed = feed
+        frames = stream.makeAsyncIterator()
+        self.answered = answered
+        push(["type": "ENGINE_READY", "capabilities": []])
+    }
+
+    private func push(_ frame: [String: Any]) {
+        var full = frame
+        full["id"] = UUID().uuidString.lowercased()
+        full["source"] = "engine"
+        full["timestamp"] = 1
+        if let data = try? JSONSerialization.data(withJSONObject: full) { feed.yield(data) }
+    }
+
+    func receive() async throws -> Data {
+        guard let data = await frames.next() else { throw URLError(.networkConnectionLost) }
+        return data
+    }
+
+    func send(_ text: String) async throws {
+        guard let frame = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let type = frame["type"] as? String else { return }
+        let chat = frame["chatId"] as? String ?? ""
+        switch type {
+        case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            if !answered.contains("q:runner-question") { push(Self.question) }
+            if !answered.contains("p:delete-runner") { push(Self.approval) }
+        case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
+            let question = type == "AGENT_QUESTION_RESPONSE"
+            let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
+            answered.insert((question ? "q:" : "p:") + id)
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": type,
+                  "result": ["accepted": true]])
+            push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
+                          : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
+        default: break
+        }
+    }
+
+    func close() { feed.finish() }
+
+    private static var question: [String: Any] {
+        [
+            "type": "AGENT_QUESTION_REQUEST", "agentId": "claude", "chatId": "chat-7", "questionId": "runner-question",
+            "request": [
+                "sessionId": "exec-7", "questionId": "runner-question", "nativeRequestId": "native-7", "source": "native_rpc",
+                "blocking": true,
+                "questions": [[
+                    "id": "runner", "header": "Test runner", "prompt": "Which runner should the parity tests use?",
+                    "allowOther": true, "defaultOptionIds": ["vitest"],
+                    "options": [
+                        ["id": "vitest", "label": "Vitest", "description": "Recommended. Matches the rest of the repo."],
+                        ["id": "jest", "label": "Jest", "description": "Keeps the old config."],
+                    ],
+                ]],
+            ],
+        ]
+    }
+
+    private static var approval: [String: Any] {
+        [
+            "type": "AGENT_PERMISSION_REQUEST", "agentId": "claude", "chatId": "chat-7", "permissionId": "delete-runner",
+            "request": [
+                "sessionId": "exec-7", "executionId": "exec-7",
+                "toolCall": ["toolCallId": "bash-7", "title": "Bash",
+                             "rawInput": ["command": "rm -rf scripts/old-runner && pnpm test:parity",
+                                          "description": "Deletes the old runner, then runs the parity tests."]],
+                "options": [
+                    ["optionId": "allow", "name": "Allow once", "kind": "allow_once"],
+                    ["optionId": "always", "name": "Allow for this chat", "kind": "allow_always"],
+                    ["optionId": "deny", "name": "Deny", "kind": "reject_once"],
+                ],
+            ],
+        ]
     }
 }
 #endif

@@ -871,6 +871,13 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
       expect(() => parseBridgeMessage({ ...b, ...fields })).toThrow(/output/);
   });
 
+  it("accepts a scrollback size on PTY_CREATE only as a whole byte count", () => {
+    const b = { ...base, source: "browser" as const, type: "PTY_CREATE", sessionId: "s" };
+    expect(parseBridgeMessage({ ...b, scrollbackBytes: 5 * 1024 * 1024 })).toMatchObject({ scrollbackBytes: 5 * 1024 * 1024 });
+    for (const scrollbackBytes of [-1, 1.5, "5MB", 2 ** 53])
+      expect(() => parseBridgeMessage({ ...b, scrollbackBytes })).toThrow(/scrollbackBytes/);
+  });
+
   it("safeParseBridgeMessage returns null on a malformed write payload", () => {
     const b = { ...base, source: "browser" as const };
     expect(

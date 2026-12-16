@@ -57,3 +57,15 @@ describe("MCP configuration import", () => {
     expect(result.error).toMatch(/environment/i);
   });
 });
+
+describe("a pasted URL's name (Cust-MCP-Add-flows #1)", () => {
+  it("is the product for a known host, else the first label that isn't mcp, api or www", () => {
+    const name = (url: string) => parseMcpConfiguration(url).servers[0]?.name;
+    expect(name("https://mcp.linear.app/mcp")).toBe("linear");
+    expect(name("https://mcp.supabase.com/mcp")).toBe("supabase");
+    expect(name("https://mcp.acme.dev/sse")).toBe("acme");
+    expect(name("https://api.example.test/mcp")).toBe("example");
+    expect(name("https://docs.example.test/mcp")).toBe("docs");
+    expect(name("http://localhost:3000/mcp")).toBe("localhost");
+  });
+});

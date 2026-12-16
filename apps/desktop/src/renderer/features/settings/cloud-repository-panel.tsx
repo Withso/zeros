@@ -83,7 +83,7 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   // With ready copies a save rebuilds just this repository's copy.
   const applyHint = data?.readyCopies ? "Saving builds this repository's project again." : "Changes apply after the next build.";
   const branch = (
-    <SettingsGroup title="Branch" description={applyHint}>
+    <SettingsGroup title="Start from" description={`New workspaces start from this branch. ${applyHint}`}>
       <Input aria-label={`${repository} branch`} placeholder={`Branch or tag (default: ${liveBranch ?? "the repository's default"})`}
         value={row?.ref ?? ""} onChange={event => update({ ref: event.target.value })} disabled={locked || !row} />
     </SettingsGroup>
@@ -131,7 +131,10 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
           <CloudBehaviorSettings repository={repository} part="git" active={active && tab === "git"} />
         </TabsContent>
         <TabsContent value="actions">
-          <CloudBehaviorSettings repository={repository} part="actions" active={active && tab === "actions"} />
+          <div className="flex flex-col gap-8">
+            <CloudBehaviorSettings repository={repository} part="prompts" active={active && tab === "actions"} />
+            <CloudBehaviorSettings repository={repository} part="actions" active={active && tab === "actions"} />
+          </div>
         </TabsContent>
         <TabsContent value="environment">
           {canManage ? setup : <SettingsSection title="Cloud Computer" description="Only owners and admins manage it." />}

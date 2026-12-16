@@ -46,8 +46,8 @@ export function repaintDesignCanvasPixels(world: HTMLDivElement): void {
 // Labels, handles and badges can extend past an artboard. Keep that nearby
 // chrome current as well as the pixels, without retaining a browser observer.
 const CHROME_OVERSCAN_PIXELS = 96;
-/** Screen widths below which a frame's name, and its 16px Play control, no
- * longer fit above it. */
+/** Screen widths below which a frame's name no longer fits above it, and
+ * below which its name row lets the pointer through to the frame beneath. */
 const FRAME_NAME_MIN_PIXELS = 24;
 const FRAME_PLAY_MIN_PIXELS = 64;
 /** Up to this many mounted frames, a small frame keeps its name. A crowded
@@ -91,8 +91,6 @@ function paintFrameChromeRoots(frame: HTMLElement, zoom: number | null, gesture 
   if (entry.scale !== scale) {
     entry.scale = scale;
     for (const root of entry.roots) {
-      // A held frame has no selection, playback or focus, so its Play is clipped.
-      if (root.hasAttribute("data-design-frame-play-chrome")) continue;
       if (scale === 1) root.style.removeProperty("scale");
       else root.style.setProperty("scale", String(scale));
     }
@@ -240,7 +238,7 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
     const width = bounds ? bounds.width * viewport.zoom : 0;
     compactControlsOutput = automatic && (outside ||
       width < (worldChildCount > FRAME_NAME_BUDGET ? CROWDED_FRAME_NAME_MIN_PIXELS : FRAME_NAME_MIN_PIXELS));
-    // Between the two widths the name stays and only Play waits for intent.
+    // Between the two widths the name stays, and only the name takes the pointer.
     compactPlayOutput = automatic && !compactControlsOutput && width < FRAME_PLAY_MIN_PIXELS;
   }
   const intent = pointer || focused || hovered;

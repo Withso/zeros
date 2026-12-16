@@ -1,6 +1,6 @@
 /* global window, getComputedStyle */
 import { expect } from "@playwright/test";
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignInspectorShortcutsSmoke({ page, check }) {
   // Earlier canvas scenarios may still be publishing previews. Start with a
@@ -9,12 +9,12 @@ export async function runDesignInspectorShortcutsSmoke({ page, check }) {
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
   );
-  await openLayersDrawer(page);
-  await page
-    .locator(
+  await editLayer(
+    page,
+    page.locator(
       '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
-    )
-    .click();
+    ),
+  );
   const selectedHeading = page
     .frameLocator(
       '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -111,8 +111,8 @@ export async function runDesignPendingHistoryInspectorSmoke({ page, check }) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page.locator('[data-design-frame-row="home.html"]').click();
-  await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]').click();
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]'));
   const radius = page.getByLabel("Radius", { exact: true });
   const element = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',

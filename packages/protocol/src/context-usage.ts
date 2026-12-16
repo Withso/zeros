@@ -119,6 +119,10 @@ export function classifyContextUsageCategory(
   };
 }
 
+/** Minimum gap before a top-level Claude reply refreshes the context reading
+ * mid-run, shared by Local and the standalone worker. */
+export const CLAUDE_MID_RUN_CONTEXT_REFRESH_MS = 3_000;
+
 /** Provider-shaped input, without importing either host's SDK/runtime. Both
  * Local and the standalone worker publish this same backward-compatible wire. */
 export function mapClaudeContextUsage(

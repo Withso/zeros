@@ -97,6 +97,14 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
 
     await page.evaluate(id => window.repoSettingsOpenSelection(`project:cloud:${id}`, "owner"), standalone.id);
     const cloudPage = page.locator("[data-cloud-project]");
+    await cloudPage.getByRole("button", { name: "Add repositories", exact: true }).click();
+    const adding = page.getByRole("dialog", { name: "Add repositories" });
+    await expect(adding).toContainText("Connect a GitHub account or organization to choose its repositories.");
+    await expect(adding.getByRole("button", { name: "Connect GitHub", exact: true })).toBeVisible();
+    await expect(adding.getByRole("button", { name: "Manage connections", exact: true })).toBeVisible();
+    check("An empty project repository picker offers Connect and Manage connections", true);
+    await adding.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(adding).toHaveCount(0);
     await cloudPage.getByRole("button", { name: "example/repo settings" }).click();
     const sheet = page.getByRole("dialog", { name: "example/repo" });
     await expect(sheet).toContainText("Workspaces started from that build skip setup.");

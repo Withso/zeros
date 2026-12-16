@@ -15,6 +15,9 @@ import { createHash } from "node:crypto";
 import { mainCloudRequestCensus } from "./cloud-request-census";
 import type { CloudPrDeclineReason } from "../shared/cloud-request-census";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunExplained, checkRunReason } from "../shared/check-run-reason";
+import { projectPrMergeState } from "../src/engine/git/pr-merge-state";
+import { checkLogTail } from "../shared/check-run-log";
+import { DEPLOYMENT_CONTEXT, DEPLOYMENTS_SELECTION, mergeDeploymentCards, type DeploymentCard, type GithubDeploymentNode } from "../shared/pr-deployments";
 import { z } from "zod";
 import type { PrCodeAnnotation, PrInlineReview, PrReviewThread } from "@zeros/protocol/github-review";
 
@@ -64,7 +67,7 @@ export type CloudPrPart = "status" | "commits" | "timeline" | "inline";
 export type CloudPrStatusRequest = z.infer<typeof CloudPrStatusRequestSchema>;
 /** A cloud workspace repository's branch, to find its PR: the status request without a PR. */
 export const CloudPrDiscoverRequestSchema = CloudPrStatusRequestSchema.omit({ prNumber: true, parts: true, retry: true }).strict();
-/** A failed check run of a cloud workspace's PR, to read its annotations: the status request for one check run. */
+/** A check run of a cloud workspace's PR, to read its annotations or job log: the status request for one check run. */
 export const CloudPrCheckAnnotationsRequestSchema = CloudPrStatusRequestSchema.omit({ parts: true, retry: true })
   .extend({ checkRunId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
 type TargetRequest = z.infer<typeof CloudPrDiscoverRequestSchema>;
@@ -126,7 +129,7 @@ export type CloudPrReadCode = "MAC_READ_UNAVAILABLE" | "GITHUB_RATE_LIMITED" | "
 export type CloudPrDiffUnavailable = "too_large" | "diff_unavailable";
 /** Which of a command's GitHub requests failed (`lookup`), and why, as closed names: the request timed out, the fetch
  * itself failed, GitHub answered a non-OK `status`, or its reply could not be read. */
-export type CloudPrLookupName = "status" | "summaries" | "discover" | "revision" | "diff" | "sources" | "annotations";
+export type CloudPrLookupName = "status" | "summaries" | "discover" | "revision" | "diff" | "sources" | "annotations" | "log";
 export type CloudPrFailure = { cause: "timeout" | "fetch" | "status" | "unreadable"; status?: number; lookup: CloudPrLookupName };
 /** Errors the renderer may see: fixed codes and fixed copy. */
 export class CloudPrReadError extends Error {
@@ -150,7 +153,7 @@ const thrown = (error: unknown): CloudPrFailure["cause"] => (error as { name?: u
 const GH_READS: Record<CloudPrPart, string> = { status: "gh.prGet,gh.prChecks", commits: "gh.prCommits", timeline: "gh.prReviews",
   inline: "gh.prInlineReview" };
 export type CloudPrCommand = "cloud_pr_status" | "cloud_pr_review_diff" | "cloud_pr_discover" | "cloud_source_read"
-  | "cloud_pr_check_annotations";
+  | "cloud_pr_check_annotations" | "cloud_pr_check_log";
 /** One main.log line for a read that failed with GITHUB_API_ERROR: closed names and GitHub's status only, never a token,
  * URL or upstream text. */
 export function describeCloudPrFailure(command: CloudPrCommand, args: unknown, error: unknown): string {
@@ -158,7 +161,7 @@ export function describeCloudPrFailure(command: CloudPrCommand, args: unknown, e
   const parts = Array.isArray(asked) ? asked.filter((part): part is CloudPrPart => typeof part === "string" && Object.hasOwn(GH_READS, part)) : [];
   const reads = command === "cloud_pr_status" ? (parts.length ? parts : ["status" as const]).map(part => GH_READS[part]).join(",")
     : command === "cloud_pr_review_diff" ? "gh.prReviewDiff" : command === "cloud_pr_discover" ? "gh.prSync"
-    : command === "cloud_pr_check_annotations" ? "gh.prCheckAnnotations" : null;
+    : command === "cloud_pr_check_annotations" ? "gh.prCheckAnnotations" : command === "cloud_pr_check_log" ? "gh.prCheckLog" : null;
   const why = error instanceof CloudPrReadError ? error.failure : undefined;
   return `github_failed command=${command}${reads ? ` reads=${reads}` : ""}` + (why
     ? ` step=${why.lookup} cause=${why.cause}${why.status !== undefined ? ` status=${why.status}` : ""}` : " cause=other");
@@ -171,11 +174,11 @@ const contexts = (inline: boolean) => `totalCount pageInfo{hasNextPage} nodes{__
 const COMMITS = `allCommits: commits(first:100){totalCount nodes{commit{oid message author{name email date user{login avatarUrl}}
   committer{date} statusCheckRollup{state}}}}`;
 const TIMELINE = `reviews(first:100){totalCount nodes{databaseId state body url submittedAt author{__typename login avatarUrl}}}
-  comments(first:100){totalCount nodes{databaseId body url createdAt author{__typename login avatarUrl}}}`;
+  comments(first:100){totalCount nodes{databaseId body url createdAt updatedAt author{__typename login avatarUrl}}}`;
 /** The control plane's review-thread fields, one page of up to 100 threads. */
 const THREADS = `reviewThreads(first:100){pageInfo{hasNextPage} nodes{
   id path diffSide startLine line originalStartLine originalLine isResolved isOutdated viewerCanResolve viewerCanUnresolve
-  comments(first:50){pageInfo{hasNextPage} nodes{id databaseId body url createdAt updatedAt diffHunk
+  comments(first:50){pageInfo{hasNextPage} nodes{id databaseId body url createdAt updatedAt lastEditedAt diffHunk
     author{login avatarUrl __typename} originalCommit{oid}}}}}`;
 /** One GraphQL query for every part the views asking together need. */
 function queryFor(parts: ReadonlySet<CloudPrPart>): string {
@@ -186,7 +189,8 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
   repository(owner:$owner,name:$name){
     databaseId isPrivate viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
     pullRequest(number:$number){
-      number url title body state isDraft createdAt updatedAt mergedAt mergeable mergeStateStatus
+      number url title body state isDraft createdAt updatedAt mergedAt mergeable mergeStateStatus reviewDecision
+      mergeQueueEntry{position}
       baseRefName headRefName headRefOid baseRefOid additions deletions changedFiles
       baseRepository{databaseId} headRepository{databaseId nameWithOwner} mergeCommit{oid} author{login avatarUrl}
       reviewRequests(first:100){totalCount nodes{requestedReviewer{__typename ... on User{login avatarUrl} ... on Bot{login avatarUrl} ... on Mannequin{login avatarUrl} ... on Team{name}}}}
@@ -197,6 +201,7 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
         rules(first:100){pageInfo{hasNextPage} nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}
       }
       commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){${contexts(inline)}}}}}}
+      ${parts.has("status") ? `${DEPLOYMENTS_FIELD}: commits(last:1){nodes{commit{oid ${DEPLOYMENTS_SELECTION}}}}` : ""}
       ${parts.has("commits") ? COMMITS : ""}
       ${parts.has("timeline") ? TIMELINE : ""}
       ${inline ? THREADS : ""}
@@ -204,6 +209,12 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
   }
 }`;
 }
+/** The head commit's GitHub deployments, on their own field: an error there (a token without deployment access) leaves
+ * only those cards out, as on the server. */
+const DEPLOYMENTS_FIELD = "headDeployments";
+/** Fields a token may be refused (merge queues are their own App permission): GitHub nulls them, which reads as
+ * neither waiting for review nor queued, nor deployed, as on the server. */
+const OPTIONAL_FIELDS = new Set(["reviewDecision", "mergeQueueEntry", DEPLOYMENTS_FIELD]);
 /** Fields whose failure leaves only the not-yet-reported required checks unknown, as on the server. */
 const REQUIRED_SOURCES = [["repository", "pullRequest", "baseRef", "branchProtectionRule"], ["repository", "pullRequest", "baseRef", "rules"]];
 
@@ -293,6 +304,7 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
     assignees: nodes(raw.assignees).map(person).filter(isPerson),
     labels: nodes<{ name?: unknown; color?: unknown }>(raw.labels).filter(label => typeof label.name === "string")
       .map(label => ({ name: label.name as string, color: typeof label.color === "string" ? label.color : null })),
+    ...(state === "ready" ? projectPrMergeState(raw) : {}),
   };
   type Check = { name: string; status: string; conclusion: string | null; detailsUrl: string | null; startedAt: number | null;
     completedAt: number | null; required?: boolean; rerunnable?: boolean; reason?: string; checkRunId?: number };
@@ -304,7 +316,7 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
   if (commits.length !== 1 || (rollup && (!contexts || record(contexts.pageInfo)?.hasNextPage !== false ||
       typeof contexts.totalCount !== "number" || nodes(contexts).length !== contexts.totalCount))) throw failure.fallback();
   const checks: Check[] = [];
-  const deployments: Array<{ environment: string; state: string; description: string | null; url: string | null }> = [];
+  const statusDeployments: DeploymentCard[] = [];
   for (const node of nodes<Record<string, unknown>>(contexts)) {
     if (node.__typename === "CheckRun" && typeof node.name === "string") {
       const conclusion = typeof node.conclusion === "string" ? node.conclusion.toLowerCase() : null;
@@ -318,14 +330,17 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
     } else if (node.__typename === "StatusContext" && typeof node.context === "string") {
       const githubStatus = String(node.state ?? "").toLowerCase(), pending = githubStatus === "pending" || githubStatus === "expected";
       const url = typeof node.targetUrl === "string" ? node.targetUrl : null;
-      if (/deploy|pages|vercel|netlify|cloudflare|preview/i.test(node.context)) {
-        deployments.push({ environment: node.context, state: githubStatus, description: typeof node.description === "string" ? node.description : null, url });
+      if (DEPLOYMENT_CONTEXT.test(node.context)) {
+        statusDeployments.push({ environment: node.context, state: githubStatus, description: typeof node.description === "string" ? node.description : null, url });
         if (node.isRequired !== true) continue;
       }
       checks.push({ name: node.context, status: pending ? "in_progress" : "completed", conclusion: pending ? null : githubStatus,
         detailsUrl: url, startedAt: null, completedAt: null, required: node.isRequired === true });
     } else throw failure.fallback();
   }
+  const deploymentCommit = nodes<{ commit?: { oid?: unknown; deployments?: unknown } }>(raw[DEPLOYMENTS_FIELD])[0]?.commit;
+  const deployments = mergeDeploymentCards(statusDeployments, deploymentCommit && deploymentCommit.oid === raw.headRefOid
+    ? nodes<GithubDeploymentNode>(deploymentCommit.deployments) : []);
   // Required checks that have not reported yet, as the server lists them; unknown when neither source was readable.
   const required = requiredNames(raw.baseRef, failedRequiredSources);
   const reported = new Set(checks.map(check => check.name));
@@ -431,7 +446,7 @@ export function projectCloudPrCommits(data: unknown): CloudPrCommit[] {
 }
 
 export type CloudPrTimelineItem = { kind: "review" | "comment"; id: number; author: string; authorAvatarUrl: string | null;
-  state: string; body: string; url: string; createdAt: number };
+  state: string; body: string; url: string; createdAt: number; editedAt: number | null };
 /** The REST login and avatar of a review or comment author. */
 function restActor(value: unknown): { login: string; avatarUrl: string | null } {
   const actor = record(value);
@@ -451,12 +466,15 @@ export function projectCloudPrTimeline(data: unknown): CloudPrTimelineItem[] {
     .map(row => {
       const actor = restActor(row.author);
       return { kind: "review" as const, id: id(row.databaseId), author: actor.login, authorAvatarUrl: actor.avatarUrl,
-        state: bounded(row.state, 64).toLowerCase(), body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt: restDate(row.submittedAt) };
+        state: bounded(row.state, 64).toLowerCase(), body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt: restDate(row.submittedAt), editedAt: null };
     });
   const comments = complete<Record<string, unknown>>(pr?.comments).map(row => {
     const actor = restActor(row.author);
+    // REST's `updated_at`, which the control plane reads, moves only on an edit.
+    const createdAt = restDate(row.createdAt), updatedAt = time(row.updatedAt);
     return { kind: "comment" as const, id: id(row.databaseId), author: actor.login, authorAvatarUrl: actor.avatarUrl,
-      state: "commented", body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt: restDate(row.createdAt) };
+      state: "commented", body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt,
+      editedAt: updatedAt !== null && updatedAt > createdAt ? updatedAt : null };
   });
   return [...reviews, ...comments].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
 }
@@ -482,7 +500,7 @@ const ThreadSchema = z.object({
   comments: z.object({ pageInfo: z.object({ hasNextPage: z.boolean() }), nodes: z.array(z.object({
     id: z.string().min(1).max(256), databaseId: z.number().int().positive().safe().nullable(), body: z.string().max(100_000), url: z.string(),
     author: z.object({ login: z.string().max(100), avatarUrl: z.string(), __typename: z.string().max(100) }).nullable(),
-    createdAt: dateSchema, updatedAt: dateSchema, originalCommit: z.object({ oid: shaSchema }).nullable(),
+    createdAt: dateSchema, updatedAt: dateSchema, lastEditedAt: dateSchema.nullable().optional(), originalCommit: z.object({ oid: shaSchema }).nullable(),
     diffHunk: z.string().max(100_000).optional(),
   })).max(50) }),
 });
@@ -511,7 +529,7 @@ function projectThread(thread: Thread): PrReviewThread {
     author: { login: row.author?.login ?? "Deleted account", avatarUrl: safeUrl(row.author?.avatarUrl),
       kind: row.author?.__typename === "Bot" ? "bot" as const : "human" as const },
     body: row.body.slice(0, 60_000), url: safeUrl(row.url), createdAt: Date.parse(row.createdAt), updatedAt: Date.parse(row.updatedAt),
-    commitSha: row.originalCommit?.oid ?? null,
+    editedAt: row.lastEditedAt ? Date.parse(row.lastEditedAt) : null, commitSha: row.originalCommit?.oid ?? null,
   })).filter(row => { bytes += Buffer.byteLength(JSON.stringify(row)); return bytes <= 256 * 1024; });
   const source = threadContext(thread);
   return { id: thread.id, path: thread.path, side: thread.diffSide, startLine: thread.startLine, line: thread.line,
@@ -589,6 +607,8 @@ type Lookup<T> = { name: CloudPrLookupName; query: string; variables: Record<str
   diffPath?: string;
   /** A REST path under the pinned repository read as JSON, in place of the GraphQL query; `project` gets its body. */
   restPath?: string;
+  /** A job log's REST path under the pinned repository; `project` gets the log's end (`checkLogTail`). */
+  logPath?: string;
   project(data: unknown, errors: Array<Record<string, unknown> | null>, held: CloudPrReaderCredential): T };
 
 /** The body as text, or null once it passes `maxBytes` (the rest is not read). */
@@ -630,6 +650,39 @@ async function unproducibleDiff(response: Response): Promise<CloudPrDiffUnavaila
   try { body = text ? JSON.parse(text) : null; } catch { /* not GitHub's error envelope */ }
   const errors = record(body)?.errors;
   return Array.isArray(errors) && errors.some(error => record(error)?.code === "too_large") ? "too_large" : "diff_unavailable";
+}
+
+/** GitHub refuses a whole diff past about 20,000 lines or 300 files, while its files listing gives each file's own
+ * patch, 100 per page, for at most 3,000 files. A full last page may hide more, so the listing is complete only below
+ * that cap. Review parses the listing as the whole diff, within the limit its status read already allows. */
+const FILES_PAGE = 100, MAX_FILES_PAGES = 30, MAX_FILES_DIFF_BYTES = 8 * 1024 * 1024;
+/** Listed diffs kept per revision (head and base fix their content), bounded by count and total size. */
+const MAX_LISTED_PATCHES = 16, MAX_LISTED_PATCH_CHARS = 4 * MAX_FILES_DIFF_BYTES;
+const listedPath = (value: unknown): string | null =>
+  typeof value === "string" && value.length > 0 && value.length <= 4096 && !/[\0\r\n]/.test(value) ? value : null;
+/** One page of the listing as Git's sections, which Review splits by `diff --git`; null for a row it cannot show
+ * exactly. A file without `patch` (binary, or its own diff too large) is a section without hunks. The mode lines only
+ * mark a file added or deleted: the listing does not carry its mode. */
+function projectCloudPrFilesPage(rows: unknown): string[] | null {
+  if (!Array.isArray(rows)) return null;
+  const sections: string[] = [];
+  for (const row of rows.map(record)) {
+    const path = listedPath(row?.filename), status = row?.status, patch = row?.patch;
+    if (!row || !path || typeof status !== "string" || (patch !== undefined && patch !== null && typeof patch !== "string")) return null;
+    const moved = status === "renamed" || status === "copied";
+    const from = moved ? listedPath(row.previous_filename) : path;
+    if (!from) return null;
+    const lines = [`diff --git a/${from} b/${path}`];
+    if (status === "added") lines.push("new file mode 100644");
+    else if (status === "removed") lines.push("deleted file mode 100644");
+    else if (moved) lines.push(`${status === "renamed" ? "rename" : "copy"} from ${from}`, `${status === "renamed" ? "rename" : "copy"} to ${path}`);
+    if (typeof patch === "string" && patch.length > 0) {
+      lines.push(status === "added" ? "--- /dev/null" : `--- a/${from}`, status === "removed" ? "+++ /dev/null" : `+++ b/${path}`);
+      lines.push(patch.replace(/\n$/, ""));
+    }
+    sections.push(`${lines.join("\n")}\n`);
+  }
+  return sections;
 }
 
 /** A cloud create's source picker: an organization and one repository, before any workspace exists. */
@@ -735,6 +788,21 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   /** Review diffs GitHub could not produce, by GitHub account, repository, branch, PR, head and base: not read again
    * for that revision unless the person retries. */
   const unproducible = new Map<string, CloudPrDiffUnavailable>();
+  /** Revisions whose whole diff GitHub refused as too large but whose files it listed: read from the listing again. */
+  const listedOnly = new Set<string>();
+  /** The diff assembled from the files listing, per revision: a refresh does not list every page again. */
+  const listedPatches = new Map<string, string>();
+  const keepListedPatch = (revision: string, patch: string): void => {
+    listedPatches.delete(revision);
+    if (patch.length > MAX_LISTED_PATCH_CHARS) return;
+    listedPatches.set(revision, patch);
+    let total = 0;
+    for (const kept of listedPatches.values()) total += kept.length;
+    for (const [key, kept] of listedPatches) {
+      if (listedPatches.size <= MAX_LISTED_PATCHES && total <= MAX_LISTED_PATCH_CHARS) break;
+      listedPatches.delete(key); total -= kept.length;
+    }
+  };
   /** GitHub's backoff per GitHub account: one account's exhausted quota never blocks another's reads. */
   const blocked = new Map<string, number>();
   /** The GitHub account a credential proves, or the token itself when the credential names none. */
@@ -862,6 +930,20 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         method: "GET", redirect: "error", signal: AbortSignal.timeout(30_000),
         headers: { authorization: `Bearer ${credential.accessToken}`, accept: "application/vnd.github.diff", "user-agent": "zeros-desktop" },
       });
+      if (lookup.logPath) {
+        const answer = await deps.githubFetch(`${api}/repos/${owner}/${name}${lookup.logPath}`, {
+          method: "GET", redirect: "manual", signal: AbortSignal.timeout(15_000),
+          headers: { authorization: `Bearer ${credential.accessToken}`, accept: "application/vnd.github+json", "user-agent": "zeros-desktop" },
+        });
+        if (![301, 302, 303, 307, 308].includes(answer.status)) return answer;
+        await answer.body?.cancel();
+        // GitHub redirects to the log's storage, a signed address read without the token.
+        const storage = new URL(answer.headers.get("location") ?? "");
+        if (storage.protocol !== "https:" || storage.username || storage.password) throw new TypeError("log storage");
+        return await deps.githubFetch(storage.toString(), {
+          method: "GET", redirect: "error", signal: AbortSignal.timeout(30_000), headers: { "user-agent": "zeros-desktop" },
+        });
+      }
       if (lookup.restPath) return await deps.githubFetch(`${api}/repos/${owner}/${name}${lookup.restPath}`, {
         method: "GET", redirect: "error", signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bearer ${credential.accessToken}`, accept: "application/vnd.github+json", "user-agent": "zeros-desktop" },
@@ -942,6 +1024,13 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       await response.body?.cancel();
       throw failure.unavailable({ cause: "status", status: response.status, lookup: lookup.name });
     }
+    if (lookup.logPath) {
+      const tail = await checkLogTail(response.body).catch((error: unknown) => {
+        throw failure.unavailable({ cause: thrown(error), lookup: lookup.name });
+      });
+      current();
+      return lookup.project(tail, [], held);
+    }
     // A diff is read only up to its limit, as the control plane reads it.
     let unread: CloudPrFailure["cause"] = "unreadable";
     const text = lookup.diffPath || lookup.restPath ? await boundedText(response, lookup.maxBytes).catch((error: unknown) => {
@@ -980,6 +1069,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         const field = path[0] === "repository" && path[1] === "pullRequest" ? PART_FIELDS.find(([name]) => name === path[2]) : undefined;
         if (source) failedRequired.add(source[source.length - 1]!);
         else if (field) for (const part of field[1]) failedParts.add(part);
+        else if (path[0] === "repository" && path[1] === "pullRequest" && OPTIONAL_FIELDS.has(String(path[2]))) continue;
         else throw failure.fallback();
       }
       if (!data || !sameIdentity(data, { ...request, prNumber }, held)) throw failure.fallback();
@@ -1032,6 +1122,33 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   const diffLookup = (prNumber: number): Lookup<string> => ({
     name: "diff", query: "", variables: {}, diffPath: `/pulls/${prNumber}`, maxBytes: MAX_DIFF_BYTES, project: text => String(text),
   });
+  /** One page of the PR's files listing, each file with its own patch (see `projectCloudPrFilesPage`). */
+  const filesLookup = (prNumber: number, page: number): Lookup<string[] | null> => ({
+    name: "diff", query: "", variables: {}, restPath: `/pulls/${prNumber}/files?per_page=${FILES_PAGE}&page=${page}`,
+    maxBytes: MAX_FILES_DIFF_BYTES, project: projectCloudPrFilesPage,
+  });
+  /** The PR's diff assembled from its files listing, or null when the listing definitively cannot show every file
+   * exactly: GitHub refuses it (406), a page passes the size limit, a row cannot be shown, or the 3,000-file cap may
+   * hide some. Any other error (a 5xx, a timeout, a rate limit, a refused credential, a change meanwhile) keeps its own
+   * meaning, so it stays retryable and is never kept as that revision's too_large. */
+  const listedDiff = async (request: ReadTarget, prNumber: number, started: number): Promise<string | null> => {
+    let text = "";
+    for (let page = 1; page <= MAX_FILES_PAGES; page++) {
+      const sections = await run(request, filesLookup(prNumber, page), started).catch((error: unknown) => {
+        const definitive = error instanceof CloudPrReadError && (
+          (error.code === "GITHUB_API_ERROR" && error.failure?.cause === "status" && error.failure.status === 406) ||
+          // `run` declines a REST body past the lookup's byte limit as inexact.
+          (error.code === "MAC_READ_UNAVAILABLE" && error.reason === "inexact"));
+        if (!definitive) throw error;
+        return null;
+      });
+      if (!sections) return null;
+      text += sections.join("");
+      if (text.length > MAX_FILES_DIFF_BYTES) return null;
+      if (sections.length < FILES_PAGE) return text;
+    }
+    return null;
+  };
   /** A check run's first page of annotations in the pinned repository, as one plain-text reason. */
   const annotationsLookup = (checkRunId: number): Lookup<{ reason: string | null }> => ({
     name: "annotations", query: "", variables: {}, restPath: `/check-runs/${checkRunId}/annotations?per_page=${CHECK_ANNOTATIONS_PAGE}`,
@@ -1042,6 +1159,11 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       return { reason: checkRunAnnotationsReason(data.map(record).filter((row): row is Record<string, unknown> => row !== null).map(row =>
         ({ annotation_level: text(row.annotation_level), title: text(row.title), message: text(row.message) }))) ?? null };
     },
+  });
+  /** A GitHub Actions job's log in the pinned repository (its check run ID is the job's): its end. */
+  const logLookup = (checkRunId: number): Lookup<{ log: string | null; truncated: boolean }> => ({
+    name: "log", query: "", variables: {}, logPath: `/actions/jobs/${checkRunId}/logs`, maxBytes: 0,
+    project: data => data as { log: string | null; truncated: boolean },
   });
   /** A cloud create's branches or open PRs, only for exactly the requested repository as the connection's account. */
   const sourcesLookup = (request: ReadTarget, kind: CloudSourceRequest["kind"]): Lookup<CloudSourceBranch[] | CloudSourcePr[]> => ({
@@ -1120,7 +1242,8 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       return answered;
     },
     /** The PR's published diff, as the control plane's `gh.prReviewDiff` reads it: the head and base must not move
-     * while the patch is read. A diff GitHub cannot produce (406) is that revision's answer, not a fallback. */
+     * while the patch is read. A diff GitHub cannot produce (406) is that revision's answer, not a fallback; one too
+     * large for a single reply is assembled from the PR's files listing first (`listedDiff`). */
     async diff(value: unknown): Promise<CloudPrReviewDiff | CloudPrReviewDiffUnavailable> {
       const parsed = CloudPrStatusRequestSchema.safeParse(value);
       if (!parsed.success) throw failure.fallback("invalid_request");
@@ -1130,27 +1253,43 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const before = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
       const revision = JSON.stringify([resolved.read.githubUserId, resolved.read.repositoryId, resolved.read.branch, prNumber,
         before.headSha, before.baseSha]);
-      if (parsed.data.retry) unproducible.delete(revision);
+      if (parsed.data.retry) { unproducible.delete(revision); listedOnly.delete(revision); listedPatches.delete(revision); }
       const unavailable = async (why: CloudPrDiffUnavailable): Promise<CloudPrReviewDiffUnavailable> => {
         if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
         unproducible.delete(revision); unproducible.set(revision, why);
         while (unproducible.size > 64) unproducible.delete(unproducible.keys().next().value!);
         return { unavailable: why, ...before };
       };
+      /** A diff too large for one reply is read file by file; too_large stands only when that cannot be read either. */
+      const listed = async (): Promise<string | CloudPrReviewDiffUnavailable> => {
+        listedOnly.delete(revision); listedOnly.add(revision);
+        while (listedOnly.size > 64) listedOnly.delete(listedOnly.values().next().value!);
+        const text = await listedDiff(resolved.read, prNumber, started);
+        if (text === null) return unavailable("too_large");
+        fromListing = true;
+        return text;
+      };
       const known = unproducible.get(revision);
       if (known) return unavailable(known);
-      const patch = await run(resolved.read, diffLookup(prNumber), started).catch(async (error: unknown) => {
+      const kept = listedPatches.get(revision);
+      if (kept !== undefined) {
+        if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+        return { ...before, patch: kept };
+      }
+      let fromListing = false;
+      const patch = await (listedOnly.has(revision) ? listed() : run(resolved.read, diffLookup(prNumber), started).catch(async (error: unknown) => {
         if (!(error instanceof CloudPrReadError) || !error.unproducible) throw error;
         // The diff is read by PR number: a head or base that moved meanwhile may be the revision GitHub refused, so the
         // refusal is that revision's only while both are unchanged; otherwise it is an ordinary GitHub error.
         const after = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
         if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.unavailable(error.failure!);
-        return unavailable(error.unproducible);
-      });
+        return error.unproducible === "too_large" ? listed() : unavailable(error.unproducible);
+      }));
       if (typeof patch !== "string") return patch;
       const after = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
       if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
       if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+      if (fromListing) keepListedPatch(revision, patch);
       return { ...before, patch };
     },
     /** A failed check run's annotations, as the control plane's `gh.prCheckAnnotations` reads them: only while the PR is
@@ -1164,6 +1303,21 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const before = await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
       const result = await run(resolved.read, annotationsLookup(parsed.data.checkRunId), started);
       // As for a diff: the PR must still be the pinned branch's own, at the same revision, once the read is done.
+      const after = await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
+      if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+      return result;
+    },
+    /** A GitHub Actions job's log, as the control plane's `gh.prCheckLog` reads it: only while the PR is the pinned
+     * branch's own, read as the cloud connection's account. */
+    async log(value: unknown): Promise<{ log: string | null; truncated: boolean }> {
+      const parsed = CloudPrCheckAnnotationsRequestSchema.safeParse(value);
+      if (!parsed.success) throw failure.fallback("invalid_request");
+      const started = epoch;
+      const resolved = await target(parsed.data);
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+      const before = await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
+      const result = await run(resolved.read, logLookup(parsed.data.checkRunId), started);
       const after = await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
       if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
       if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
@@ -1192,6 +1346,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     /** Account change or sign-out: replies to earlier reads are not delivered. */
     clear(): void {
       epoch++; flights.clear(); discoveries.clear(); accounts.clear(); documents.clear(); blocked.clear(); unproducible.clear();
+      listedOnly.clear(); listedPatches.clear();
     },
     /** The GitHub App credential changed: reads in flight start once more with the current one. */
     credentialChanged(): void { credentialEpoch++; },

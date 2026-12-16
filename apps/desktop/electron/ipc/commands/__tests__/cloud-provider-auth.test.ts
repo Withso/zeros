@@ -22,6 +22,7 @@ const deps = vi.hoisted(() => ({
   readFile: vi.fn(),
   close: vi.fn(),
   rm: vi.fn(),
+  secret: vi.fn(),
 }));
 vi.mock("electron", () => ({
   app: { getPath: () => "/fixture/native" },
@@ -33,6 +34,7 @@ vi.mock("node:fs/promises", () => ({
   open: deps.open,
   rm: deps.rm,
 }));
+vi.mock("../../../secret-store", () => ({ getSecret: deps.secret }));
 vi.mock("../../../workos-desktop-account", () => ({ controlPlaneBaseUrl: deps.baseUrl }));
 vi.mock("../../../control-plane-fetch", () => ({ controlPlaneFetch: deps.fetch }));
 vi.mock("../../../provider-subscription-drivers", () => ({ createSubscriptionDriver: deps.driver }));
@@ -46,7 +48,7 @@ vi.mock("../provider-subscription", () => ({ resolveRuntime: deps.runtime }));
 vi.mock("../../../../../control-plane/src/cloud/channels.json", () => ({
   default: { development: true, alpha: true, production: false },
 }));
-import { cloudProviderAuth, stopCloudProviderAuth } from "../cloud-provider-auth";
+import { cloudProviderAuth, cloudProviderImportMacKey, stopCloudProviderAuth } from "../cloud-provider-auth";
 
 const session = { sub: "fixture-member", accountId: "fixture-account", sessionId: "fixture-session", accessToken: "fixture-workos-access" };
 const directory = "/fixture/native/cloud-provider-auth/codex-fixture";
@@ -242,5 +244,64 @@ describe("cloud account enrollment IPC without workspace execution", () => {
     expect(status.error).toBe("You signed in, but Zeros could not save this cloud connection. Try again.");
     expect(status.credential).toBeUndefined();
     expect(JSON.stringify(status)).not.toMatch(/fixture-native|fixture-workos|nativeCache|refresh_token/);
+  });
+});
+
+describe("cloud import of this Mac's saved API key", () => {
+  const macKey = "fixture-mac-api-key";
+  function request(provider: "claude" | "codex" | "cursor" = "claude") {
+    return { organizationId: randomUUID(), provider, credentialId: randomUUID(), operationId: randomUUID(), displayName: "Claude Code API" };
+  }
+  const importKey = (args: Record<string, unknown>) => cloudProviderImportMacKey(args, event());
+  beforeEach(() => {
+    deps.secret.mockReturnValue(macKey);
+    deps.fetch.mockImplementation(async (url: string, input: RequestInit) => Response.json({ credential: {
+      id: new URL(url).pathname.split("/")[3], kind: (JSON.parse(String(input.body)) as { material: { kind: string } }).material.kind,
+      displayName: "Claude Code API", revision: 1, revoked: false, connectionMethod: "api",
+    } }));
+  });
+
+  it.each([["claude", "anthropic-api-key"], ["codex", "openai-api-key"], ["cursor", "cursor-api-key"]] as const)(
+    "reads the %s key in main and saves it straight to the control plane", async (provider, account) => {
+      const args = request(provider);
+      const credential = await importKey(args);
+      expect(deps.secret).toHaveBeenCalledExactlyOnceWith(account);
+      const [url, input] = deps.fetch.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe(`https://api.example.test/v1/cloud-agent-credentials/${args.credentialId}`);
+      expect(input).toMatchObject({ method: "PUT", redirect: "error", headers: {
+        authorization: `Bearer ${session.accessToken}`, "Idempotency-Key": args.operationId } });
+      expect(JSON.parse(String(input.body))).toEqual({ organizationId: args.organizationId, operationId: args.operationId,
+        expectedRevision: 0, displayName: args.displayName, material: { kind: `${provider}-api-key`, apiKey: macKey } });
+      expect(credential).toEqual({ id: args.credentialId, kind: `${provider}-api-key`, displayName: "Claude Code API",
+        revision: 1, revoked: false, connectionMethod: "api" });
+      expect(JSON.stringify(credential)).not.toContain(macKey);
+    });
+
+  it.each(["apiKey", "account"])("rejects a renderer-supplied %s before reading any secret", async key => {
+    await expect(importKey({ ...request(), [key]: "injected" })).rejects.toThrow("Invalid cloud account connection request.");
+    expect(deps.secret).not.toHaveBeenCalled();
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses without a main session or a saved key", async () => {
+    deps.session.mockResolvedValueOnce(null);
+    await expect(importKey(request())).rejects.toThrow("Sign in to connect a cloud agent account.");
+    expect(deps.secret).not.toHaveBeenCalled();
+    deps.secret.mockReturnValue(null);
+    await expect(importKey(request())).rejects.toThrow("No API key is saved on this Mac.");
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it("reports a fixed failure that never carries the key", async () => {
+    deps.fetch.mockRejectedValue(new Error(`upstream echoed ${macKey}`));
+    const failure = await Promise.resolve(importKey(request())).then(() => new Error("resolved"), (error: unknown) => error as Error);
+    expect(failure.message).toBe("Zeros could not save this cloud connection. Try again.");
+    expect(failure.message).not.toContain(macKey);
+  });
+
+  it("refuses while cloud is paused in this channel", async () => {
+    vi.stubEnv("ZEROS_CHANNEL", "stable");
+    await expect(importKey(request())).rejects.toThrow(/not available.*channel/i);
+    expect(deps.secret).not.toHaveBeenCalled();
   });
 });

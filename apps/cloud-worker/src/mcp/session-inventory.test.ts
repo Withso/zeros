@@ -13,6 +13,13 @@ describe("cloud MCP session inventory", () => {
     expect(snapshot.groups![0]!.entries.map(entry => entry.status)).toEqual(["deferred", "unverified"]);
   });
 
+  it("keeps tool counts on grouped rows only", () => {
+    const snapshot = mcpInventory([{ id: "a", name: "a", status: "connected", toolCount: 3 }], "ready");
+    expect(sessionToolsInventorySnapshotSchema.parse(snapshot)).toEqual(snapshot);
+    expect(snapshot.entries).toEqual([{ id: "a", name: "a", status: "connected" }]);
+    expect(snapshot.groups![0]!.entries[0]!.toolCount).toBe(3);
+  });
+
   it("bounds long native names without merging rows", () => {
     const long = "x".repeat(600);
     expect(mcpRowIdentity(long)).toMatchObject({ id: expect.stringMatching(/^mcp:[a-f0-9]{64}$/), name: "x".repeat(512) });

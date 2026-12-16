@@ -1,7 +1,7 @@
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
-import type { CloudTurnEnding } from "./cloud-turn-presentation";
+import type { CloudTurnEnding, CloudTurnStopCause } from "./cloud-turn-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 // ──────────────────────────────────────────────────────────
 // TurnFooter — the footer below a settled turn's answer
@@ -62,6 +62,7 @@ import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
 import { AgentNoticeText } from "./agent-notice";
 import { TurnFailureCard } from "./turn-failure-card";
+import { ContextFullCard } from "./context-full-card";
 import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
@@ -115,6 +116,12 @@ export function isInterruptedTurn(
     turn?.stopReason === "cancelled"
   );
 }
+
+/** A cloud turn the control plane stopped on its own names why, never a person's Stop. */
+const CLOUD_STOP_CAUSE_LABELS: Record<CloudTurnStopCause, string> = {
+  worker_silent: "CLOUD COMPUTER STOPPED RESPONDING",
+  idle_stop: "CLOUD COMPUTER WENT TO SLEEP",
+};
 
 // Named endings use text-only pills with no severity dot, so every terminal
 // state reads in one glance from the label alone.
@@ -178,6 +185,7 @@ export function settledTurnFailurePresentation(
 ): { card: TurnFailure | null; label: string | null } {
   if (!failure) return { card: null, label: null };
   if (isLatestTurn) return { card: failure, label: null };
+  if (failure.contextFull) return { card: null, label: "PROMPT TOO LONG" };
   if (failure.kind === WORKSPACE_START_FAILED) return { card: null, label: "WORKSPACE FAILED TO START" };
   const label = turnFooterFailureLabel({
     kind: failure.kind as AgentFailure["kind"],
@@ -186,6 +194,15 @@ export function settledTurnFailurePresentation(
     ...(failure.cloud ? { cloud: failure.cloud } : {}),
   });
   return { card: null, label: label ?? "AGENT STOPPED" };
+}
+
+/** The turn ended because the conversation no longer fits the model's
+ *  context: Claude's prompt_too_long stop or Codex's contextWindowExceeded. */
+export function contextFullEnding(
+  stopReasons: readonly (string | null | undefined)[],
+  failure: TurnFailure | null,
+): boolean {
+  return stopReasons.includes("prompt_too_long") || !!failure?.contextFull;
 }
 
 /** Recoverable endings that get a one-click Continue on
@@ -202,13 +219,14 @@ export function continuableStopReason(
 }
 
 export function turnFooterStatusLabel(
-  turn: Pick<TurnInfo, "status" | "stopReason"> | null,
+  turn: (Pick<TurnInfo, "status" | "stopReason"> & { stopCause?: CloudTurnStopCause }) | null,
   fallbackStopReason?: string | null,
   fallbackStatusLabel?: string | null,
   retrying?: boolean,
   recovered?: boolean,
 ): string | null {
-  if (isInterruptedTurn(turn, fallbackStopReason)) return "STOPPED BY USER";
+  if (isInterruptedTurn(turn, fallbackStopReason))
+    return turn?.stopCause ? CLOUD_STOP_CAUSE_LABELS[turn.stopCause] : "STOPPED BY USER";
   // A named stop reason beats the generic failure labels: these
   // turns SETTLED (with a named cause), they didn't fail.
   const named =
@@ -466,6 +484,9 @@ interface TurnFooterProps {
   receiptState?: CloudV2PromptState;
   presentation?: CloudTurnEnding;
   onRetry?: () => Promise<void>;
+  /** Compacts the provider's context, then retries this turn. Absent when the
+   *  agent has no compaction; a full-context ending then offers Retry. */
+  onCompactAndRetry?: () => Promise<void>;
   onRetryNewChat?: () => Promise<void>;
   onRetryNewChatIntent?: () => void;
   onReconnect?: (provider?: string) => void;
@@ -512,6 +533,7 @@ export const TurnFooter = memo(function TurnFooter({
   receiptState,
   presentation,
   onRetry,
+  onCompactAndRetry,
   onRetryNewChat,
   onRetryNewChatIntent,
   onReconnect,
@@ -756,7 +778,7 @@ export const TurnFooter = memo(function TurnFooter({
   });
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
-  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn;
+  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null, stopCause: presentation.stopCause } : turn;
   const commandCompletionLabel = !retrying && !turn?.usage &&
     (!turn?.agentId || turn.agentId === "opencode") &&
     (!footerTurn || footerTurn.status === "completed" && (!footerTurn.stopReason || footerTurn.stopReason === "end_turn")) &&
@@ -777,6 +799,10 @@ export const TurnFooter = memo(function TurnFooter({
   // follows a turn that already did work; other providers resend.
   const continueTurn = !!settledFailure.card && agentFamily(turn?.agentId ?? provider ?? null) === "cursor" &&
     !isCloudWorkspace(folder ?? undefined) && turnProducedWork(events);
+  // A full context ends the last turn with one recovery card instead of the
+  // failure card or the PROMPT TOO LONG pill.
+  const contextFull = !readOnly && !!isLastTurn && !retrying && (!!onCompactAndRetry || !!onRetry) &&
+    contextFullEnding([footerTurn?.stopReason, fallbackStopReason], cardFailure);
   // The below-footer Continue row (last turn only).
   const continueReason =
     !readOnly && isLastTurn && onContinue
@@ -784,7 +810,7 @@ export const TurnFooter = memo(function TurnFooter({
       : null;
   const footer = (
     <>
-      {settledFailure.card && (
+      {settledFailure.card && !contextFull && (
         <TurnFailureCard
           failure={settledFailure.card}
           providerName={providerName}
@@ -799,7 +825,7 @@ export const TurnFooter = memo(function TurnFooter({
         />
       )}
       <div className="mt-1 flex flex-wrap items-center gap-x-0.5 gap-y-1.5 text-xs">
-        {statusLabel && !settledFailure.card && (
+        {statusLabel && !settledFailure.card && !contextFull && (
           <div className="basis-full">
             <Badge variant="outline">{statusLabel}</Badge>
           </div>
@@ -810,7 +836,7 @@ export const TurnFooter = memo(function TurnFooter({
           </div>
         )}
         <div data-turn-footer-actions="" className={cn("flex shrink-0 items-center gap-x-0.5", !isLastTurn && OLDER_TURN_ACTIONS_REVEAL)}>
-          <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage}
+          <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage} run={turn?.run}
             startedAt={durationStart} endedAt={durationStart + durationMs}
             durationMs={durationMs} enabled={surfaceActive && !provisional} />
           <Tooltip label={copied ? "Copied" : "Copy output"}>
@@ -924,6 +950,10 @@ export const TurnFooter = memo(function TurnFooter({
           onReviewIntent={() => warmTurnChanges(turn)}
           previewEnabled={surfaceActive && checkpoints}
         />
+      )}
+
+      {contextFull && (
+        <ContextFullCard onCompactAndRetry={onCompactAndRetry} onRetry={onRetry} />
       )}
 
       {/* Turn-end action on its OWN row below the footer, only for the

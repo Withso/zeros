@@ -299,6 +299,14 @@
         "show_all_steps": {
           "type": "boolean"
         },
+        "terminal_scrollback_bytes": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "wait_for_all_checks": {
+          "type": "boolean"
+        },
         "internal": {
           "type": "object",
           "propertyNames": {

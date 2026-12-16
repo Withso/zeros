@@ -315,6 +315,8 @@ public struct CloudPromptPlanReviewValue<Format: CloudPromptFormat>: Codable, Se
     }
 }
 
+extension CloudPromptPlanReviewValue: Equatable where Format.Decision: Equatable {}
+
 public enum CloudPromptPlanDecision: String, Codable, Sendable {
     case approve
     case reject
@@ -354,6 +356,14 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
         self.prompt = prompt
         self.startedAt = startedAt
         self.bubble = bubble
+    }
+}
+
+extension CloudPromptBodyValue where Format.Mode == CloudPromptMode {
+    /// The same request, as a steer of the chat's running turn.
+    public var steering: Self {
+        Self(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort, mode: .steer,
+             permissionMode: permissionMode, planReview: planReview, prompt: prompt, startedAt: startedAt, bubble: bubble)
     }
 }
 

@@ -279,6 +279,7 @@ describe("session inventory compatibility", () => {
       expect(await inventory(query)).toBe(connected);
       expect(await inventory(query)).toBe(connected);
       expect(read.mock.calls.map(([op]) => op)).toEqual([
+        "tools.session.countedInventory",
         "tools.session.scopedInventory",
         "tools.session.inventory",
         "tools.session.list",
@@ -294,7 +295,7 @@ describe("session inventory compatibility", () => {
     "retains grouped inventory on an older host (%s)",
     async (code) => {
       const read = vi.fn(async (op: string) => {
-        if (op === "tools.session.scopedInventory")
+        if (op === "tools.session.countedInventory" || op === "tools.session.scopedInventory")
           throw Object.assign(
             new Error(
               code === "CLOUD_V2_UNSUPPORTED"
@@ -309,6 +310,7 @@ describe("session inventory compatibility", () => {
       await inventory(query);
       await inventory(query);
       expect(read.mock.calls.map(([op]) => op)).toEqual([
+        "tools.session.countedInventory",
         "tools.session.scopedInventory",
         "tools.session.inventory",
         "tools.session.inventory",

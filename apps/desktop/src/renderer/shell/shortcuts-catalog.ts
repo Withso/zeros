@@ -61,6 +61,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["keyboard", "keys", "cheatsheet", "help", "palette"],
       },
       {
+        id: "open-settings",
+        label: "Open Settings",
+        keys: ["⌘,"],
+        keywords: ["preferences", "options", "configuration"],
+      },
+      {
         id: "open-folder",
         label: "Open folder…",
         keys: ["⇧⌘O"],
@@ -118,6 +124,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Open Browser",
         keys: ["⇧⌘B"],
         keywords: ["web", "url", "site", "internet", "right panel"],
+      },
+      {
+        id: "browser-design-mode",
+        label: "Toggle Design Mode (in Browser)",
+        keys: ["⇧⌘D"],
+        keywords: ["browser", "annotate", "pick", "element", "inspect"],
       },
       {
         id: "focus-terminal",
@@ -197,6 +209,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["transcript", "clipboard", "export", "share"],
       },
       {
+        id: "fork-chat",
+        label: "Fork chat to new tab",
+        keys: ["⌥⌘↵"],
+        keywords: ["branch", "duplicate", "copy", "transcript", "turn"],
+      },
+      {
         id: "previous-chat",
         label: "Previous chat tab (outside composer)",
         keys: ["⌘←"],
@@ -215,6 +233,18 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["agent", "conversation", "switch", "cycle", "composer", "bracket"],
       },
       {
+        id: "parent-session",
+        label: "Previous or next parent session",
+        keys: ["⌘[", "⌘]"],
+        keywords: ["session", "child", "subagent", "switch", "bracket"],
+      },
+      {
+        id: "next-chat-needs-you",
+        label: "Next chat that needs you",
+        keys: ["⇧⌘U"],
+        keywords: ["unread", "question", "approval", "attention", "waiting", "jump"],
+      },
+      {
         id: "previous-message",
         label: "Previous user message (outside composer)",
         keys: ["⌘↑"],
@@ -225,6 +255,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Next user message (outside composer)",
         keys: ["⌘↓"],
         keywords: ["jump", "scroll", "down"],
+      },
+      {
+        id: "add-selection-to-chat",
+        label: "Add selected text to the chat",
+        keys: ["⌘L"],
+        keywords: ["selection", "quote", "reply", "context", "file", "code"],
       },
       {
         id: "open-model-picker",
@@ -249,6 +285,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Toggle Fast mode (in composer)",
         keys: ["⇧⌘E"],
         keywords: ["model", "fast", "speed"],
+      },
+      {
+        id: "attach-files",
+        label: "Attach files (in composer)",
+        keys: ["⌘U"],
+        keywords: ["attachment", "file", "upload", "image", "picker", "add"],
       },
       {
         id: "cycle-permission-mode",
@@ -299,6 +341,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["submit", "queue", "flush"],
       },
       {
+        id: "move-queued-message",
+        label: "Move queued message",
+        keys: ["⌥↑", "⌥↓"],
+        keywords: ["queue", "reorder", "order", "up", "down"],
+      },
+      {
         id: "stop-agent",
         label: "Stop agent",
         keys: ["⇧⌘⌫"],
@@ -333,6 +381,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Create a workspace from a branch or PR",
         keys: ["⇧⌘N"],
         keywords: ["new", "pull request", "existing", "tab"],
+      },
+      {
+        id: "create-workspace-without-sending",
+        label: "Create a workspace without sending the prompt",
+        keys: ["⌥↵"],
+        keywords: ["new", "draft", "unsent", "hold", "prompt"],
       },
       {
         id: "close-tab",
@@ -384,9 +438,9 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       },
       {
         id: "open-worktree",
-        label: "Open workspace in default app",
+        label: "Open the shown file, or the workspace, in default app",
         keys: ["⌘O"],
-        keywords: ["editor", "external", "worktree", "reveal"],
+        keywords: ["editor", "external", "worktree", "reveal", "file"],
       },
       {
         id: "copy-workspace-path",
@@ -395,10 +449,82 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["worktree", "clipboard", "directory"],
       },
       {
+        id: "copy-link",
+        label: "Copy chat or workspace link",
+        keys: ["⇧⌘C"],
+        keywords: ["share", "url", "deep link", "clipboard"],
+      },
+      {
         id: "toggle-file-viewed",
         label: "Mark the file on screen viewed or unviewed",
         keys: ["⌥⌘V"],
         keywords: ["changes", "diff", "review", "reviewed", "checkbox"],
+      },
+      {
+        id: "previous-review-comment",
+        label: "Previous comment in Changes",
+        keys: ["⌥⌘K"],
+        keywords: ["changes", "diff", "review", "discussion", "jump"],
+      },
+      {
+        id: "next-review-comment",
+        label: "Next comment in Changes",
+        keys: ["⌥⌘J"],
+        keywords: ["changes", "diff", "review", "discussion", "jump"],
+      },
+      {
+        id: "toggle-file-preview",
+        label: "Switch between preview and code",
+        keys: ["⌘E"],
+        keywords: ["files", "markdown", "svg", "html", "source", "rendered", "view"],
+      },
+      {
+        id: "save-file",
+        label: "Save file (in the file editor)",
+        keys: ["⌘S"],
+        keywords: ["write", "editor", "source"],
+      },
+      {
+        id: "git-show-uncommitted",
+        label: "Show uncommitted changes",
+        keys: ["⇧⌘C"],
+        keywords: ["git", "changes", "diff", "working tree"],
+      },
+      {
+        id: "git-create-pr",
+        label: "Create pull request",
+        keys: ["⇧⌘P"],
+        keywords: ["git", "pr", "open"],
+      },
+      {
+        id: "git-commit-and-push",
+        label: "Commit and push",
+        keys: ["⇧⌘K"],
+        keywords: ["git", "commit", "push", "publish"],
+      },
+      {
+        id: "git-pull",
+        label: "Pull",
+        keys: ["⌥⌘L"],
+        keywords: ["git", "fetch", "update", "latest"],
+      },
+      {
+        id: "git-merge",
+        label: "Merge pull request",
+        keys: ["⇧⌘M"],
+        keywords: ["git", "pr", "land"],
+      },
+      {
+        id: "git-fix-checks",
+        label: "Fix failing checks",
+        keys: ["⇧⌘X"],
+        keywords: ["git", "ci", "failing", "errors", "tests"],
+      },
+      {
+        id: "git-open-on-github",
+        label: "Open on GitHub",
+        keys: ["⇧⌘G"],
+        keywords: ["git", "pr", "repository", "browser"],
       },
     ],
   },

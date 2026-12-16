@@ -110,6 +110,7 @@ import { contextGraphArchivePaths } from "../files/context-graph";
 import { resolveArchiveScript, resolveRepoScript } from "../settings/repo-scripts";
 import { opSettingsResolve } from "../settings/ops";
 import { validateWorkspacesPath } from "../settings/workspaces-path";
+import { assertHostWorkspacePath, hostWorkspacesRoot } from "./host-git-environment";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
   personalWorkspaceRoot,
@@ -157,6 +158,8 @@ import type {
 import type { RepoTaskBoundaryFactory } from "../agents/containment/types";
 
 const PROVISION_PATHS_META_KEY = "create.provision-paths.v1";
+/** Host-internal: which accepted remote operation created this workspace. */
+export const HOST_OPERATION_META_KEY = "host.create-operation.v1";
 const WORKTREE_REMOVE_TIMEOUT_MS = 30_000;
 const LEGACY_ATTACHMENT_ARCHIVE_PATHS = [
   ".context/.gitignore",
@@ -476,7 +479,7 @@ async function resolveWorktreeBase(
     const commit = internal.exactBaseCommit.toLowerCase();
     if (
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
-      !(await refExists(input.repoRoot, `${commit}^{commit}`))
+      !(await localCommitAvailable(input.repoRoot, commit))
     ) {
       throw new GitError({
         code: "VALIDATION_FAILED",
@@ -487,10 +490,14 @@ async function resolveWorktreeBase(
     return { baseRef: commit, baseBranch: commit };
   }
   if (input.basePullRequest) {
-    return resolvePullRequestBase(input.repoRoot, input.basePullRequest);
+    return resolvePullRequestBase(
+      input.repoRoot,
+      input.targetBranch ? { ...input.basePullRequest, targetBranch: input.targetBranch } : input.basePullRequest,
+    );
   }
   const unborn = !(await refExists(input.repoRoot, "HEAD"));
   const remote = resolveRepoGit(input.repoRoot).remote;
+  if (input.automation === "off") return resolveOfflineWorktreeBase(input, unborn, remote);
   if (unborn && !input.baseBranch) {
     const empty = await emptyPushDestination(input.repoRoot, remote, { direction: "fetch" });
     if (empty) return { baseRef: null, baseBranch: empty.branch };
@@ -500,15 +507,18 @@ async function resolveWorktreeBase(
     const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
     if (!selected) return { baseRef: input.baseBranch, baseBranch: input.baseBranch };
     if (input.continueSource) {
-      // Only the repository default starts a plain new branch. Any other
-      // source is continued: start from it, push to it, target the default.
-      // A repository whose default can't be resolved (e.g. a detached root
-      // with no remote) keeps the selected branch as its target, as before.
-      const fallback = await resolveDefaultWorktreeBase(input, unborn, remote).catch(() => null);
-      if (fallback && selected.branch !== fallback.baseBranch) {
+      // Only the target itself starts a plain new branch. Any other source is
+      // continued: start from it, push to it, target the chosen target branch
+      // or else the default. A repository whose default can't be resolved
+      // (e.g. a detached root with no remote) keeps the selected branch as its
+      // target, as before.
+      const target = input.targetBranch
+        ? assertSafeGitRef(input.targetBranch, "target branch")
+        : (await resolveDefaultWorktreeBase(input, unborn, remote).catch(() => null))?.baseBranch;
+      if (target && selected.branch !== target) {
         return {
           baseRef: input.baseBranch,
-          baseBranch: fallback.baseBranch,
+          baseBranch: target,
           push: { remote: selected.remote ?? remote, branch: selected.branch },
         };
       }
@@ -516,6 +526,49 @@ async function resolveWorktreeBase(
     return { baseRef: input.baseBranch, baseBranch: selected.branch };
   }
   return resolveDefaultWorktreeBase(input, unborn, remote);
+}
+
+/** Host mode: the base comes from refs already in the repository. Nothing is
+ * fetched or probed over the network, and the chosen commit must exist. */
+async function resolveOfflineWorktreeBase(
+  input: CreateWorkspaceInput,
+  unborn: boolean,
+  remote: string,
+): Promise<WorktreeBase> {
+  let base: WorktreeBase;
+  if (input.baseBranch) {
+    const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
+    base = { baseRef: input.baseBranch, baseBranch: selected?.branch ?? input.baseBranch };
+  } else {
+    const { baseBranch: settingBase, baseBranchExplicit } = resolveRepoGit(input.repoRoot);
+    const hasRemote = await repoHasRemote(input.repoRoot, remote);
+    const def = (baseBranchExplicit ? settingBase : null) ??
+      (hasRemote ? await detectRemoteDefaultBranch(input.repoRoot, remote, { offline: true }) : null) ??
+      settingBase;
+    if (hasRemote && def && (await refExists(input.repoRoot, `refs/remotes/${remote}/${def}`))) {
+      base = { baseRef: `${remote}/${def}`, baseBranch: def };
+    } else if (def && (await refExists(input.repoRoot, `refs/heads/${def}`))) {
+      base = { baseRef: def, baseBranch: def };
+    } else {
+      if (unborn) throw new GitError({ code: "VALIDATION_FAILED", message: NO_COMMITS_MESSAGE });
+      const head = await currentBranchName(input.repoRoot);
+      base = { baseRef: head, baseBranch: head };
+    }
+  }
+  if (base.baseRef !== null) assertSafeGitRef(base.baseRef, "baseRef");
+  if (base.baseRef === null || !(await localCommitAvailable(input.repoRoot, base.baseRef))) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "The workspace base isn't available in this repository on the host.",
+    });
+  }
+  return base;
+}
+
+/** The start point already resolves to a commit in this repository. Shared by
+ * every path that must not fetch: exact copy bases and host-mode creates. */
+async function localCommitAvailable(repoRoot: string, ref: string): Promise<boolean> {
+  return refExists(repoRoot, `${ref}^{commit}`);
 }
 
 /** A picker ref's plain branch name, and its remote for a remote-tracking ref. */
@@ -541,6 +594,13 @@ async function resolveDefaultWorktreeBase(
   unborn: boolean,
   remote: string,
 ): Promise<WorktreeBase> {
+  // Host mode never fetches; resolveOfflineWorktreeBase is its only base path.
+  if (input.automation === "off") {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "createWorkspace: a host-mode base is resolved from local refs only",
+    });
+  }
   const {
     baseBranch: settingBase,
     baseBranchExplicit,
@@ -797,6 +857,9 @@ export interface CreateWorkspaceInput extends CreateWorkspaceOptions {
   /** With a `baseBranch` other than the repository default, start a fresh
    *  branch from it that pushes back to that branch and targets the default. */
   continueSource?: boolean;
+  /** Create's chosen target: replaces the default (with `continueSource`) or
+   *  the pull request's base (with `basePullRequest`) as the workspace target. */
+  targetBranch?: string;
   /** Run the repo's resolved `scripts.setup` after the worktree is created.
    *  Defaults to true (local desktop). The REMOTE create path sets this false:
    *  a relay client must not be able to trigger host shell execution from the
@@ -805,7 +868,9 @@ export interface CreateWorkspaceInput extends CreateWorkspaceOptions {
   /** A workspace id previously reserved by prepareWorkspaceCreate. The id is
    *  the ONLY identity the caller passes back — the path is always re-derived
    *  from trusted repo/branch metadata here, so a tampered path can't escape.
-   *  Prepare is metadata-only; `git worktree add` creates the directory. */
+   *  Prepare is metadata-only; `git worktree add` creates the directory.
+   *  With `automation: "off"` the host reserves this id on its own, without a
+   *  prepared branch, so an interrupted create can be matched to its journal. */
   preparedId?: string;
   /** The branch name reserved alongside `preparedId` — the renderer shows it
    *  as the workspace's display name from the first frame, so the create must
@@ -983,7 +1048,23 @@ function managedRepositoryDirectory(
     : preferred;
 }
 
+/** Host creation (automation off) only runs inside a host profile, and its
+ * checkout must physically sit in the profile's workspace root. */
+function hostContainment(workspacePath: string): void {
+  if (!hostWorkspacesRoot())
+    throw new GitError({ code: "VALIDATION_FAILED", message: "createWorkspace: automation off is for a host profile only" });
+  try {
+    assertHostWorkspacePath(workspacePath);
+  } catch (error) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: `createWorkspace: ${(error as Error).message}` });
+  }
+}
+
 function workspaceContainer(repoRoot: string, repoSlug: string): string {
+  // A host profile ignores the person's workspaces.path preference: its
+  // checkouts stay inside the profile.
+  const hostRoot = hostWorkspacesRoot();
+  if (hostRoot) return path.join(hostRoot, managedRepositoryDirectory(repoRoot, repoSlug));
   const settings = opSettingsResolve(repoRoot).effective.workspaces as { path?: unknown } | undefined;
   return validateWorkspacesPath(settings?.path, repoRoot) ??
     path.join(worktreesRoot(), managedRepositoryDirectory(repoRoot, repoSlug));
@@ -1160,8 +1241,11 @@ async function collectUsedWorkspaceNames(
     /* best effort; worktree add remains authoritative */
   }
   // Directory entries under this repo's workspace container.
+  const container = workspaceContainer(repoRoot, repoSlug);
+  // A host's container is checked before it is read: a linked folder on the
+  // way down must never be enumerated, not only never written.
+  if (hostWorkspacesRoot()) hostContainment(path.join(container, "x"));
   try {
-    const container = workspaceContainer(repoRoot, repoSlug);
     for (const entry of await readdir(container)) {
       used.add(entry.toLowerCase());
     }
@@ -1582,13 +1666,36 @@ async function createWorkspaceInner(
   input: CreateWorkspaceInput,
   internal?: InternalCreateWorkspaceOptions,
 ): Promise<CreatedWorkspace> {
+  const automationOff = input.automation === "off";
+  if (automationOff) {
+    if (
+      internal || input.setupScript || input.copyPaths?.length || input.symlinkPaths?.length ||
+      input.basePullRequest || input.continueSource || input.preparedBranch ||
+      input.optimisticChatId || input.allowAutoSetup || input.runRepoScripts === true ||
+      (input.kind !== undefined && input.kind !== "code") || input.placement === "cloud" ||
+      (input.hostOperation !== undefined && !input.preparedId)
+    ) {
+      throw new GitError({
+        code: "VALIDATION_FAILED",
+        message: "createWorkspace: this request needs repository automation, which is off on this host",
+      });
+    }
+    input = { ...input, runRepoScripts: false, allowAutoSetup: false };
+  } else if (input.hostOperation) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "createWorkspace: a host operation marker is for host creates only",
+    });
+  }
   if (!(await isRepo(input.repoRoot))) {
     throw new GitError({
       code: "NOT_A_REPO",
       message: `createWorkspace: ${input.repoRoot} is not a git repository`,
     });
   }
-  if (Boolean(input.preparedId) !== Boolean(input.preparedBranch)) {
+  // Host mode reserves only the id (so a crash can be matched to its journal);
+  // its branch is always allocated here.
+  if (!automationOff && Boolean(input.preparedId) !== Boolean(input.preparedBranch)) {
     throw new GitError({
       code: "VALIDATION_FAILED",
       message:
@@ -1721,7 +1828,9 @@ async function createWorkspaceInner(
   // Ensure only the repository container exists. `git worktree add` creates
   // the final component itself; prepare is metadata-only and never owns an
   // existing directory, even an empty one.
+  if (automationOff) hostContainment(workspacePath);
   await mkdir(path.dirname(workspacePath), { recursive: true });
+  if (automationOff) hostContainment(workspacePath);
   // A directory can appear after prepare. Never populate it and later remove
   // it as "our" worktree merely because it happens to be empty; its ownership
   // is unknown and the caller can safely prepare a fresh human name.
@@ -1842,9 +1951,19 @@ async function createWorkspaceInner(
   insertWorkspaceWithLifecycle(
     workspace,
     createJournal,
-    provisionPaths.length > 0
-      ? { [PROVISION_PATHS_META_KEY]: JSON.stringify(provisionPaths) }
-      : {},
+    {
+      ...(provisionPaths.length > 0
+        ? { [PROVISION_PATHS_META_KEY]: JSON.stringify(provisionPaths) }
+        : {}),
+      ...(automationOff && input.hostOperation
+        ? {
+            [HOST_OPERATION_META_KEY]: JSON.stringify({
+              operationId: input.hostOperation.operationId,
+              workspaceId: input.hostOperation.workspaceId,
+            }),
+          }
+        : {}),
+    },
   );
   // The row now owns the name; the in-memory hold is redundant. Released here
   // rather than in a finally: if this create fails later, rollback deletes the
@@ -1929,7 +2048,7 @@ async function createWorkspaceInner(
     // Run post-create FILE provisioning ONLY (copy / symlink / seed). The
     // setup command runs in the background. Explicit provisioning remains
     // transactional: failure rolls back the hidden checkout.
-    await runSetupHooks({
+    if (!automationOff) await runSetupHooks({
       workspaceId,
       worktreePath: workspacePath,
       repoRoot: input.repoRoot,
@@ -2068,6 +2187,7 @@ async function createWorkspaceInner(
     status: workspace.status,
     number,
     setupCommand,
+    ...(automationOff ? { automation: "off" as const } : {}),
   };
 }
 
@@ -2099,83 +2219,7 @@ export async function reconcileInterruptedWorkspaceLifecycles(
       continue;
     }
     try {
-      switch (entry.operation) {
-        case "create": {
-          const targetPath = entry.targetPath ?? entry.sourcePath;
-          const targetBranch = entry.targetBranch ?? entry.sourceBranch;
-          const validCheckout =
-            existsSync(targetPath) &&
-            (await managedCheckoutIdentityMatches({
-              ...row,
-              path: targetPath,
-              branch: targetBranch,
-            }));
-          const branchOwned = entry.includeBranch ? targetBranch : undefined;
-          if (!validCheckout || entry.phase !== "work-applied") {
-            const rolledBack = await safeRollback(
-              row.repoRoot,
-              targetPath,
-              row.id,
-              targetBranch,
-              branchOwned,
-            );
-            if (!rolledBack) {
-              throw new GitError({
-                code: "GIT_COMMAND_FAILED",
-                message: `Create rollback is still pending for ${row.id}`,
-                remediation:
-                  "Close processes using the workspace folder, then restart Zeros to retry recovery.",
-              });
-            }
-            break;
-          }
-          // Default files-to-copy is idempotent and never clobbers files already
-          // present. Explicit copy/symlink hooks may not be, so recovery leaves
-          // an already-created checkout untouched rather than replaying them.
-          if (entry.payload.seedFiles === true) {
-            await seedWorktreeFiles({
-              workspaceId: row.id,
-              repoRoot: row.repoRoot,
-              worktreePath: targetPath,
-            });
-          }
-          writeWorktreeSeed(row);
-          finishWorkspaceLifecycle(row.id, {});
-          await clearWorkspaceBranchOwnershipMarker(row.repoRoot, row.id);
-          break;
-        }
-        case "archive":
-          await archiveWorkspaceInner(
-            {
-              workspaceId: row.id,
-              stashUncommitted: true,
-            },
-            undefined,
-            undefined,
-            repoTaskBoundaryFactory,
-          );
-          break;
-        case "restore":
-          await restoreWorkspaceInner(row.id);
-          break;
-        case "delete":
-          if (
-            entry.payload.snapshotOnly === true &&
-            row.archiveSnapshot &&
-            row.archivedAt != null
-          ) {
-            await deleteWorkspaceSnapshot({
-              workspaceId: row.id,
-              archiveSnapshot: row.archiveSnapshot,
-              archivedAt: row.archivedAt,
-            });
-          } else
-            await deleteWorkspaceInner({
-              workspaceId: row.id,
-              includeBranch: entry.includeBranch,
-            });
-          break;
-      }
+      await recoverWorkspaceLifecycleEntry(entry, row, repoTaskBoundaryFactory);
       recovered++;
     } catch (err) {
       failed++;
@@ -2190,6 +2234,94 @@ export async function reconcileInterruptedWorkspaceLifecycles(
     }
   }
   return { recovered, failed };
+}
+
+/** Recovers one journaled lifecycle for its workspace row: rolls a create
+ * forward or back, or finishes an archive, restore or delete. Throws when the
+ * recovery could not complete; the journal is then kept for a later retry.
+ * Callers decide which entries may be recovered at all. */
+export async function recoverWorkspaceLifecycleEntry(
+  entry: WorkspaceLifecycleJournal,
+  row: Workspace,
+  repoTaskBoundaryFactory?: RepoTaskBoundaryFactory,
+): Promise<void> {
+  switch (entry.operation) {
+    case "create": {
+      const targetPath = entry.targetPath ?? entry.sourcePath;
+      const targetBranch = entry.targetBranch ?? entry.sourceBranch;
+      const validCheckout =
+        existsSync(targetPath) &&
+        (await managedCheckoutIdentityMatches({
+          ...row,
+          path: targetPath,
+          branch: targetBranch,
+        }));
+      const branchOwned = entry.includeBranch ? targetBranch : undefined;
+      if (!validCheckout || entry.phase !== "work-applied") {
+        const rolledBack = await safeRollback(
+          row.repoRoot,
+          targetPath,
+          row.id,
+          targetBranch,
+          branchOwned,
+        );
+        if (!rolledBack) {
+          throw new GitError({
+            code: "GIT_COMMAND_FAILED",
+            message: `Create rollback is still pending for ${row.id}`,
+            remediation:
+              "Close processes using the workspace folder, then restart Zeros to retry recovery.",
+          });
+        }
+        break;
+      }
+      // Default files-to-copy is idempotent and never clobbers files already
+      // present. Explicit copy/symlink hooks may not be, so recovery leaves
+      // an already-created checkout untouched rather than replaying them.
+      if (entry.payload.seedFiles === true) {
+        await seedWorktreeFiles({
+          workspaceId: row.id,
+          repoRoot: row.repoRoot,
+          worktreePath: targetPath,
+        });
+      }
+      writeWorktreeSeed(row);
+      finishWorkspaceLifecycle(row.id, {});
+      await clearWorkspaceBranchOwnershipMarker(row.repoRoot, row.id);
+      break;
+    }
+    case "archive":
+      await archiveWorkspaceInner(
+        {
+          workspaceId: row.id,
+          stashUncommitted: true,
+        },
+        undefined,
+        undefined,
+        repoTaskBoundaryFactory,
+      );
+      break;
+    case "restore":
+      await restoreWorkspaceInner(row.id);
+      break;
+    case "delete":
+      if (
+        entry.payload.snapshotOnly === true &&
+        row.archiveSnapshot &&
+        row.archivedAt != null
+      ) {
+        await deleteWorkspaceSnapshot({
+          workspaceId: row.id,
+          archiveSnapshot: row.archiveSnapshot,
+          archivedAt: row.archivedAt,
+        });
+      } else
+        await deleteWorkspaceInner({
+          workspaceId: row.id,
+          includeBranch: entry.includeBranch,
+        });
+      break;
+  }
 }
 
 /** Compatibility entrypoint for archive maintenance. Refs share the repository
@@ -3328,6 +3460,7 @@ async function archiveWorkspaceInner(
   // Required cleanup is journaled before execution and retried until success.
   // Pin its command and deadline so settings edits cannot skip pending cleanup.
   let archiveHookStarted = false;
+  let archiveScriptError: string | undefined;
   if (journal.phase === "prepared") {
     const hook = resolveArchiveScript(ws.path);
     if (!hook.command) {
@@ -3361,7 +3494,8 @@ async function archiveWorkspaceInner(
         });
       } catch (err) {
         if (hook.required || (isGitError(err) && err.code === "CONTAINMENT_TEARDOWN_FAILED")) throw err;
-        console.warn(`[archive] archive script failed for ${ws.id} (continuing): ${err instanceof Error ? err.message : String(err)}`);
+        archiveScriptError = err instanceof Error ? err.message : String(err);
+        console.warn(`[archive] archive script failed for ${ws.id} (continuing): ${archiveScriptError}`);
       } finally {
         hookMs += Date.now() - hookStartedAt;
       }
@@ -3547,6 +3681,7 @@ async function archiveWorkspaceInner(
     stashRef: null,
     archiveSnapshot: journal.archiveSnapshot,
     workspace: archived,
+    ...(archiveScriptError !== undefined ? { archiveScriptError } : {}),
   };
 }
 
