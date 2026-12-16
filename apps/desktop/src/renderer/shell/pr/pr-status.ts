@@ -43,7 +43,9 @@ export type PrIslandActionBehavior =
   | "merge"
   | "continue"
   | "archive"
-  | "show-checks";
+  | "show-checks"
+  | "auto-merge"
+  | "cancel-auto-merge";
 
 export type PrIslandActionKind =
   | "resolve"
@@ -55,7 +57,9 @@ export type PrIslandActionKind =
   | "continue"
   | "merge"
   | "archive"
-  | "show-checks";
+  | "show-checks"
+  | "merge-when-ready"
+  | "cancel-auto-merge";
 
 export interface PrIslandActionClaim {
   readonly kind: PrIslandActionKind;
@@ -139,6 +143,9 @@ export interface PrStatusInputs {
     reviewDecision?: PR["reviewDecision"];
     mergeQueue?: PR["mergeQueue"];
     requestedReviewers?: PR["requestedReviewers"];
+    autoMerge?: PR["autoMerge"];
+    canEnableAutoMerge?: boolean;
+    canDisableAutoMerge?: boolean;
   } | null;
   /** Live check rollup (null until ghPrChecks resolves). */
   checks: {
@@ -212,6 +219,19 @@ export function prMergeDisabledReason(pr: {
     ? `You don't have permission to merge in ${target.owner}/${target.repo}`
     : "You don't have permission to merge this pull request";
 }
+// Merge when ready turns on GitHub auto-merge; GitHub merges once required checks and reviews pass.
+const mergeWhenReadyAction: PrIslandAction = {
+  kind: "merge-when-ready",
+  label: "Merge when ready",
+  behavior: "auto-merge",
+  variant: "primary",
+};
+const cancelAutoMergeAction: PrIslandAction = {
+  kind: "cancel-auto-merge",
+  label: "Cancel",
+  behavior: "cancel-auto-merge",
+  variant: "secondary",
+};
 const showChecksAction: PrIslandAction = {
   kind: "show-checks",
   label: "Show checks",
@@ -234,12 +254,12 @@ const archiveAction: PrIslandAction = {
   variant: "primary",
 };
 
-/** Ready for review only changes PR metadata while a turn edits the branch. */
+/** Ready for review and cancelling auto-merge only change PR metadata while a turn edits the branch. */
 export function isActionGatedWhileAgentWorking(
   action: PrIslandAction,
 ): boolean {
   return action.behavior !== "archive" && action.behavior !== "show-checks" &&
-    action.behavior !== "ready";
+    action.behavior !== "ready" && action.behavior !== "cancel-auto-merge";
 }
 
 /** A prompt claim lasts for the complete agent turn, so it must inherit the
@@ -258,7 +278,8 @@ export function isActionDisabledByIslandClaim(
 /** Resolve the single state the island renders. */
 export function derivePrIslandState(
   input: PrStatusInputs,
-  options: { allowContinue?: boolean; waitForAllChecks?: boolean } = {},
+  /** `autoMerge`: Settings › Git & PR › Merging offers Merge when ready, and this workspace's backend supports it. */
+  options: { allowContinue?: boolean; waitForAllChecks?: boolean; autoMerge?: boolean } = {},
 ): PrIslandState {
   const { prState, status, pr } = input;
   const prStateEff = pr?.state ?? prState;
@@ -391,6 +412,37 @@ export function derivePrIslandState(
     (mergeable === "unstable" || (mergeable === "clean" || mergeable === "has_hooks") && confirmedOptional);
   // Wait for every check: optional checks that fail, run or wait hold Merge like required ones.
   const optionalHold = options.waitForAllChecks === true && (failed > 0 || pending > 0 || waiting > 0);
+
+  // Auto-merge armed (here or on GitHub): GitHub merges by itself once it can, so the bar says so and offers Cancel.
+  if (pr.autoMerge) {
+    const plural = (n: number) => `${n} ${n === 1 ? "check" : "checks"}`;
+    const note = failed > 0
+      ? `${plural(failed)} failed`
+      : pending + waiting > 0
+        ? `waiting for ${plural(pending + waiting)}`
+        : pr.reviewDecision === "review_required" ? "waiting for review" : undefined;
+    return {
+      kind: "auto-merge",
+      label: "Auto-merge on",
+      ...(note ? { note } : {}),
+      tone: failed > 0 ? "danger" : "neutral",
+      actions: [
+        ...(failed > 0 ? [showChecksAction] : []),
+        ...(pr.canDisableAutoMerge !== false ? [cancelAutoMergeAction] : []),
+      ],
+    };
+  }
+  // GitHub auto-merge waits only for required checks, so with Wait for every check on it is offered only while
+  // nothing optional is still running.
+  const optionalRunning = rows.some((check) => check.required !== true &&
+    (checkOutcome(check) === "pending" || checkOutcome(check) === "waiting"));
+  const offerAutoMerge = options.autoMerge === true && pr.canEnableAutoMerge === true &&
+    !(options.waitForAllChecks === true && optionalRunning);
+  const autoMergeActions = (): PrIslandAction[] => {
+    if (!offerAutoMerge) return [];
+    const disabledReason = prMergeDisabledReason(pr);
+    return [disabledReason ? { ...mergeWhenReadyAction, disabledReason } : mergeWhenReadyAction];
+  };
   if (!optionalHold && !requiredFailure && pendingRequired === 0 && waitingRequired === 0 && (passing || mergeableWithChecks)) {
     const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false)]
       .filter(Boolean).join(" · ");
@@ -431,7 +483,7 @@ export function derivePrIslandState(
       kind: "checks-waiting",
       label: `${waiting} ${waiting === 1 ? "check" : "checks"} waiting for approval`,
       tone: "neutral",
-      actions: [showChecksAction],
+      actions: [showChecksAction, ...autoMergeActions()],
     };
   }
 
@@ -441,7 +493,7 @@ export function derivePrIslandState(
       kind: "checks-pending",
       label: `${pending} ${pending === 1 ? "check" : "checks"} pending…`,
       tone: "neutral",
-      actions: [],
+      actions: autoMergeActions(),
     };
   }
 

@@ -131,6 +131,7 @@ const WORKSPACE_MUTATIONS = new Set([
   "gh.prMerge",
   "gh.prComment",
   "gh.prRerunFailed",
+  "gh.prAutoMerge",
   "gh.prSync",
 
   // Turn reset and undo emit a separate messages event scoped to the affected chat.

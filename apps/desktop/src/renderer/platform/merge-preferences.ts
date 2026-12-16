@@ -34,3 +34,5 @@ function mergePreference(storageKey: string) {
 
 /** Delete a merged PR's head branch on GitHub after Zeros merges it. */
 export const deleteBranchAfterMerge = mergePreference(PERSONAL_PREFERENCE_STORAGE.delete_branch_after_merge);
+/** Offer Merge when ready (GitHub auto-merge) while required checks run. */
+export const autoMergeWhenReady = mergePreference(PERSONAL_PREFERENCE_STORAGE.auto_merge_when_ready);

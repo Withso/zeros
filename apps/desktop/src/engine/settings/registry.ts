@@ -139,6 +139,7 @@ const SPECS: readonly Spec[] = [
   ["preferences.terminal_scrollback_bytes", "number", PERSONAL, "mac", "general"],
   ["preferences.wait_for_all_checks", "boolean", PERSONAL, "account", "git"],
   ["preferences.delete_branch_after_merge", "boolean", PERSONAL, "account", "git"],
+  ["preferences.auto_merge_when_ready", "boolean", PERSONAL, "account", "git"],
   ["preferences.internal", "json", PERSONAL, "account", "internal"],
   ["preferences.enabled_agents", "json", PERSONAL, "account", "agents"],
   ["preferences.terminal_agents", "json", PERSONAL, "mac", "agents"],

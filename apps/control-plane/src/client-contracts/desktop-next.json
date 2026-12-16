@@ -166,6 +166,10 @@
                     "githubDeleteBranch": {
                       "type": "number",
                       "const": 1
+                    },
+                    "githubAutoMerge": {
+                      "type": "number",
+                      "const": 1
                     }
                   },
                   "required": [
@@ -603,6 +607,10 @@
                     "const": 1
                   },
                   "githubDeleteBranch": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "githubAutoMerge": {
                     "type": "number",
                     "const": 1
                   }

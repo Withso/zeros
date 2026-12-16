@@ -9,9 +9,10 @@ import {
   usePreferredGithubMergeMethod,
 } from "../../platform/pr-merge-method";
 import { setWaitForAllChecks, useWaitForAllChecks } from "./wait-for-all-checks";
-import { deleteBranchAfterMerge } from "../../platform/merge-preferences";
+import { autoMergeWhenReady, deleteBranchAfterMerge } from "../../platform/merge-preferences";
 
 const WAIT_LABEL = "Wait for every check";
+const AUTO_MERGE_LABEL = "Auto-merge when checks pass";
 const DELETE_LABEL = "Delete branch after merge";
 
 /** Personal merge defaults: the method one-click Merge uses and which checks hold it. */
@@ -19,6 +20,7 @@ export function MergingSection() {
   const method = usePreferredGithubMergeMethod();
   const waitForAll = useWaitForAllChecks();
   const deleteBranch = deleteBranchAfterMerge.use();
+  const autoMerge = autoMergeWhenReady.use();
   return (
     <SettingsSection title="Merging">
       <SettingsList className={SETTINGS_CARD_LIST_CLS}>
@@ -42,6 +44,12 @@ export function MergingSection() {
           hint="Merge stays off until optional checks finish and pass too, not only required ones."
         >
           <Switch aria-label={WAIT_LABEL} checked={waitForAll} onCheckedChange={setWaitForAllChecks} />
+        </SettingsRow>
+        <SettingsRow
+          label={AUTO_MERGE_LABEL}
+          hint="While required checks run, the PR bar offers Merge when ready. GitHub merges once they pass, if the repository allows auto-merge."
+        >
+          <Switch aria-label={AUTO_MERGE_LABEL} checked={autoMerge} onCheckedChange={autoMergeWhenReady.set} />
         </SettingsRow>
         <SettingsRow
           label={DELETE_LABEL}

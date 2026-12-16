@@ -1690,6 +1690,24 @@ export async function bridgeGhPrRerunFailed(
   )) as { rerun: number };
 }
 
+export async function bridgeGhPrAutoMerge(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; prNumber: number; enable: boolean; method?: "squash" | "merge" | "rebase"; expectedHeadSha?: string },
+): Promise<{ autoMerge: PR["autoMerge"] }> {
+  return (await workspaceOp(
+    bridge,
+    "gh.prAutoMerge",
+    {
+      workspaceId: args.workspaceId,
+      prNumber: args.prNumber,
+      enable: args.enable,
+      ...(args.method ? { method: args.method } : {}),
+      ...(args.expectedHeadSha ? { expectedHeadSha: args.expectedHeadSha } : {}),
+    },
+    NETWORK_GIT_TIMEOUT_MS,
+  )) as { autoMerge: PR["autoMerge"] };
+}
+
 export async function bridgeGhPrCommits(
   bridge: RuntimeClient,
   args: { workspaceId: string; prNumber: number },

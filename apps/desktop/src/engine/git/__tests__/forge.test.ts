@@ -94,6 +94,17 @@ describe("GitHub forge adapter contract", () => {
     }
   });
 
+  it("passes the armed auto-merge and whether it may be changed through", async () => {
+    const { operations: ops, calls } = operations();
+    const pr = pullRequest({ state: "ready", autoMerge: { method: "squash", enabledAt: 5 }, canEnableAutoMerge: false, canDisableAutoMerge: true });
+    calls.get.mockResolvedValue(pr);
+    const forge = new GithubForgeAdapter(ops);
+    const repository = await forge.resolveRepository("workspace-a");
+    expect(changeRequestToLegacyPr(await forge.get({ workspaceId: "workspace-a", repository, number: 42 }))).toEqual(pr);
+    calls.get.mockResolvedValue(pullRequest({ autoMerge: { method: "fast-forward" as never, enabledAt: null } }));
+    await expect(forge.get({ workspaceId: "workspace-a", repository, number: 42 })).rejects.toThrow(/malformed/);
+  });
+
   it("asks to delete the head branch and passes back what happened", async () => {
     const fake = operations();
     const forge = new GithubForgeAdapter(fake.operations);
