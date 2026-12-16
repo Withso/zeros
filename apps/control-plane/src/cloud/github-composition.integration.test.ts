@@ -222,7 +222,7 @@ database("cloud GitHub composition", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ workspace: {
       repository: "former/project", github: { repositoryId: "42", branch: "topic", baseBranch: "main" },
-      capabilities: { githubPullRequests: 1, githubDeleteBranch: 1 },
+      capabilities: { githubPullRequests: 1, githubDeleteBranch: 1, githubAutoMerge: 1 },
     } });
     expect(await services.metadata.context(workspace.id, userId)).toMatchObject({
       repositoryId: "42", repositoryBound: false,
@@ -252,6 +252,7 @@ database("cloud GitHub composition", () => {
       expect(document).not.toHaveProperty("github");
       expect(document.capabilities).not.toHaveProperty("githubPullRequests");
       expect(document.capabilities).not.toHaveProperty("githubDeleteBranch");
+      expect(document.capabilities).not.toHaveProperty("githubAutoMerge");
     }
     expect(await services.metadata.context(unverified.workspace.id, userId)).toMatchObject({
       repositoryId: null, repositoryBound: false,

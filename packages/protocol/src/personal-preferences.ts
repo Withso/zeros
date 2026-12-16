@@ -123,6 +123,8 @@ export const personalPreferencesSchema = z
     wait_for_all_checks: z.boolean(),
     // Older documents omit it and read as off: Zeros leaves a merged PR's branch on GitHub.
     delete_branch_after_merge: z.boolean(),
+    // Older documents omit it and read as off: Merge waits for checks without arming GitHub auto-merge.
+    auto_merge_when_ready: z.boolean(),
     internal: z.record(z.string(), z.boolean()),
     enabled_agents: z.object({ ids: z.array(z.string()).max(128) }),
     terminal_agents: z
@@ -165,6 +167,7 @@ export const PERSONAL_PREFERENCE_STORAGE: Readonly<
   terminal_scrollback_bytes: "zeros.terminalScrollbackBytes",
   wait_for_all_checks: "zeros.waitForAllChecks",
   delete_branch_after_merge: "zeros.deleteBranchAfterMerge",
+  auto_merge_when_ready: "zeros.autoMergeWhenReady",
   internal: "zeros.internalFeatures",
   enabled_agents: "zeros.agent.enabledAgents",
   terminal_agents: "zeros-terminal-agents:catalog",

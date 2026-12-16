@@ -257,6 +257,19 @@ export interface PR {
   /** The PR's place in its base branch's merge queue; null when it is not
    *  queued. Absent when it could not be read (older engines included). */
   mergeQueue?: PrMergeQueueEntry | null;
+  /** GitHub auto-merge armed on this PR; null when off. Absent when it could not be read (older engines included). */
+  autoMerge?: PrAutoMerge | null;
+  /** Whether GitHub lets this connection turn auto-merge on (the repository allows it, the viewer may merge and the
+   *  PR is not mergeable yet) or off. Absent when unknown. */
+  canEnableAutoMerge?: boolean;
+  canDisableAutoMerge?: boolean;
+}
+
+export interface PrAutoMerge {
+  /** The method GitHub will merge with; null when GitHub reported another. */
+  method: "squash" | "merge" | "rebase" | null;
+  /** Epoch milliseconds; null when unknown. */
+  enabledAt: number | null;
 }
 
 export type PrReviewDecision = "approved" | "changes_requested" | "review_required";

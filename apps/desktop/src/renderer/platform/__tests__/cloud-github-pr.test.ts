@@ -4,6 +4,7 @@ const f = vi.hoisted(() => ({
   generation: 1,
   enabled: true,
   deleteBranch: false,
+  autoMerge: false,
   branch: "work",
   refresh: vi.fn(),
   forget: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("../../features/team/team-store", () => ({
 vi.mock("../cloud-github-pr-capability", () => ({
   hasCloudGithubPrCapability: () => f.enabled,
   cloudGithubPrAcceptsDeleteBranch: () => f.deleteBranch,
+  cloudGithubPrAcceptsAutoMerge: () => f.autoMerge,
   // One catalog lifetime per branch pin, as the capability module publishes them.
   cloudGithubPrCatalogContext: () => (f.enabled ? (f.contexts[f.branch] ??= { version: ++f.versions }) : undefined),
   cloudGithubPrCatalogKeys: () => [],
@@ -35,7 +37,7 @@ vi.mock("../../shell/pr/pr-cache-forget", () => ({
 vi.mock("../../features/code-review/review-cache-forget", () => ({
   forgetReviewCachesForFolders: f.forget,
 }));
-import { clearCloudGithubPr, cloudGithubPrAuthority, requestCloudGithubPr } from "../cloud-github-pr";
+import { clearCloudGithubPr, cloudGithubPrAuthority, githubAutoMergeReachable, requestCloudGithubPr } from "../cloud-github-pr";
 import { cloudWorkspaceKey } from "../bridge/cloud-workspace-key";
 import { ghPrMergeDefault } from "../git";
 import {
@@ -117,6 +119,26 @@ describe("cloud PR transport", () => {
     f.deleteBranch = true;
     await requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash", deleteBranch: true });
     expect(f.request.mock.calls[2]?.[2].body).toMatchObject({ op: "gh.prMerge", params: { deleteBranch: true } });
+  });
+
+  it("offers auto-merge for Local, and for cloud only where the control plane accepts it", () => {
+    expect(githubAutoMergeReachable("local-workspace")).toBe(true);
+    f.autoMerge = false;
+    expect(githubAutoMergeReachable(cloudWorkspaceKey(target))).toBe(false);
+    f.autoMerge = true;
+    expect(githubAutoMergeReachable(cloudWorkspaceKey(target))).toBe(true);
+    f.autoMerge = false;
+  });
+
+  it("arms auto-merge as a write fenced on the reviewed revision", async () => {
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    f.request.mockResolvedValueOnce({ authority, result: { autoMerge: { method: "squash", enabledAt: null } } });
+    await expect(requestCloudGithubPr(target, "gh.prAutoMerge", { prNumber: 7, enable: true, method: "squash" }))
+      .resolves.toEqual({ autoMerge: { method: "squash", enabledAt: null } });
+    expect(f.request.mock.calls[1]?.[2].body).toEqual({
+      op: "gh.prAutoMerge", expected: authority,
+      params: { prNumber: 7, enable: true, method: "squash", headSha: pr.headSha, baseSha: pr.baseSha },
+    });
   });
 
   it("lets GitHub validate the default method when the backend lacks merge settings", async () => {

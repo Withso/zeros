@@ -158,6 +158,7 @@ import {
   getCheckRunAnnotations,
   getCheckRunLog,
   rerunFailedPrChecks,
+  setPrAutoMerge,
   getPrCommits,
   getPrReviews,
   getRepositoryOwnerAvatar,
@@ -621,6 +622,7 @@ const WRITE_OPS = new Set<string>([
   "gh.prMerge",
   "gh.prComment",
   "gh.prRerunFailed",
+  "gh.prAutoMerge",
   // Detect + backfill a workspace's PR (prNumber/prState/prUrl) from GitHub for
   // PRs opened outside the engine (agent `gh pr create`, terminal, github.com).
   // Writes only the workspace's OWN row from real GitHub state (no client-
@@ -5294,6 +5296,23 @@ export class WorkspaceService {
           sha: result.resultGitObject.hex,
           ...(result.branchDeletion ? { branchDeletion: result.branchDeletion } : {}),
         };
+      }
+      case "gh.prAutoMerge": {
+        const method = optStr(params, "method");
+        if (method !== undefined && method !== "squash" && method !== "merge" && method !== "rebase") {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prAutoMerge: 'method' must be 'squash', 'merge', or 'rebase'" });
+        }
+        const expectedHeadSha = optStr(params, "expectedHeadSha");
+        if (expectedHeadSha !== undefined && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(expectedHeadSha)) {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prAutoMerge: 'expectedHeadSha' must be a full commit ID" });
+        }
+        return setPrAutoMerge({
+          workspaceId: reqStr(params, "workspaceId"),
+          prNumber: reqNum(params, "prNumber"),
+          enable: optBool(params, "enable") === true,
+          ...(method !== undefined ? { method } : {}),
+          ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
+        });
       }
       case "gh.prComment": {
         if (params.kind === "line") {

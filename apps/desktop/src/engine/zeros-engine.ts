@@ -3,6 +3,7 @@ import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protoco
 import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
 import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
+import { McpServerRoutes } from "./agents/gateway/server-routes";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
@@ -861,6 +862,8 @@ export class ZerosEngine {
   private readonly launchedMcp: LaunchedMcpServers;
   /** Start failures and masked output of This computer's MCP servers, for Customize. */
   private readonly mcpServerLogs = new McpServerLogs(path.join(zerosDataDir(), "logs", "mcp"));
+  /** Task 9 per-server gateway routes; listens only once a chat is routed. */
+  private readonly mcpServerRoutes = new McpServerRoutes();
   private readonly mcpProbes = new Map<string, AbortController>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
@@ -2292,6 +2295,7 @@ export class ZerosEngine {
       for (const server of unavailable) this.mcpServerLogs.recordFailure(server.name, server.detail);
     });
     this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
+    this.agents.setMcpServerRoutes(this.mcpServerRoutes);
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
@@ -3247,6 +3251,7 @@ export class ZerosEngine {
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
     this.vaultConfirmation.close();
+    await settle(() => this.mcpServerRoutes.stop());
     await settle(() => this.launchedMcp.stop());
     await settle(() => this.organizationMcp.reset());
     for (const abort of this.mcpProbes.values()) abort.abort();

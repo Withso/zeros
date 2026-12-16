@@ -508,6 +508,37 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(sendNow.exists)
     }
 
+    /// Voice, as on the board: the mic turns the composer into a bar with the words live above it; the cross drops
+    /// them and the tick sends them.
+    @MainActor
+    func testDictatedWordsShowLiveAndTheTickSendsThem() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-voice")
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        app.buttons["Planning session"].tap()
+        let mic = app.buttons["voice"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 10))
+        mic.tap()
+        let words = app.descendants(matching: .any)["voice-transcript"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        expect(words, label: "switch them", timeout: 10)
+        app.buttons["voice-cancel"].tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(mic.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["send"].exists, "The cross left words in the composer")
+
+        mic.tap()
+        // The fixture has said the whole sentence after about three seconds; the audit then sees a still screen.
+        expect(words, label: "match the desktop", timeout: 15)
+        try auditNamingIssues(app)
+        app.buttons["voice-done"].tap()
+        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+                                                                          "outgoing-message", "Yes, switch them")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 10))
+        XCTAssertTrue(words.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor
     func testANewSessionStartsWithItsFirstMessage() throws {
         let app = fixtureApp()

@@ -5006,6 +5006,7 @@ describe("WorkspaceService", () => {
     expect(svc.isWriteOp("gh.prMerge")).toBe(true);
     expect(svc.isWriteOp("gh.prComment")).toBe(true);
     expect(svc.isWriteOp("gh.prRerunFailed")).toBe(true);
+    expect(svc.isWriteOp("gh.prAutoMerge")).toBe(true);
     expect(svc.isWriteOp("gh.prGet")).toBe(false);
     expect(svc.isWriteOp("gh.authStatus")).toBe(false);
   });

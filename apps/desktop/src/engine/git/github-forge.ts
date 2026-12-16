@@ -172,7 +172,19 @@ function requestFromPr(
       ? { reviewDecision: reviewDecision(pr.reviewDecision) }
       : {}),
     ...(pr.mergeQueue !== undefined ? { mergeQueue: mergeQueue(pr.mergeQueue) } : {}),
+    ...(pr.autoMerge !== undefined ? { autoMerge: autoMerge(pr.autoMerge) } : {}),
+    ...(typeof pr.canEnableAutoMerge === "boolean" ? { canEnableAutoMerge: pr.canEnableAutoMerge } : {}),
+    ...(typeof pr.canDisableAutoMerge === "boolean" ? { canDisableAutoMerge: pr.canDisableAutoMerge } : {}),
   };
+}
+
+function autoMerge(value: Exclude<PR["autoMerge"], undefined>): PR["autoMerge"] {
+  if (value === null) return null;
+  if ((value.method !== null && !["squash", "merge", "rebase"].includes(value.method)) ||
+    (value.enabledAt !== null && !Number.isSafeInteger(value.enabledAt))) {
+    throw new ForgeContractError("GitHub returned a malformed auto-merge request.");
+  }
+  return { method: value.method, enabledAt: value.enabledAt };
 }
 
 function reviewers(people: NonNullable<PR["requestedReviewers"]>): NonNullable<PR["requestedReviewers"]> {
