@@ -234,6 +234,8 @@ import {
 } from "./composer-pills";
 import { ContextGauge } from "./context-gauge";
 import { ComposerTools } from "./composer-tools";
+import { McpChatToasts } from "./mcp-chat-toasts";
+import { sessionToolQuerySchema } from "@zeros/protocol/agent-extensions";
 import {
   sessionToolsResource,
   warmPreparedSessionTools,
@@ -608,6 +610,12 @@ function AgentChatBody({
     active: interactive && !transcriptReadOnly, navigate: navigateFailureRecovery, chooseModel,
     startNewSession: chatThread ? startFreshSession : undefined, retryPreparation: retrySessionPreparation,
   });
+  const openCustomizeForMcp = useCallback(() => navigateFailureRecovery("customize"), [navigateFailureRecovery]);
+  const mcpToastSessionQuery = useMemo(() => {
+    const parsed = sessionToolQuerySchema.safeParse({ agentId: session.agentId ?? chatThread?.agentId, sessionId: session.executionId,
+      workspaceId: session.cwd ?? chatThread?.folder });
+    return parsed.success ? parsed.data : null;
+  }, [session.agentId, session.executionId, session.cwd, chatThread?.agentId, chatThread?.folder]);
   // activeTurnStartedAt is the last user message's createdAt; turn-scoped
   // chrome compares against it.
   const activeTurnStartedAt = useMemo(() => {
@@ -5573,6 +5581,19 @@ function AgentChatBody({
               sits on the composer alone or on the highest docked card.
               Portaled pickers carry their own. */}
           <div aria-hidden="true" data-composer-dock-fade="" className={COMPOSER_DOCK_FADE} />
+          {/* MCP toasts float above the dock, centred in the chat column
+              (B17); clear of Jump to latest while it shows. */}
+          <McpChatToasts
+            chatId={chatId ?? null}
+            active={surfaceActive && interactive && !transcriptReadOnly && !childActive}
+            cloud={isCloudWorkspace(chatThread?.folder ?? session.cwd)}
+            folder={chatThread?.folder ?? session.cwd ?? null}
+            messages={session.messages}
+            sessionQuery={mcpToastSessionQuery}
+            openMcpConnection={openMcpConnection}
+            openCustomize={openCustomizeForMcp}
+            className={cn("absolute inset-x-7 bottom-full z-2", isAtBottom ? "mb-2" : "mb-12")}
+          />
           {/* Docked cards and the composer stand 8px apart; queued messages
               are a card of their own rather than tucked under the composer. */}
           {/* Embedded-terminal command (Claude /mcp, /login, …): a banner →

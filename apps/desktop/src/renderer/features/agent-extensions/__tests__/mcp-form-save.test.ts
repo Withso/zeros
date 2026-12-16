@@ -1,8 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
-import { saveMcpDraft, savedLocalServer } from "../mcp-form-save";
+import { mcpDraftError, saveMcpDraft, savedLocalServer } from "../mcp-form-save";
 import { MCP_SECRET_SENTINEL, secureDraftFromServer } from "../mcp-server-model";
 
 describe("MCP submit", () => {
+  it("refuses a command or working folder on this Mac for Myself or an organization, unless it was already saved so (D19, D77)", async () => {
+    const persist = vi.fn().mockResolvedValue(undefined);
+    const db = { name: "db", transport: "stdio", command: "/Users/me/bin/db-mcp" };
+    await expect(saveMcpDraft({ draft: secureDraftFromServer(db), initial: null, takenNames: new Set(), cloud: true, persist }))
+      .rejects.toThrow("Its command is a file on this Mac. Cloud chats can’t start it.");
+    const folder = { name: "db", transport: "stdio", command: "npx", cwd: "~/db" };
+    await expect(saveMcpDraft({ draft: secureDraftFromServer(folder), initial: { ...folder, cwd: "~/other" }, takenNames: new Set(), cloud: true, persist }))
+      .rejects.toThrow("Its working folder is on this Mac. Cloud chats can’t start it.");
+    expect(persist).not.toHaveBeenCalled();
+    // This computer keeps it; a server saved so before the rule can still be edited.
+    await saveMcpDraft({ draft: secureDraftFromServer(db), initial: null, takenNames: new Set(), persist });
+    await saveMcpDraft({ draft: { ...secureDraftFromServer(db), args: ["--readonly"] }, initial: db, takenNames: new Set(), cloud: true, persist });
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(mcpDraftError(secureDraftFromServer({ name: "db", transport: "stdio", command: "uvx", args: ["db-mcp"] }), new Set(), { cloud: true })).toBeNull();
+  });
   it("validates before any persistence side effect", async () => {
     const persist = vi.fn();
     await expect(saveMcpDraft({ draft: secureDraftFromServer(null), initial: null, takenNames: new Set(), persist })).rejects.toThrow("Name is required");
