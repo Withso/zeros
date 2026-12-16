@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cloudComputerV2BuildRequired, cloudComputerV2CheckFailed } from "../../../features/settings/cloud-computer-v2-create-gate";
-import { ADD_CLOUD_REPOSITORY_REASON, GITHUB_CONNECTION_STATES, READY_COPY_BUILDING, SIGN_IN_FOR_CLOUD, createTrayState } from "../create-tray";
+import { ADD_CLOUD_REPOSITORY_REASON, connectCloudAgentMessage, GITHUB_CONNECTION_STATES, READY_COPY_BUILDING, SIGN_IN_FOR_CLOUD, createTrayState } from "../create-tray";
 
 const base = {
   notice: null,
@@ -12,6 +12,15 @@ const base = {
 };
 
 describe("Create tray", () => {
+  it("asks to connect the selected cloud agent before any GitHub or ready-copy note, below a blocking reason", () => {
+    const missingAgent = { agent: "Claude", organization: "Acme" };
+    expect(createTrayState({ ...base, missingAgent, connectionState: "suspended", readyCopyBuilding: true }))
+      .toEqual({ message: "Connect Claude for Acme to create a cloud workspace.", action: "agent-settings" });
+    expect(connectCloudAgentMessage("Codex", null)).toBe("Connect Codex to create a cloud workspace.");
+    expect(createTrayState({ ...base, missingAgent, checking: true })).toBeNull();
+    expect(createTrayState({ ...base, missingAgent, reason: SIGN_IN_FOR_CLOUD })).toEqual({ message: SIGN_IN_FOR_CLOUD, action: "sign-in" });
+  });
+
   it("says a repository is still getting ready while its first ready copy builds, below any blocking reason", () => {
     expect(createTrayState({ ...base, readyCopyBuilding: true })).toEqual({ message: READY_COPY_BUILDING, action: null });
     expect(createTrayState({ ...base, readyCopyBuilding: true, checking: true })).toBeNull();

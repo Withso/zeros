@@ -663,3 +663,47 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     await page.unrouteAll({ behavior: "wait" });
   }
 }
+
+export async function runCloudCreateAgentSmoke({ page, check, harnessBase }) {
+  let creates = 0;
+  await page.route("https://api.example.test/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/computer/repositories")) return route.fulfill({
+      json: { repositories: [{ repository: "example/web", defaultBranch: "main" }] },
+    });
+    if (path.endsWith("/agent-connections")) return route.fulfill({
+      json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null,
+        models: [], allModels: true, connected: false }] },
+    });
+    if (path === "/v1/cloud-v2/workspaces" && request.method() === "POST") creates++;
+    if (path === "/v1/cloud-v2/workspaces" && request.method() === "GET") return route.fulfill({ json: { workspaces: [] } });
+    return route.fulfill({ status: 503, json: { error: { code: "fixture_unavailable", message: "Fixture unavailable" } } });
+  });
+  try {
+    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled`);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await page.evaluate(() => window.setCreateOrganization("organization"));
+    await page.getByRole("tab", { name: "Cloud", exact: true }).click();
+    const card = page.locator("[data-dispatcher-composer]");
+    const create = card.getByRole("button", { name: "Create", exact: true });
+    const line = page.getByText(/^Connect Claude(?: Code)? for Organization 1 to create a cloud workspace\.$/);
+    await expect(line).toBeVisible();
+    await expect(create).toBeDisabled();
+    await card.locator(".composer-pm").fill("Show invoices in the account page");
+    await card.locator(".composer-pm").press("Enter");
+    expect(creates).toBe(0);
+    await page.screenshot({ path: ".context/cloud-create-connect-agent.png" });
+    const connect = page.getByRole("button", { name: "Connect", exact: true });
+    await expect(connect).toBeVisible();
+    check("Cloud Create waits for the selected agent's cloud login and names the next step", true);
+    await connect.click();
+    await expect.poll(() => page.evaluate(async () => {
+      const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      return useWorkspaceStore.getState().activePage;
+    })).toBe("settings");
+    check("Connect opens Settings for the selected agent", true);
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
