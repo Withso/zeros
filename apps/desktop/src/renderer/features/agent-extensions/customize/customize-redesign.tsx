@@ -78,6 +78,7 @@ import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
 import { attentionText, mcpSourceText, thisComputerOnly, toolText } from "./mcp-drawer-model";
 import {
   canSwitchUsedIn,
+  cloudCheckChanged,
   deleteCloudServer,
   foundServerEntry,
   GATEWAY_PAUSED,
@@ -723,6 +724,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // account as connected without tools; that status is not an inventory, so
   // the tools still load unless this exact key has one (an empty list counts).
   const toolChecks = useRef(new WeakSet<object>());
+  const refreshCloud = cloud.refresh;
   const needsToolCheck = !cloudCheck || (cloudCheck.tools === undefined && !toolChecks.current.has(cloudCheck));
   useEffect(() => {
     if (!mcpActive || !checkRow?.cloud || !cloud.key || !cloudToolsKey || !needsToolCheck || offline) return;
@@ -734,10 +736,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         rememberMcpConnection(key, extension.config, result, extension);
         const stored = mcpConnectionCache.getSnapshot(checkKey).data;
         if (stored) toolChecks.current.add(stored);
+        // The control plane recorded this check: the list shows it once read again.
+        if (cloudCheckChanged(extension.lastCheck, result)) refreshCloud();
       })
       .catch(() => {});
     return () => abort.abort();
-  }, [mcpActive, checkRow, cloud.key, cloudToolsKey, cloudCheck, needsToolCheck, offline]);
+  }, [mcpActive, checkRow, cloud.key, cloudToolsKey, cloudCheck, needsToolCheck, offline, refreshCloud]);
 
   const [checking, setChecking] = useState<string | null>(null);
   const checkAbort = useRef<AbortController | null>(null);

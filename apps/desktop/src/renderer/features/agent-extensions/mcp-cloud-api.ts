@@ -33,7 +33,14 @@ const extensionSchema = z.object({
   ...choicesSchema.partial().shape,
   // The drawer's Source line; control planes before migration 0322 send neither.
   createdAt: z.string().optional(), createdBy: authorSchema.nullable().optional(),
+  // The list's status for a server without sign-in (migration 0323). A check
+  // this client can't read is no check, not a broken list.
+  lastCheck: z.object({
+    status: z.enum(["connected", "needs-auth", "failed"]), toolCount: z.number().int().min(0).optional(),
+    failedStage: z.enum(["validation", "transport", "initialize", "tools"]).optional(), checkedAt: z.string(),
+  }).nullable().optional().catch(null),
 });
+export type CloudMcpLastCheck = NonNullable<z.infer<typeof extensionSchema>["lastCheck"]>;
 export type CloudMcpExtension = z.infer<typeof extensionSchema>;
 export type CloudMcpChoices = z.infer<typeof choicesSchema>;
 export const cloudMcpCache = new KeyedAsyncCache<CloudMcpExtension[]>(24);

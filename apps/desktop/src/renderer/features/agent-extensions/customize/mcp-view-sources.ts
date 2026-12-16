@@ -51,7 +51,9 @@ import {
   setCloudMcpUse,
   setCloudMcpUsedIn,
   type CloudMcpExtension,
+  type CloudMcpLastCheck,
 } from "../mcp-cloud-api";
+import type { McpProbeResult } from "../mcp-server-editor";
 import { cloudSecretFields, mcpRowIds, mcpSourceText } from "./mcp-drawer-model";
 import { rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
@@ -191,9 +193,38 @@ export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, 
       source: mcpSourceText(extension.owner === "organization" ? "shared" : "added", extension.createdBy, extension.createdAt),
       canEdit: input.editable && extension.canEdit,
       ...(extension.owner === "organization" && extension.use === false ? { memberOff: true } : {}),
-      status: mcpConnectionView(extension.config, undefined, extension.config.auth === "oauth" ? extension.oauth?.status : undefined),
+      ...cloudStatus(extension),
     });
   });
+}
+
+/** A cloud row's status: a sign-in server's account, else the last check of
+ * this revision (anyone's for a shared server, as its keys are everyone's). */
+function cloudStatus(extension: CloudMcpExtension): Pick<McpRow, "status" | "toolCount"> {
+  const check = extension.lastCheck ?? undefined;
+  const toolCount = check?.status === "connected" ? check.toolCount : undefined;
+  if (extension.config.auth === "oauth") {
+    const status = mcpConnectionView(extension.config, undefined, extension.oauth?.status);
+    return { status, ...(extension.oauth?.status === "connected" && toolCount !== undefined ? { toolCount } : {}) };
+  }
+  return {
+    status: mcpConnectionView(extension.config, check && checkResult(check)),
+    ...(toolCount !== undefined ? { toolCount } : {}),
+  };
+}
+
+const checkResult = (check: CloudMcpLastCheck): McpProbeResult => ({
+  status: check.status,
+  stages: check.failedStage ? [{ stage: check.failedStage, status: "failed" }] : [],
+  ...(check.toolCount !== undefined ? { toolCount: check.toolCount } : {}),
+});
+
+/** Whether a check the drawer just made differs from the list's, so the
+ * list reads the one the control plane recorded. */
+export function cloudCheckChanged(listed: CloudMcpLastCheck | null | undefined, result: McpProbeResult): boolean {
+  if (!listed || listed.status !== result.status) return true;
+  if (result.status === "connected") return listed.toolCount !== result.toolCount;
+  return listed.failedStage !== result.stages.find((stage) => stage.status === "failed")?.stage;
 }
 
 /** Where a row in a repository view comes from. */

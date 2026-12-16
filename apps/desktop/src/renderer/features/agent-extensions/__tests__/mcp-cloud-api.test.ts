@@ -290,6 +290,22 @@ describe("removing a Zeros server with Undo", () => {
       { ...listed, createdAt: "2026-12-02T09:00:00.000Z", createdBy: { you: true, name: null } }, { ...listed, createdBy: null }]);
   });
 
+  it("lists the last check of each server (migration 0323), and ignores one it can't read", async () => {
+    const checkedAt = "2026-12-02T09:00:00.000Z";
+    reply({ extensions: [
+      { ...listed, lastCheck: { status: "connected", toolCount: 4, checkedAt } },
+      { ...listed, lastCheck: { status: "failed", failedStage: "transport", checkedAt } },
+      { ...listed, lastCheck: null },
+      { ...listed, lastCheck: { status: "asleep", checkedAt } },
+    ] });
+    await expect(readCloudMcp(cloudMcpKey(organization))).resolves.toEqual([
+      { ...listed, lastCheck: { status: "connected", toolCount: 4, checkedAt } },
+      { ...listed, lastCheck: { status: "failed", failedStage: "transport", checkedAt } },
+      { ...listed, lastCheck: null },
+      { ...listed, lastCheck: null },
+    ]);
+  });
+
   it("refuses a reply for another server or account", async () => {
     reply({ extension: { ...listed, id: "44444444-4444-4444-8444-444444444444" } });
     await expect(restoreCloudMcp(cloudMcpKey(organization), server)).rejects.toThrow("changed identity");

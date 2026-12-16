@@ -636,6 +636,45 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
       WHERE c.contype='f' AND a.attname IN ('created_by','removed_by') AND c.conrelid IN ('organization_extensions'::regclass,'organization_mcp_removed'::regclass)`)).rows[0].count).toBe(0);
   });
 
+  it("adds MCP connection checks beside existing servers without rewriting them, ending a turn or reloading a computer", async () => {
+    await reset();
+    const boundary = LADDER.indexOf("0323_mcp_server_checks.sql");
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), id = randomUUID(), workspace = randomUUID();
+    await pool.query(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding)
+      VALUES($1,$2,NULL,'mcp',NULL,1,$3,$4,'{}',$5)`, [id, owner.organizationId,
+      { name: "service", transport: "http", url: "https://mcp.example.test/mcp" }, { env: [], headers: [], oauthClientSecret: false }, "ab".repeat(32)]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Fixture','org/project','work','main','stopped')`, [workspace, owner.organizationId, owner.userId]);
+    const observed = async () => (await pool.query(`SELECT (SELECT to_jsonb(e) FROM organization_extensions e WHERE id=$1) AS server,
+      (SELECT xmin::text FROM organization_extensions WHERE id=$1) AS version,
+      (SELECT login_revision::int FROM cloud_v2_workspaces WHERE id=$2) AS login_revision`, [id, workspace])).rows[0];
+    const before = await observed(), listener = await pool.connect(), notices: string[] = [];
+    try {
+      listener.on("notification", message => notices.push(message.channel));
+      await listener.query("LISTEN zeros_cloud_v2_logins");
+      await applyAndRecord(LADDER[boundary]!);
+      // A check writes only its own table.
+      await pool.query("INSERT INTO organization_mcp_checks(extension_id,org_id,user_id,revision,status,tool_count) VALUES($1,$2,$3,1,'connected',12)",
+        [id, owner.organizationId, owner.userId]);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual([]);
+      expect(await observed()).toEqual(before);
+    } finally { listener.release(); }
+    expect((await pool.query("SELECT relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class WHERE relname='organization_mcp_checks'")).rows[0])
+      .toEqual({ rls: true, forced: true });
+    expect(await withUserTx(pool, owner.userId, tx => tx.query("SELECT 1 FROM organization_mcp_checks"))).toMatchObject({ rowCount: 0 });
+    // Only a member of the server's organization checks it, with a known status and a bounded count.
+    await expect(pool.query("INSERT INTO organization_mcp_checks(extension_id,org_id,user_id,revision,status) VALUES($1,$2,$3,1,'failed')",
+      [id, owner.organizationId, other.userId])).rejects.toMatchObject({ code: "23503" });
+    await expect(pool.query("UPDATE organization_mcp_checks SET status='unknown'")).rejects.toMatchObject({ code: "23514" });
+    await expect(pool.query("UPDATE organization_mcp_checks SET tool_count=5000")).rejects.toMatchObject({ code: "23514" });
+    // Removing the server or leaving the organization forgets its checks.
+    await pool.query("DELETE FROM organization_extensions WHERE id=$1", [id]);
+    expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_checks")).rows[0].n).toBe(0);
+  });
+
   it("reads every existing Cloud Computer row unchanged once projects exist, and guards the new receipts", async () => {
     await reset();
     const boundary = LADDER.indexOf("0257_cloud_projects.sql");

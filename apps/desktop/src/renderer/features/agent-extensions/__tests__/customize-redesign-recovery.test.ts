@@ -338,6 +338,24 @@ describe("tool checks in the redesign", () => {
     expect(probe).toHaveBeenCalledTimes(2);
   });
 
+  it("reads the list again only when the drawer's check differs from the listed one", async () => {
+    const reads: string[] = [];
+    fixture.readCloudMcp = async (key) => { reads.push(key); return fixture.rows; };
+    fixture.probe = vi.fn(async () => ({ status: "connected", stages: [], toolCount: 2, tools: ["a", "b"] }));
+    await openServer();
+    await flush();
+    expect(reads).toEqual([KEY, KEY]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    cloudMcpCache.clear();
+    mcpConnectionCache.clear();
+    reads.length = 0;
+    fixture.rows = [{ ...oauthServer, lastCheck: { status: "connected", toolCount: 2, checkedAt: "2026-12-01T09:00:00.000Z" } }];
+    await openServer();
+    await flush();
+    expect(reads).toEqual([KEY]);
+  });
+
   it("a confirmed empty inventory for the exact key needs no check", async () => {
     const probe = vi.fn(async () => ({ status: "connected", stages: [] }));
     fixture.probe = probe;
