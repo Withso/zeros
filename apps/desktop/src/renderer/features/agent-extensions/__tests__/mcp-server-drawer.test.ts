@@ -20,6 +20,7 @@ const render = (row: McpRow, extra: {
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; waitingForCode?: boolean;
   toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
+  callbackUrl?: string | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
@@ -28,6 +29,7 @@ const render = (row: McpRow, extra: {
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, lastCheck: extra.lastCheck, moveDestination: extra.moveDestination ?? null,
+      callbackUrl: extra.callbackUrl ?? null,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
 ));
@@ -667,6 +669,102 @@ describe("the server drawer", () => {
     expect(writeText).toHaveBeenCalledOnce();
     const copied = (writeText.mock.calls[0] as unknown as [string])[0];
     expect(JSON.parse(copied)).toEqual({ mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "" } } } });
+  });
+
+  // ── Sign-in edge cases (Cust-MCP-Signin-2 #1, #2; Cust-MCP-Signin #3) ──
+
+  const signInRow = (reason: "expired" | "client" | "redirect", owner: "user" | "organization" = "user", extra: Partial<CloudMcpExtension> = {}) => cloudRows([{
+    id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner, repository: null, revision: 1,
+    config: { name: reason === "redirect" ? "linear-dev" : "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" },
+    secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: owner === "user", updatedAt: "2026-01-01T00:00:00Z",
+    oauth: { status: "needs-auth", reason }, ...extra,
+  }], { editable: true })[0]!;
+
+  it("asks for a client identity in place, with the callback URL to copy, then signs in once it's saved (D33)", async () => {
+    const row = signInRow("client");
+    await render(row, { callbackUrl: "https://api.zeros.build/mcp/oauth/callback" });
+    expect(section("Status")!.textContent).toContain("Needs a client identity");
+    const fix = section("Advanced client identity")!;
+    expect(fix.textContent).toContain("notion needs an OAuth app you create on its site. Add its client ID to sign in.");
+    expect(fix.textContent).toContain("Saved on Zeros, encrypted");
+    expect(fix.textContent).toContain("Paste this into the OAuth app");
+    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("https://api.zeros.build/mcp/oauth/callback");
+    // One Sign in: the account card waits for the identity.
+    expect(section("Account")).toBeUndefined();
+    const signIn = [...fix.querySelectorAll("button")].find((node) => node.textContent === "Sign in")!;
+    expect(signIn.disabled).toBe(true);
+    await type(fix.querySelector<HTMLInputElement>("input[aria-label='Client ID']")!, " client-1 ");
+    await type(fix.querySelector<HTMLInputElement>("input[aria-label='Client secret']")!, "shh");
+    await type(fix.querySelector<HTMLInputElement>("input[aria-label='Scopes']")!, "read write");
+    await act(async () => signIn.click());
+    const draft = actions.onSaveConnection.mock.calls[0]![0] as Draft;
+    expect(draft).toMatchObject({ oauthMode: "custom", oauthClientId: "client-1", oauthClientSecret: "shh", oauthScopes: "read write" });
+    expect(actions.onSignIn).not.toHaveBeenCalled();
+    // The saved server comes back with its client: sign in with it.
+    await render(signInRow("client", "user", { revision: 2, oauth: { status: "needs-auth" },
+      config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client-1" } }),
+    { callbackUrl: "https://api.zeros.build/mcp/oauth/callback" });
+    expect(actions.onSignIn).toHaveBeenCalledOnce();
+  });
+
+  it("gives a This computer server the loopback callback, stored on this computer", async () => {
+    const row = localRows({ servers: [{ name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" }],
+      gateway: { running: true, error: null, servers: [{ name: "notion", url: "https://notion.example/mcp", state: "needs-auth", toolCount: 0, reason: "client" }] },
+      view: "local", storage: "local", canEdit: true })[0]!;
+    await render(row, { callbackUrl: "http://127.0.0.1:4100/callback" });
+    const fix = section("Advanced client identity")!;
+    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("http://127.0.0.1:4100/callback");
+    expect(fix.textContent).toContain("Saved on this computer, encrypted");
+  });
+
+  it("tells a member to ask an admin for the client identity, with no fields", async () => {
+    await render(signInRow("client", "organization"));
+    const fix = section("Advanced client identity")!;
+    expect(fix.textContent).toContain("Ask an admin of Acme to add its client ID.");
+    expect(fix.querySelector("input")).toBeNull();
+  });
+
+  it("shows the callback URL in Edit when the server uses its own client", async () => {
+    await render(localRow({ name: "crm", transport: "http", url: "https://crm.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client" }),
+      { callbackUrl: "http://127.0.0.1:4100/callback" });
+    await menu("Edit");
+    expect(host.textContent).toContain("Callback URL");
+    expect([...host.querySelectorAll<HTMLInputElement>("input[readonly]")].map((input) => input.value)).toContain("http://127.0.0.1:4100/callback");
+  });
+
+  it("offers Keep on this computer for a Myself server that only allows sign-in here (D34)", async () => {
+    await render(signInRow("redirect"), { placement: { checked: false, lock: null } });
+    expect(section("Status")!.textContent).toContain("Sign-in not allowed from Zeros cloud");
+    const notice = host.querySelector<HTMLElement>("[data-mcp-cloud-sign-in]")!;
+    expect(notice.textContent).toContain("linear-dev only allows sign-in on this computer, so cloud chats can’t use it.");
+    await act(async () => [...notice.querySelectorAll("button")].find((node) => node.textContent === "Keep on this computer")!.click());
+    expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined);
+    await act(async () => [...notice.querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
+    expect(host.querySelector("[data-mcp-cloud-sign-in]")).toBeNull();
+  });
+
+  it("asks for stored keys before keeping it here, through the move confirm (D34, D76)", async () => {
+    const row = signInRow("redirect", "user", { secrets: { env: [], headers: [], oauthClientSecret: true },
+      config: { name: "linear-dev", transport: "http", url: "https://notion.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "c" } });
+    await render(row, { placement: { checked: false, lock: null } });
+    await act(async () => [...host.querySelector("[data-mcp-cloud-sign-in]")!.querySelectorAll("button")].find((node) => node.textContent === "Keep on this computer")!.click());
+    expect(actions.onMove).not.toHaveBeenCalled();
+    expect(section("Use")!.querySelector('[role="group"]')!.getAttribute("aria-label")).toBe("Keep on this computer only?");
+  });
+
+  it("says an organization server only allows sign-in on this computer, with nothing to move", async () => {
+    await render(signInRow("redirect", "organization"));
+    const notice = host.querySelector<HTMLElement>("[data-mcp-cloud-sign-in]")!;
+    expect(notice.textContent).toContain("linear-dev only allows sign-in on this computer, so cloud chats can’t use it.");
+    expect([...notice.querySelectorAll("button")].map((node) => node.textContent)).not.toContain("Keep on this computer");
+  });
+
+  it("says a sign-in expired and offers Sign in again", async () => {
+    await render(signInRow("expired"));
+    expect(section("Status")!.textContent).toContain("Sign-in expired");
+    expect(section("Account")!.textContent).toContain("Sign-in expired");
+    await act(async () => button("Sign in again")!.click());
+    expect(actions.onSignIn).toHaveBeenCalledOnce();
   });
 });
 

@@ -138,7 +138,7 @@ export function localRows(input: {
       ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
       source: mcpSourceText("added", undefined, input.addedAt?.[asString(server.name).toLowerCase()]),
       canEdit: input.canEdit,
-      status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, status?.state),
+      status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, status?.state, status?.reason),
       detail: (down ? input.gateway?.error : status?.detail) ?? undefined,
       ...(status?.state === "connected" ? { toolCount: status.tools?.length ?? status.toolCount, ...(status.tools ? { tools: status.tools } : {}) } : {}),
       ...(status?.icons?.length ? { icons: status.icons } : {}),
@@ -221,7 +221,7 @@ function cloudStatus(extension: CloudMcpExtension): Pick<McpRow, "status" | "too
   const check = extension.lastCheck ?? undefined;
   const toolCount = check?.status === "connected" ? check.toolCount : undefined;
   if (extension.config.auth === "oauth") {
-    const status = mcpConnectionView(extension.config, undefined, extension.oauth?.status);
+    const status = mcpConnectionView(extension.config, undefined, extension.oauth?.status, extension.oauth?.reason);
     return { status, ...(extension.oauth?.status === "connected" && toolCount !== undefined ? { toolCount } : {}) };
   }
   return {
@@ -393,6 +393,8 @@ export interface LocalSource {
   gatewayFailed: boolean;
   /** The gateway of this layer couldn't start: why, as it reported. */
   gatewayError: string | null;
+  /** The loopback address this layer's servers sign in through (D33), once the engine says. */
+  callbackUrl: string | null;
   refreshGateway: () => void;
 }
 
@@ -431,7 +433,7 @@ export function useLocalMcpSource(input: {
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
     gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined,
     gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null,
-    gatewayError: gatewayRead.data?.error ?? null, refreshGateway,
+    gatewayError: gatewayRead.data?.error ?? null, callbackUrl: gatewayRead.data?.callbackUrl ?? null, refreshGateway,
   };
 }
 

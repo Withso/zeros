@@ -4043,6 +4043,8 @@ export class WorkspaceService {
           running: gw?.running ?? false,
           error: this.gatewayErrorAccessor?.() ?? null,
           servers: gw?.getStatuses() ?? [],
+          // The loopback address a server's own OAuth app registers (D33).
+          ...(gw ? { callbackUrl: gw.callbackUrl } : {}),
         };
       }
       case "mcp.validateWorkingDirectory": {

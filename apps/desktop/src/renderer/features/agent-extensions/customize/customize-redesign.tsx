@@ -77,7 +77,7 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
-import { attentionText, localUsedInChoices, mcpSourceText, moveNameClash, thisComputerOnly, toolText } from "./mcp-drawer-model";
+import { attentionText, cloudMcpCallbackUrl, localUsedInChoices, mcpSourceText, moveNameClash, thisComputerOnly, toolText } from "./mcp-drawer-model";
 import {
   canSwitchLocalUsedIn,
   canSwitchUsedIn,
@@ -939,7 +939,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       setMissingServer(false);
       setOpened({ kind: "server", owner: cloud.key, key: row.key });
       lastOpenKey.current = row.key;
-      if (row.needsAttention && row.status.action === "connect" && recoverySignIn.current !== recovery.id) {
+      if (row.needsAttention && row.status.action === "connect" && row.status.signIn !== "client" && row.status.signIn !== "redirect"
+        && recoverySignIn.current !== recovery.id) {
         recoverySignIn.current = recovery.id;
         const target = signInTarget(row);
         if (target) void signIn.signIn(target);
@@ -993,6 +994,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     }
     if (row.needsAttention) {
       const target = signInTarget(row);
+      // Signing in again can't work until the drawer changes something: its
+      // own OAuth app (D33) or staying on this computer (D34).
+      if (row.status.action === "connect" && (row.status.signIn === "client" || row.status.signIn === "redirect")) {
+        return <Button aria-label={`Fix ${name}`} onClick={() => open(row)}>Fix</Button>;
+      }
       if (row.status.action === "connect" && target) {
         return <Button disabled={rowLocked || busy || signIn.busy} onClick={() => void signIn.signIn(target)}>Sign in</Button>;
       }
@@ -1324,6 +1330,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
             localUsedIn={localUsedIn && canSwitchLocalUsedIn(openRow) ? localUsedInChoices(asString(openRow.server.name), projects, localUsedIn.off) : null}
             waitingForCode={noBrowserHere}
+            callbackUrl={openRow.storage === "cloud" ? cloudMcpCallbackUrl() : openLocalSource?.callbackUrl ?? null}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),
               onToolChange: (tool, allow) => setTool(openRow, tool, allow),

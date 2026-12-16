@@ -50,6 +50,7 @@ import { safeAuthFetch } from "./safe-fetch";
 import { CatalogClient, ToolDiscoveryError } from "./list-tools";
 import { mcpResourceHeaders, resolveMcpUrl } from "./resource-headers";
 import { McpOAuthCallback } from "./oauth-callback";
+import { oauthSignInProblem, readOAuthRejection, type OAuthRejection } from "./sign-in-outcome";
 import { openExternalUrl } from "./open-url";
 import type { GatewayBackend } from "../mcp-registry";
 import type { McpSchemaDialect } from "./capability";
@@ -109,7 +110,15 @@ export interface GatewayBackendStatus {
   detail?: string;
   /** Icons the backend reported when it connected (`serverInfo.icons`). */
   icons?: McpServerIcon[];
+  /** With "needs-auth": a saved sign-in stopped working ("expired"), or the
+   *  server needs its own OAuth app, registered with `callbackUrl` ("client",
+   *  D33). Absent: never signed in. */
+  reason?: "expired" | "client";
 }
+
+/** The definition a sign-in problem belongs to: another address or client clears it. */
+const signInSignature = (backend: GatewayBackend) =>
+  JSON.stringify([backend.url, backend.clientId ?? "", backend.clientMode ?? "", [...(backend.scopes ?? [])].sort()]);
 
 export class McpGateway {
   private capability = randomBytes(32).toString("base64url");
@@ -139,7 +148,15 @@ export class McpGateway {
     reject: (error: Error) => void;
     headless: boolean;
     callbackAccepted: boolean;
+    /** The last OAuth error the provider answered during this sign-in. */
+    observed: { rejection?: OAuthRejection };
+    /** Settles when the code is exchanged (true) or the sign-in ends without it, for the browser page (D35). */
+    outcome: Promise<boolean>;
+    settle: (ok: boolean) => void;
   } | null = null;
+  /** Servers whose sign-in can't work as configured (D33), by backend name,
+   *  until it succeeds or the definition changes. */
+  private readonly signInProblems = new Map<string, string>();
   private connectionRevision = 0;
   private operationRevision = 0;
   private readonly connectionProviders = new Set<ZerosOAuthProvider>();
@@ -190,8 +207,9 @@ export class McpGateway {
     this.allowLoopback = opts.allowLoopback ?? false;
   }
 
-  /** The loopback callback URL the AS redirects to (the registered redirect_uri). */
-  private get callbackUrl(): string {
+  /** The loopback callback URL the AS redirects to (the registered redirect_uri),
+   *  shown to paste into a server's own OAuth app (D33). */
+  get callbackUrl(): string {
     return this.callback.url;
   }
 
@@ -226,6 +244,8 @@ export class McpGateway {
     backend: GatewayBackend,
     options: Pick<StreamableHTTPClientTransportOptions, "requestInit" | "authProvider">,
     signal?: AbortSignal,
+    /** Receives OAuth errors the authorization server answers (never the MCP endpoint's). */
+    observed?: { rejection?: OAuthRejection },
   ): BackendTransport {
     const credentialKey = backend.credentialKey ?? canonicalResourceUri(backend.url);
     // A query parameter kept in the vault joins the URL only here, for this connection.
@@ -262,6 +282,10 @@ export class McpGateway {
         }
         const protectedHeaders = [...new Set([...sensitiveHeaders, ...new Headers(init?.headers).keys()])];
         const response = await this.guardedFetch(input, { ...init, signal: requestSignal }, protectedHeaders, allowLoopback);
+        if (observed && !resourceRequest && !response.ok) {
+          const rejection = await readOAuthRejection(init?.method, new Headers(init?.headers).get("content-type"), response);
+          if (rejection) observed.rejection = rejection;
+        }
         if (response.status !== 401 || !resourceRequest || !backend.authorization) return response;
         await response.body?.cancel();
         const headers = new Headers(originalHeaders);
@@ -309,6 +333,25 @@ export class McpGateway {
     });
   }
 
+  /** Why a This computer server asks to sign in: it needs its own OAuth app,
+   *  or a sign-in saved here stopped working; undefined when never signed in. */
+  private signInReason(backend: GatewayBackend): GatewayBackendStatus["reason"] {
+    if (this.signInProblems.get(backend.name) === signInSignature(backend)) return "client";
+    let key: string;
+    try { key = backend.credentialKey ?? canonicalResourceUri(backend.url); } catch { return undefined; }
+    return this.vault.signInExpired(key) ? "expired" : undefined;
+  }
+
+  /** A sign-in that failed because the server can't sign in as configured:
+   *  its status says so until the definition changes (D33). */
+  private noteSignInFailure(flight: NonNullable<McpGateway["authFlight"]>, error: unknown, callbackError?: string | null): void {
+    if (!oauthSignInProblem(error, flight.observed.rejection, callbackError)) return;
+    this.signInProblems.set(flight.backend.name, signInSignature(flight.backend));
+    this.statuses = this.statuses.map((status) => status.name === flight.backend.name
+      ? { ...status, state: "needs-auth" as const, toolCount: 0, reason: "client" as const,
+        detail: "This server needs its own OAuth app. Add its client ID under Advanced client identity." } : status);
+  }
+
   /** The URL agents connect to. Injected into each agent as one http server. */
   get url(): string {
     return `http://127.0.0.1:${this.port}/mcp`;
@@ -341,7 +384,7 @@ export class McpGateway {
       if (!flight || flight.headless || flight.callbackAccepted || !flight.provider.expectedState || query.get("state") !== flight.provider.expectedState) return false;
       flight.callbackAccepted = true;
       flight.resolve(query);
-      return true;
+      return { name: flight.backend.name, done: flight.outcome };
     });
     await this.callback.start();
     if (operation !== this.operationRevision) return;
@@ -405,6 +448,7 @@ export class McpGateway {
     for (const b of backends) {
       if (revision !== this.connectionRevision) return;
       let transport: BackendTransport | undefined;
+      const observed: { rejection?: OAuthRejection } = {};
       const client = new CatalogClient({ name: GATEWAY_NAME, version: GATEWAY_VERSION });
       const catalog: BackendCatalog = { backend: b, client, revision, signal: abort.signal,
         tools: [], available: true, dirty: false, refreshing: false };
@@ -443,7 +487,7 @@ export class McpGateway {
           this.connectionProviders.add(provider);
           transport = this.backendTransport(b, {
             authProvider: provider,
-          }, abort.signal);
+          }, abort.signal, observed);
         }
         this.connectingClients.add(client);
         const activeTransport = transport;
@@ -464,6 +508,7 @@ export class McpGateway {
         catalogs.set(b.name, catalog);
         const enabled = tools.filter((t) => !b.disabledTools?.includes(t.name));
         const icons = reportedServerIcons(client.getServerVersion());
+        this.signInProblems.delete(b.name);
         statuses.push({
           name: b.name,
           url: b.url,
@@ -477,15 +522,22 @@ export class McpGateway {
         const detail = err instanceof ConnectionTimeoutError || err instanceof ToolDiscoveryError
           ? err.message : "Could not connect. Check the server URL and authentication.";
         // No "needs-auth" for header backends — there's no interactive sign-in.
-        const needsAuth =
+        const unauthorized =
           b.auth !== "header" &&
           isUnauthorizedTransport(err);
+        // A server this computer signs in to that needs its own OAuth app
+        // (D33) asks for one instead of reading as unreachable.
+        const ownSignIn = b.auth === "oauth" && !b.authorization;
+        if (ownSignIn && !unauthorized && oauthSignInProblem(err, observed.rejection)) this.signInProblems.set(b.name, signInSignature(b));
+        const reason = ownSignIn ? this.signInReason(b) : undefined;
+        const needsAuth = unauthorized || reason === "client";
         statuses.push({
           name: b.name,
           url: b.url,
           state: needsAuth ? "needs-auth" : "error",
           toolCount: 0,
-          detail,
+          detail: reason === "client" ? "This server needs its own OAuth app. Add its client ID under Advanced client identity." : detail,
+          ...(needsAuth && reason ? { reason } : {}),
         });
         console.warn(
           `[mcp-gateway] backend "${b.name}" ${needsAuth ? "needs auth" : "failed"}: ${detail}`,
@@ -576,7 +628,8 @@ export class McpGateway {
           if (unauthorized) catalog.available = false;
           this.statuses = this.statuses.map((status) => status.name === catalog.backend.name ? {
             ...status,
-            ...(unauthorized ? { state: catalog.backend.auth === "oauth" ? "needs-auth" as const : "error" as const, toolCount: 0 } : {}),
+            ...(unauthorized ? { state: catalog.backend.auth === "oauth" ? "needs-auth" as const : "error" as const, toolCount: 0,
+              ...(catalog.backend.auth === "oauth" ? { reason: "expired" as const } : {}) } : {}),
             detail: `Could not refresh tools: ${error instanceof Error ? error.message : String(error)}`,
           } : status);
           // Transient refresh failures retain the last confirmed snapshot;
@@ -594,14 +647,17 @@ export class McpGateway {
     const provider = this.providerFor(backend);
     provider.setInteractive(!headless);
     const abort = new AbortController();
-    const transport = this.backendTransport(backend, { authProvider: provider }, abort.signal);
+    const observed: { rejection?: OAuthRejection } = {};
+    const transport = this.backendTransport(backend, { authProvider: provider }, abort.signal, observed);
     const client = new Client({ name: GATEWAY_NAME, version: GATEWAY_VERSION });
     let resolve!: (query: URLSearchParams) => void;
     let reject!: (error: Error) => void;
     const callback = new Promise<URLSearchParams>((yes, no) => { resolve = yes; reject = no; });
     // Cancellation can arrive during discovery, before the callback is awaited.
     void callback.catch(() => {});
-    const flight = { backend, provider, transport, client, abort, callback, resolve, reject, headless, callbackAccepted: false,
+    let settle!: (ok: boolean) => void;
+    const outcome = new Promise<boolean>((done) => { settle = done; });
+    const flight = { backend, provider, transport, client, abort, callback, resolve, reject, headless, callbackAccepted: false, observed, outcome, settle,
       timer: setTimeout(() => { if (this.authFlight === flight) void this.cancelAuthorization(backendName); }, 5 * 60_000) };
     this.authFlight = flight;
     return flight;
@@ -616,6 +672,7 @@ export class McpGateway {
     clearTimeout(flight.timer);
     flight.provider.cancel();
     flight.abort.abort();
+    flight.settle(false);
     flight.reject(new Error("MCP sign-in cancelled. Start sign-in again."));
     await flight.transport.close().catch(() => {});
     await flight.client.close().catch(() => {});
@@ -646,19 +703,26 @@ export class McpGateway {
 
   async authorize(backendName: string): Promise<GatewayBackendStatus> {
     const flight = this.startAuthorization(backendName, false);
+    let callbackError: string | null = null;
     try {
       try { await this.runOnBackend(flight.backend.name, () => this.connectBackend(flight.client, flight.transport)); }
       catch (error) {
         if (!(error instanceof UnauthorizedError)) throw error;
         const query = await flight.callback;
         this.assertFlight(flight);
-        if (query.get("error")) throw new Error("MCP authorization was denied.");
+        callbackError = query.get("error");
+        if (callbackError) throw new Error("MCP authorization was denied.");
         const code = query.get("code");
         if (!code || query.get("state") !== flight.provider.expectedState) throw new Error("Invalid MCP authorization callback.");
         await this.runOnBackend(flight.backend.name, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
       }
+      // The browser page can say it's signed in while the server reconnects (D35).
+      flight.settle(true);
+      this.signInProblems.delete(flight.backend.name);
       return await this.finishAuthorization(flight);
     } catch (error) {
+      flight.settle(false);
+      this.noteSignInFailure(flight, error, callbackError);
       if (this.authFlight === flight) await this.cancelAuthorization(backendName);
       throw error;
     }
@@ -687,6 +751,7 @@ export class McpGateway {
       if (!authorizationUrl) throw new Error("Could not obtain an authorization URL for this server.");
       return { authorizationUrl };
     } catch (error) {
+      this.noteSignInFailure(flight, error);
       if (this.authFlight === flight) await this.cancelAuthorization(backendName);
       throw error;
     }
@@ -701,8 +766,10 @@ export class McpGateway {
       const { code, state } = parseAuthorizationCode(pasted);
       if (state && state !== flight.provider.expectedState) throw new Error("Authorization state mismatch — start sign-in again.");
       await this.runOnBackend(flight.backend.name, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
+      this.signInProblems.delete(flight.backend.name);
       return await this.finishAuthorization(flight);
     } catch (error) {
+      this.noteSignInFailure(flight, error);
       if (this.authFlight === flight) await this.cancelAuthorization(backendName);
       throw error;
     }
@@ -775,7 +842,7 @@ export class McpGateway {
         if (this.backendClients.get(r.server) === client && isUnauthorizedTransport(error)) {
           const oauth = this.backendList.find((backend) => backend.name === r.server)?.auth === "oauth";
           this.statuses = this.statuses.map((status) => status.name === r.server
-            ? { ...status, state: oauth ? "needs-auth" : "error", toolCount: 0,
+            ? { ...status, state: oauth ? "needs-auth" : "error", toolCount: 0, ...(oauth ? { reason: "expired" as const } : {}),
               detail: oauth ? "Authorization expired or was revoked. Sign in to reconnect." : "API key was rejected. Edit the server to update its credentials." } : status);
           const catalog = this.backendCatalogs.get(r.server);
           if (catalog) { catalog.available = false; this.publishCatalog(); }

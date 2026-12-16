@@ -84,6 +84,28 @@ describe("row builders", () => {
     expect(down[1]!.needsAttention).toBe(false);
   });
 
+  it("carry why a sign-in can't be used, from the control plane and from this computer's gateway (Cust-MCP-Signin #3, D33, D34)", () => {
+    const cloud = cloudRows([
+      extension("a", "user", "linear", { oauth: { status: "needs-auth", reason: "expired" } }),
+      extension("b", "user", "notion", { oauth: { status: "needs-auth", reason: "client" } }),
+      extension("c", "organization", "dev", { oauth: { status: "needs-auth", reason: "redirect" } }),
+      extension("d", "user", "never", { oauth: { status: "needs-auth" } }),
+      // A reason never outlives a sign-in.
+      extension("e", "user", "fine", { oauth: { status: "connected", reason: "expired" } }),
+    ], { editable: true });
+    expect(cloud.map((row) => [row.status.action, row.status.signIn, row.needsAttention])).toEqual([
+      ["connect", "expired", true], ["connect", "client", true], ["connect", "redirect", true], ["connect", undefined, true], ["check", undefined, false],
+    ]);
+    const local = localRows({ servers: [
+      { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" },
+      { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" },
+    ], gateway: { running: true, error: null, callbackUrl: "http://127.0.0.1:4100/callback", servers: [
+      { name: "sentry", url: "https://sentry.example/mcp", state: "needs-auth", toolCount: 0, reason: "expired" },
+      { name: "notion", url: "https://notion.example/mcp", state: "needs-auth", toolCount: 0, reason: "client" },
+    ] }, view: "local", storage: "local", canEdit: true });
+    expect(local.map((row) => row.status.signIn)).toEqual(["expired", "client"]);
+  });
+
   it("name who added each server and when, from the control plane and zeros.db", () => {
     const added = new Date(2026, 11, 2, 9).toISOString(), shared = new Date(2026, 11, 3, 9).toISOString();
     const rows = cloudRows([

@@ -5,6 +5,14 @@ import { availableToLabel, type McpAvailability } from "./customize-view-model";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import type { McpRow } from "./mcp-view-sources";
 import { mcpDisplayName } from "./mcp-logo-catalog";
+import { CONTROL_PLANE_URL } from "../../team/control-plane";
+import { joinBasePath } from "../../../../../shared/base-url";
+
+/** Where a Zeros-saved server's sign-in returns, the address its own OAuth
+ * app allows (D33); This computer's servers use the gateway's loopback one. */
+export function cloudMcpCallbackUrl(controlPlane: string | null = CONTROL_PLANE_URL): string | null {
+  try { return controlPlane ? joinBasePath(controlPlane, "/mcp/oauth/callback").href : null; } catch { return null; }
+}
 import type { McpProbeResult } from "../mcp-server-editor";
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
@@ -423,10 +431,14 @@ export function toolsUpdatedText(updatedAt: number | null | undefined, now: numb
 /** What a row that needs attention says, one kind each (Cust-MCP-Signin #3).
  * An organization's server asks each member for their own account (Cust-MCP-Scope
  * #3, Roles #3); a server just moved to Myself asks once for cloud chats, as
- * sign-ins made on this computer aren't uploaded (Cust-MCP-RunsIn #4). Expired
- * and never signed in read the same: neither the gateway nor Zeros tells them apart. */
+ * sign-ins made on this computer aren't uploaded (Cust-MCP-RunsIn #4). A known
+ * reason a sign-in can't be used comes first (Cust-MCP-Signin #3, Signin-2 #1
+ * (D33) and #2 (D34)); a server that reports none reads as needing sign-in. */
 export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">> & { server?: RawServer }): string {
   if (row.status.action === "connect") {
+    if (row.status.signIn === "expired") return "Sign-in expired";
+    if (row.status.signIn === "client") return "Needs a client identity";
+    if (row.status.signIn === "redirect") return "Sign-in not allowed from Zeros cloud";
     if (row.storage === "cloud" && row.owner === "organization") return "Sign in with your account";
     if (row.storage === "cloud" && row.movedToCloud) return "Sign in once for cloud chats";
     return "Sign-in needed";

@@ -21,6 +21,14 @@ describe("row and drawer copy (Cust-MCP-Signin #3, Set-Prop-customize-mcp)", () 
     expect(attentionText(row(view("error")))).toBe("Couldn’t reach the server");
   });
 
+  it("names why a sign-in can't be used: expired, needs a client identity (D33), not allowed from the cloud (D34)", () => {
+    expect(attentionText(row(view("warning", { action: "connect", signIn: "expired" })))).toBe("Sign-in expired");
+    expect(attentionText(row(view("warning", { action: "connect", signIn: "client" })))).toBe("Needs a client identity");
+    expect(attentionText(row(view("warning", { action: "connect", signIn: "redirect" })))).toBe("Sign-in not allowed from Zeros cloud");
+    expect(rowStatusText(row(view("warning", { action: "connect", signIn: "expired" })))).toBe("Sign-in expired");
+    expect(statusPill(row(view("warning", { action: "connect", signIn: "client" })))).toBe("Not signed in");
+  });
+
   it("asks each member to sign in with their own account, and a moved server once for cloud chats (Cust-MCP-Scope #3, Roles #3, RunsIn #4)", () => {
     const connect = row(view("warning", { action: "connect" }));
     expect(attentionText({ ...connect, storage: "cloud", owner: "organization" })).toBe("Sign in with your account");
