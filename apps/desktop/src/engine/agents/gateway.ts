@@ -1459,15 +1459,30 @@ function withMcpLabels(
   labels: ReadonlyMap<string, string> | undefined,
 ): SessionToolsInventorySnapshot {
   if (!labels?.size || !snapshot.groups) return snapshot;
+  // A provider's spelling of a labeled name counts only when it can mean that
+  // one server: one labeled name and one listed server spell to it.
+  const count = (keys: Iterable<string>) => {
+    const counts = new Map<string, number>();
+    for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+    return counts;
+  };
+  const labeledKeys = count([...labels.keys()].map(labelKey));
   const byKey = new Map([...labels].map(([name, label]) => [labelKey(name), label]));
   return {
     ...snapshot,
-    groups: snapshot.groups.map((group) => group.kind !== "mcp" ? group : {
-      ...group,
-      entries: group.entries.map((entry) => {
-        const label = entry.source === "local" ? undefined : byKey.get(labelKey(entry.name));
-        return label ? { ...entry, label } : entry;
-      }),
+    groups: snapshot.groups.map((group) => {
+      if (group.kind !== "mcp") return group;
+      const listedKeys = count(group.entries.map((entry) => labelKey(entry.name)));
+      return {
+        ...group,
+        entries: group.entries.map((entry) => {
+          if (entry.source === "local") return entry;
+          const key = labelKey(entry.name);
+          const label = labels.get(entry.name)
+            ?? (labeledKeys.get(key) === 1 && listedKeys.get(key) === 1 ? byKey.get(key) : undefined);
+          return label ? { ...entry, label } : entry;
+        }),
+      };
     }),
   };
 }
