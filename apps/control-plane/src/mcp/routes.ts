@@ -20,7 +20,9 @@ const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted
  * `both-run-v1`, on resolve and authorization alike, while MCP_BOTH_RUN is on:
  * the caller's own server and an organization server of the same name both
  * run (McpRuntimeDelivery.bothRun); without it the own server hides the
- * organization's, as released desktops expect. */
+ * organization's, as released desktops expect. `both-run-local-v1`: the
+ * answer says `bothRun: true` when both run applied, so the Mac also runs
+ * its This computer server beside a Zeros server of the same name (D49). */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 const resolveFeatures = (c: Context) => new Set((c.req.header(MCP_RESOLVE_FEATURES_HEADER) ?? "").split(",").map(value => value.trim()).filter(Boolean));
 const githubPlacement = (c: Context) => {
@@ -50,7 +52,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const features = resolveFeatures(c);
     const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository, undefined, undefined,
       { bothRun: features.has("both-run-v1") });
-    return c.json({ servers: resolution.servers, ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}) });
+    return c.json({ servers: resolution.servers, ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}),
+      ...(features.has("both-run-local-v1") && store.bothRun && features.has("both-run-v1") ? { bothRun: true } : {}) });
   });
   app.post(`${base}/mcp/probe`, rateLimit("mcp-probe", 10, 60_000), async c =>
     c.json(await probeMcp(store, oauth, c.req.param("organization"), c.get("user").id, await c.req.json().catch(() => null), c.req.raw.signal)));

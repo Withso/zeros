@@ -19,6 +19,9 @@ const choicesSchema = z.object({
   required: z.boolean().optional(),
   usedIn: z.object({ excluded: z.array(z.string()).max(10000) }),
   accountRepositories: z.array(z.object({ repository: z.string(), accountId: uuid })).max(10000),
+  /** D57: the person's own copy of this organization server's name is off,
+   * which keeps this one off for them. Only while both run is on. */
+  offByCopy: z.literal(true).optional(),
 });
 /** A person as the control plane names them: you, or a display name (null when they have none). */
 const authorSchema = z.object({ you: z.boolean(), name: z.string().max(512).nullable() });

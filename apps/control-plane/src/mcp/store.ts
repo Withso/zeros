@@ -10,7 +10,7 @@ import type { McpRepository } from "./repositories.js";
 import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
-  assertMcpCommandRunsInCloud, materializeMcp, mcpBothRunNames, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
+  assertMcpCommandRunsInCloud, materializeMcp, mcpBothRunNames, mcpOffByCopy, mcpOrganizationNameSuffix, MCP_ORGANIZATION_NAME_SUFFIX, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
 export interface McpRow {
@@ -86,17 +86,20 @@ export interface McpResolution {
   omitted: { id: string; name: string; reason: McpOmission }[];
 }
 /** Organization servers that both run delivers under a generated name, with
- * the name they are configured with. Kept beside the object, never sent: a
- * workspace of several repositories reads it so a name configured in one
- * repository wins over a name generated in another. */
-const generatedNames = new WeakMap<RuntimeMcpServer, string>();
-export function withMcpGeneratedName(server: RuntimeMcpServer, name: string): RuntimeMcpServer {
+ * the name they are configured with and their organization's suffix (D21).
+ * Kept beside the object, never sent: a workspace of several repositories
+ * reads it so a name configured in one repository wins over a name generated
+ * in another. */
+const generatedNames = new WeakMap<RuntimeMcpServer, { name: string; suffix: string }>();
+export function withMcpGeneratedName(server: RuntimeMcpServer, name: string, suffix = MCP_ORGANIZATION_NAME_SUFFIX): RuntimeMcpServer {
   const renamed = { ...server, name };
-  generatedNames.set(renamed, generatedNames.get(server) ?? server.name);
+  generatedNames.set(renamed, generatedNames.get(server) ?? { name: server.name, suffix });
   return renamed;
 }
 /** The configured name of a server delivered under a generated name; undefined for every other server. */
-export const mcpConfiguredName = (server: RuntimeMcpServer): string | undefined => generatedNames.get(server);
+export const mcpConfiguredName = (server: RuntimeMcpServer): string | undefined => generatedNames.get(server)?.name;
+/** The suffix a server delivered under a generated name was named with (mcpOrganizationNameSuffix). */
+export const mcpGeneratedSuffix = (server: RuntimeMcpServer): string => generatedNames.get(server)?.suffix ?? MCP_ORGANIZATION_NAME_SUFFIX;
 export type AttachOAuth = (tx: Tx, organizationId: string, userId: string, attemptId: string, row: McpRow) => Promise<void>;
 export type CloudMcpRepositoryTarget = { repositoryId: string };
 export type CloudMcpRepositoryAdmission = (organizationId: string, userId: string, repository: string) => Promise<
@@ -232,6 +235,27 @@ export class McpStore {
     private readonly repositories: (organizationId: string, userId: string, tx?: Tx) => Promise<readonly (string | McpRepository)[] | null>,
     private readonly cloudRepositoryAdmission?: CloudMcpRepositoryAdmission) {}
 
+  /** D57 in the list, only while MCP_BOTH_RUN is on: an organization server
+   * the caller's own copy, switched off, keeps off for them is `offByCopy`.
+   * Its `use` stays the caller's own turn-off. A required one is never off (D81). */
+  private markOffByCopy(rows: readonly McpRow[], userId: string, choices: Map<string, McpChoices>): void {
+    if (!this.bothRun) return;
+    const entries = rows.map(row => ({ id: row.id, ownerUserId: row.owner_user_id, repository: row.repository, config: row.config }));
+    for (const id of mcpOffByCopy(entries, userId)) {
+      const choice = choices.get(id);
+      if (choice && !choice.required) choice.offByCopy = true;
+    }
+  }
+  /** One organization server's choices, as the list shows them. */
+  private async choicesOf(tx: Tx, row: McpRow, userId: string): Promise<McpChoices> {
+    const choices = await mcpChoices(tx, userId, [row.id]);
+    if (this.bothRun) {
+      const copies = (await tx.query<McpRow>(`SELECT * FROM organization_extensions WHERE org_id=$1 AND owner_user_id=$2
+        AND config->>'name'=$3`, [row.org_id, userId, row.config.name])).rows;
+      this.markOffByCopy([row, ...copies], userId, choices);
+    }
+    return choices.get(row.id)!;
+  }
   async member(tx: Tx, organizationId: string, userId: string, mutation = false): Promise<OrganizationRole> {
     const result = await tx.query<{ role: OrganizationRole }>(
       `SELECT m.role FROM organization_members m JOIN organizations o ON o.id=m.org_id
@@ -328,6 +352,7 @@ export class McpStore {
       // A sign-in an older replica saved has no account yet: it is the Default.
       for (const row of result.rows) if (row.legacy_grant) await defaultMcpAccount(tx, row.id, row.org_id, userId);
       const ids = result.rows.map(row => row.id), accounts = await mcpAccounts(tx, userId, ids), choices = await mcpChoices(tx, userId, ids);
+      this.markOffByCopy(result.rows, userId, choices);
       return result.rows.map(row => publicRow(row, userId, role, accounts.get(row.id) ?? [], choices.get(row.id) ?? noChoices()));
     });
   }
@@ -541,7 +566,7 @@ export class McpStore {
       const changed = parsed.data.use ? await tx.query("DELETE FROM organization_mcp_member_off WHERE extension_id=$1 AND user_id=$2", [row.id, userId])
         : await tx.query("INSERT INTO organization_mcp_member_off(extension_id,org_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [row.id, row.org_id, userId]);
       if (changed.rowCount) await reloadCreatorWorkspaces(tx, row.org_id, userId);
-      return (await mcpChoices(tx, userId, [row.id])).get(row.id)!;
+      return this.choicesOf(tx, row, userId);
     });
   }
   /** D81: an organization admin requires a shared server ("Members can turn
@@ -558,7 +583,7 @@ export class McpStore {
         ? await tx.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1) ON CONFLICT DO NOTHING", [row.id])
         : await tx.query("DELETE FROM organization_mcp_required WHERE extension_id=$1", [row.id]);
       if (changed.rowCount) await reloadCreatorWorkspaces(tx, row.org_id, null);
-      return (await mcpChoices(tx, uuid(userId), [row.id])).get(row.id)!;
+      return this.choicesOf(tx, row, uuid(userId));
     });
   }
   /** D45 Used in: whoever can edit the server includes it in, or excludes it
@@ -841,6 +866,9 @@ export class McpStore {
       const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
         : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
       const result: McpResolution = { servers: [], accounts: new Map(), omitted: [] };
+      // D21: the organization's copy is named by its owner.
+      const suffix = bothRun ? mcpOrganizationNameSuffix((await tx.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1",
+        [organizationId])).rows[0]?.name) : MCP_ORGANIZATION_NAME_SUFFIX;
       const owners = new Map<string, "user" | "organization">();
       for (const row of selected) {
         // D57 needs no stored conversion: the own copy that is off is read
@@ -857,8 +885,8 @@ export class McpStore {
         if (account) result.accounts.set(row.id, account);
       }
       if (bothRun) {
-        const names = mcpBothRunNames(result.servers.map(server => ({ id: server.id, name: server.name, owner: owners.get(server.id)! })));
-        result.servers = result.servers.map(server => names.has(server.id) ? withMcpGeneratedName(server, names.get(server.id)!) : server);
+        const names = mcpBothRunNames(result.servers.map(server => ({ id: server.id, name: server.name, owner: owners.get(server.id)! })), suffix);
+        result.servers = result.servers.map(server => names.has(server.id) ? withMcpGeneratedName(server, names.get(server.id)!, suffix) : server);
       }
       return result;
     };

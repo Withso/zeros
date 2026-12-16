@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { importOfferText, removedToastText, rowStatusText } from "../customize/customize-redesign";
+import { importOfferText, memberUseLocked, removedToastText, rowStatusText } from "../customize/customize-redesign";
 import { attentionText, statusPill } from "../customize/mcp-drawer-model";
 import { statusLine } from "../customize/mcp-server-drawer";
 import type { McpConnectionView } from "../mcp-connection-view";
@@ -67,6 +67,14 @@ describe("row and drawer copy (Cust-MCP-Signin #3, Set-Prop-customize-mcp)", () 
     expect(importOfferText([found("figma", "Cursor"), found("sentry", "Claude Code"), found("postgres", "Cursor"), found("context7", "Claude Code")]))
       .toEqual({ title: "4 servers found in Cursor and Claude Code", names: "figma, sentry, postgres, context7" });
     expect(importOfferText([found("a", "Cursor")]).title).toBe("1 server found in Cursor");
+  });
+
+  it("says Off for you on an organization row your own off copy keeps off, its switch fixed (D57)", () => {
+    expect(rowStatusText({ ...row(view("success")), memberOff: true })).toBe("Off for you");
+    expect(memberUseLocked({ server: http, cloud: { required: false }, offByCopy: true })).toBe(true);
+    expect(memberUseLocked({ server: http, cloud: { required: false } })).toBe(false);
+    expect(memberUseLocked({ server: http, cloud: { required: true } })).toBe(true);
+    expect(memberUseLocked({ server: { ...http, enabled: false }, cloud: {} })).toBe(true);
   });
 
   it("says where a removed server was removed from (Cust-MCP-Accounts #4)", () => {

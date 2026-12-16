@@ -80,8 +80,12 @@ export interface McpRow extends McpAvailability {
   cloud?: CloudMcpExtension;
   /** Local repository rows: the repository root they belong to. */
   repoRoot?: string;
-  /** An organization server the person turned off for themselves (D5). */
+  /** An organization server the person turned off for themselves (D5), or
+   * one their own off copy keeps off (D57, `offByCopy`). */
   memberOff?: boolean;
+  /** D57: the person's own copy of its name is off, which keeps this
+   * organization server off for them until they turn theirs on or remove it. */
+  offByCopy?: boolean;
   /** Repository views: its Used in leaves this repository out (D45). */
   notUsedHere?: boolean;
   /** A repository view you lost access to: its own servers don't run (Cust-MCP-Repo-view #5). */
@@ -209,7 +213,8 @@ export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, 
       repository: extension.repository,
       source: mcpSourceText(extension.owner === "organization" ? "shared" : "added", extension.createdBy, extension.createdAt),
       canEdit: input.editable && extension.canEdit,
-      ...(extension.owner === "organization" && extension.use === false ? { memberOff: true } : {}),
+      ...(extension.owner === "organization" && (extension.use === false || extension.offByCopy) ? { memberOff: true } : {}),
+      ...(extension.owner === "organization" && extension.offByCopy ? { offByCopy: true } : {}),
       ...cloudStatus(extension),
     });
   });
