@@ -1,0 +1,196 @@
+// Shared by the two ends of the development relay. One pump per carrier.
+// Only complete length-prefixed frames cross the application boundary.
+import { EventEmitter } from "node:events";
+import type { RelaySession } from "@zeros/protocol/relay/noise";
+import type { StreamId } from "@zeros/protocol/relay/records";
+import { ReassemblyBudget, RelayStream, RelayWriter, type Lane } from "@zeros/protocol/relay/stream";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
+import { RemoteFrameDecoder } from "./remote-frames";
+
+export interface RecordSink {
+  send(packet: Uint8Array): void;
+  close(): void;
+  readonly bufferedAmount?: number;
+}
+
+export function decodeRelayFrame(bytes: Uint8Array): unknown {
+  const decoder = new RemoteFrameDecoder();
+  decoder.append(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  const first = decoder.next();
+  if (!first || first.bytes + 4 !== bytes.length) throw new Error("invalid-relay-frame");
+  return first.frame;
+}
+
+export function requestLane(frame: unknown): Lane {
+  const f = frame as { type?: string; request?: { operation?: string } } | null;
+  return f?.type === "answer" || (f?.type === "operate" && f.request?.operation === "AGENT_CANCEL") ? "control" : "bulk";
+}
+
+const key = (id: StreamId) => id.streamId.toString() + ":" + id.generation;
+
+export class RelayPump {
+  readonly memory = new ReassemblyBudget();
+  private readonly writer = new RelayWriter();
+  private readonly wires = new Map<string, RelayWire>();
+  private scheduled = false;
+
+  add(wire: RelayWire) {
+    const id = key(wire.id);
+    if (this.wires.has(id)) throw new Error("duplicate-stream");
+    this.wires.set(id, wire);
+    this.writer.add(wire.stream);
+  }
+
+  closing(wire: RelayWire) {
+    this.writer.close(wire.stream);
+  }
+
+  remove(wire: RelayWire) {
+    this.wires.delete(key(wire.id));
+    this.writer.remove(wire.stream);
+    this.wake(); // A partial frame may have released reassembly memory.
+  }
+
+  wake() {
+    if (this.scheduled || !this.wires.size) return;
+    this.scheduled = true;
+    setImmediate(() => {
+      this.scheduled = false;
+      this.pump();
+    });
+  }
+
+  private pump() {
+    let buffered = 0;
+    for (const wire of this.wires.values()) {
+      try {
+        wire.prepare();
+        buffered += wire.sink.bufferedAmount ?? 0;
+      } catch {
+        wire.destroy();
+      }
+    }
+    // One record at a time. Yield before picking the next so a control
+    // message never queues behind an entire encrypted snapshot.
+    let packet;
+    try {
+      packet = this.writer.next(buffered);
+    } catch {
+      for (const w of this.wires.values()) if (!w.channel.active) w.destroy();
+      return;
+    }
+    if (!packet) return;
+    const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+    const wire = this.wires.get(key({ streamId: view.getBigUint64(4), generation: view.getUint32(12) }))!;
+    try {
+      wire.sink.send(packet);
+      if (!wire.channel.active) wire.destroy();
+    } catch {
+      wire.destroy();
+    }
+    this.wake();
+  }
+}
+
+export class RelayWire extends EventEmitter {
+  readonly stream: RelayStream;
+  private readonly queue: Record<Lane, Buffer[]> = { control: [], bulk: [] };
+  private pendingBytes = 0;
+  destroyed = false;
+  writableEnded = false;
+  private paused = false;
+  private readonly lifetime: NodeJS.Timeout;
+
+  constructor(
+    private readonly pump: RelayPump,
+    readonly id: StreamId,
+    readonly channel: RelaySession,
+    readonly sink: RecordSink,
+    role: "controller" | "host",
+    private readonly receive: (bytes: Uint8Array, lane: Lane) => void,
+  ) {
+    super();
+    this.stream = new RelayStream(id, channel, role, pump.memory);
+    pump.add(this);
+    this.lifetime = setTimeout(() => this.destroy(), 86_400_000);
+    this.lifetime.unref();
+  }
+
+  get writableLength() {
+    return this.pendingBytes + this.stream.queuedBytes("bulk") + this.stream.queuedBytes("control");
+  }
+
+  pauseBulk(value: boolean) {
+    this.paused = value;
+    if (!value) this.pump.wake();
+  }
+
+  packet(bytes: Uint8Array) {
+    if (this.destroyed) return;
+    try {
+      const frame = this.stream.receive(bytes);
+      if (!this.channel.active) return this.destroy();
+      if (frame && !this.writableEnded) this.receive(frame, "control");
+      this.pump.wake();
+    } catch {
+      this.destroy();
+    }
+  }
+
+  write(bytes: Buffer) { this.enqueue("bulk", bytes); }
+  writeControl(bytes: Buffer) { this.enqueue("control", bytes); }
+
+  private enqueue(lane: Lane, bytes: Buffer) {
+    if (this.destroyed || this.writableEnded) return;
+    if (this.writableLength + bytes.length > 2 * MAX_BRIDGE_FRAME_BYTES ||
+      this.queue[lane].length >= 2048) return this.destroy();
+    this.queue[lane].push(bytes);
+    this.pendingBytes += bytes.length;
+    this.pump.wake();
+  }
+
+  prepare() {
+    // Take at most one complete frame on each pass. A release wakes any
+    // stream previously blocked by the shared 64 MiB allocation limit.
+    if (!this.paused && !this.writableEnded) {
+      const frame = this.stream.takeBulk();
+      if (frame) {
+        this.receive(frame, "bulk");
+        this.pump.wake();
+      }
+    }
+    if (this.destroyed) return;
+    for (const lane of ["control", "bulk"] as const) {
+      if (!this.stream.queuedBytes(lane) && this.queue[lane].length) {
+        const next = this.queue[lane].shift()!;
+        this.pendingBytes -= next.length;
+        this.stream.queue(lane, next);
+      }
+    }
+    if (this.writableEnded && !this.stream.queuedBytes("control")) {
+      this.pump.closing(this);
+    }
+  }
+
+  /** Discard unsent application data on access loss. Only the signed
+   * terminal frame and authenticated close may still leave. */
+  end(last?: Buffer) {
+    if (this.writableEnded || this.destroyed) return;
+    this.queue.bulk.length = this.queue.control.length = this.pendingBytes = 0;
+    this.stream.discardOutgoing();
+    if (last) this.writeControl(last);
+    this.writableEnded = true;
+    this.pump.wake();
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    clearTimeout(this.lifetime);
+    this.pump.remove(this);
+    this.stream.abort();
+    this.queue.bulk.length = this.queue.control.length = this.pendingBytes = 0;
+    this.sink.close();
+    this.emit("close");
+  }
+}

@@ -54,7 +54,8 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
     const organization = await page.getByRole("button", { name: "Switch organization", exact: true }).boundingBox();
     const home = await page.getByRole("button", { name: "Home", exact: true }).boundingBox();
-    expect(home.y - (organization.y + organization.height)).toBe(4);
+    // Shell-Icon-Rail: 12px between the organization tile and Home.
+    expect(home.y - (organization.y + organization.height)).toBe(12);
   }
   await page.evaluate(() => window.appSidebarSetMemory(3 * 1024 ** 3));
   await expect(resources).toHaveText("3.00 GB", { timeout: 7_000 });
@@ -81,11 +82,12 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
 
 export async function checkSidebarDelayedInternalEligibility({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase, "?delayed-internal-eligibility");
-  await page.evaluate(() => window.appSidebarNavigate("dashboard"));
+  // Create shows the sidebar; Home and Customize have none (Shell-Icon-Rail).
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const sidebar = page.locator("[data-app-sidebar]");
   const resources = page.getByRole("button", { name: "App resources", exact: true });
-  const search = page.getByRole("searchbox", { name: "Search workspaces", exact: true });
-  await expect(search).toBeVisible();
+  await expect(page.locator('main[data-harness-page="create"]')).toBeVisible();
+  await expect(sidebar).toBeVisible();
   await expect(resources).toHaveCount(0);
   await expect.poll(() =>
     page.evaluate(() => window.appSidebarInternalEligibilityPending()),
@@ -100,8 +102,7 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
     };
     return {
       sidebar: rect("[data-app-sidebar]"),
-      body: rect('main[data-harness-page="dashboard"]'),
-      search: rect('input[aria-label="Search workspaces"]'),
+      body: rect('main[data-harness-page="create"]'),
       savedWidth: localStorage.getItem("zeros:home-sidebar-width:v1"),
     };
   });
@@ -113,11 +114,10 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
   await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(280);
   await expect(resources).toBeVisible();
   const after = await measure();
-  const points = ({ sidebar: rail, body, search: input }) => ({
-    sidebarX: rail.x,
-    sidebarWidth: rail.width,
+  const points = ({ sidebar: column, body }) => ({
+    sidebarX: column.x,
+    sidebarWidth: column.width,
     bodyX: body.x,
-    searchX: input.x,
   });
   const beforePoints = points(before);
   const afterPoints = points(after);
@@ -186,7 +186,8 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
       await expect(
         surfaceHeading(page.locator('main[data-harness-page="' + (surface || "dashboard") + '"]'), surface),
       ).toBeVisible();
-      await expect.poll(async () => (await page.locator("[data-app-sidebar]").boundingBox())?.width).toBe(280);
+      // Home and Customize hide the sidebar, so read its column's box directly.
+      await expect.poll(() => page.evaluate(() => document.querySelector("[data-app-sidebar]").getBoundingClientRect().width)).toBe(280);
       const after = await page.evaluate(() => {
         const sidebar = document.querySelector("[data-app-sidebar]");
         const main = document.querySelector("main[data-harness-page]");
@@ -250,6 +251,8 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
   await page.getByRole("button", { name: "Customize", exact: true }).click();
   await expectAvailable(back, true);
   await expectAvailable(forward, false);
+  // Customize has no sidebar: the list peeks out of the rail's Workspaces.
+  await page.locator("[data-app-rail]").getByRole("button", { name: "Workspaces", exact: true }).hover();
   await page
     .locator('[data-workspace-id="ws-atlanta"]')
     .getByRole("button", { name: /^Open workspace atlanta/ })
@@ -260,7 +263,7 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     .getByRole("button", { name: "Zeros settings", exact: true })
     .click();
   await page
-    .locator("[data-app-sidebar]")
+    .locator("[data-app-rail]")
     .getByRole("button", { name: "Create workspace", exact: true })
     .click();
   await expect.poll(shown).toBe("create:project-zeros");
@@ -361,7 +364,8 @@ export async function checkSidebarUnopenedFolder({ page, check, harnessBase }) {
     await expect(removal).toBeVisible();
     await removal.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("tab", { name: "Environment", exact: true }).click();
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    // Leave for a page with the sidebar (Home has none).
+    await page.evaluate(() => window.appSidebarNavigate("create"));
     await page.reload({ waitUntil: "networkidle" });
     await expect(folder).toBeVisible();
   }
@@ -473,7 +477,8 @@ export async function checkSidebarRetiredLocalMain({
 
 export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase);
-  await page.getByRole("button", { name: "Customize", exact: true }).click();
+  // Create shows the sidebar; Home and Customize have none.
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const sidebar = page.locator("[data-app-sidebar]");
   // Step 2 moved the ± counts off the row (the hover card shows them); the
   // row's open button still names them, so its label carries the retained
@@ -519,7 +524,7 @@ export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
     await page.waitForTimeout(150);
     expect(await requestCount("ws-atlanta")).toBe(before);
     if (mode === "collapsed") await show();
-    else await page.evaluate(() => window.appSidebarNavigate("customize"));
+    else await page.evaluate(() => window.appSidebarNavigate("create"));
     await countsShow(value);
   }
 
@@ -758,6 +763,8 @@ export async function checkSidebarCloudRowStop({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase);
   const cloud = await page.evaluate(() => window.appSidebarSeedCloud());
   await page.evaluate((id) => window.appSidebarSelectOwner(id), cloud.organizationId);
+  // Switching owner lands on Home, which has no sidebar; Create shows it.
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const items = async (id) => {
     await page.locator(`[data-workspace-id="${id}"]`).click({ button: "right" });
     await expect(page.getByRole("menuitem").first()).toBeVisible();

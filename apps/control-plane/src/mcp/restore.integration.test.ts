@@ -248,7 +248,10 @@ d("removing and restoring a Zeros MCP server", () => {
     // brought back by restore, or be listed here as safe to lose.
     const kept = ["organization_mcp_accounts", "organization_mcp_oauth", "organization_mcp_account_grants", "organization_mcp_account_repositories",
       "organization_mcp_member_off", "organization_mcp_repository_exclusions", "organization_mcp_required"];
-    const dropped = ["organization_mcp_oauth_attempts"]; // a sign-in under way; it expires within minutes anyway
+    const dropped = [
+      "organization_mcp_oauth_attempts", // a sign-in under way; it expires within minutes anyway
+      "organization_mcp_checks", // a check is of one revision; restore brings the server back at the next one
+    ];
     const children = (await pool.query<{ name: string }>(`WITH RECURSIVE below(name) AS (
         SELECT 'organization_extensions'::text
         UNION SELECT c.conrelid::regclass::text FROM pg_constraint c JOIN below b ON c.confrelid=b.name::regclass WHERE c.contype='f')

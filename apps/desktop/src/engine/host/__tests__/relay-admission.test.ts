@@ -290,3 +290,37 @@ it("rejects credentials after a grant epoch changes between return and delivery"
   current.controllers.regrant(grant.controllerId, input);
   expect(output.current).toThrow();
 });
+
+it("rotates credentials over 130 reconnects while preserving active connections and the last delivered pair", async () => {
+  const { current, admit, restart, revoked } = fixture();
+  const key = device();
+  const { controllerId } = current.controllers.register({ ...input, deviceKey: key.publicKey, displayName: "Laptop" });
+  const original = await current.auth.issueFor(current.controllers.grant(controllerId)!, () => true);
+  const older = admit(original.session, key, controllerId);
+  const admitted = await older.authenticate();
+  let passes = older.verify(admitted.reply);
+  const active = () => (current.db.prepare(
+    "SELECT count(*) AS n FROM host_relay_routes WHERE revoked = 0",
+  ).get() as { n: number }).n;
+  for (let i = 0; i < 130; i++) {
+    if (passes.type !== "welcome") throw new Error("expected renewal");
+    const conn = admit(passes.session, key, controllerId);
+    const next = conn.verify((await conn.authenticate()).reply);
+    conn.close();
+    if (i === 1) {
+      admitted.current();
+      older.close();
+    }
+    if (i !== 2) passes = next; // One lost welcome, including the restart.
+    await current.auth.flush();
+    if (i === 2) restart();
+    expect(active()).toBeLessThanOrEqual(6);
+  }
+  expect(revoked).toContain(original.session.passId);
+  expect(revoked).toContain(original.reentry.passId);
+  expect(() => admit(original.session, key, controllerId)).toThrow("no-challenge");
+  if (passes.type !== "welcome") throw new Error("expected renewal");
+  const last = admit(passes.reentry, key, controllerId);
+  expect(last.verify((await last.authenticate()).reply).type).toBe("welcome");
+  last.close();
+}, 20_000);

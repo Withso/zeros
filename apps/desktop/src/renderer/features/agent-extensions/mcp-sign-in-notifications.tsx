@@ -8,7 +8,7 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { getSetting, setSetting } from "../../platform/settings";
 import { toast } from "../../shared/ui/primitives/elements";
 import { cloudMcpCache, cloudMcpKey, readCloudMcp } from "./mcp-cloud-api";
-import { mcpSignInAlerts, readMcpSignInMemory } from "./mcp-sign-in-alerts";
+import { mcpSignInAlerts, mcpSignInClaimedByChat, mcpSignInToastId, readMcpSignInMemory } from "./mcp-sign-in-alerts";
 
 /** How stale the shared list may be before focusing the app reads it again. */
 const LIST_MAX_AGE_MS = 5 * 60_000;
@@ -41,9 +41,10 @@ export function McpSignInNotifications() {
     const { alerts, memory } = mcpSignInAlerts(read.data, readMcpSignInMemory(getSetting<unknown>(memoryKey, null)));
     setSetting(memoryKey, memory);
     for (const alert of alerts) {
+      if (mcpSignInClaimedByChat(organizationId, alert.id)) continue;
       const owner = captureOrganizationMcpOwner(organizationId);
       toast(`${alert.name} needs sign-in`, {
-        id: `mcp-sign-in:${organizationId}:${alert.id}`,
+        id: mcpSignInToastId(organizationId, alert.id),
         description: "Connect it to keep using its tools.",
         action: {
           label: "Connect",

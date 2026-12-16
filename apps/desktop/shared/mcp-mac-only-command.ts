@@ -11,6 +11,13 @@ export const MCP_MAC_ONLY_COMMAND_HINT: Record<McpMacOnlyCommand, string> = {
   cwd: "Its working folder is on this Mac.",
 };
 
+/** Adding or saving such a server where cloud chats get it (Myself or an
+ * organization): the same reason, and what it means there (D19, D77). */
+export const MCP_MAC_ONLY_CLOUD_ERROR: Record<McpMacOnlyCommand, string> = {
+  command: `${MCP_MAC_ONLY_COMMAND_HINT.command} Cloud chats can’t start it.`,
+  cwd: `${MCP_MAC_ONLY_COMMAND_HINT.cwd} Cloud chats can’t start it.`,
+};
+
 export function macOnlyCommandPath(command: string): boolean {
   const value = command.trim();
   if (!value) return false;

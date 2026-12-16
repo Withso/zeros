@@ -1,53 +1,51 @@
-// Isolated engine child. Echo a single encrypted pre-admission probe only.
-// No controller is admitted and no app operation is dispatched by this fixture.
+// Runs in the network-denied engine child. The controller and connector
+// live in the parent process, with only the connector allowed to dial out.
+import { randomBytes } from "node:crypto";
 import { RelayKeys } from "@zeros/protocol/relay/rotation";
-import { handshakeRecord, readHandshake } from "@zeros/protocol/relay/records";
-import { ReassemblyBudget, RelayStream } from "@zeros/protocol/relay/stream";
-import { HostRelaySockets } from "../../../transport/relay-sockets";
-import { startHarness } from "../../../transport/__tests__/remote-host-fixtures";
+import { RelayIngress } from "../../../transport/relay-ingress";
+import { principalOf } from "../../controllers";
+import { HOST_DEVICE_ADMISSION_FLAG, hostServeSteps, resolveHostAdmission, serveHost } from "../../serve";
 
-async function start({ dir, token, roomId, roomKey }: { dir: string; token: string; roomId: string; roomKey: string }) {
-  const h = await startHarness(dir, { device: {} });
-  const keys = new RelayKeys(h.hostSigner!, { roomId, environment: "dev" });
-  const cert = keys.current(Date.now());
-  const memory = new ReassemblyBudget();
-  let streams = 0;
-  const server = await HostRelaySockets.start({
-    enabled: true, runtimeDir: h.runtimeDir, token, roomId, roomKey,
-    accept(peer) {
-      streams++;
-      const id = { streamId: Buffer.from(peer.info.stream, "base64url").readBigUInt64BE(), generation: peer.info.generation };
-      let stream: RelayStream | undefined;
+interface Probe {
+  dir: string;
+  token: string;
+  roomId: string;
+  roomKey: string;
+  controllerKey: string;
+}
+
+async function start({ dir, token, roomId, roomKey, controllerKey }: Probe) {
+  let relay!: RelayIngress;
+  let hostKey!: string;
+  const host = await serveHost(hostServeSteps({
+    root: dir,
+    deviceAdmission(stateRoot, db) {
+      const device = resolveHostAdmission(db, stateRoot, { [HOST_DEVICE_ADMISSION_FLAG]: "1" });
+      if (!device) throw new Error("missing-device-fixture");
       return {
-        packet(packet) {
-          if (!stream) {
-            const tunnel = keys.accept(cert.generation, readHandshake(id, packet), Date.now());
-            stream = new RelayStream(id, tunnel.session, "host", memory);
-            peer.send(handshakeRecord(id, tunnel.message));
-          } else {
-            const value = stream.receive(packet);
-            if (value) {
-              stream.queue("control", value);
-              peer.send(stream.next()!);
-            }
-          }
+        ...device,
+        relay(controllers, signer) {
+          hostKey = signer.publicKey;
+          return relay = new RelayIngress({
+            enabled: true, token, roomId, roomKey, db, controllers,
+            keys: new RelayKeys(signer, { roomId, environment: "dev" }), invitationKey: randomBytes(32),
+          });
         },
-        closed() { streams--; stream?.abort(); },
       };
     },
+  }));
+  const grant = host.services.controllers.register({
+    deviceKey: controllerKey, displayName: "Fixture", repositories: { web: ["read", "create-workspace"] },
   });
   process.on("message", async command => {
     if (command === "probe") {
-      await server.publish(cert);
-      const pass = await server.issue("session");
-      process.send!({ cert, pass });
+      const cert = await relay.publish();
+      const { session: pass } = await relay.authority.issueFor(grant, () => true);
+      process.send!({ cert, pass, principal: principalOf(grant), pin: { ...host.profile.identity, hostKey } });
     } else if (command === "detached") {
-      process.send!(!server.connected && streams === 0);
+      process.send!(!relay.connected && host.services.transport.connected(grant.controllerId) === 0);
     } else if (command === "stop") {
-      await server.stop();
-      await h.transport.stop();
-      h.pairings?.close();
-      h.db.close();
+      await host.stop();
       process.disconnect();
     }
   });
