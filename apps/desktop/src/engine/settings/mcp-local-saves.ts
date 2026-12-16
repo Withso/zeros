@@ -97,7 +97,7 @@ type DeleteInput = z.infer<typeof mcpDeleteInputSchema>;
 /** `savedId`: the credential_id the saved server reads back with. It differs from the one the editor sent when a
  *  legacy row keeps its id or a minted id was already taken; the editor finds and edits the server by it.
  *  `mcpServersAddedAt`: as withStoredMcpServers reads it, when the layer lives in zeros.db. */
-export type McpStoredSaveResult = McpSettingsWrite & { savedId?: string; mcpServersAddedAt?: Record<string, string> };
+export type McpStoredSaveResult = McpSettingsWrite & { savedId?: string; mcpServersAddedAt?: Record<string, string>; mcpServersImportedFrom?: Record<string, string> };
 export type McpStoredDeleteResult = McpSettingsWrite & { removedId?: string };
 
 interface StoreScope {
@@ -219,18 +219,22 @@ function isoFromStore(at: string): string {
 
 /** A stored layer as settings.read shows it: its servers in the doc, and when each was added (the drawer's Source
  *  line), by lowercase name, which is unique per layer. Kept beside the doc so the editor never saves it back. */
-function storedLayer(doc: RawSettingsDoc, repoId: string | null): { doc: RawSettingsDoc; mcpServersAddedAt: Record<string, string> } {
+function storedLayer(doc: RawSettingsDoc, repoId: string | null): { doc: RawSettingsDoc; mcpServersAddedAt: Record<string, string>; mcpServersImportedFrom: Record<string, string> } {
   const mcp = doc.mcp && typeof doc.mcp === "object" && !Array.isArray(doc.mcp) ? (doc.mcp as Record<string, unknown>) : {};
   const rows = scopeRows(repoId);
   return {
     doc: { ...doc, mcp: { ...mcp, servers: rows.map(settingsEntry) } },
     mcpServersAddedAt: Object.fromEntries(rows.map((row) => [row.name.toLowerCase(), isoFromStore(row.createdAt)])),
+    // The tool each imported server came from; a settings.toml move was the person's own, so it isn't named.
+    mcpServersImportedFrom: Object.fromEntries(rows.flatMap((row) => row.source.startsWith(IMPORTED_TOOL)
+      ? [[row.name.toLowerCase(), row.source.slice(IMPORTED_TOOL.length)]] : [])),
   };
 }
+const IMPORTED_TOOL = "imported:tool:";
 
 /** Marked as settings.read marks it, so a write's result primes the same read: Customize offers Undo and moving
  *  to Zeros by it. */
-function storedLayerResult(scope: StoreScope): McpSettingsWrite & { mcpServersInLocalStore: true; mcpServersAddedAt: Record<string, string> } {
+function storedLayerResult(scope: StoreScope): McpSettingsWrite & { mcpServersInLocalStore: true; mcpServersAddedAt: Record<string, string>; mcpServersImportedFrom: Record<string, string> } {
   const read = opSettingsRead(scope.layer, scope.repoRoot);
   return { layer: scope.layer, path: read.path, ...storedLayer(read.doc, scope.repoId), warnings: [], mcpServersInLocalStore: true };
 }
@@ -244,7 +248,7 @@ function isStoredLayer(layer: string, repoRoot: string | undefined): boolean {
  *  as the registry reads them, and `mcpServersInLocalStore` marks the layer's file as no longer the source for its
  *  MCP servers. The read carries no raw `text`: the layer lives in zeros.db, and its `path` names it there.
  *  Otherwise the read is returned untouched. */
-export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true; mcpServersAddedAt?: Record<string, string> } {
+export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true; mcpServersAddedAt?: Record<string, string>; mcpServersImportedFrom?: Record<string, string> } {
   if (!isStoredLayer(result.layer, repoRoot)) return result;
   return {
     ...result,
@@ -332,7 +336,8 @@ async function saveStored(input: McpSaveInput, server: McpSettingsServer, store:
     try {
       db.transaction(() => {
         if (current) updateMcpServer(current.id, current.version, fields);
-        else insertMcpServer({ ...fields, name: server.name, transport: server.transport, id, repoId: scope.repoId, source: "added" });
+        else insertMcpServer({ ...fields, name: server.name, transport: server.transport, id, repoId: scope.repoId,
+          source: input.importedFrom ? `imported:tool:${input.importedFrom}` : "added" });
         if (accountId && !account) addMcpAccount(id, { id: accountId });
       })();
     } catch (error) {
