@@ -796,8 +796,45 @@ export async function checkSidebarSmallestWindow({ page, check, harnessBase }) {
   check("At the smallest window the sidebar narrows to 220 and the island keeps the chat and side column; wider windows restore 256", true);
 }
 
+export async function checkSeamLineFade({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const seam = page.getByRole("separator", { name: "Resize sidebar", exact: true });
+  const line = seam.locator("[data-seam-line]");
+  const look = () => line.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--border4)";
+    document.body.append(probe);
+    const border4 = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { opacity: style.opacity, mask: style.maskImage || style.webkitMaskImage, fill: style.backgroundColor, border4 };
+  });
+  await expect.poll(async () => (await look()).opacity).toBe("0");
+  const box = await seam.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(async () => (await look()).opacity).toBe("1");
+  const hovered = await look();
+  // Shell-Seam-Fade (Arun, 16 Dec): --border4, fading over a quarter of the seam at each end.
+  expect(hovered.fill).toBe(hovered.border4);
+  expect(hovered.mask).toContain("linear-gradient");
+  expect(hovered.mask).toContain("25%");
+  expect(hovered.mask).toContain("75%");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/seam-hover.png` });
+  // Dragging keeps the same line after the pointer leaves the 7px strip.
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 4 });
+  expect((await look()).opacity).toBe("1");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/seam-drag.png` });
+  await page.mouse.up();
+  await page.mouse.move(box.x + 400, box.y + 200);
+  await expect.poll(async () => (await look()).opacity).toBe("0");
+  check("Seam lines show --border4 on hover and drag and fade out over a quarter of the seam at each end", true);
+}
+
 export const appSidebarRegressionChecks = [
   checkSidebarSmallestWindow,
+  checkSeamLineFade,
   checkSidebarNarrowHeader,
   checkSidebarDelayedInternalEligibility,
   checkSidebarCachedInternalEligibility,
