@@ -113,6 +113,8 @@ export interface Driver {
   compact?(): Promise<{ settled: Promise<void> }>;
   /** Optional: stop one task from the latest background_tasks_update snapshot. */
   stopBackgroundTask?(taskId: string): Promise<void>;
+  /** Optional: the read-only tail of one background task's output. */
+  readBackgroundTaskOutput?(taskId: string): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
   /** Optional native live settings; credentials never enter this courier. */
   updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string; commitCredit?: boolean; autoCompactWindow?: ClaudeAutoCompactWindow }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */

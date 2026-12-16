@@ -6,7 +6,7 @@ import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitAppr
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { TurnUsageLedger } from "../shared/turn-usage";
-import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
@@ -3016,6 +3016,48 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         agentId: this.agentId,
       });
     }
+  }
+
+  async readBackgroundTaskOutput(opts: {
+    sessionId: string;
+    taskId: string;
+  }): Promise<BackgroundTaskOutput> {
+    const state = this.mustState(opts.sessionId);
+    // The SDK reads the tail the terminal's /tasks view shows; it is a runtime
+    // method its type declarations do not list yet.
+    const getTaskOutput = (
+      state.query as unknown as {
+        getTaskOutput?: (taskId: string) => Promise<{ output?: unknown; total_bytes?: unknown; truncated?: unknown }>;
+      } | null
+    )?.getTaskOutput;
+    if (!state.query || typeof getTaskOutput !== "function") {
+      throw new AgentFailureError({
+        kind: state.query ? "protocol-error" : "transport-closed",
+        message: state.query
+          ? "This Claude version cannot show background task output; update Claude Code."
+          : "This task's output is no longer available.",
+        stage: "readBackgroundTaskOutput",
+        agentId: this.agentId,
+      });
+    }
+    let reply: { output?: unknown; total_bytes?: unknown; truncated?: unknown };
+    try {
+      reply = await getTaskOutput.call(state.query, opts.taskId);
+    } catch {
+      // Native error text can carry private paths or commands.
+      throw new AgentFailureError({
+        kind: "protocol-error",
+        message: "Claude could not read that background task's output.",
+        stage: "readBackgroundTaskOutput",
+        agentId: this.agentId,
+      });
+    }
+    return {
+      taskId: opts.taskId,
+      output: typeof reply?.output === "string" ? reply.output : "",
+      totalBytes: typeof reply?.total_bytes === "number" && reply.total_bytes >= 0 ? reply.total_bytes : 0,
+      truncated: reply?.truncated === true,
+    };
   }
 
   async setMode(opts: { sessionId: string; modeId: string }): Promise<void> {

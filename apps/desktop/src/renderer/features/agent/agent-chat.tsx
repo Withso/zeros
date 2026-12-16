@@ -97,6 +97,7 @@ import {
   type ComposerSegment,
 } from "./composer-editor";
 import { QueuedMessagesCard } from "./queued-messages-card";
+import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
 import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
@@ -5111,6 +5112,10 @@ function AgentChatBody({
     (taskId: string) => void stopBackgroundTask(taskId).catch(() => {}),
     [stopBackgroundTask],
   );
+  const openCommandOutput = useCallback((taskId: string) => {
+    const folder = chatThread?.folder ?? session.cwd;
+    if (folder && chatId) openBackgroundCommand(folder, chatId, taskId);
+  }, [chatThread?.folder, session.cwd, chatId]);
   const transcriptActions = useMemo<TranscriptTurnActions>(
     () => ({
       editAndResubmit: editAndResubmitThroughRef,
@@ -5598,6 +5603,7 @@ function AgentChatBody({
             cloud={isCloudWorkspace(session.cwd)}
             active={surfaceActive}
             onStop={stopBackgroundTask}
+            onOpen={openCommandOutput}
           />
           {/* Sends typed mid-turn dock here as a card above the permission or
               question card. ↑ from the composer walks the list. */}
