@@ -138,9 +138,10 @@ describe("app shell navigation", () => {
     );
     expect(resources).toBeGreaterThan(0);
     expect(band.indexOf("<SidebarHistoryButtons")).toBeGreaterThan(resources);
-    // Back and Forward stay while the sidebar is collapsed; Settings has its own Back.
+    // Back and Forward stay while the sidebar is collapsed; on Settings they
+    // step through its pages (Shell decision 8).
     expect(band).not.toMatch(/\{!hidden && \(\s*<SidebarHistoryButtons/);
-    expect(band).toMatch(/\{activePage !== "settings" && \(\s*<SidebarHistoryButtons/);
+    expect(band).toMatch(/\{activePage === "settings" \? \(\s*<SettingsHistoryButtons \/>\s*\) : \(\s*<SidebarHistoryButtons/);
     const buttons = source(
       "apps/desktop/src/renderer/shell/sidebar-history-buttons.tsx",
     );
