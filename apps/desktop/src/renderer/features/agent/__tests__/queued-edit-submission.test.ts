@@ -84,6 +84,11 @@ function fixture() {
     capabilitiesBridge: {},
     prepareDesignFrameAttachments: vi.fn().mockResolvedValue([]),
     replaceAutomaticDesignFrameAttachments,
+    PARKED_TURN_ROW_ID: "parked-first-turn",
+    parkedSending: false,
+    sendParkedTurn: vi.fn(),
+    chatId: "chat",
+    dispatch: vi.fn(),
   };
   const bind = new Function(
     "environment",
@@ -96,6 +101,20 @@ function fixture() {
   };
   return { ...environment, ...actions, draft };
 }
+
+describe("the parked first turn's row", () => {
+  it("routes Send now and Delete to the parked turn, never to the session queue", async () => {
+    const f = fixture();
+    f.queueSelectedRef.current = "parked-first-turn";
+    await f.sendNowQueued("parked-first-turn");
+    expect(f.sendParkedTurn).toHaveBeenCalledOnce();
+    expect(f.session.steerQueued).not.toHaveBeenCalled();
+    f.deleteQueued("parked-first-turn");
+    expect(f.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CLEAR_PARKED_FIRST_TURN", chatId: "chat" });
+    expect(f.session.removeQueued).not.toHaveBeenCalled();
+    expect(f.setQueueSelectedId).toHaveBeenCalledWith("queued-1");
+  });
+});
 
 describe("saving a queued edit before Send now", () => {
   it("keeps an empty queued edit unsendable even with a selected frame", async () => {

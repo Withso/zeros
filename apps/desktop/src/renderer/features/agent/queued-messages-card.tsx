@@ -97,7 +97,7 @@ export interface QueuedMessagesCardProps {
   pauseReason?: QueuePauseReason;
   /** Cloud readiness uses the existing editable queue; Local defaults match. */
   waiting?: boolean;
-  /** A first message waits for its new workspace to finish setting up. */
+  /** The parked first turn waits for its new workspace to finish setting up. */
   waitingForWorkspace?: boolean;
   /** The queue owns the single persistent reason and explicit Retry action. */
   notSent?: boolean;
@@ -142,17 +142,10 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   const editing = editingId != null;
   const listRef = useRef<HTMLDivElement>(null);
   const drag = useRowDrag(listRef, messages, editing ? undefined : onMove, onSelect);
-  if (messages.length === 0) {
-    if (!waitingForWorkspace) return null;
-    return (
-      <div data-queued-messages className={DOCK_CARD_CLS}>
-        <div role="status" className="text-fg2 px-3.5 py-2.5 text-sm">Waiting for workspace</div>
-      </div>
-    );
-  }
+  if (messages.length === 0) return null;
   const reorderable = !editing && !!onMove && messages.filter(rowMovable).length > 1;
-  const sendBlocked = waiting || streaming && !steeringSupported;
-  const sendLabel = waiting ? "Waiting for agent" : sendBlocked
+  const sendBlocked = waitingForWorkspace || waiting || streaming && !steeringSupported;
+  const sendLabel = waitingForWorkspace ? "Waiting for workspace" : waiting ? "Waiting for agent" : sendBlocked
     ? steeringSupported === false
       ? `${agentName} doesn't support mid-turn steering`
       : "Checking steering support"

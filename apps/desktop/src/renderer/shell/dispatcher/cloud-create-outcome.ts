@@ -6,7 +6,7 @@ import { ControlPlaneError } from "../../features/team/control-plane";
 import { getActiveCloudOrganizationIdSnapshot, getOrganizationStoreGeneration } from "../../features/team/team-store";
 import { cloudWorkspaceKey, type CloudWorkspaceTarget } from "../../platform/bridge/cloud-workspace-key";
 import { cloudCatalogGeneration, cloudWorkspaceDocument, manageCloudWorkspace, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
-import { composerDraftHasPayload } from "../../state/composer-draft-payload";
+import { composerDraftHasPayload, joinComposerDrafts } from "../../state/composer-draft-payload";
 import { createComposerDrafts, pendingCreateComposerDraftKey } from "../../state/create-composer-drafts";
 import { clearWorkspaceSettling } from "../../state/pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/workspace-store";
@@ -121,7 +121,8 @@ export function watchCloudCreateOutcome({
       const activeOwner = getActiveCloudOrganizationIdSnapshot() === target.organizationId;
       const showingFailedWorkspace = activeOwner && state.activePage === "workspace" && selectActiveFolder(state) === folder;
       const readChatDraft = () => chatId ? getLiveChatDraft(chatId) ?? useWorkspaceStore.getState().chatComposerDrafts[chatId] : undefined;
-      const chatDraft = readChatDraft();
+      // The prompt waits as the chat's parked turn; anything typed since follows it.
+      const chatDraft = joinComposerDrafts(chatId ? state.parkedFirstTurns[chatId] : undefined, readChatDraft());
       const draft = chatDraft && composerDraftHasPayload(chatDraft) ? { ...snapshot, ...chatDraft } : snapshot;
       const failure = document.error ?? {};
       const openChat = () => {

@@ -149,15 +149,25 @@ describe("a first message waiting for its workspace", () => {
     expect(html).not.toContain("queued message");
     expect(html).not.toMatch(/\d:\d\d/);
   });
-  it("shows the reason while the message is still in the composer", () => {
-    const html = render({ messages: [], waitingForWorkspace: true });
-    expect(html).toContain("Waiting for workspace");
-    expect(html).not.toContain("data-queued-id");
+  it("shows the waiting message as a row with Edit and Delete, and holds Send until setup finishes", () => {
+    const html = render({ waitingForWorkspace: true, selectedId: null,
+      messages: [{ id: "parked-first-turn", kind: "text", role: "user", text: "Fix the flaky upload test", createdAt: 0, queued: true }] });
+    expect(header(html)).toBe("Waiting for workspace");
+    expect(html).toContain('data-queued-id="parked-first-turn"');
+    expect(html).toContain("Fix the flaky upload test");
+    expect(html).toMatch(/aria-label="Edit"(?![^>]*disabled)/);
+    expect(html).toMatch(/aria-label="Delete"(?![^>]*disabled)/);
+    expect(html).toMatch(/aria-label="Waiting for workspace"[^>]*disabled/);
+  });
+  it("renders nothing without a row: the parked message is never left in the composer", () => {
+    expect(render({ messages: [], waitingForWorkspace: true })).toBe("");
     expect(render({ messages: [] })).toBe("");
   });
-  it("is driven by the parked first send during provisioning", () => {
+  it("docks the parked first turn as the first row of the same card", () => {
     const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
     const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
+    expect(card).toContain("messages={dockQueue}");
     expect(card).toContain("waitingForWorkspace={!readOnly && pendingAutoSend && workspaceProvisioning}");
+    expect(card).toContain("notSent={parkedTurnNotSent ||");
   });
 });

@@ -13,6 +13,7 @@
 
 import { linkNeedsSpaceBefore, textNeedsSpaceAfterLink } from "./local-link-node";
 import type { Editor } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 
 import type { ComposerSegment, EditableMessageSegment } from "./segments";
 import type { ComposerAttachment } from "../composer-attachments";
@@ -120,13 +121,24 @@ export function serializeComposer(
   editor: Editor,
   getAttachment: (id: string) => ComposerAttachment | undefined,
 ): ComposerSerialized {
+  return serializeComposerDocument(editor.state.doc, editor.getJSON(), getAttachment);
+}
+
+/** The same walk over a document that is not in the editor, such as a parked
+ *  turn held outside the composer. `doc` is built from `json` with the
+ *  composer's schema. */
+export function serializeComposerDocument(
+  doc: ProseMirrorNode,
+  json: object,
+  getAttachment: (id: string) => ComposerAttachment | undefined,
+): ComposerSerialized {
   const segments: ComposerSegment[] = [];
   const attachments: ComposerAttachment[] = [];
   let firstParagraph = true;
   // A link atom just ended: the next text must not run into its URL.
   let afterLink = false;
 
-  editor.state.doc.descendants((node) => {
+  doc.descendants((node) => {
     if (node.isText) {
       const text = node.text ?? "";
       pushText(segments, afterLink && textNeedsSpaceAfterLink(text) ? " " + text : text);
@@ -196,7 +208,7 @@ export function serializeComposer(
 
   return {
     isEmpty,
-    json: editor.getJSON(),
+    json,
     displayText,
     segments,
     attachments,

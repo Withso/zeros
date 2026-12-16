@@ -37,6 +37,7 @@ export {
   usePendingChatSubmission,
   usePendingAutoSend,
   usePendingAutoSendAt,
+  useParkedFirstTurn,
   usePendingComposerAppend,
   useChats,
   useChatById,
@@ -251,12 +252,17 @@ export type WorkspaceState = {
   pendingChatSubmission: PendingChatSubmission | null;
 
   // Exact-chat auto-send intents. A prepared workspace can show its composer
-  // before checkout finishes, so Send records the chat id and AgentChat
-  // serializes its own composer once the session is ready. The value is when the
+  // before checkout finishes, so Send parks the turn (parkedFirstTurns) and
+  // AgentChat sends it once the session is ready. The value is when the
   // turn was parked: that stamp bounds the wait, since a session that never
   // settles has no transition to notice. Persisted with the draft, so a reload
   // during setup still delivers it.
   pendingAutoSend: Record<string, number>;
+
+  // The parked first turn itself, keyed by chatId: the queue card shows it as a
+  // row so the composer stays free. It outlives its arm in `pendingAutoSend`, so
+  // a turn that couldn't send stays in view with Retry. Persisted with it.
+  parkedFirstTurns: Record<string, ComposerDraft>;
 
   // ⌥+click element context, appended to the active chat's composer without
   // submitting; AgentChat consumes it with CONSUME_COMPOSER_APPEND.
