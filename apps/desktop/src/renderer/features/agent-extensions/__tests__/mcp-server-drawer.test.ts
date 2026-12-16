@@ -370,15 +370,19 @@ describe("the server drawer", () => {
     const switches = () => [...section("Use")!.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
     const boxes = () => [...usedInList()!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
 
-    it("gives a member their own Use switch, their own account, and no Used in (Cust-MCP-Roles #2)", async () => {
+    it("gives a member their own Use switch, their own account, and Used in to read (Cust-MCP-Roles #2, D72 A)", async () => {
       await render(shared(), { repositories, tools: ["search", "update"] });
       expect(switches().map((node) => [node.getAttribute("aria-label"), node.disabled])).toEqual([["Use notion", false]]);
       await act(async () => switches()[0]!.click());
       expect(actions.onUse).toHaveBeenCalledExactlyOnceWith(false);
       expect(actions.onToggle).not.toHaveBeenCalled();
-      // Admins choose the repositories; a member's drawer has no Used in.
-      expect(section("Repositories")).toBeUndefined();
-      expect(host.querySelector("button[aria-label^='Used in']")).toBeNull();
+      // D72 A: members see where it is not used, read-only; admins choose it.
+      expect(section("Repositories")!.textContent).toContain("All but acme/old");
+      expect(section("Repositories")!.textContent).toContain("Set by whoever manages it");
+      await openUsedIn();
+      expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, true], [false, true]]);
+      await act(async () => boxes()[0]!.click());
+      expect(actions.onUsedIn).not.toHaveBeenCalled();
       expect(section("Account")).toBeUndefined();
       expect(section("Your account")!.textContent).toContain("Each member signs in with their own account.");
       expect(section("Your account")!.textContent).toContain("Signed in");
@@ -394,14 +398,21 @@ describe("the server drawer", () => {
       expect(switches()[0]!.disabled).toBe(true);
     });
 
-    it("lets an admin share it with everyone and choose its repositories", async () => {
+    it("gives an admin their own Use, then Share with members, and lets them choose its repositories (Q5 A, D82 A)", async () => {
       await render(shared({ canEdit: true }), { repositories });
-      // Share with members is the admin's switch; no second Use row (Cust-MCP-Roles #1).
-      expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Share notion with everyone"]);
+      // Their own Use comes first, for their own chats; Share with members is for everyone.
+      expect(switches().map((node) => [node.getAttribute("aria-label"), node.getAttribute("aria-checked")])).toEqual([
+        ["Use notion", "true"], ["Share notion with everyone", "true"]]);
+      expect(section("Use")!.textContent).toContain("For your own chats");
+      expect(section("Use")!.textContent).toContain("Everyone in Acme gets it in new chats");
+      // Their own Use turns it off for them alone, not for everyone.
+      await act(async () => switches()[0]!.click());
+      expect(actions.onUse).toHaveBeenCalledExactlyOnceWith(false);
+      expect(actions.onToggle).not.toHaveBeenCalled();
       // Used in sits under the switches for everyone, not in its own card.
       expect(section("Repositories")).toBeUndefined();
       expect(section("Use")!.textContent).toContain("Shared for these repositories");
-      await act(async () => switches()[0]!.click());
+      await act(async () => switches()[1]!.click());
       expect(actions.onToggle).toHaveBeenCalledExactlyOnceWith(false);
       await openUsedIn();
       // The list is titled (Cust-MCP-Repos #1).
@@ -425,23 +436,25 @@ describe("the server drawer", () => {
     it("lets an admin choose whether members can turn it off, under its switch for everyone (D81)", async () => {
       await render(shared({ canEdit: true, required: false }), { repositories });
       expect(switches().map((node) => [node.getAttribute("aria-label"), node.getAttribute("aria-checked")])).toEqual([
-        ["Share notion with everyone", "true"], ["Members can turn notion off", "true"]]);
-      await act(async () => switches()[1]!.click());
+        ["Use notion", "true"], ["Share notion with everyone", "true"], ["Members can turn notion off", "true"]]);
+      await act(async () => switches()[2]!.click());
       expect(actions.onRequired).toHaveBeenCalledExactlyOnceWith(true);
+      // Required holds for admins too: their own Use stays on (the control plane refuses it).
       await render(shared({ canEdit: true, required: true }), { repositories });
-      expect(switches().map((node) => [node.getAttribute("aria-checked"), node.disabled])).toEqual([["true", false], ["false", false]]);
+      expect(switches().map((node) => [node.getAttribute("aria-checked"), node.disabled])).toEqual([["true", true], ["true", false], ["false", false]]);
       expect(section("Use")!.textContent).not.toContain("Required by");
-      await act(async () => switches()[1]!.click());
+      await act(async () => switches()[2]!.click());
       expect(actions.onRequired).toHaveBeenLastCalledWith(false);
       // A control plane before this choice sends no `required`: no switch.
       await render(shared({ canEdit: true }), { repositories });
-      expect(switches()).toHaveLength(1);
+      expect(switches()).toHaveLength(2);
     });
 
-    it("keeps an admin's own Use only while they have it off, so they can turn it on again", async () => {
+    it("shows an admin's own turn-off, which they turn on again (Q5 A)", async () => {
       await render(shared({ canEdit: true, use: false }), { repositories });
       expect(switches().map((node) => [node.getAttribute("aria-label"), node.getAttribute("aria-checked")])).toEqual([
         ["Use notion", "false"], ["Share notion with everyone", "true"]]);
+      expect(section("Use")!.textContent).toContain("Off for you");
       await act(async () => switches()[0]!.click());
       expect(actions.onUse).toHaveBeenCalledExactlyOnceWith(true);
     });
@@ -499,6 +512,7 @@ describe("the server drawer", () => {
       // Your own server has one Use switch: no member turn-off, no share.
       expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
       expect(section("Repositories")!.textContent).toContain("All but acme/old");
+      expect(section("Repositories")!.textContent).toContain("Turn it off for single repositories");
       await openUsedIn();
       expect(usedInList()!.querySelector("[data-mcp-used-in-title]")!.textContent).toBe("Use notion in");
       expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, false], [false, false]]);
