@@ -6,6 +6,7 @@ import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { insertMcpServer } from "../../db/mcp-servers";
 import { projectIdForRoot } from "../../db/projects";
 import { importRepoLocalSettingsForRoot } from "../import";
+import { listSettingsNotices } from "../notices";
 import {
   readSettingsLayer,
   repoFolderMovedTo,
@@ -185,5 +186,26 @@ describe("a moved folder's MCP servers", () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("D63: tells the person once, with a free name for Undo, after the move commits", () => {
+    const before = savedIn("code/widgets");
+    const after = move(before, "code/widgets-renamed");
+    const server = (repoId: string) => ({ name: "search", transport: "http" as const, url: "https://mcp.example.test/mcp", source: "added" as const, repoId });
+    const moved = insertMcpServer(server(projectIdForRoot(before)));
+    insertMcpServer(server(projectIdForRoot(after)));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    expect(importRepoLocalSettingsForRoot(after)).toEqual({ status: "adopted", from: before });
+    expect(listSettingsNotices()).toEqual([
+      expect.objectContaining({ kind: "mcp-server-removed", file: after, serverId: moved.id, server: "search", restoreAs: "search-2" }),
+    ]);
+  });
+
+  it("D63: tells nothing when no moved server clashed", () => {
+    const before = savedIn("code/widgets");
+    const after = move(before, "code/widgets-renamed");
+    insertMcpServer({ name: "search", transport: "http", url: "https://mcp.example.test/mcp", source: "added", repoId: projectIdForRoot(before) });
+    expect(importRepoLocalSettingsForRoot(after)).toEqual({ status: "adopted", from: before });
+    expect(listSettingsNotices()).toEqual([]);
   });
 });
