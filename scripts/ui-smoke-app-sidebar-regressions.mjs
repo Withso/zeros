@@ -789,6 +789,25 @@ export async function checkSidebarSmallestWindow({ page, check, harnessBase }) {
   check("At the smallest window the sidebar narrows to 220 and the island keeps the chat and side column; wider windows restore 256", true);
 }
 
+export async function checkCommandBWhileTyping({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const sidebar = page.locator("[data-app-sidebar]");
+  const composer = page.locator('[data-pane-focused="true"] .composer-pm:visible');
+  await composer.click();
+  await page.keyboard.type("Rename the helper");
+  // Shell decision 7 (Arun, 16 Dec): ⌘B toggles the sidebar from a text
+  // field too, and the field keeps its focus and text.
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeHidden();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText("Rename the helper");
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeVisible();
+  await expect(composer).toBeFocused();
+  check("⌘B toggles the sidebar while typing in the composer, keeping its focus and draft", true);
+}
+
 export async function checkSeamLineFade({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase, "?shortcuts");
   await page.locator('[data-workspace-id="ws-atlanta"]').click();
@@ -827,6 +846,7 @@ export async function checkSeamLineFade({ page, check, harnessBase }) {
 
 export const appSidebarRegressionChecks = [
   checkSidebarSmallestWindow,
+  checkCommandBWhileTyping,
   checkSeamLineFade,
   checkSidebarNarrowHeader,
   checkSidebarDelayedInternalEligibility,
