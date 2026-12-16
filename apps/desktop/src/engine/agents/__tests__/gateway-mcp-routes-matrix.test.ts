@@ -156,7 +156,7 @@ describe("mcpGatewayAll adapter matrix (task 9, B14)", () => {
       { name: "legacy", upstream: { transport: "sse", url: "https://legacy.example.test/sse" } },
     ]);
     expect(env[MCP_ROUTE_CAPABILITY_ENV]).toBe(ROUTE_CAPABILITY);
-    expect(JSON.stringify(servers.map(({ direct: _direct, ...rest }) => rest))).not.toContain("team-a");
+    expect(JSON.stringify(servers.map((server) => ({ ...server, direct: undefined })))).not.toContain("team-a");
   });
 
   it("keeps every server name the same with the flag on or off, so tool names and saved rules do not change (D12)", async () => {
