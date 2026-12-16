@@ -145,6 +145,13 @@ export function removedToastText(row: Pick<McpRow, "server" | "storage" | "owner
   return `${name} removed from ${row.repoRoot ? "this checkout" : "this computer"}`;
 }
 
+/** Whether a member's own Use switch of an organization server stays put: an
+ * admin turned it off for everyone, admins require it (D81), or the person's
+ * own copy of its name is off (D57), which they change on their own row. */
+export function memberUseLocked(row: Pick<McpRow, "server" | "offByCopy"> & { cloud?: Pick<NonNullable<McpRow["cloud"]>, "required"> }): boolean {
+  return !isEnabled(row.server) || row.cloud?.required === true || row.offByCopy === true;
+}
+
 /** A row's one-line status: what it has when connected ("2 accounts · 24
  * tools"), else its state. */
 export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "cloud">): string {
@@ -907,7 +914,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     // A member's own Use of an organization server (D5); D81 keeps a required one on.
     if (row.storage === "cloud" && row.owner === "organization" && row.cloud?.use !== undefined) {
       return <Switch aria-label={`Use ${name}`} checked={!row.memberOff}
-        disabled={rowLocked || busy || !isEnabled(row.server) || row.cloud.required === true}
+        disabled={rowLocked || busy || memberUseLocked(row)}
         onCheckedChange={(use) => changeUse(row, use)} />;
     }
     return null;

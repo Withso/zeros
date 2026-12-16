@@ -389,6 +389,14 @@ describe("the server drawer", () => {
       expect(section("Tools")!.textContent).toContain("Admins set the most it can do. You can make it stricter.");
     });
 
+    it("shows Off for you while the member's own copy is off, and says why (D57)", async () => {
+      await render(shared({ use: true, offByCopy: true }), { repositories });
+      expect(section("Use")!.textContent).toContain("Off for you while your own notion is off");
+      expect(switches().map((node) => [node.getAttribute("aria-checked"), node.disabled])).toEqual([["false", true]]);
+      await act(async () => switches()[0]!.click());
+      expect(actions.onUse).not.toHaveBeenCalled();
+    });
+
     it("shows a member's turn-off, and an admin's turn-off for everyone", async () => {
       await render(shared({ use: false }), { repositories });
       expect(section("Use")!.textContent).toContain("Off for you");

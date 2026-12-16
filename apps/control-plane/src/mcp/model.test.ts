@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { McpConfigSchema, mcpBothRunNames, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
+import { McpConfigSchema, mcpBothRunNames, mcpOrganizationNameSuffix, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
   reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS } from "./model.js";
 
 describe("organization MCP configuration", () => {
@@ -90,6 +90,26 @@ describe("organization MCP configuration", () => {
     const named = mcpBothRunNames([{ id: id(1), name: long, owner: "user" }, { id: id(2), name: long, owner: "organization" }]).get(id(2))!;
     expect(named).toBe(`${"x".repeat(124)}-org`);
     expect(named.length).toBeLessThanOrEqual(128);
+  });
+
+  it("names the organization's server by its organization (D21), each candidate free of the other names", () => {
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    expect(mcpBothRunNames([{ id: id(1), name: "linear", owner: "user" }, { id: id(2), name: "linear", owner: "organization" }], "-acme"))
+      .toEqual(new Map([[id(2), "linear-acme"]]));
+    expect(mcpBothRunNames([{ id: id(1), name: "linear", owner: "user" }, { id: id(2), name: "linear", owner: "organization" },
+      { id: id(3), name: "LINEAR-acme ", owner: "organization" }], "-acme").get(id(2))).toBe("linear-acme-00000000");
+  });
+
+  it("turns an organization's name into a tool-namespace suffix, -org when nothing of it survives", () => {
+    expect(mcpOrganizationNameSuffix("Acme")).toBe("-acme");
+    expect(mcpOrganizationNameSuffix("  Acme, Inc. ")).toBe("-acme-inc");
+    expect(mcpOrganizationNameSuffix("Café Zürich")).toBe("-cafe-zurich");
+    expect(mcpOrganizationNameSuffix("株式会社")).toBe("-org");
+    expect(mcpOrganizationNameSuffix("")).toBe("-org");
+    expect(mcpOrganizationNameSuffix(null)).toBe("-org");
+    const long = mcpOrganizationNameSuffix(`${"a".repeat(31)} ${"b".repeat(40)}`);
+    expect(long).toBe(`-${"a".repeat(31)}`);
+    expect(long.length).toBeLessThanOrEqual(33);
   });
 
   it("compares the complete canonical OAuth identity without treating tool policy or names as credentials", () => {

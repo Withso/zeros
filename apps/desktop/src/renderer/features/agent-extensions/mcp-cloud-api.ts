@@ -19,6 +19,9 @@ const choicesSchema = z.object({
   required: z.boolean().optional(),
   usedIn: z.object({ excluded: z.array(z.string()).max(10000) }),
   accountRepositories: z.array(z.object({ repository: z.string(), accountId: uuid })).max(10000),
+  /** D57: the person's own copy of this organization server's name is off,
+   * which keeps this one off for them. Only while both run is on. */
+  offByCopy: z.literal(true).optional(),
 });
 const extensionSchema = z.object({
   id: uuid, kind: z.literal("mcp"), owner: z.enum(["organization", "user"]), repository: z.string().nullable(),

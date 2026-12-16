@@ -456,14 +456,15 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
                     hint={required && !row.canEdit ? `Required by ${organizationName ?? "your organization"} admins`
                       : !enabled && !row.canEdit ? "An admin turned it off for everyone."
-                        : row.memberOff ? "Off for you" : row.canEdit ? "For your own chats" : "Agents get its tools in new chats"}>
+                        : row.offByCopy ? `Off for you while your own ${name} is off`
+                          : row.memberOff ? "Off for you" : row.canEdit ? "For your own chats" : "Agents get its tools in new chats"}>
                     {fixedOn ? (
                       // Admins require it (Cust-MCP-Roles #2): a fixed On, not a switch that never moves.
                       <span className="text-fg2 inline-flex items-center gap-1 text-xs leading-4.5" data-mcp-required="">
                         <Lock aria-hidden="true" className="size-3.5" />On
                       </span>
                     ) : (
-                      <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
+                      <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required || !!row.offByCopy}
                         onCheckedChange={actions.onUse} />
                     )}
                   </SettingsRow>

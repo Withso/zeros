@@ -99,6 +99,18 @@ describe("member choices", () => {
     expect([mine!.memberOff, mine!.needsAttention]).toEqual([undefined, true]);
   });
 
+  it("show an organization server your own off copy keeps off as Off for you, and nothing new without it (D57)", () => {
+    const [byCopy, plain, turnedOff] = cloudRows([
+      extension("a", "organization", "linear", { use: true, offByCopy: true, oauth: { status: "needs-auth" } }),
+      extension("b", "organization", "docs", { use: true, oauth: { status: "needs-auth" } }),
+      extension("c", "organization", "notion", { use: false, offByCopy: true }),
+    ], { editable: true });
+    expect([byCopy!.memberOff, byCopy!.offByCopy, byCopy!.tone, byCopy!.needsAttention]).toEqual([true, true, "neutral", false]);
+    // A control plane with MCP_BOTH_RUN off sends no offByCopy: the row is as before.
+    expect([plain!.memberOff, plain!.offByCopy, plain!.needsAttention]).toEqual([undefined, undefined, true]);
+    expect([turnedOff!.memberOff, turnedOff!.offByCopy]).toEqual([true, true]);
+  });
+
   it("list a repository's own servers, then what it gets from the organization, Myself and This computer", () => {
     const cloud = cloudRows([
       extension("own", "user", "docs", { repository: "Acme/App" }),
