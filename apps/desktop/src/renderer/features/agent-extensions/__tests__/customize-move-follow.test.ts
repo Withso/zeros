@@ -12,7 +12,7 @@ const MOVED = "33333333-3333-4333-8333-333333333333";
 const LOCAL_ID = "44444444-4444-4444-8444-444444444444";
 
 const fixture = vi.hoisted(() => ({
-  bridge: { executionIdentity: { kind: "local" }, onExecutionIdentityChange: () => () => {} },
+  bridge: { executionIdentity: { kind: "local" }, onExecutionIdentityChange: () => () => {}, on: () => () => {} },
   doc: { mcp: { servers: [] as Record<string, unknown>[] } } as Record<string, unknown>,
   rows: [] as Record<string, unknown>[],
   readCloudMcp: null as null | (() => Promise<unknown[]>),
@@ -146,6 +146,29 @@ describe("moving a server between This computer and Myself", () => {
     expect(rowButton("docs")!.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("asks for one sign-in for cloud chats after a sign-in server moves to Myself (Cust-MCP-RunsIn #4)", async () => {
+    setSetting(`customize:view:${ORG}`, "local");
+    const config = { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" };
+    fixture.doc = { mcp: { servers: [{ credential_id: LOCAL_ID, ...config }] } };
+    // Another Myself server that was never moved keeps the plain words.
+    fixture.rows = [{ ...myself(MINE, { ...config, name: "linear", url: "https://linear.example/mcp" }), oauth: { status: "needs-auth" } }];
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => {
+      if (op !== "mcp.moveToCloud") return {};
+      fixture.rows = [...fixture.rows, { ...myself(MOVED, config), oauth: { status: "needs-auth" } }];
+      return { path: "/zeros.db", doc: { mcp: { servers: [] } }, removedId: LOCAL_ID, extension: { id: MOVED, revision: 1 }, mcpServersInLocalStore: true };
+    });
+    await render();
+    await act(async () => rowButton("sentry")!.click());
+    await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await act(async () => button("Move to Myself")!.click());
+    await flush();
+    expect(viewName()).toBe("Install MCPs for Myself");
+    const attention = host.querySelector("[aria-label='Needs attention']")!;
+    expect(attention.contains(rowButton("sentry")!)).toBe(true);
+    expect(rowButton("sentry")!.textContent).toContain("Sign in once for cloud chats");
+    expect(rowButton("linear")!.textContent).toContain("Sign-in needed");
+  });
+
   it("asks for the keys again and follows the server to This computer (D76, D80)", async () => {
     setSetting(`customize:view:${ORG}`, "user");
     fixture.rows = [myself(MINE, {
@@ -194,6 +217,37 @@ describe("moving a server between This computer and Myself", () => {
     expect(fixture.toast.success).toHaveBeenCalledWith("docs moved to Myself");
     expect(viewName()).toBe("Install MCPs for This computer");
     expect(dialog()).toBeNull();
+  });
+
+  it("asks for a new name when Myself already has one by that name, then moves it as that name (D29)", async () => {
+    setSetting(`customize:view:${ORG}`, "local");
+    fixture.rows = [myself(MINE, { name: "GitHub", transport: "http", url: "https://api.githubcopilot.com/mcp/" })];
+    fixture.doc = { mcp: { servers: [{ credential_id: LOCAL_ID, name: "github", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] }] } };
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string, params: { name?: string }) => {
+      if (op !== "mcp.moveToCloud") return {};
+      fixture.rows = [...fixture.rows, myself(MOVED, { name: params.name ?? "github", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] })];
+      return { path: "/zeros.db", doc: { mcp: { servers: [] } }, removedId: LOCAL_ID, extension: { id: MOVED, revision: 1 }, mcpServersInLocalStore: true };
+    });
+    await render();
+    await act(async () => rowButton("GitHub")!.click());
+    await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+
+    // Not moved as it is: Myself would then have two GitHubs.
+    expect(button("Move to Myself")).toBeUndefined();
+    expect(storage().textContent).toContain("Myself already has a server named GitHub. Give this one a new name to move it.");
+    const field = storage().querySelector<HTMLInputElement>("input[aria-label='New name']")!;
+    expect(field.value).toBe("github-local");
+    // A name Myself has is refused until it changes.
+    await type(field, "github");
+    expect(button("Rename and move")!.disabled).toBe(true);
+    await type(field, "github-mac");
+    await act(async () => button("Rename and move")!.click());
+    await flush();
+
+    const moves = fixture.workspaceOp.mock.calls.filter(([, op]) => op === "mcp.moveToCloud");
+    expect(moves).toHaveLength(1);
+    expect(moves[0]![2]).toMatchObject({ name: "github-mac", previous: { name: "github" } });
+    expect(fixture.toast.success).toHaveBeenCalledWith("github-mac moved to Myself");
   });
 
   it("keeps a command server that runs a file on this Mac here, ticked, with the reason (D77)", async () => {

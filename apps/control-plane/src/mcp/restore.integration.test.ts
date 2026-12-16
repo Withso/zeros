@@ -246,10 +246,13 @@ d("removing and restoring a Zeros MCP server", () => {
   it("keeps every table that hangs off a server, or leaves it out on purpose", async () => {
     // A new table below organization_extensions (directly or through another) must be kept by remove and
     // brought back by restore, or be listed here as safe to lose.
-    const kept = ["organization_mcp_accounts", "organization_mcp_oauth", "organization_mcp_account_repositories",
+    const kept = ["organization_mcp_accounts", "organization_mcp_oauth", "organization_mcp_account_grants", "organization_mcp_account_repositories",
       "organization_mcp_member_off", "organization_mcp_repository_exclusions", "organization_mcp_required"];
-    const dropped = ["organization_mcp_oauth_attempts", // a sign-in under way; it expires within minutes anyway
-      "organization_mcp_sign_in_problems"]; // why a sign-in can't be used; the next sign-in says again
+    const dropped = [
+      "organization_mcp_oauth_attempts", // a sign-in under way; it expires within minutes anyway
+      "organization_mcp_checks", // a check is of one revision; restore brings the server back at the next one
+      "organization_mcp_sign_in_problems", // why a sign-in can't be used; the next sign-in says again
+    ];
     const children = (await pool.query<{ name: string }>(`WITH RECURSIVE below(name) AS (
         SELECT 'organization_extensions'::text
         UNION SELECT c.conrelid::regclass::text FROM pg_constraint c JOIN below b ON c.confrelid=b.name::regclass WHERE c.contype='f')

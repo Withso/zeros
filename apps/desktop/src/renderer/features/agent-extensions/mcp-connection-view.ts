@@ -14,7 +14,13 @@ export interface McpConnectionView {
  * Every surface uses the same next step; a 401 with API headers is not OAuth. */
 export function mcpConnectionView(server: RawServer, result?: McpProbeResult, status?: string): McpConnectionView {
   if (server.enabled === false) return { label: "Disabled", hint: "Enable this server in the list to use it with your agents.", tone: "neutral" };
-  if (transportOf(server) === "stdio") return { label: "Starts with agent", hint: "This server starts when an agent uses it in the selected project.", tone: "neutral" };
+  if (transportOf(server) === "stdio") {
+    // A command runs only when a chat starts it: the engine's connection check
+    // refuses commands, so only a start failure the engine reports changes this
+    // (Cust-MCP-States #4).
+    if (status === "error") return { label: "Couldn’t start", hint: "The command didn’t start. Check it, then start a new chat.", tone: "error", action: "check" };
+    return { label: "Starts with agent", hint: "This server starts when an agent uses it in the selected project.", tone: "neutral" };
+  }
   if (result?.status === "connected" || (!result && status === "connected")) return {
     label: "Connected", tone: "success", action: "check",
     hint: result?.toolCount !== undefined ? `${result.toolCount} ${result.toolCount === 1 ? "tool" : "tools"} available.` : "The last connection succeeded.",

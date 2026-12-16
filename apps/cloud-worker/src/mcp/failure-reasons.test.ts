@@ -60,7 +60,8 @@ it("preserves a mid-call server error through the real MCP client and scoped fai
   expect(failure).toBeInstanceOf(McpError);
   expect(failure).toMatchObject({ data: { cloud: { source: "mcp", serverId, reason: "server-error" } } });
   expect(failure.message).not.toContain(privateDetail);
-  expect(onFailure).toHaveBeenCalledExactlyOnceWith(executionId, { source: "mcp", serverId, reason: "server-error" });
+  // The agent's own call failed: the chat may show its one toast for this server.
+  expect(onFailure).toHaveBeenCalledExactlyOnceWith(executionId, { source: "mcp", serverId, reason: "server-error" }, "tool-call");
 });
 
 it("keeps a POST-only MCP server usable when its optional GET stream returns 405", async () => {

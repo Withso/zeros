@@ -554,22 +554,24 @@ d("durable organization MCP OAuth", () => {
     expect((await oauth.authorization(org, admin, id)).headers.Authorization).toBe("Bearer older-sign-in");
   });
 
-  it("adds a member's first account, signs it in there, and refuses a second account until the grant key moves", async () => {
+  it("adds a member's first account as the Default and signs it in there, and adopts an older replica's sign-in before a second", async () => {
     const id = randomUUID(); await write(id);
     await expect(store.addAccount(org, member, id, { label: "" })).rejects.toMatchObject({ status: 422 });
     const added = await store.addAccount(org, member, id, { label: "Work" });
     expect(added).toEqual({ id: expect.any(String), label: "Work", identity: null, isDefault: true, status: "needs-auth" });
-    await expect(store.addAccount(org, member, id, {})).rejects.toMatchObject({ status: 409, code: "mcp_account_limit" });
     const attempt = await oauth.start(org, member, { config, extensionId: id, expectedRevision: 1 });
     await oauth.callback(new URL(attempt.authorizationUrl).searchParams.get("state")!, "fixture-code");
     expect((await grantRow(id, member)).account_id).toBe(added.id);
     expect((await store.list(org, member))[0]?.accounts).toEqual([{ ...added, status: "connected" }]);
     const adminAttempt = await connect(id), signedInServer = id;
     await oauth.callback(adminAttempt.state, "fixture-code");
-    await expect(store.addAccount(org, admin, signedInServer, { label: "Second" })).rejects.toMatchObject({ status: 409, code: "mcp_account_limit" });
     const legacy = await olderReplicaGrant(signedInServer, { tokens: { access_token: "legacy", token_type: "Bearer" } });
     expect(legacy.account_id).toBeNull();
-    await expect(store.addAccount(org, admin, signedInServer, {})).rejects.toMatchObject({ status: 409, code: "mcp_account_limit" });
+    const second = await store.addAccount(org, admin, signedInServer, { label: "Second" });
+    expect(second).toMatchObject({ isDefault: false, status: "needs-auth" });
+    const adopted = (await grantRow(signedInServer)).account_id;
+    expect((await store.list(org, admin))[0]?.accounts).toEqual([{ id: adopted, label: null, identity: null, isDefault: true, status: "connected" }, second]);
+    expect((await grantRow(signedInServer)).sign_in_revision).toBe(legacy.sign_in_revision);
     const plain = randomUUID(); await write(plain, { config: { ...config, name: "plain", auth: "none" } });
     await expect(store.addAccount(org, member, plain, {})).rejects.toMatchObject({ status: 422, code: "mcp_accounts_unsupported" });
     await expect(store.addAccount(org, member, randomUUID(), {})).rejects.toMatchObject({ status: 404 });
@@ -768,6 +770,30 @@ d("durable organization MCP OAuth", () => {
     // Another address is another sign-in: nothing expired there yet.
     await write(id, { expectedRevision: 1, config: { ...config, url: "https://other.example.test/mcp" } });
     expect(await oauthStatus(id)).toEqual({ status: "needs-auth" });
+  });
+
+  it("says the Default's sign-in expired, whatever another account does", async () => {
+    const id = randomUUID(); await write(id);
+    onToken = async () => Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 0 });
+    await oauth.callback((await connect(id)).state, "fixture-code");
+    const second = (await store.addAccount(org, admin, id, { label: "Second" })).id;
+    const signInSecond = async () => {
+      const attempt = await oauth.start(org, admin, { config, extensionId: id, expectedRevision: 1, accountId: second });
+      await oauth.callback(new URL(attempt.authorizationUrl).searchParams.get("state")!, "fixture-code");
+    };
+    await signInSecond();
+    onToken = async () => Response.json({ error: "invalid_grant" }, { status: 400 });
+    // The second account's renewal is refused: the Default is still signed in.
+    await expect(oauth.authorization(org, admin, id, false, second)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    expect(await oauthStatus(id)).toEqual({ status: "connected" });
+    await expect(oauth.authorization(org, admin, id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth", reason: "expired" });
+    // Signing the other account in again leaves the Default expired.
+    onToken = async () => Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600 });
+    await signInSecond();
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth", reason: "expired" });
+    await oauth.callback((await connect(id)).state, "fixture-code");
+    expect(await oauthStatus(id)).toEqual({ status: "connected" });
   });
 
   it("reports an access-only grant past its expiry as expired", async () => {

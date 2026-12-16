@@ -102,6 +102,7 @@ import { useMenuAppCommands } from "./shell/menu-app-commands";
 import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
 import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
+import { sidebarPeekShown, useSidebarPeekPhase } from "./shell/sidebar-peek";
 import { ShellTabStrip } from "./shell/shell-tab-strip";
 import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
 import { ConversationPane } from "./shell/conversation/conversation-pane";
@@ -1006,6 +1007,11 @@ function MainShellBody({
   // Settings fills the sidebar column with its own section nav.
   const sidebarCollapsed = useSidebarCollapsed();
   const settingsActive = activeHomePageId === "settings";
+  // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
+  // takes the width from the rail.
+  const sidebarAvailable = activeHomePageId !== "dashboard" && activeHomePageId !== "customize";
+  // The rail's Workspaces can slide the list out over the island.
+  const sidebarPeeking = sidebarPeekShown(useSidebarPeekPhase());
 
   return (
     <div
@@ -1020,8 +1026,9 @@ function MainShellBody({
           opening Settings (which shows its own section nav in its place) only
           hides it. */}
       <ShellFrame
-        sidebar={<AppSidebar hidden={settingsActive || sidebarCollapsed} />}
+        sidebar={<AppSidebar hidden={settingsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />}
         sidebarNavActive={settingsActive}
+        sidebarAvailable={sidebarAvailable}
         tabStrip={<ShellTabStrip />}
       >
         <div className="text-fg1 relative flex min-h-0 min-w-0 flex-1 overflow-hidden font-sans text-sm antialiased">

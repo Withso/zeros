@@ -8,7 +8,8 @@ export interface McpLocalAdmission {
   runtimeId: string;
 }
 const account = z.string().min(1).max(256);
-const resolved = z.object({ accountId: account, servers: z.array(RuntimeMcpServerSchema).max(128) }).strict();
+/** `bothRun`: the control plane says both run applied (D2, D49). */
+const resolved = z.object({ accountId: account, servers: z.array(RuntimeMcpServerSchema).max(128), bothRun: z.literal(true).optional() }).strict();
 const authorized = z.object({ accountId: account,
   headers: z.record(z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/), z.string().max(16384).refine(value => !/[\r\n\0]/.test(value)))
     .refine(headers => Object.keys(headers).length <= 128),
@@ -41,7 +42,7 @@ export class McpHostControl {
   isCurrent(generation: number, accountId: string): boolean {
     return !this.closed && generation === this.epoch && accountId === this.accountId;
   }
-  resolve(admission: McpLocalAdmission, signal?: AbortSignal): Promise<{ accountId: string; servers: RuntimeMcpServer[] }> {
+  resolve(admission: McpLocalAdmission, signal?: AbortSignal): Promise<{ accountId: string; servers: RuntimeMcpServer[]; bothRun?: true }> {
     return this.request({ ...admission, action: "resolve" }, signal) as Promise<z.infer<typeof resolved>>;
   }
   authorize(admission: McpLocalAdmission, serverId: string, accountId: string, force = false, signal?: AbortSignal): Promise<z.infer<typeof authorized>> {

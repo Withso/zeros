@@ -14,6 +14,13 @@ describe("MCP connection recovery", () => {
     expect(mcpConnectionView({ name: "process", transport: "stdio", command: "node" })).toMatchObject({ label: "Starts with agent" });
     expect(mcpConnectionView({ transport: "stdio" }).action).toBeUndefined();
   });
+  it("says a command server couldn't start when the engine reports it, and ignores a check that never runs it (Cust-MCP-States #4)", () => {
+    const command = { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp"] };
+    expect(mcpConnectionView(command, undefined, "error")).toMatchObject({ label: "Couldn’t start", tone: "error", action: "check" });
+    // The engine's check refuses commands: its answer is not the server's state.
+    expect(mcpConnectionView(command, { status: "failed", stages: [{ stage: "validation", status: "failed" }] })).toMatchObject({ label: "Starts with agent", tone: "neutral" });
+    expect(mcpConnectionView({ ...command, enabled: false }, undefined, "error")).toMatchObject({ label: "Disabled" });
+  });
   it.each(["http", "sse"])("keeps rejected %s API keys out of the OAuth flow", transport => {
     expect(mcpConnectionView({ ...http, transport, auth: "header" }, { status: "needs-auth", stages: [] }))
       .toMatchObject({ label: "Check API key", action: "check", tone: "error" });
