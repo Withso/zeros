@@ -34,6 +34,9 @@ export function compactTitlePrompt(prompt: string): string {
 export function settledFirstPromptForTitle(input: {
   status: SessionStatus;
   messages: readonly AgentMessage[];
+  /** Cloud: the control plane accepted this prompt. Its receipt is proof enough, so naming need not wait for a
+   * new workspace to start and answer. */
+  accepted?: (messageId: string) => boolean;
 }): { messageId: string; prompt: string } | null {
   // Rows that are not conversation can precede the first prompt: a provider
   // notice (Codex reports config/deprecation warnings at session start), a
@@ -50,7 +53,9 @@ export function settledFirstPromptForTitle(input: {
   }
   const first = input.messages[index];
   if (!first || first.kind !== "text" || first.role !== "user") return null;
-  if (first.queued || first.localNote || !first.text.trim()) return null;
+  if (first.localNote || !first.text.trim()) return null;
+  if (input.accepted?.(first.id)) return { messageId: first.id, prompt: first.text };
+  if (first.queued) return null;
   const answered = input.messages
     .slice(index + 1)
     .some((m) => m.kind === "tool" || (m.kind === "text" && m.role === "agent" && !m.modelFallback && !m.wakeupNotice && m.text.trim().length > 0));

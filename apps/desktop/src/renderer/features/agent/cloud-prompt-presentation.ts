@@ -103,6 +103,13 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     equal(states, previous.states) && equal(view.epochs, previous.epochs) && equal(view.pending, previous.pending) ? previous : view;
 }
 
+/** The control plane holds a receipt for this prompt (only a receipt sets its epoch) and has not failed, cancelled or
+ * interrupted it: proof it was accepted, even while a new workspace is still starting. */
+export function cloudPromptAccepted(view: CloudPromptView | undefined, id: string): boolean {
+  const state = view?.states[id];
+  return view?.epochs?.[id] !== undefined && !!state && state !== "failed" && state !== "cancelled" && state !== "interrupted";
+}
+
 function currentPromptView(slot: AgentSessionState, view: CloudPromptView): CloudPromptView {
   const before = slot.transcriptHistoryState?.beforeEpoch;
   if (!before || !view.epochs) return view;
