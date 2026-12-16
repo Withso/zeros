@@ -690,10 +690,15 @@ final class LaunchTests: XCTestCase {
 
     @MainActor private func expect(_ element: XCUIElement, label: String, timeout: TimeInterval = 5,
                                    file: StaticString = #filePath, line: UInt = #line) {
-        let match = NSPredicate(format: "label CONTAINS %@", label)
-        let found = XCTNSPredicateExpectation(predicate: match, object: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: timeout), .completed, "Expected “\(label)” in “\(element.label)”",
-                       file: file, line: line)
+        // Polls by hand and reads once more after the deadline: on a slow runner one snapshot can outlast the wait,
+        // and a predicate expectation then times out although the label already matches.
+        let deadline = Date().addingTimeInterval(timeout)
+        func matches() -> Bool { element.exists && element.label.contains(label) }
+        while !matches(), Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTAssertTrue(matches(), "Expected “\(label)” in “\(element.exists ? element.label : "a missing element")”",
+                      file: file, line: line)
     }
 
     @MainActor
