@@ -387,6 +387,9 @@ struct VoiceBar: View {
             }
         }
         .font(.body)
+        // Every line you said stays readable: the bubble takes the height its words need rather than being squeezed
+        // by the bar under the chat.
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16).padding(.vertical, 12)
         .background(ZerosColor.surface, in: .rect(cornerRadius: 20))
