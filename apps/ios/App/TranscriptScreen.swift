@@ -268,11 +268,13 @@ struct TranscriptScreen: View {
             }
         }
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
-            if atBottom, !refreshing {
-                position.scrollTo(edge: .bottom)
-            } else if placedTimeline {
-                unseen = true
-            }
+            if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
+        }
+        // Any newer revision of the same chat is activity: a new row, and a row that changed in place too, such as a
+        // tool finishing. Older pages and a refresh that finds nothing new keep the revision as it was.
+        .onChange(of: ChatRevision(page.read)) { old, new in
+            guard old.key == new.key, new.revision > old.revision, placedTimeline else { return }
+            if !atBottom || refreshing { unseen = true }
         }
         .onChange(of: atBottom) { _, bottom in if bottom { unseen = false } }
         // A new text size reflows the whole chat: one that was at its end stays at its end, once the reflow is done too.
@@ -364,6 +366,15 @@ struct TranscriptScreen: View {
                 guard !userScrolled else { return }
                 position.scrollTo(edge: .bottom)
             }
+        }
+    }
+
+    private nonisolated struct ChatRevision: Equatable {
+        let key: ChatCacheKey
+        let revision: Int
+        init(_ read: ChatCacheRead) {
+            key = read.key
+            revision = read.snapshot?.revision ?? 0
         }
     }
 
