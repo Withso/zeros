@@ -66,6 +66,17 @@ describe("designSystemAssetRead", () => {
     expect(designSystemAssetRead("a/logo.svg", { kind: "text", path: "a/logo.svg", bytes: 34, content: svg }).size).toBe("64 × 32");
   });
 
+  it("reads a hostile or long-rooted SVG quickly through both read shapes", () => {
+    const hostile = "<svg ".repeat(16_000);
+    const long = `<svg ${' x="b"'.repeat(20_000)} width="48" height="16"></svg>`;
+    const started = performance.now();
+    expect(designSystemAssetRead("a/bad.svg", { kind: "image", path: "a/bad.svg", bytes: hostile.length, fullResolution: true, dataUrl: `data:image/svg+xml;base64,${btoa(hostile)}` }).size).toBeNull();
+    expect(designSystemAssetRead("a/bad.svg", { kind: "text", path: "a/bad.svg", bytes: hostile.length, content: hostile }).size).toBeNull();
+    expect(designSystemAssetRead("a/long.svg", { kind: "image", path: "a/long.svg", bytes: long.length, fullResolution: true, dataUrl: `data:image/svg+xml;base64,${btoa(long)}` }).size).toBe("48 × 16");
+    expect(designSystemAssetRead("a/long.svg", { kind: "text", path: "a/long.svg", bytes: long.length, content: long }).size).toBe("48 × 16");
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
   it("names a refusal and keeps a font's size", () => {
     expect(designSystemAssetRead("a/big.png", { kind: "too-large", path: "a/big.png", bytes: 9e7 })).toEqual({ src: null, bytes: 9e7, error: null });
     expect(designSystemAssetRead("a/x.png", { kind: "error", path: "a/x.png", bytes: 0, error: "gone" }).error).toBe("gone");
