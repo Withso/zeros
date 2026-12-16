@@ -4510,7 +4510,11 @@ export class AgentGateway {
   }
 
   private recordUnavailableMcp(agentId: string, executionId: string, unavailable: readonly UnavailableMcpServer[], started: readonly McpServerRegistration[]): void {
-    try { this.mcpStartReporter?.({ started: started.map((server) => server.name), unavailable }); }
+    // A command server behind a gateway route starts when the agent connects:
+    // its route reports that start, or why it couldn't (McpServerRoutes logs).
+    const routedCommand = (server: McpServerRegistration) => server.transport !== "stdio" && server.zerosRoute === true &&
+      server.direct?.transport === "stdio" && !server.direct.listenUrl;
+    try { this.mcpStartReporter?.({ started: started.filter((server) => !routedCommand(server)).map((server) => server.name), unavailable }); }
     catch (error) { console.warn(`[agents] ${agentId} MCP: start report failed:`, error instanceof Error ? error.message : String(error)); }
     if (unavailable.length === 0) return;
     for (const server of unavailable)
