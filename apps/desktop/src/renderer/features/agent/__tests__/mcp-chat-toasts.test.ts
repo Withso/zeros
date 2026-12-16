@@ -12,7 +12,8 @@ vi.mock("../../../platform/settings", () => ({
 
 const {
   cloudMcpAddBackAllowed, cloudMcpChatToasts, cloudMcpToastShown, dismissMcpChatToast, localMcpChatToasts, markCloudMcpToastsShown,
-  mcpChatToastCopy, mcpChatToastsSnapshot, resetMcpChatToastsForTesting, retryLocalMcpChatServer, showMcpChatToasts,
+  mcpChatToastCopy, mcpChatToastsSnapshot, resetMcpChatToastsForTesting, retiredCloudMcpWaits, retryLocalMcpChatServer,
+  retryLocalMcpChatServerOrCustomize, showMcpChatToasts,
 } = await import("../mcp-chat-toasts-model");
 const { McpChatToastList } = await import("../mcp-chat-toast-list");
 
@@ -63,6 +64,18 @@ describe("Retry on a Local chat's toast (C5)", () => {
     await expect(retryLocalMcpChatServer(op, "Gone")).resolves.toBe(false);
   });
 
+  it("opens Customize for a server nothing runs only while its chat is still the one shown", async () => {
+    const op = vi.fn(async () => ({ retried: false }));
+    const openCustomize = vi.fn();
+    await retryLocalMcpChatServerOrCustomize(op, "Gone", openCustomize, () => false);
+    expect(openCustomize).not.toHaveBeenCalled();
+    await retryLocalMcpChatServerOrCustomize(op, "Gone", openCustomize, () => true);
+    expect(openCustomize).toHaveBeenCalledOnce();
+    op.mockResolvedValueOnce({ retried: true });
+    await retryLocalMcpChatServerOrCustomize(op, "Linear", openCustomize, () => true);
+    expect(openCustomize).toHaveBeenCalledOnce();
+  });
+
   it("reconnects This computer's servers on an engine without it", async () => {
     const op = vi.fn(async (name: string) => {
       if (name === "mcp.chatNotices.retry") throw new Error("unknown workspace op: mcp.chatNotices.retry");
@@ -97,6 +110,20 @@ describe("cloud chat notices", () => {
       .toEqual([["Linear", "sign-in-expired", `${linear.serverId}:sign-in-expired`]]);
     // Only a sign-in waits.
     expect(cloudMcpChatToasts([note(failure("server-error"), "Linear", CLOUD_MCP_SIGN_IN_WAIT_CODE)])).toEqual([]);
+  });
+
+  it("retires a wait for sign-in once the chat has moved past it (D36)", () => {
+    const linear = failure("sign-in-required"), wait = note(linear, "Linear", CLOUD_MCP_SIGN_IN_WAIT_CODE);
+    const resumed: AgentMessage = { id: "after", kind: "text", role: "agent", text: "Found 3 issues." } as AgentMessage;
+    // The agent went on (or the person sent another message): the wait ended, whether signed in, timed out or stopped.
+    expect(cloudMcpChatToasts([wait, resumed])).toEqual([]);
+    // Another server's note after it does not end it.
+    expect(cloudMcpChatToasts([wait, note(failure("server-error", "44444444-4444-4444-8444-444444444444"), "Figma", CLOUD_MCP_TOOL_CALL_CODE)])
+      .map((toast) => toast.reason)).toEqual(["sign-in-expired", "failed"]);
+    // A shown wait toast goes once the wait is no longer current.
+    const shown = cloudMcpChatToasts([wait]);
+    expect(retiredCloudMcpWaits(shown, cloudMcpChatToasts([wait]))).toEqual([]);
+    expect(retiredCloudMcpWaits(shown, cloudMcpChatToasts([wait, resumed]))).toEqual([`${linear.serverId}:sign-in-expired`]);
   });
 
   it("toasts a call to a server removed in Customize with Add back, named as configured (D39)", () => {

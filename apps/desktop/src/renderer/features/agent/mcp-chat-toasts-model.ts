@@ -92,6 +92,32 @@ export async function retryLocalMcpChatServer(
   }
 }
 
+/** Retry (C5), then Customize when nothing runs that server now: only while
+ * the chat that asked is still the one shown, since Customize opens for the
+ * whole window. */
+export async function retryLocalMcpChatServerOrCustomize(
+  op: (name: string, params: Record<string, unknown>) => Promise<unknown>,
+  serverKey: string,
+  openCustomize: () => void,
+  stillHere: () => boolean,
+): Promise<void> {
+  if (!await retryLocalMcpChatServer(op, serverKey) && stillHere()) openCustomize();
+}
+
+/** A wait for sign-in (D36) is over once the chat moved past it: the agent
+ * went on, or the person sent another message. The worker sends nothing when
+ * a wait ends (signed in, timed out or stopped), so its note alone is history. */
+function waitOver(messages: readonly AgentMessage[], index: number): boolean {
+  return messages.slice(index + 1).some((message) =>
+    (message.kind === "text" || message.kind === "tool" || message.kind === "thinking") && !("parentToolId" in message && message.parentToolId));
+}
+
+/** The shown cloud wait toasts that are no longer current, by key. */
+export function retiredCloudMcpWaits(shown: readonly McpChatToast[], current: readonly McpChatToast[]): string[] {
+  const waiting = new Set(current.filter((toast) => toast.reason === "sign-in-expired").map((toast) => toast.key));
+  return shown.filter((toast) => toast.source === "cloud" && toast.reason === "sign-in-expired" && !waiting.has(toast.key)).map((toast) => toast.key);
+}
+
 /** A cloud chat's toasts: the worker's note for a failed call of the agent's
  * own (CLOUD_MCP_TOOL_CALL_CODE), one waiting for an expired sign-in
  * (CLOUD_MCP_SIGN_IN_WAIT_CODE, D36) or a call to a server removed in
@@ -99,13 +125,13 @@ export async function retryLocalMcpChatServer(
  * failed to connect as the chat started keeps its inline note and no toast. */
 export function cloudMcpChatToasts(messages: readonly AgentMessage[]): McpChatToast[] {
   const toasts = new Map<string, McpChatToast>();
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     if (message.kind !== "error_notice" || (message.code !== CLOUD_MCP_TOOL_CALL_CODE && message.code !== CLOUD_MCP_SIGN_IN_WAIT_CODE
       && message.code !== CLOUD_MCP_REMOVED_CODE)) continue;
     const failure = CloudMcpFailureSchema.safeParse(message.cloud);
     if (!failure.success || toasts.has(failure.data.serverId)) continue;
     const waits = message.code === CLOUD_MCP_SIGN_IN_WAIT_CODE;
-    if (waits && failure.data.reason !== "sign-in-required") continue;
+    if (waits && (failure.data.reason !== "sign-in-required" || waitOver(messages, index))) continue;
     if ((failure.data.reason === "removed") !== (message.code === CLOUD_MCP_REMOVED_CODE)) continue;
     const reason: McpChatToastReason = waits ? "sign-in-expired" : failure.data.reason === "removed" ? "removed"
       : failure.data.reason === "sign-in-required" ? "sign-in-needed" : "failed";

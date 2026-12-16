@@ -30,7 +30,8 @@ import {
   localMcpChatToasts,
   markCloudMcpToastsShown,
   mcpChatToastsSnapshot,
-  retryLocalMcpChatServer,
+  retiredCloudMcpWaits,
+  retryLocalMcpChatServerOrCustomize,
   showMcpChatToasts,
   subscribeMcpChatToasts,
   type McpChatToast,
@@ -104,6 +105,13 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
   const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages) : [], [cloud, messages]);
   const current = useRef(chatId);
   current.current = chatId;
+  // Whether this chat's toasts are still the ones shown, for actions that finish later.
+  const shownNow = useRef({ active, mounted: false });
+  shownNow.current = { ...shownNow.current, active };
+  useEffect(() => {
+    shownNow.current = { ...shownNow.current, mounted: true };
+    return () => { shownNow.current = { ...shownNow.current, mounted: false }; };
+  }, []);
 
   useEffect(() => {
     if (!active || !chatId || cloud || !bridge) return;
@@ -118,6 +126,12 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
     });
     return () => { live = false; };
   }, [active, chatId, cloud, bridge, folder, failedCalls]);
+
+  // A wait for sign-in that ended goes with it (D36).
+  useEffect(() => {
+    if (!chatId || !cloud) return;
+    for (const key of retiredCloudMcpWaits(mcpChatToastsSnapshot(chatId), cloudToasts)) dismissMcpChatToast(chatId, key);
+  }, [chatId, cloud, cloudToasts]);
 
   useEffect(() => {
     if (!active || !chatId || !cloud) return;
@@ -168,9 +182,11 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
       if (target.reason === "sign-in-needed" || target.reason === "sign-in-expired") return signInLocally(target);
       if (target.reason === "failed") {
         if (!bridge) throw new Error("Connect to the local engine to retry.");
-        const retried = await retryLocalMcpChatServer((name, params) => workspaceOp(bridge, name, params, 120_000), target.serverKey);
-        // Nothing runs it now (a server the agent starts itself): check it in Customize.
-        if (!retried) openCustomize();
+        // Nothing runs it now (a server the agent starts itself): check it in
+        // Customize, unless you have left this chat meanwhile.
+        const origin = chatId;
+        await retryLocalMcpChatServerOrCustomize((name, params) => workspaceOp(bridge, name, params, 120_000), target.serverKey, openCustomize,
+          () => shownNow.current.mounted && shownNow.current.active && current.current === origin);
         return;
       }
       if (target.restoreId) {
