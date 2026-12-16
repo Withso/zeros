@@ -4,6 +4,7 @@ import {
   cloudSecretChanges,
   cloudSecretFieldId,
   cloudSecretFields,
+  connectionSteps,
   commandFacts,
   localUsedInChoices,
   macOnlyUrl,
@@ -38,6 +39,43 @@ describe("the MCP drawer's metadata", () => {
     const facts = mcpServerMetadata({ name: "fs", command: "npx", args: ["server", "--root", "."] }, "Managed");
     expect(facts[1]).toEqual({ label: "Transport", value: "STDIO" });
     expect(facts[2]).toEqual({ label: "Command", value: "npx server --root .", mono: true });
+  });
+});
+
+describe("the connection steps (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3)", () => {
+  const steps = (input: Parameters<typeof connectionSteps>[0]) => connectionSteps(input)?.map((step) => [step.label, step.state]) ?? null;
+
+  it("names the failing step in its place, with the steps after it still to come", () => {
+    expect(steps({ oauth: false, signingIn: false, result: { status: "failed", stages: [
+      { stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "failed" },
+    ] } })).toEqual([
+      ["Details saved", "done"], ["Server reached", "done"], ["The server didn’t accept the MCP connection", "failed"], ["Load tools", "pending"],
+    ]);
+    expect(steps({ oauth: true, signingIn: false, result: { status: "failed", stages: [{ stage: "validation", status: "passed" }, { stage: "transport", status: "failed" }] } })).toEqual([
+      ["Details saved", "done"], ["Couldn’t reach the server", "failed"], ["MCP connection", "pending"], ["Sign-in", "pending"], ["Load tools", "pending"],
+    ]);
+    expect(steps({ oauth: false, signingIn: false, result: { status: "failed", stages: [{ stage: "validation", status: "failed" }] } })?.[0]).toEqual(["Check the server details", "failed"]);
+    expect(steps({ oauth: false, signingIn: false, result: { status: "failed", stages: [
+      { stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "passed" }, { stage: "tools", status: "failed" },
+    ] } })?.at(-1)).toEqual(["Connected, but tools didn’t load", "failed"]);
+  });
+
+  it("waits on the sign-in step while signing in, after what the last check reached", () => {
+    expect(steps({ oauth: true, signingIn: true, result: { status: "needs-auth", stages: [
+      { stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "needs-auth" },
+    ] } })).toEqual([
+      ["Details saved", "done"], ["Server reached", "done"], ["MCP connection", "done"], ["Waiting for your browser sign-in…", "active"], ["Load tools", "pending"],
+    ]);
+    // Without a check yet, only the saved details are known.
+    expect(steps({ oauth: true, signingIn: true, waitingForCode: true })).toEqual([
+      ["Details saved", "done"], ["Server reached", "pending"], ["MCP connection", "pending"], ["Waiting for the code…", "active"], ["Load tools", "pending"],
+    ]);
+  });
+
+  it("shows nothing when connected, never checked, or only waiting for a sign-in", () => {
+    expect(steps({ oauth: false, signingIn: false })).toBeNull();
+    expect(steps({ oauth: false, signingIn: false, result: { status: "connected", stages: [{ stage: "validation", status: "passed" }] } })).toBeNull();
+    expect(steps({ oauth: true, signingIn: false, result: { status: "needs-auth", stages: [{ stage: "initialize", status: "needs-auth" }] } })).toBeNull();
   });
 });
 

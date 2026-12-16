@@ -9,6 +9,7 @@ import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
 import type { ThisComputerOnly, UsedInChoice } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
+import type { McpProbeResult } from "../mcp-server-editor";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -18,7 +19,7 @@ const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; waitingForCode?: boolean;
-  toolsUpdatedAt?: number; removed?: boolean; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
+  toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
@@ -26,7 +27,7 @@ const render = (row: McpRow, extra: {
       waitingForCode: extra.waitingForCode ?? false,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
-      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, moveDestination: extra.moveDestination ?? null,
+      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, lastCheck: extra.lastCheck, moveDestination: extra.moveDestination ?? null,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
 ));
@@ -69,7 +70,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
-    onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
+    onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onOpenBrowserAgain: vi.fn(), onAddToMine: vi.fn(),
     onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
   };
   host = document.createElement("div");
@@ -203,6 +204,60 @@ describe("the server drawer", () => {
     expect(actions.onRetry).toHaveBeenCalled();
   });
 
+  it("shows the failed connection step, the server's last line and Retry in place of the status card (Cust-MCP-Signin #4)", async () => {
+    const row = cloudRows([{
+      id: "33333333-3333-4333-8333-333333333333", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "github", transport: "http", url: "https://api.github.example/mcp" }, secrets: { env: [], headers: [], oauthClientSecret: false },
+      canEdit: true, updatedAt: "2026-01-01T00:00:00.000Z",
+    }], { editable: true })[0]!;
+    const connection: McpProbeResult = { status: "failed", message: "The server did not complete the MCP connection check", stages: [
+      { stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "failed" },
+    ] };
+    await render({ ...row, status: { label: "Connection failed", hint: "", tone: "error", action: "check", problem: "protocol" }, tone: "error" }, { lastCheck: connection, without: ["onCheck"] });
+    expect(section("Status")).toBeUndefined();
+    const card = section("Connection")!;
+    expect([...card.querySelectorAll("li")].map((step) => [step.textContent, step.getAttribute("data-step")])).toEqual([
+      ["Details saved", "done"], ["Server reached", "done"], ["The server didn’t accept the MCP connection", "failed"], ["Load tools", "pending"],
+    ]);
+    expect(card.textContent).toContain("The server did not complete the MCP connection check");
+    await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Retry")!.click());
+    expect(actions.onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the steps while signing in, with Cancel and Open browser again (Cust-MCP-Add-flows #3)", async () => {
+    await render(localRow({ name: "acme-tools", transport: "http", url: "https://mcp.acme.dev/mcp", auth: "oauth" }), { signingIn: true });
+    const card = section("Connecting")!;
+    expect([...card.querySelectorAll("li")].map((step) => step.textContent)).toEqual([
+      "Details saved", "Server reached", "MCP connection", "Waiting for your browser sign-in…", "Load tools",
+    ]);
+    await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Open browser again")!.click());
+    expect(actions.onOpenBrowserAgain).toHaveBeenCalledTimes(1);
+    await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
+    expect(actions.onCancelSignIn).toHaveBeenCalledTimes(1);
+    // Without a link to open again, only Cancel.
+    await render(localRow({ name: "acme-tools", transport: "http", url: "https://mcp.acme.dev/mcp", auth: "oauth" }), { signingIn: true, without: ["onOpenBrowserAgain"] });
+    expect([...section("Connecting")!.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Cancel"]);
+  });
+
+  it("asks before signing out of the only account, and Cancel keeps it (Cust-MCP-Accounts #2)", async () => {
+    const row = localRows({
+      servers: [{ name: "sentry", transport: "http", url: "https://mcp.sentry.dev/mcp", auth: "oauth" }],
+      gateway: { running: true, error: null, servers: [{ name: "sentry", url: "https://mcp.sentry.dev/mcp", state: "connected", toolCount: 12 }] },
+      view: "local", storage: "local", canEdit: true,
+    })[0]!;
+    await render(row);
+    const account = () => section("Account")!;
+    await act(async () => button("Sign out")!.click());
+    expect(actions.onSignOut).not.toHaveBeenCalled();
+    expect(account().textContent).toContain("This is Sentry’s only account. Agents lose its tools until you sign in again.");
+    await act(async () => button("Cancel")!.click());
+    expect(account().textContent).not.toContain("only account");
+    await act(async () => button("Sign out")!.click());
+    const confirm = [...account().querySelectorAll("[role='group'] button")].find((node) => node.textContent === "Sign out")!;
+    await act(async () => (confirm as HTMLButtonElement).click());
+    expect(actions.onSignOut).toHaveBeenCalledTimes(1);
+  });
+
   it("opens on 6 tools, pages 50 more at a time, and search starts over (Cust-MCP-States #1)", async () => {
     const tools = Array.from({ length: 120 }, (_, index) => `tool_${String(index).padStart(3, "0")}`);
     await render(localRow({ name: "big", transport: "http", url: "https://big.example/mcp" }), { tools });
@@ -270,7 +325,7 @@ describe("the server drawer", () => {
   it("waits for the code while signing in without a browser; the dialog takes it, not the drawer (Cust-MCP-Signin #2)", async () => {
     await render(localRow({ name: "figma", transport: "http", url: "https://figma.example/mcp", auth: "oauth" }), { signingIn: true, waitingForCode: true });
     expect(host.querySelector("[data-mcp-no-browser]")).toBeNull();
-    expect(section("Status")!.textContent).toContain("Waiting for the code…");
+    expect(section("Connecting")!.textContent).toContain("Waiting for the code…");
     await act(async () => button("Cancel")!.click());
     expect(actions.onCancelSignIn).toHaveBeenCalled();
   });

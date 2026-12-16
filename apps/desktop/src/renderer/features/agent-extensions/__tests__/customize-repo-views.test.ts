@@ -97,6 +97,7 @@ vi.mock("../mcp-cloud-api", async () => {
       return {};
     },
     setCloudMcpAccountRepository: async () => ({}),
+    signOutCloudMcp: vi.fn(async () => {}),
   };
 });
 
@@ -248,6 +249,44 @@ describe("D83: the Used in switch on a repository's rows", () => {
     await render();
     expect(switchFor("notion").disabled).toBe(true);
     expect(switchFor("linear").disabled).toBe(true);
+  });
+});
+
+describe("signing out of a Zeros server (Cust-MCP-Accounts #2)", () => {
+  const signedIn = (id: string, owner: string, name: string) => server(id, owner, name, {
+    config: { name, transport: "http", url: `https://${name}.example/mcp`, auth: "oauth" }, oauth: { status: "connected" },
+  });
+  const openDrawer = async (name: string) => {
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((node) => label(node).startsWith(name))!.click());
+  };
+  const confirmSignOut = async () => {
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => [...drawer.querySelectorAll("button")].find((node) => node.textContent === "Sign out")!.click());
+    expect(drawer.textContent).toContain("only account. Agents lose its tools until you sign in again.");
+    await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("[role='group'] button")].find((node) => node.textContent === "Sign out")!.click());
+    await flush();
+  };
+
+  it("signs out of your own sign-in to a Myself server after the confirm", async () => {
+    fixture.rows = [signedIn(LINEAR, "user", "linear")];
+    setSetting(`customize:view:${ORG}`, "user");
+    await render();
+    await openDrawer("linear");
+    await confirmSignOut();
+    const { signOutCloudMcp } = await import("../mcp-cloud-api");
+    expect(signOutCloudMcp).toHaveBeenLastCalledWith(KEY, LINEAR);
+    expect(fixture.toast.success).toHaveBeenCalledWith("Signed out of linear");
+  });
+
+  it("lets a member sign out of their own sign-in to a shared server", async () => {
+    fixture.role = "member";
+    fixture.rows = [{ ...signedIn(NOTION, "organization", "notion"), canEdit: false }];
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await openDrawer("notion");
+    await confirmSignOut();
+    const { signOutCloudMcp } = await import("../mcp-cloud-api");
+    expect(signOutCloudMcp).toHaveBeenLastCalledWith(KEY, NOTION);
   });
 });
 

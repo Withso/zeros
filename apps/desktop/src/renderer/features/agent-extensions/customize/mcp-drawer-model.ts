@@ -5,6 +5,7 @@ import { availableToLabel, type McpAvailability } from "./customize-view-model";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import type { McpRow } from "./mcp-view-sources";
 import { mcpDisplayName } from "./mcp-logo-catalog";
+import type { McpProbeResult } from "../mcp-server-editor";
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
 
@@ -431,4 +432,47 @@ export function toolLabel(name: string): string {
 /** A URL as the drawer shows it: host and path, no scheme (Cust-MCP-Drawer). */
 export function urlWithoutScheme(url: string): string {
   return url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+}
+
+// ── Connection steps (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3) ─
+
+export interface ConnectionStep {
+  id: "validation" | "transport" | "initialize" | "signin" | "tools";
+  label: string;
+  state: "done" | "failed" | "active" | "pending";
+}
+
+const STEP_LABEL: Record<ConnectionStep["id"], string> = {
+  validation: "Details saved", transport: "Server reached", initialize: "MCP connection", signin: "Sign-in", tools: "Load tools",
+};
+/** A failed step names what went wrong in its place. */
+const STEP_FAILED: Record<McpProbeResult["stages"][number]["stage"], string> = {
+  validation: "Check the server details",
+  transport: "Couldn’t reach the server",
+  initialize: "The server didn’t accept the MCP connection",
+  tools: "Connected, but tools didn’t load",
+};
+
+/** The steps of a connection, from the last check: shown while signing in,
+ * or when a check failed; null otherwise, so the status card stays. A step
+ * that answered "sign in" is reached; the Sign-in step carries it. */
+export function connectionSteps(input: { result?: McpProbeResult; oauth: boolean; signingIn: boolean; waitingForCode?: boolean }): ConnectionStep[] | null {
+  const { result, oauth, signingIn } = input;
+  const failed = result?.status === "failed" && result.stages.some((row) => row.status === "failed");
+  if (!signingIn && !failed) return null;
+  const reported = new Map((result?.stages ?? []).map((row) => [row.stage, row.status]));
+  const ids: ConnectionStep["id"][] = ["validation", "transport", "initialize", ...(oauth ? ["signin" as const] : []), "tools"];
+  let stopped = false;
+  return ids.map((id): ConnectionStep => {
+    if (id === "signin") {
+      if (signingIn) { stopped = true; return { id, label: input.waitingForCode ? "Waiting for the code…" : "Waiting for your browser sign-in…", state: "active" }; }
+      return { id, label: STEP_LABEL.signin, state: stopped ? "pending" : "done" };
+    }
+    const status = reported.get(id);
+    // The details are saved before any sign-in starts.
+    if (id === "validation" && !status && signingIn) return { id, label: STEP_LABEL.validation, state: "done" };
+    if (stopped || !status) { stopped = stopped || !status; return { id, label: STEP_LABEL[id], state: "pending" }; }
+    if (status === "failed") { stopped = true; return { id, label: STEP_FAILED[id], state: "failed" }; }
+    return { id, label: STEP_LABEL[id], state: "done" };
+  });
 }
