@@ -35,6 +35,7 @@ import { sidebarCollapseAnimates, toggleSidebarCollapsed, useSidebarCollapsed } 
 import { beginContinuousLayoutResize } from "./terminal/continuous-layout-resize";
 import { useHomeSidebarResizeDrag } from "./use-home-sidebar-drag";
 import { useResizeHint } from "./use-resize-hint";
+import { SEAM_HANDLE_CLS, SeamLine } from "./seam-line";
 
 interface ShellSlots {
   /** The title bar's leading segment: traffic lights, sidebar toggle, history. */
@@ -164,7 +165,7 @@ export function ShellFrame({
                 aria-orientation="vertical"
                 aria-label="Resize sidebar"
                 data-resizing={resizing || undefined}
-                className="group absolute inset-y-0 -left-[3px] w-[7px] cursor-col-resize select-none"
+                className={cn(SEAM_HANDLE_CLS, "absolute inset-y-0 -left-[3px] w-[7px] cursor-col-resize select-none")}
                 onPointerDown={onResizePointerDown}
                 onMouseDown={(e) => e.preventDefault()}
                 onDoubleClick={(e) => {
@@ -173,10 +174,7 @@ export function ShellFrame({
                 }}
                 {...hintHandlers}
               >
-                <div
-                  aria-hidden="true"
-                  className="bg-border4 duration-fast absolute inset-y-0 left-[3px] w-px opacity-0 transition-opacity group-hover:opacity-100 group-data-[resizing]:opacity-100"
-                />
+                <SeamLine orientation="vertical" className="inset-y-0 left-[3px]" />
               </div>
               {hint}
             </div>

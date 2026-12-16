@@ -1,0 +1,224 @@
+import { afterEach, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import path from "node:path";
+import { issueCertificate, randomToken } from "@zeros/protocol/relay/credentials";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { HostRelaySockets, type EngineStream } from "../../../src/engine/transport/relay-sockets";
+import { sendLocal } from "../../../src/engine/transport/relay-link";
+import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { RelayConnector, registerDevRoom } from "../relay-connector";
+import { mf, ticket } from "../../../../../apps/relay/test/harness";
+import { signed, open, request } from "../../../../../apps/relay/test/client";
+
+const cleanup: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const stop of cleanup.splice(0).reverse()) await stop();
+});
+
+async function fixture() {
+  const dir = tempDir("rl-");
+  const runtimeDir = path.join(dir, "runtime");
+  fs.mkdirSync(runtimeDir, { mode: 0o700 });
+  cleanup.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { headers, roomId, pair, slot } = await ticket();
+  const abort = new AbortController();
+  const token = randomToken(32);
+  const options = {
+    enabled: true, port: Number((await mf.ready).port), roomId, slot, runtimeDir, token, signal: abort.signal, roomKey: signed(pair),
+  };
+  const roomTicket = headers.Authorization.slice(7);
+  const peers: EngineStream[] = [];
+  const packets: Buffer[] = [];
+  const closed: EngineStream[] = [];
+  const start = (enabled: boolean) => HostRelaySockets.start({
+    enabled, runtimeDir, roomId, roomKey: options.roomKey.publicKey, token,
+    accept(peer) {
+      peers.push(peer);
+      return { packet: value => packets.push(Buffer.from(value)), closed: () => closed.push(peer) };
+    },
+  });
+  await expect(start(false)).rejects.toThrow();
+  expect(fs.readdirSync(runtimeDir)).toEqual([]);
+  const server = await start(true);
+  cleanup.push(() => server.stop());
+  const connect = async () => {
+    const connector = await RelayConnector.connect(options);
+    cleanup.push(() => { connector.stop(); return connector.ended; });
+    return connector;
+  };
+  const location = (file: string) => path.join(runtimeDir, "remote", file);
+  return { options, abort, server, peers, packets, closed, connect, roomTicket, location };
+}
+
+function handshake(info: { stream: string; generation: number }) {
+  const record = Buffer.alloc(72);
+  record[0] = 4;
+  record[2] = 1;
+  Buffer.from(info.stream, "base64url").copy(record, 4);
+  record.writeUInt32BE(info.generation, 12);
+  return record;
+}
+
+it("accepts only the active launch token and never opens a relay endpoint by default", async () => {
+  const { location, options, server, peers, roomTicket } = await fixture();
+  await expect(registerDevRoom({ ...options, enabled: false }, roomTicket)).rejects.toThrow();
+  await expect(RelayConnector.connect({ ...options, enabled: false })).rejects.toThrow();
+  await expect(registerDevRoom({ ...options, slot: randomToken(16) }, roomTicket)).rejects.toThrow();
+  for (const file of ["relay-control.sock", "relay.sock"]) {
+    expect(fs.lstatSync(location(file)).mode & 0o777).toBe(0o600);
+    const s = net.createConnection(location(file));
+    let replies = 0;
+    s.on("data", () => { replies++; });
+    const done = new Promise<void>(resolve => s.once("close", () => resolve()));
+    s.on("error", () => s.destroy());
+    sendLocal(s, { kind: "connect", token: randomToken(32), roomId: options.roomId, epoch: 1 });
+    await done;
+    expect(replies).toBe(0);
+    expect(server.connected).toBe(false);
+    expect(peers).toHaveLength(0);
+  }
+  await expect(server.issue("session")).rejects.toThrow();
+  await server.stop();
+  expect(fs.readdirSync(location("."))).toEqual([]);
+});
+
+it("keeps the signing key with Electron, waits for room acknowledgements and routes records by stream generation", async () => {
+  const { options, server, roomTicket, connect, peers, packets, closed, abort } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  expect(server.connected).toBe(true);
+  const room = { environment: "dev" as const, roomId: options.roomId };
+  const cert = issueCertificate(generateDeviceKey().signer, room, 1, randomToken(32), Date.now());
+  await server.publish(cert);
+  const [pass, invitation] = await Promise.all([server.issue("session"), server.issue("pairing")]);
+  expect(pass.scope).toBe("session");
+  expect(invitation.scope).toBe("pairing");
+  const a = await open("/stream", pass);
+  const ai = await a.json();
+  const b = await open("/stream", invitation);
+  const bi = await b.json();
+  const first = handshake(ai);
+  a.binary(first);
+  await expect.poll(() => packets.length).toBe(1);
+  expect(packets[0]).toEqual(first);
+  await expect.poll(() => peers.length).toBe(2);
+  const host = peers.find(p => p.info.passId === pass.passId)!;
+  const pending = peers.find(p => p.info.passId === invitation.passId)!;
+  expect(() => pending.send(first)).toThrow();
+  expect(b.socket.readyState).toBe(1);
+  b.binary(handshake(bi));
+  await expect.poll(() => packets.length).toBe(2);
+  const second = handshake(ai);
+  second[71] = 7;
+  host.send(second);
+  expect(Buffer.from(await a.receive() as ArrayBuffer)).toEqual(second);
+  pending.send(handshake(bi));
+  await b.receive();
+  await expect(host.promote("pairing-verified")).rejects.toThrow();
+  await Promise.all([host.promote("admitted"), pending.promote("pairing-verified")]);
+  await expect(host.promote("admitted")).rejects.toThrow();
+  await server.revoke(invitation.passId);
+  await expect.poll(() => closed.includes(pending)).toBe(true);
+  expect((await request("/stream", invitation)).status).toBe(403);
+  expect(host.closed).toBe(false);
+  abort.abort();
+  await connector.ended;
+  await expect.poll(() => server.connected).toBe(false);
+  await expect.poll(() => closed.includes(host)).toBe(true);
+  await expect(server.issue("session")).rejects.toThrow();
+}, 20_000);
+
+it("reconnects with the same certificate and pass without allowing a conflicting certificate", async () => {
+  const { options, server, roomTicket, connect, closed, peers } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const room = { roomId: options.roomId, environment: "dev" as const };
+  const signer = generateDeviceKey().signer;
+  const cert = issueCertificate(signer, room, 1, randomToken(32), Date.now());
+  await server.publish(cert);
+  const pass = await server.issue("session");
+  const first = await open("/stream", pass);
+  await first.json();
+  await expect.poll(() => peers.length).toBe(1);
+  const active = await server.issue("reentry");
+  expect(active.roomId).toBe(room.roomId);
+  connector.stop();
+  await connector.ended;
+  await expect.poll(() => server.connected).toBe(false);
+  await expect.poll(() => closed.includes(peers[0]!)).toBe(true);
+  const restarted = await connect();
+  await server.publish(cert);
+  expect((await request("/certificate", pass)).status).toBe(200);
+  const next = await open("/stream", pass);
+  expect((await next.json()).generation).toBe(2);
+  await expect.poll(() => peers.length).toBe(2);
+  await expect(server.publish(issueCertificate(signer, room, 1, randomToken(32), Date.now()))).rejects.toThrow();
+  await restarted.ended;
+  await expect.poll(() => server.connected).toBe(false);
+  await expect.poll(() => closed.length).toBe(2);
+  expect(closed.every(p => p.closed)).toBe(true);
+  expect(await (await request("/certificate", pass)).json()).toEqual(cert);
+}, 15_000);
+
+it("refuses a stale issue and coalesces matching writes without dropping other streams", async () => {
+  const { options, server, roomTicket, connect, peers } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const room = { environment: "dev" as const, roomId: options.roomId };
+  const cert = issueCertificate(generateDeviceKey().signer, room, 1, randomToken(32), Date.now());
+  const pass = await server.issue("session");
+  const stream = await open("/stream", pass);
+  await stream.json();
+  await expect.poll(() => peers.length).toBe(1);
+  await expect(server.issue("session", Date.now() - 1)).rejects.toThrow();
+  expect(server.connected).toBe(true);
+  await Promise.all([server.publish(cert), server.publish(cert)]);
+  const revoked = await server.issue("pairing");
+  await Promise.all([server.revoke(revoked.passId), server.revoke(revoked.passId)]);
+  expect((await request("/stream", revoked)).status).toBe(403);
+  expect(server.connected).toBe(true);
+  expect(peers[0]!.closed).toBe(false);
+});
+
+it("replaces a pending stream at capacity and leaves all other controllers connected", async () => {
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const pending = await server.issue("session");
+  for (let index = 0; index < 9; index++) {
+    const pass = index === 5 ? pending : await server.issue(index === 4 ? "pairing" : "session");
+    const client = await open("/stream", pass);
+    const id = await client.json();
+    await expect.poll(() => peers.length).toBe(index + 1);
+    if (index < 5) {
+      client.binary(handshake(id));
+      await expect.poll(() => packets.length).toBe(index + 1);
+      const peer = peers[index]!;
+      peer.send(handshake(id));
+      await client.receive();
+      await peer.promote(index === 4 ? "pairing-verified" : "admitted");
+    }
+  }
+  const replacement = await open("/stream", pending);
+  await replacement.json();
+  await expect.poll(() => peers.length).toBe(10);
+  expect(peers[5]!.closed).toBe(true);
+  expect(peers.filter(p => !p.closed)).toHaveLength(9);
+  expect(server.connected).toBe(true);
+}, 15_000);
+
+it("releases the waiting promotion when the room ends an unverified stream", async () => {
+  const { options, server, roomTicket, connect, peers } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const client = await open("/stream", await server.issue("session"));
+  await client.json();
+  await expect.poll(() => peers.length).toBe(1);
+  // Deliberately ask too early. The room answers ended, never admitted.
+  const refused = peers[0]!.promote("admitted").then(() => false, () => true);
+  await expect.poll(() => peers[0]!.closed).toBe(true);
+  await server.issue("session");
+  expect(await Promise.race([refused, Promise.resolve(false)])).toBe(true);
+  expect(server.connected).toBe(true);
+});

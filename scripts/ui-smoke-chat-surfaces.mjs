@@ -125,6 +125,10 @@ export async function runChatSurfacesSmoke({ page, check, harnessBase }) {
           box: box(node),
           children: node.children.length,
           line: line ? { box: box(line), fill: getComputedStyle(line).backgroundColor } : null,
+          hoverLine: (() => {
+            const seam = node.querySelector("[data-seam-line]");
+            return seam ? { opacity: getComputedStyle(seam).opacity, orientation: seam.dataset.seamLine } : null;
+          })(),
         };
       }),
       fades: document.querySelectorAll("[data-pane-seam-fade]").length,
@@ -156,9 +160,11 @@ export async function runChatSurfacesSmoke({ page, check, harnessBase }) {
       expect(pane.radii).toEqual(["0px", "0px", "0px", "0px"]);
     }
   };
-  // Each divider is its 8px strip with one 1px border1 line inside it.
+  // Each divider is its 8px strip with one 1px border1 line inside it, plus
+  // the hidden hover line (SeamLine) that fades in over it.
   const dividerLine = (state, separator, isRow) => {
-    expect(separator.children).toBe(1);
+    expect(separator.children).toBe(2);
+    expect(separator.hoverLine).toEqual({ opacity: "0", orientation: isRow ? "vertical" : "horizontal" });
     expect(separator.line.fill).toBe(state.border1);
     expect(isRow ? separator.line.box.width : separator.line.box.height).toBe(1);
     expect(isRow ? separator.line.box.height : separator.line.box.width).toBe(isRow ? separator.box.height : separator.box.width);
