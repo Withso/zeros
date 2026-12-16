@@ -6,7 +6,7 @@
 // an admin removed keeps only its notice and Metadata (Cust-MCP-Roles #3).
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, Ellipsis, Lock, RefreshCw, Search } from "lucide-react";
+import { Check, ChevronDown, Ellipsis, Lock, RefreshCw, Search, X } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
@@ -32,6 +32,7 @@ import {
   cloudSecretFieldId,
   attentionText,
   cloudSecretFields,
+  connectionSteps,
   mcpConfigurationText,
   mcpServerMetadata,
   moveConfirmText,
@@ -51,6 +52,7 @@ import { mcpDisplayName } from "./mcp-logo-catalog";
 import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
 import { toast } from "../../../shared/ui/primitives/elements";
 import type { McpRow } from "./mcp-view-sources";
+import type { McpProbeResult } from "../mcp-server-editor";
 
 /** The dot in the header's status pill: the same dot the list rows use. */
 const STATUS_DOT: Record<McpRow["tone"], string | null> = {
@@ -65,6 +67,17 @@ const STATUS_TEXT: Record<McpRow["tone"], string | undefined> = {
   warning: "text-yellow-text",
   error: "text-red-text",
 };
+/** A connection step's mark and words (Cust-MCP-Signin #4). */
+const STEP_ICON: Record<"done" | "failed" | "active" | "pending", ReactNode> = {
+  done: <Check aria-hidden="true" className="text-green-text size-3.5 shrink-0" />,
+  failed: <X aria-hidden="true" className="text-red-text size-3.5 shrink-0" />,
+  active: <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center"><span className="bg-yellow-text size-1.5 rounded-full" /></span>,
+  pending: <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center"><span className="bg-border3 size-1.5 rounded-full" /></span>,
+};
+const STEP_TEXT: Record<"done" | "failed" | "active" | "pending", string> = {
+  done: "text-fg2", failed: "text-red-text", active: "text-fg1", pending: "text-fg3",
+};
+const STEPS_CARD_CLS = "bg-bg1-raised border-border1 flex flex-col gap-2 rounded-lg border px-4 py-3";
 const TOOL_SEARCH_FROM = 12;
 /** The drawer opens on this many tools, then "Show N more" (Cust-MCP-States #1). */
 export const TOOL_FIRST = 6;
@@ -128,6 +141,8 @@ export interface McpServerDrawerActions {
   /** Read the server's tools again (Cust-MCP-States #1 Refresh). */
   onRefreshTools?: () => void;
   onSignOut?: () => void;
+  /** While signing in: open the sign-in page again, where its link is known. */
+  onOpenBrowserAgain?: () => void;
   onAddToMine?: () => void;
   /** Move between This computer and Myself, after the inline confirm. A
    * Myself server's stored secrets come typed again (D76). */
@@ -148,7 +163,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, lastCheck, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -173,6 +188,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   repositories?: McpDrawerRepositories;
   /** Signing this server in without a browser: the link, and whether the code is being checked. */
   noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
+  /** The last connection check of this exact definition, if any. */
+  lastCheck?: McpProbeResult;
   actions: McpServerDrawerActions;
 }) {
   const name = mcpDisplayName(row.server) || "(unnamed)";
@@ -304,10 +321,14 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     finally { setSaving(false); }
   };
 
+  // Sign out of the only account asks first (Cust-MCP-Accounts #2): agents
+  // lose its tools until someone signs in again. The server stays.
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const onlyAccount = (row.cloud?.accounts?.length ?? 0) <= 1;
   const accountAction = signingIn ? (
     <Button variant="secondary" size="compact" onClick={actions.onCancelSignIn}>Cancel</Button>
   ) : row.status.label === "Connected" ? (
-    actions.onSignOut ? <Button variant="secondary" size="compact" disabled={signInWaiting || busy} onClick={actions.onSignOut}>Sign out</Button> : null
+    actions.onSignOut && !confirmSignOut ? <Button variant="secondary" size="compact" disabled={signInWaiting || busy} onClick={() => setConfirmSignOut(true)}>Sign out</Button> : null
   ) : (
     <Button variant="secondary" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignIn}>
       {row.status.tone === "error" ? "Reconnect" : "Sign in"}
@@ -330,7 +351,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
     <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onRetry}>Retry</Button>
   ) : null;
-  const showStatus = signingIn || row.tone !== "success" || !!statusAction;
+  // The steps of a connection, while signing in or after a failed check
+  // (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3), replace the status card.
+  const steps = connectionSteps({ result: lastCheck, oauth, signingIn, waitingForCode: !!noBrowser });
+  const retry = actions.onCheck ?? actions.onRetry;
+  const showStatus = !steps && (signingIn || row.tone !== "success" || !!statusAction);
   const accountText = signingIn ? "Finish signing in in your browser." : row.status.label === "Connected" ? "Signed in"
     : signInWaiting ? "Waiting for another sign-in" : "Not signed in";
 
@@ -434,6 +459,32 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               </SettingsRow>
             </SettingsList>
           </section>
+        ) : null}
+
+        {steps ? (
+          <Section title={signingIn ? "Connecting" : "Connection"}>
+            <div className={STEPS_CARD_CLS}>
+              <ol className="m-0 flex list-none flex-col p-0">
+                {steps.map((step) => (
+                  <li key={step.id} data-step={step.state}
+                    className={cn("flex min-h-7 items-center gap-2 text-xs leading-4.5", STEP_TEXT[step.state])}>
+                    {STEP_ICON[step.state]}{step.label}
+                  </li>
+                ))}
+              </ol>
+              {!signingIn && lastCheck?.message ? <p className="text-fg3 m-0 font-mono text-3xxs leading-4 break-all">{lastCheck.message}</p> : null}
+              <div className="flex items-center justify-end gap-2">
+                {signingIn ? (
+                  <>
+                    <Button variant="ghost" size="compact" onClick={actions.onCancelSignIn}>Cancel</Button>
+                    {actions.onOpenBrowserAgain ? <Button variant="secondary" size="compact" onClick={actions.onOpenBrowserAgain}>Open browser again</Button> : null}
+                  </>
+                ) : retry ? (
+                  <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={retry}>Retry</Button>
+                ) : null}
+              </div>
+            </div>
+          </Section>
         ) : null}
 
         {locked && row.storage === "cloud" ? <MessageRow tone="neutral" flush>{locked}</MessageRow> : null}
@@ -550,6 +601,18 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   {accountAction}
                 </SettingsRow>
               )}
+              {confirmSignOut && actions.onSignOut && row.status.label === "Connected" && !signingIn ? (
+                <div role="group" aria-label={`Sign out of ${name}?`} className="flex flex-col gap-2 py-3">
+                  <p className="text-fg2 m-0 text-xs leading-4.5">
+                    {onlyAccount ? `This is ${name}’s only account. ` : ""}Agents lose its tools until you sign in again.
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <Button variant="ghost" size="compact" onClick={() => setConfirmSignOut(false)}>Cancel</Button>
+                    <Button variant="primary" size="compact" disabled={signInWaiting || busy}
+                      onClick={() => { setConfirmSignOut(false); actions.onSignOut?.(); }}>Sign out</Button>
+                  </div>
+                </div>
+              ) : null}
               {account && repository ? (
                 <SettingsRow htmlFor={`account-${row.key}`} label={`In ${repository}`}>
                   <Select value={account.selected} disabled={!!locked || busy || signingIn || !actions.onRepositoryAccount}

@@ -686,14 +686,16 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       });
       source.refreshGateway();
     } });
-    toast.success("MCP server added");
+    const signsIn = draft.transport !== "stdio" && draft.auth === "oauth";
+    // A sign-in server's drawer shows its connection steps instead (Cust-MCP-Add-flows #3).
+    if (!signsIn) toast.success("MCP server added");
     // The drawer stays and turns into the new server's once its row arrives
     // (Cust-MCP-Add-flows #3); a sign-in server starts its sign-in there.
     if (mounted.current) setPendingAdd({
       name: asString(draft.name).trim(),
       storage: toCloud ? "cloud" : targetView === "local" ? "local" : "repo-local",
       owner: toCloud ? addTargetOwner : null,
-      signIn: draft.transport !== "stdio" && draft.auth === "oauth",
+      signIn: signsIn,
       at: Date.now(),
     });
   }, "Couldn’t add this MCP server.");
@@ -1198,6 +1200,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             tools={openRow.tools ?? lastCheck?.tools}
             toolsUpdatedAt={openRow.tools ? openLocalSource?.gatewayUpdatedAt : checkKey ? mcpConnectionCache.getSnapshot(checkKey).updatedAt : undefined}
             checking={checking === openRow.key}
+            lastCheck={lastCheck}
             placement={thisComputerOnly(openRow, placementContext)}
             repository={viewRepository}
             repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
@@ -1216,8 +1219,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               ...(openRow.storage !== "cloud" ? {
                 onSignInWithoutBrowser: () => { const target = signInTarget(openRow); if (target) void signIn.signIn(target, { browser: false }); },
                 onRetry: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.reconnect(target); },
-                onSignOut: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.signOut(target); },
               } : { onRetry: () => { if (cloudToolsKey) mcpConnectionCache.forget(cloudToolsKey); cloud.refresh(); } }),
+              // Sign out (Cust-MCP-Accounts #2): This computer forgets its
+              // tokens; a Zeros server forgets only your own sign-in.
+              onSignOut: () => { const target = signInTarget(openRow); if (target) void signIn.signOut(target); },
+              ...(signIn.reopenable && signIn.signingIn === openRow.key ? { onOpenBrowserAgain: signIn.openAgain } : {}),
               onCancelSignIn: signIn.cancel,
               ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
               ...(localCheckable ? { onRefreshTools: () => void checkLocal(openRow) }

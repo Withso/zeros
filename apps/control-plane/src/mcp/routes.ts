@@ -63,6 +63,11 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     return c.json(await oauth.authorizationForRepository(org, user, input.repository, id, input.force, undefined,
       { bothRun: resolveFeatures(c).has("both-run-v1") }));
   });
+  // Sign out: only the caller's own sign-in to this server.
+  app.delete(`${base}/:id/mcp/authorization`, async c => {
+    await store.signOut(c.req.param("organization"), c.get("user").id, c.req.param("id"));
+    return c.json({ ok: true });
+  });
   app.post(`${base}/:id/mcp/accounts`, async c =>
     c.json({ account: await store.addAccount(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null)) }, 201));
   app.put(`${base}/:id/mcp/use`, async c =>

@@ -352,6 +352,17 @@ export class McpStore {
   }
   /** D5: the caller turns an organization-shared server off, or back on, for
    * themselves alone. A personal server is changed or removed instead. */
+  /** Sign out (Cust-MCP-Accounts #2): forget the caller's own sign-in to a
+   * server they can see. The server and its accounts stay, now needing
+   * sign-in; other members' sign-ins are untouched. Deleting the grant fires
+   * the sign-in trigger, as a new sign-in does. */
+  async signOut(organizationId: string, userId: string, id: string): Promise<void> {
+    await withSystemTx(this.pool, async tx => {
+      await this.mutation(tx, organizationId, userId);
+      const row = await this.read(tx, organizationId, userId, id);
+      await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2", [row.id, uuid(userId)]);
+    });
+  }
   async setUse(organizationId: string, userId: string, id: string, raw: unknown): Promise<McpChoices> {
     const parsed = z.object({ use: z.boolean() }).strict().safeParse(raw);
     if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
