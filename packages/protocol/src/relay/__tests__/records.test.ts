@@ -378,3 +378,28 @@ it("waits for control credit before closing and keeps the other stream writable"
   a.controller.receive(writer.next(0)!);
   expect(a.controller.endOfInput()).toBe("closed");
 });
+
+it.each(["data", "credit", "close"] as const)(
+  "authenticates %s records even under loss or reordering",
+  (kind) => {
+    for (const mutation of ["header", "tag", "replay", "gap"] as const) {
+      const { server, controller } = pair();
+      if (kind === "credit") {
+        transfer(controller, server, "bulk", frame(100_000));
+        server.takeBulk();
+      }
+      if (mutation === "gap") {
+        server.queue("control", frame(32));
+        server.next();
+      }
+      if (kind === "data") server.queue("bulk", frame(32));
+      const record = (kind === "close" ? server.finish() : server.next())!;
+      expect(record[1]).toBe({ data: 1, credit: 2, close: 3 }[kind]);
+      if (mutation === "header") record[12] ^= 1;
+      if (mutation === "tag") record[record.length - 1] ^= 1;
+      if (mutation === "replay") controller.receive(record);
+      expect(() => controller.receive(record)).toThrow();
+      expect(() => controller.next()).toThrow();
+    }
+  },
+);
