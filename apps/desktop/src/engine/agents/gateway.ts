@@ -7410,9 +7410,11 @@ export class AgentGateway {
         "Could not read this chat’s tool inventory. Refresh to retry.",
       );
     }
-    return withUnavailableMcp(
-      withMcpLabels(withListedMcp(snapshot, this.sessionTools.listedMcpServers(sessionId)), this.executionMcpLabels.get(sessionId)),
-      this.executionUnavailableMcp.get(sessionId),
+    // Labels go on last: a labeled server that could not start is listed by
+    // its own name, so no other server takes its label by spelling.
+    return withMcpLabels(
+      withUnavailableMcp(withListedMcp(snapshot, this.sessionTools.listedMcpServers(sessionId)), this.executionUnavailableMcp.get(sessionId)),
+      this.executionMcpLabels.get(sessionId),
     );
   }
 

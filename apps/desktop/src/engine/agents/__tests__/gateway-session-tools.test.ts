@@ -87,6 +87,23 @@ describe("session tools authority", () => {
     } finally { await f.gateway.dispose(); }
   });
 
+  it("keeps a labeled server that could not start from lending its label to another server", async () => {
+    const f = fixture();
+    f.internal.adapters.get("codex")!.capabilityPorts!.sessionTools!.inventory = vi.fn().mockResolvedValue({ state: "ready", entries: [],
+      groups: [{ kind: "mcp", state: "ready", entries: [{ id: "d", name: "linear_this_computer", status: "connected" }] }] });
+    const internal = f.gateway as unknown as {
+      executionMcpLabels: Map<string, ReadonlyMap<string, string>>;
+      executionUnavailableMcp: Map<string, { name: string; detail: string }[]>;
+    };
+    internal.executionMcpLabels.set("session-a", new Map([["linear-this-computer", "linear · This computer"]]));
+    internal.executionUnavailableMcp.set("session-a", [{ name: "linear-this-computer", detail: "Its working directory is missing." }]);
+    try {
+      const result = await f.gateway.readSessionToolInventory("codex", "session-a", "/fixture/a");
+      expect(result.groups![0]!.entries.map((entry) => [entry.name, entry.status, entry.label])).toEqual([
+        ["linear_this_computer", "connected", undefined], ["linear-this-computer", "error", "linear · This computer"]]);
+    } finally { await f.gateway.dispose(); }
+  });
+
   it("rejects a grouped snapshot arriving after the session ends", async () => {
     const f = fixture();
     let finish!: (value: SessionToolsInventorySnapshot) => void;
