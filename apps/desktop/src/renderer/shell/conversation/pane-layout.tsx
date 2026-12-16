@@ -117,6 +117,7 @@ import {
 } from "./pane-sizing";
 import { CHAT_ASIDE_INSET_HOST_CLS } from "./conversation-summary";
 import { previousPaneChat, recordPaneChat } from "./pane-chat-history";
+import { SeamLine } from "../seam-line";
 
 /** Workbench's live element, reached from any node inside the pane tree. It is
  * the conversation column's sibling in the two-column row. */
@@ -1043,7 +1044,7 @@ function PaneSplitter({
       // The strip is the handle; w-2 and h-2 are the PANE_SPLITTER_PX the
       // split math charges for it.
       className={cn(
-        "relative z-10 flex shrink-0",
+        "group/seam relative z-10 flex shrink-0",
         isRow ? "w-2 cursor-ew-resize" : "h-2 cursor-ns-resize",
       )}
       onPointerDown={onPointerDown}
@@ -1058,6 +1059,10 @@ function PaneSplitter({
           "bg-border1 pointer-events-none absolute",
           isRow ? "inset-y-0 left-1/2 w-px" : "inset-x-0 top-1/2 h-px",
         )}
+      />
+      <SeamLine
+        orientation={isRow ? "vertical" : "horizontal"}
+        className={isRow ? "inset-y-0 left-1/2" : "inset-x-0 top-1/2"}
       />
       {hint}
     </div>

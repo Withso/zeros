@@ -36,6 +36,7 @@ import {
   ConversationSummaryTrigger,
   ConversationSummaryIsland,
 } from "./conversation-summary";
+import { SeamLine } from "../seam-line";
 
 // Borderless: Workbench owns the single 1px seam (`border-l` on
 // WORKBENCH_PANE_CLS).
@@ -59,7 +60,7 @@ const CONVERSATION_FULL_WIDTH_CLS =
 // not a negative offset). It stays transparent; the cursor and the "Drag to
 // resize" hint are the only affordances.
 const RESIZE_HANDLE_CLS =
-  "absolute inset-y-0 right-0 z-10 w-1.5 cursor-ew-resize";
+  "group/seam absolute inset-y-0 right-0 z-10 w-1.5 cursor-ew-resize";
 const RESIZE_HANDLE_HIDDEN_CLS = "hidden";
 
 // Past this much horizontal travel the seam gesture counts as a DRAG
@@ -421,7 +422,9 @@ export function ConversationPane({
           persistColRatio(CONVERSATION_RATIO_DEFAULT);
         }}
         {...hintHandlers}
-      />
+      >
+        <SeamLine orientation="vertical" className="inset-y-0 right-0" />
+      </div>
       {hint}
     </section>
   );
