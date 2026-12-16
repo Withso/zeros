@@ -8140,7 +8140,7 @@ describe("Claude native MCP identity", () => {
     ctx.mcpServers = [{ name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:9/mcp", ...(approve ? { defaultToolsApproval: "approve" as const } : {}) }];
     const adapter = new ClaudeSdkAdapter(ctx, { queryFn: live.queryFn });
     try {
-      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_PERMISSION_MODE: mode } });
       const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("File it")] }).catch(() => null);
       await tick();
       if (mode === "plan") await adapter.setMode({ sessionId: session.sessionId, modeId: mode });
