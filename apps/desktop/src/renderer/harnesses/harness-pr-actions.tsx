@@ -43,7 +43,7 @@ const workspace: Workspace = {
   prUrl: null,
   agentId: null,
   lastActiveAt: null,
-  prNumber: params.get("action") === "resolve" || params.get("action") === "merge" ? 9 : null,
+  prNumber: ["resolve", "merge", "auto-merge"].includes(params.get("action") ?? "") ? 9 : null,
   prState: "ready",
   ...(params.has("organization") ? { organizationId: "fixture-organization", placement: "local" } : {}),
 };
@@ -62,6 +62,7 @@ const chat: ChatThread = {
 };
 const otherChat = { ...chat, id: "chat-b", folder: "/other-workspace" };
 const draftRace = params.get("draftRace");
+let armed = false;
 const raceDraftText = "Draft held during send preparation";
 const frameReference = { version: 1, workspaceId: workspace.id, directoryId: "fixture-design", frame: "frame.html", frameId: "fixture-frame", revision: "a".repeat(24) };
 const fixturePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD3kAAAAASUVORK5CYII=";
@@ -334,8 +335,17 @@ RuntimeClient.prototype.request = async function <
       case "git.changeCounts":
         result = { all: 1, uncommitted: params.get("summary") === "commit" ? 5 : 0, staged: 0, unstaged: 0 };
         break;
+      case "gh.prAutoMerge":
+        armed = request.params?.enable === true;
+        result = { autoMerge: armed ? { method: "rebase", enabledAt: Date.now() } : null };
+        break;
       case "gh.prGet":
-        result = params.get("action") === "merge" ? {
+        result = params.get("action") === "auto-merge" ? {
+          number: 9, state: "open", mergeableState: "blocked", isMergeable: true, baseBranch: "main", headSha: "head",
+          allowedMergeMethods: ["rebase", "merge"], url: "https://github.com/example/fixture/pull/9",
+          canEnableAutoMerge: !armed, canDisableAutoMerge: armed,
+          autoMerge: armed ? { method: "rebase", enabledAt: Date.now() } : null,
+        } : params.get("action") === "merge" ? {
           number: 9,
           state: "open",
           mergeableState: "clean",
@@ -354,7 +364,13 @@ RuntimeClient.prototype.request = async function <
         };
         break;
       case "gh.prChecks":
-        result = { pending: 0, failed: 0, total: 0, checks: [] };
+        result = params.get("action") === "auto-merge"
+          ? { pending: 2, failed: 0, total: 3, checks: [
+            { name: "test", status: "in_progress", conclusion: null, required: true },
+            { name: "build", status: "in_progress", conclusion: null, required: true },
+            { name: "lint", status: "completed", conclusion: "success", required: false },
+          ] }
+          : { pending: 0, failed: 0, total: 0, checks: [] };
         break;
       case "git.repoBranchCatalog":
         result = {

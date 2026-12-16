@@ -3,11 +3,13 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import type { BackgroundTask } from "@zeros/protocol/agent-events";
 import type { BackgroundTaskOutput } from "@zeros/protocol/messages";
 import type { RuntimeClient } from "../../platform/bridge/runtime-client";
 import type { AgentErrorMessage, WorkspaceResponseMessage } from "../../platform/bridge/messages";
 import { refuseRemoteSession, slotIdentities } from "./remote-session";
 import { useSessionsStore } from "./sessions-store";
+import { liveCodexTerminals, type EndedCodexTerminal } from "./codex-terminal-history";
 
 export interface BackgroundCommand {
   chatId: string;
@@ -22,16 +24,22 @@ export interface BackgroundCommand {
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value : null);
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-/** Subagents and workflows have their own rows; only Claude shell work has an output read (Codex has none). */
-const NO_OUTPUT = new Set(["local_agent", "local_workflow", "scheduled_wakeup", "codex_terminal"]);
+/** Subagents and workflows have their own rows; shell work (Claude tasks, Codex terminals) has an output read. */
+const NO_OUTPUT = new Set(["local_agent", "local_workflow", "scheduled_wakeup"]);
 
 /** Whether a background task's output can be opened. Claude may omit the task type on shell work. */
 export function hasCommandOutput(task: { taskType?: unknown; command?: unknown }): boolean {
   return text(task.command) !== null && !NO_OUTPUT.has(text(task.taskType) ?? "");
 }
 
-/** Newest first. A provider can reuse a task id for a later run: the newest record wins. */
-export function backgroundCommandsOf(chatId: string, messages: readonly AgentMessage[]): BackgroundCommand[] {
+/** Newest first. A provider can reuse a task id for a later run: the newest record wins.
+ * Codex terminals come from the live snapshot and the ended list, not records. */
+export function backgroundCommandsOf(
+  chatId: string,
+  messages: readonly AgentMessage[],
+  live?: readonly BackgroundTask[],
+  ended?: readonly EndedCodexTerminal[],
+): BackgroundCommand[] {
   const byTask = new Map<string, BackgroundCommand>();
   for (const m of messages) {
     if (m.kind !== "tool" || m.toolKind !== "background_task") continue;
@@ -46,6 +54,12 @@ export function backgroundCommandsOf(chatId: string, messages: readonly AgentMes
       ...(running ? {} : { endedAt: m.settledAt ?? m.updatedAt }),
     });
   }
+  for (const task of ended ?? []) {
+    if (!byTask.has(task.taskId)) byTask.set(task.taskId, { chatId, ...task, state: "done" });
+  }
+  for (const task of liveCodexTerminals(live)) {
+    byTask.set(task.taskId, { chatId, taskId: task.taskId, command: task.command, state: "running", startedAt: task.startedAt });
+  }
   return [...byTask.values()].sort((a, b) => b.startedAt - a.startedAt);
 }
 
@@ -55,9 +69,9 @@ const ROW = "\u0001";
 /** One primitive selector key, so transcript deltas that touch no command leave subscribers alone. */
 export function useBackgroundCommands(chatIds: readonly string[]): readonly BackgroundCommand[] {
   const key = useSessionsStore((state) => chatIds.flatMap((chatId) => {
-    const messages = state.sessions[chatId]?.messages;
-    return messages
-      ? backgroundCommandsOf(chatId, messages).map((c) => [c.chatId, c.taskId, c.command, c.state, c.startedAt, c.endedAt ?? ""].join(SEP))
+    const slot = state.sessions[chatId];
+    return slot?.messages
+      ? backgroundCommandsOf(chatId, slot.messages, slot.backgroundTasks, slot.endedCodexTerminals).map((c) => [c.chatId, c.taskId, c.command, c.state, c.startedAt, c.endedAt ?? ""].join(SEP))
       : [];
   }).join(ROW));
   return useMemo(() => (key

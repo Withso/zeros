@@ -12,7 +12,7 @@
 import { withSystemTx, type Tx } from "../db.js";
 import { mcpNameNamespace, mcpOrganizationAlias } from "../mcp/model.js";
 import type { McpAuthorization, McpOAuth } from "../mcp/oauth.js";
-import { mcpConfiguredName, mcpNotFound, uuid, withMcpGeneratedName, type CloudMcpRepositoryTarget, type McpStore } from "../mcp/store.js";
+import { mcpConfiguredName, mcpGeneratedSuffix, mcpNotFound, uuid, withMcpGeneratedName, type CloudMcpRepositoryTarget, type McpStore } from "../mcp/store.js";
 import type { RuntimeMcpServer } from "./contract.js";
 import type { CloudV2Workspace } from "./store.js";
 import { otherRepositories } from "./workspace-repositories.js";
@@ -32,7 +32,8 @@ function merged<T extends Pick<RepositoryServers, "repository" | "servers">>(per
     const original = mcpConfiguredName(server);
     if (original !== undefined && !ids.has(server.id)) {
       const taken = new Set([...configured, ...[...byName.keys()].map(mcpNameNamespace)]);
-      if (taken.has(mcpNameNamespace(server.name))) server = withMcpGeneratedName(server, mcpOrganizationAlias(original, server.id, taken));
+      if (taken.has(mcpNameNamespace(server.name)))
+        server = withMcpGeneratedName(server, mcpOrganizationAlias(original, server.id, taken, mcpGeneratedSuffix(server)));
     }
     const kept = byName.get(server.name);
     if (!kept) {

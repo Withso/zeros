@@ -176,11 +176,11 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
   return { ...workspace, placement: "cloud" as const, version: 2 as const,
     ...(legacyTitle !== workspace.title ? { title: legacyTitle } : {}),
     ...(chatEdits ? { chatEdits: 1 as const } : {}),
-    capabilities: { ...CLOUD_V2_CAPABILITIES, ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const } : {}) } };
+    capabilities: { ...CLOUD_V2_CAPABILITIES, ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const, githubDeleteBranch: 1 as const, githubAutoMerge: 1 as const } : {}) } };
 }
 
 /** A person's pull request writes, which count as workspace activity; syncs, lists, checks and reads do not. */
-const GITHUB_WRITES = new Set(["gh.prCreate", "gh.prUpdate", "gh.prMarkReady", "gh.prMerge", "gh.prComment", "gh.prRerunFailed"]);
+const GITHUB_WRITES = new Set(["gh.prCreate", "gh.prUpdate", "gh.prMarkReady", "gh.prMerge", "gh.prComment", "gh.prRerunFailed", "gh.prAutoMerge"]);
 
 export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: DevGithubChooser): Hono {
   const app = new Hono();

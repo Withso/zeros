@@ -12,16 +12,36 @@ import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../sha
 import { SettingsList, SettingsRow } from "../../settings/settings-ui";
 import type { DiscoveredMcpServerWire } from "../../../platform/bridge/workspace-bridge";
 import { importKeyOf, useMcpImport } from "../mcp-import-dialog";
-import type { RawServer } from "../mcp-server-model";
+import { asString, transportOf, type RawServer } from "../mcp-server-model";
 import { McpLogo } from "./mcp-logo";
+import { mcpDisplayName } from "./mcp-logo-catalog";
 import { urlWithoutScheme } from "./mcp-drawer-model";
+
+/** The address a row shows: the host and path, or the command. */
+function importAddress(server: DiscoveredMcpServerWire): string {
+  return server.transport === "stdio" ? server.command ?? "" : server.url ? urlWithoutScheme(server.url) : "";
+}
 
 /** "host · Sign in" for a remote server, "command · Command" for a local one. */
 export function importRowHint(server: DiscoveredMcpServerWire): string {
-  if (server.transport === "stdio") return `${server.command ?? ""} · Command`;
-  const address = server.url ? urlWithoutScheme(server.url) : "";
+  if (server.transport === "stdio") return `${importAddress(server)} · Command`;
+  const address = importAddress(server);
   const signIn = server.oauth ? "Sign in" : Object.keys(server.headers ?? {}).length ? "API key" : "No sign-in";
   return `${address} · ${signIn}`;
+}
+
+/** "URL" or "command" when this computer has a server by that name at
+ * another address (Cust-MCP-Add-flows #4); null when one shares it, or none
+ * is here to compare. */
+export function otherAddress(found: DiscoveredMcpServerWire, here: readonly RawServer[]): "URL" | "command" | null {
+  const named = here.filter((server) => asString(server.name) === found.name);
+  if (!named.length) return null;
+  const address = (server: { transport?: unknown; command?: unknown; args?: unknown; url?: unknown }) => server.transport === "stdio"
+    ? [asString(server.command), ...(Array.isArray(server.args) ? server.args.map(asString) : [])].join(" ").trim()
+    : urlWithoutScheme(asString(server.url).trim()).toLowerCase();
+  const target = address(found);
+  if (named.some((server) => (transportOf(server) === "stdio") === (found.transport === "stdio") && address(server) === target)) return null;
+  return found.transport === "stdio" ? "command" : "URL";
 }
 
 /** A free name: the name with -2, -3… until nothing here uses it. */
@@ -31,11 +51,17 @@ export function freeImportName(name: string, taken: ReadonlySet<string>): string
 
 export function McpImportStep({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
   const {
-    sources, hasAny, importError, recovery, retry, refreshSettings, selected, toggle, imported, existingNames,
+    sources, hasAny, importError, recovery, retry, refreshSettings, selected, toggle, imported, existingNames, existingServers,
     nameErrors, names, setNames, busy, selectedCount, canImport, handleImport,
   } = useMcpImport({ open: true, onClose: onDone });
   const groups = (sources ?? []).filter((source) => source.servers.length > 0 || source.warning);
-  const renamed = groups.some((source) => source.servers.some((server) => selected.has(importKeyOf(source.source, server.name)) && existingNames.has(server.name)));
+  const renaming = groups.flatMap((source) => source.servers.filter((server) => selected.has(importKeyOf(source.source, server.name)) && existingNames.has(server.name)));
+  // Why a ticked server gets a new name (Cust-MCP-Add-flows #4).
+  const moved = renaming.filter((server) => otherAddress(server, existingServers));
+  const renamedNote = moved.length === 1
+    ? `This ${mcpDisplayName(moved[0] as unknown as RawServer) || moved[0]!.name} points at another ${otherAddress(moved[0]!, existingServers)} and its name is in use, so it gets a new name. `
+    : moved.length > 1 ? "These point at other addresses and their names are in use, so they get new names. "
+      : renaming.length ? "A name already in use gets a new one. " : "";
 
   return (
     <>
@@ -66,6 +92,7 @@ export function McpImportStep({ onBack, onDone }: { onBack: () => void; onDone: 
                 const done = imported.has(key);
                 const ticked = selected.has(key) || done;
                 const already = existingNames.has(server.name);
+                const other = already ? otherAddress(server, existingServers) : null;
                 const nameError = nameErrors.get(key);
                 const pick = () => {
                   // A clashing name gets a free one as it is ticked.
@@ -84,8 +111,8 @@ export function McpImportStep({ onBack, onDone }: { onBack: () => void; onDone: 
                           <McpLogo server={server as unknown as RawServer} size="tile" />
                         </span>
                       )}
-                      label={<span className={already && !ticked ? "text-fg3" : undefined}>{server.name}</span>}
-                      hint={done ? "Imported" : already && !ticked ? "Already added" : importRowHint(server)}
+                      label={<span className={already && !other && !ticked ? "text-fg3" : undefined}>{server.name}</span>}
+                      hint={done ? "Imported" : other ? `${importAddress(server)} · other ${other}` : already && !ticked ? "Already added" : importRowHint(server)}
                     >
                       {renaming ? (
                         <Input aria-label={`Import name for ${server.name} from ${source.label}`}
@@ -103,7 +130,7 @@ export function McpImportStep({ onBack, onDone }: { onBack: () => void; onDone: 
         ))}
         {hasAny ? (
           <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">
-            {renamed ? "A name already in use gets a new one. " : ""}Imported servers go to This computer; their keys and values are saved encrypted on this computer.
+            {renamedNote}Imported servers go to This computer; API keys stay in this computer’s Keychain.
           </p>
         ) : null}
       </SideDrawerBody>

@@ -10,6 +10,14 @@ const fixture = vi.hoisted(() => ({
   pending: new Map<string, (rows: unknown[]) => void>(),
   reads: [] as string[],
   choice: vi.fn(async (..._args: unknown[]) => ({})),
+  usedInReads: [] as string[][],
+  usedInSets: [] as unknown[],
+  usedInReply: { available: true, repositories: [] } as { available: boolean; repositories: Array<{ repoRoot: string; off: string[] }> },
+}));
+vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
+  ...await original<object>(),
+  bridgeMcpUsedIn: async (_bridge: unknown, repoRoots: string[]) => { fixture.usedInReads.push([...repoRoots]); return fixture.usedInReply; },
+  bridgeMcpSetUsedIn: async (_bridge: unknown, input: unknown) => { fixture.usedInSets.push(input); },
 }));
 vi.mock("../mcp-cloud-api", async () => {
   const { KeyedAsyncCache } = await import("../../../shared/lib/keyed-async-cache");
@@ -30,8 +38,8 @@ vi.mock("../mcp-cloud-api", async () => {
 });
 
 const {
-  canSwitchUsedIn, cloudRows, foundRows, inheritedRows, localRows, localWriteParams, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn,
-  useCloudMcpSource,
+  canSwitchLocalUsedIn, canSwitchUsedIn, cloudCheckChanged, cloudRows, foundRows, inheritedRows, localRows, localUsedInRepositories, localViewRoots, localWriteParams,
+  markLocalUsedHere, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn, useCloudMcpSource, useLocalUsedIn,
 } = await import("../customize/mcp-view-sources");
 
 const extension = (id: string, owner: "organization" | "user", name: string, extra: Partial<CloudMcpExtension> = {}): CloudMcpExtension => ({
@@ -76,6 +84,77 @@ describe("row builders", () => {
     expect(down[1]!.needsAttention).toBe(false);
   });
 
+  it("carry why a sign-in can't be used, from the control plane and from this computer's gateway (Cust-MCP-Signin #3, D33, D34)", () => {
+    const cloud = cloudRows([
+      extension("a", "user", "linear", { oauth: { status: "needs-auth", reason: "expired" } }),
+      extension("b", "user", "notion", { oauth: { status: "needs-auth", reason: "client" } }),
+      extension("c", "organization", "dev", { oauth: { status: "needs-auth", reason: "redirect" } }),
+      extension("d", "user", "never", { oauth: { status: "needs-auth" } }),
+      // A reason never outlives a sign-in.
+      extension("e", "user", "fine", { oauth: { status: "connected", reason: "expired" } }),
+    ], { editable: true });
+    expect(cloud.map((row) => [row.status.action, row.status.signIn, row.needsAttention])).toEqual([
+      ["connect", "expired", true], ["connect", "client", true], ["connect", "redirect", true], ["connect", undefined, true], ["check", undefined, false],
+    ]);
+    const local = localRows({ servers: [
+      { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" },
+      { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" },
+    ], gateway: { running: true, error: null, callbackUrl: "http://127.0.0.1:4100/callback", servers: [
+      { name: "sentry", url: "https://sentry.example/mcp", state: "needs-auth", toolCount: 0, reason: "expired" },
+      { name: "notion", url: "https://notion.example/mcp", state: "needs-auth", toolCount: 0, reason: "client" },
+    ] }, view: "local", storage: "local", canEdit: true });
+    expect(local.map((row) => row.status.signIn)).toEqual(["expired", "client"]);
+  });
+
+  it("name who added each server and when, from the control plane and zeros.db", () => {
+    const added = new Date(2026, 11, 2, 9).toISOString(), shared = new Date(2026, 11, 3, 9).toISOString();
+    const rows = cloudRows([
+      extension("a", "user", "mine", { createdAt: added, createdBy: { you: true, name: "Ada" } }),
+      extension("b", "organization", "shared", { createdAt: shared, createdBy: { you: false, name: "Ravi" } }),
+      extension("c", "organization", "legacy"),
+    ], { editable: true });
+    expect(rows.map((row) => row.source)).toEqual(["Added by you · 2 Dec", "Shared by Ravi (admin) · 3 Dec", "Shared by organization"]);
+    const local = localRows({ servers: [{ name: "Docs", transport: "http", url: "https://docs.example/mcp" }, { name: "fs", command: "npx" }],
+      gateway: undefined, view: "local", storage: "local", canEdit: true, addedAt: { docs: added } });
+    expect(local.map((row) => row.source)).toEqual(["Added by you · 2 Dec", "Added by you"]);
+  });
+
+  it("show the last check of a server without sign-in, and keep sign-in servers on their account", () => {
+    const checkedAt = "2026-12-01T09:00:00.000Z";
+    const keyed = { config: { name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "header", header_name: "Authorization" } };
+    const open = { config: { name: "open", transport: "http", url: "https://open.example/mcp" } };
+    const rows = cloudRows([
+      extension("a", "organization", "docs", { ...keyed, lastCheck: { status: "connected", toolCount: 12, checkedAt } }),
+      extension("b", "user", "open", { ...open, lastCheck: { status: "failed", failedStage: "transport", checkedAt } }),
+      extension("c", "user", "docs", { ...keyed, lastCheck: { status: "needs-auth", checkedAt } }),
+      extension("d", "user", "open", open),
+      extension("e", "user", "linear", { oauth: { status: "connected" }, lastCheck: { status: "connected", toolCount: 3, checkedAt } }),
+      extension("f", "user", "notion", { oauth: { status: "needs-auth" }, lastCheck: { status: "connected", toolCount: 3, checkedAt } }),
+    ], { editable: true });
+    expect(rows.map((row) => [row.status.label, row.toolCount, row.needsAttention])).toEqual([
+      ["Connected", 12, false],
+      ["Connection failed", undefined, true],
+      ["Check API key", undefined, true],
+      ["Needs connection", undefined, false],
+      ["Connected", 3, false],
+      ["Sign-in required", undefined, true],
+    ]);
+    expect(rows[1]!.status.hint).toBe("Couldn’t reach the server. Check the URL.");
+    expect(rows[0]!.status.hint).toBe("12 tools available.");
+  });
+
+  it("tell when a fresh check differs from the listed one", () => {
+    const checkedAt = "2026-12-01T09:00:00.000Z";
+    expect(cloudCheckChanged(undefined, { status: "connected", stages: [], toolCount: 2 })).toBe(true);
+    expect(cloudCheckChanged(null, { status: "failed", stages: [] })).toBe(true);
+    expect(cloudCheckChanged({ status: "connected", toolCount: 2, checkedAt }, { status: "connected", stages: [], toolCount: 2 })).toBe(false);
+    expect(cloudCheckChanged({ status: "connected", toolCount: 2, checkedAt }, { status: "connected", stages: [], toolCount: 3 })).toBe(true);
+    expect(cloudCheckChanged({ status: "failed", failedStage: "transport", checkedAt },
+      { status: "failed", stages: [{ stage: "transport", status: "failed" }] })).toBe(false);
+    expect(cloudCheckChanged({ status: "failed", failedStage: "transport", checkedAt },
+      { status: "failed", stages: [{ stage: "tools", status: "failed" }] })).toBe(true);
+  });
+
   it("list managed and other tools' servers read-only, without the ones already added", () => {
     const own = new Set(["docs"]);
     expect(inheritedRows([{ name: "docs", transport: "http", url: "https://x", source: "managed" }, { name: "it", transport: "http", url: "https://it", source: "managed" }], own)
@@ -83,6 +162,30 @@ describe("row builders", () => {
     expect(foundRows([{ source: "cursor", label: "Cursor", path: "/x", exists: true, servers: [
       { name: "docs", transport: "http", url: "https://docs" }, { name: "linear", transport: "http", url: "https://linear" },
     ] }], own).map((row) => [row.key, row.source, row.needsAttention])).toEqual([["found:cursor:linear", "From Cursor", false]]);
+  });
+});
+
+describe("managed servers and lost repositories", () => {
+  it("say who sets a managed server instead of a connection state (Cust-MCP-Repos #3)", () => {
+    const rows = inheritedRows([
+      { name: "sentry", transport: "http", url: "https://sentry.example/mcp", source: "managed", auth: "oauth" },
+      { name: "fs", transport: "stdio", command: "npx", source: "team" },
+    ], new Set());
+    expect(rows.map((row) => [row.status.label, row.tone, row.needsAttention])).toEqual([
+      ["Set by this computer’s admin profile", "neutral", false],
+      ["Set by your team’s settings", "neutral", false],
+    ]);
+  });
+
+  it("mark a lost repository's own servers not running, and leave the rest (Cust-MCP-Repo-view #5)", () => {
+    const cloud = cloudRows([
+      extension("own", "user", "internal-docs", { repository: "acme/app", oauth: { status: "needs-auth" } }),
+      extension("mine", "user", "linear"),
+    ], { editable: true });
+    const lost = repositoryViewRows("acme/app", cloud, [], undefined, true);
+    expect(lost.own.map((row) => [row.key, row.notRunning, row.tone, row.needsAttention])).toEqual([["cloud:own", true, "neutral", false]]);
+    expect(lost.also.map((row) => row.notRunning)).toEqual([undefined]);
+    expect(repositoryViewRows("acme/app", cloud, []).own[0]!.notRunning).toBeUndefined();
   });
 });
 
@@ -99,7 +202,19 @@ describe("member choices", () => {
     expect([mine!.memberOff, mine!.needsAttention]).toEqual([undefined, true]);
   });
 
-  it("list a repository's own servers, then what it gets from the organization, Myself and This computer", () => {
+  it("show an organization server your own off copy keeps off as Off for you, and nothing new without it (D57)", () => {
+    const [byCopy, plain, turnedOff] = cloudRows([
+      extension("a", "organization", "linear", { use: true, offByCopy: true, oauth: { status: "needs-auth" } }),
+      extension("b", "organization", "docs", { use: true, oauth: { status: "needs-auth" } }),
+      extension("c", "organization", "notion", { use: false, offByCopy: true }),
+    ], { editable: true });
+    expect([byCopy!.memberOff, byCopy!.offByCopy, byCopy!.tone, byCopy!.needsAttention]).toEqual([true, true, "neutral", false]);
+    // A control plane with MCP_BOTH_RUN off sends no offByCopy: the row is as before.
+    expect([plain!.memberOff, plain!.offByCopy, plain!.needsAttention]).toEqual([undefined, undefined, true]);
+    expect([turnedOff!.memberOff, turnedOff!.offByCopy]).toEqual([true, true]);
+  });
+
+  it("list a repository's own servers, then what it gets from Myself, This computer and the organization (Cust-MCP-Repo-view #2)", () => {
     const cloud = cloudRows([
       extension("own", "user", "docs", { repository: "Acme/App" }),
       extension("other", "user", "elsewhere", { repository: "acme/other" }),
@@ -112,10 +227,10 @@ describe("member choices", () => {
     const { own, also } = repositoryViewRows("acme/app", cloud, local);
     expect(own.map((row) => row.key)).toEqual(["cloud:own"]);
     expect(also.map((row) => [row.key, row.notUsedHere ?? false, row.needsAttention])).toEqual([
-      ["cloud:shared", false, false], ["cloud:old", false, false], ["cloud:mine", false, false], ["local:postgres", false, false], ["cloud:out", true, false],
+      ["cloud:mine", false, false], ["local:postgres", false, false], ["cloud:shared", false, false], ["cloud:old", false, false], ["cloud:out", true, false],
     ]);
-    expect(also.map((row) => rowOrigin(row, "Acme"))).toEqual(["Acme", "Acme", "Myself", "This computer", "Acme"]);
-    expect(rowOrigin(also[0]!, null)).toBe("Organization");
+    expect(also.map((row) => rowOrigin(row, "Acme"))).toEqual(["Myself", "This computer", "Acme", "Acme", "Acme"]);
+    expect(rowOrigin(also[2]!, null)).toBe("Organization");
   });
 
   it("keep a row switched in the list where it was until the view opens again (D83)", () => {
@@ -126,7 +241,7 @@ describe("member choices", () => {
     ], { editable: true });
     const local = localRows({ servers: [{ name: "postgres", command: "pg" }], gateway: undefined, view: "local", storage: "local", canEdit: true });
     const list = (placed?: ReadonlyMap<string, boolean>) => repositoryViewRows("acme/app", cloud, local, placed).also.map((row) => [row.key, row.notUsedHere ?? false]);
-    expect(list()).toEqual([["cloud:b", false], ["local:postgres", false], ["cloud:a", true], ["cloud:c", true]]);
+    expect(list()).toEqual([["local:postgres", false], ["cloud:b", false], ["cloud:a", true], ["cloud:c", true]]);
     // notion was just switched on (it was off) and sentry off (it was on): each keeps its place, with its new state.
     const switched = cloudRows([
       extension("a", "organization", "notion", { usedIn: { excluded: [] } }),
@@ -135,9 +250,9 @@ describe("member choices", () => {
     ], { editable: true });
     const placed = new Map([["cloud:a", false], ["cloud:b", true]]);
     expect(repositoryViewRows("acme/app", switched, local, placed).also.map((row) => [row.key, row.notUsedHere ?? false]))
-      .toEqual([["cloud:b", true], ["local:postgres", false], ["cloud:a", false], ["cloud:c", true]]);
+      .toEqual([["local:postgres", false], ["cloud:b", true], ["cloud:a", false], ["cloud:c", true]]);
     // Opened again, each takes its usual place.
-    expect(repositoryViewRows("acme/app", switched, local).also.map((row) => row.key)).toEqual(["cloud:a", "local:postgres", "cloud:b", "cloud:c"]);
+    expect(repositoryViewRows("acme/app", switched, local).also.map((row) => row.key)).toEqual(["local:postgres", "cloud:a", "cloud:b", "cloud:c"]);
   });
 
   it("offer the list switch to whoever may change Used in (D83, D85)", () => {
@@ -246,5 +361,105 @@ describe("the control-plane source", () => {
     expect(fixture.reads).toEqual([]);
     expect(latest!.rows).toEqual([]);
     expect(latest!.key).toBeNull();
+  });
+});
+
+describe("Used in for This computer servers (D45, D85)", () => {
+  const gateway = { running: true, error: null, servers: [] };
+  const local = localRows({ servers: [{ name: "Postgres", command: "pg" }, { name: "files", command: "f" }], gateway, view: "local", storage: "local", canEdit: true });
+  const off = new Map([["/Users/me/app", new Set(["postgres"])]]);
+
+  it("switches only servers for every repository, by name without case, off in any of the view's checkouts", () => {
+    expect(canSwitchLocalUsedIn(local[0]!)).toBe(true);
+    const repoRow = localRows({ servers: [{ name: "docs", command: "d" }], gateway, view: "repo:p1", storage: "repo-local", repoRoot: "/Users/me/app", canEdit: true })[0]!;
+    expect(canSwitchLocalUsedIn(repoRow)).toBe(false);
+    expect(localUsedInRepositories(local[0]!, ["/Users/me/app"], off)).toBe(false);
+    expect(localUsedInRepositories(local[0]!, ["/Users/me/web"], off)).toBe(true);
+    expect(localUsedInRepositories(local[0]!, ["/Users/me/web", "/Users/me/app"], off)).toBe(false);
+    expect(markLocalUsedHere(local, ["/Users/me/app"], off).map((row) => [row.key, !!row.notUsedHere, row.tone])).toEqual([
+      [local[0]!.key, true, "neutral"], [local[1]!.key, false, local[1]!.tone],
+    ]);
+    expect(markLocalUsedHere(local, [], off)).toEqual(local);
+    expect(markLocalUsedHere(local, ["/Users/me/app"], null)).toEqual(local);
+  });
+
+  it("finds a view's checkouts: the checkout itself, or those whose origin is the GitHub repository", () => {
+    const projects = [
+      { repoRoot: "/Users/me/app", originUrl: "git@github.com:Acme/App.git" },
+      { repoRoot: "/Users/me/app-copy", originUrl: "https://github.com/acme/app" },
+      { repoRoot: "/Users/me/web", originUrl: null },
+    ];
+    expect(localViewRoots({ repoRoot: "/Users/me/web" }, projects)).toEqual(["/Users/me/web"]);
+    expect(localViewRoots({ githubRepository: "acme/app" }, projects)).toEqual(["/Users/me/app", "/Users/me/app-copy"]);
+    expect(localViewRoots({ githubRepository: "acme/other" }, projects)).toEqual([]);
+    expect(localViewRoots({}, projects)).toEqual([]);
+  });
+
+  it("lists a This computer server off here after every server used here", () => {
+    const cloud = cloudRows([extension("n", "organization", "notion", { usedIn: { excluded: ["acme/app"] } }), extension("l", "user", "linear", { usedIn: { excluded: [] } })], { editable: true });
+    const marked = markLocalUsedHere(local, ["/Users/me/app"], off);
+    expect(repositoryViewRows("acme/app", cloud, marked).also.map((row) => row.key)).toEqual(["cloud:l", local[1]!.key, "cloud:n", local[0]!.key]);
+  });
+
+  describe("read from the Local engine", () => {
+    let host: HTMLDivElement;
+    let root: Root;
+    let latest: ReturnType<typeof useLocalUsedIn> = null;
+    const localBridge = { executionIdentity: { kind: "local" } } as never;
+    const cloudBridge = { executionIdentity: { kind: "cloud", organizationId: "o", workspaceId: "w", epoch: 1 } } as never;
+    function Probe({ bridge, execution, roots }: { bridge: never; execution: string; roots: string[] }) {
+      latest = useLocalUsedIn({ bridge, execution, repoRoots: roots, active: true });
+      return null;
+    }
+    const render = (bridge: never, execution: string, roots: string[]) => act(async () => root.render(createElement(Probe, { bridge, execution, roots })));
+    const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+
+    beforeEach(() => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      fixture.usedInReads.length = 0;
+      fixture.usedInSets.length = 0;
+      fixture.usedInReply = { available: true, repositories: [{ repoRoot: "/Users/me/app", off: ["Postgres"] }] };
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+    });
+    afterEach(async () => {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.unstubAllGlobals();
+    });
+
+    it("reads the folders once, then sets and reads them again", async () => {
+      await render(localBridge, "local:sidecar", ["/Users/me/web", "/Users/me/app"]);
+      await settle();
+      expect(fixture.usedInReads).toEqual([["/Users/me/app", "/Users/me/web"]]);
+      expect([...latest!.off.get("/Users/me/app")!]).toEqual(["postgres"]);
+      fixture.usedInReply = { available: true, repositories: [{ repoRoot: "/Users/me/app", off: [] }] };
+      await act(async () => latest!.set({ name: "Postgres", repoRoots: ["/Users/me/app"], used: true }));
+      await settle();
+      expect(fixture.usedInSets).toEqual([{ name: "Postgres", repoRoots: ["/Users/me/app"], used: true }]);
+      expect(latest!.off.get("/Users/me/app")!.size).toBe(0);
+    });
+
+    it("refuses a change once the connection changed", async () => {
+      const bridge = { executionIdentity: { kind: "local" } as Record<string, unknown> };
+      await render(bridge as never, "local:sidecar", ["/Users/me/app"]);
+      await settle();
+      const stale = latest!;
+      bridge.executionIdentity = { kind: "cloud", organizationId: "o", workspaceId: "w", epoch: 1 };
+      await expect(stale.set({ name: "Postgres", repoRoots: ["/Users/me/app"], used: false })).rejects.toThrow("connection changed");
+      expect(fixture.usedInSets).toEqual([]);
+    });
+
+    it("has none through a cloud connection, or while This computer servers come from settings files", async () => {
+      await render(cloudBridge, "cloud:o:w:1", ["/Users/me/app"]);
+      await settle();
+      expect(fixture.usedInReads).toEqual([]);
+      expect(latest).toBeNull();
+      fixture.usedInReply = { available: false, repositories: [] };
+      await render(localBridge, "local:sidecar", ["/Users/me/other"]);
+      await settle();
+      expect(latest).toBeNull();
+    });
   });
 });

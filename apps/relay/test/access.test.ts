@@ -113,3 +113,36 @@ it.each(["pairing", "reentry"] as const)(
   },
   15000,
 );
+
+it("reclaims revoked slots without allowing publication replay on either side of a host restart", async () => {
+  const s = await setup();
+  const pass = s.book.issue("session", Date.now());
+  await s.publish(pass);
+  s.host.send({ kind: "revoke", passId: pass.passId });
+  expect(await s.host.json()).toMatchObject({ kind: "revoked" });
+  const room = await inspect(s.roomId);
+  expect((await room.inspect()).passCount).toBe(0);
+  s.host.send(s.publication(pass));
+  expect(await s.host.json()).toMatchObject({ code: "paused" });
+  const next = await s.connect();
+  next.host.send(s.publication(pass));
+  expect(await next.host.json()).toMatchObject({ code: "paused" });
+  const fresh = await s.connect();
+  const newer = await fresh.publish(fresh.book.issue("session", Date.now()));
+  fresh.host.send({ kind: "revoke", passId: newer.passId });
+  expect(await fresh.host.json()).toMatchObject({ kind: "revoked" });
+  fresh.host.send({ ...fresh.publication(newer), sequence: 2 });
+  expect(await fresh.host.json()).toMatchObject({ code: "paused" });
+  expect((await request("/stream", newer)).status).toBe(403);
+  expect((await request("/stream", pass)).status).toBe(403);
+});
+
+it("retires a timed staging room even with a connected host and a long re-entry pass", async () => {
+  const s = await setup();
+  await s.publish(s.book.issue("reentry", Date.now()));
+  const room = await inspect(s.roomId);
+  await room.expireRun();
+  expect(await s.host.json()).toMatchObject({ code: "pass-revoked" });
+  await expect.poll(async () => (await room.inspect()).binding).toBeUndefined();
+  expect(await register(s.headers)).toBe(401);
+});

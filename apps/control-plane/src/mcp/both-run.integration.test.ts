@@ -60,6 +60,12 @@ d("organization MCP both run", () => {
     store.bothRun = true;
     expect((await resolve(member)).body).toEqual(before.body);
     expect((await resolve(member, "member-choices-v1")).body).toEqual({ ...before.body, omitted: [] });
+    // A Mac learns both run applied only when it asked for both (D49).
+    expect((await resolve(member, "both-run-local-v1")).body).toEqual(before.body);
+    store.bothRun = false;
+    expect((await resolve(member, "both-run-v1,both-run-local-v1")).body).toEqual(before.body);
+    store.bothRun = true;
+    expect((await resolve(member, "both-run-v1,both-run-local-v1")).body).toMatchObject({ bothRun: true });
     expect((await store.resolve(org, member, "org/a")).map(server => server.id)).toEqual([ownId]);
     // Its sign-in, too, still refuses the hidden organization server.
     expect((await routes(member)(`/${sharedId}/mcp/authorization`, { runtime, repository: "org/a" })).status).toBe(404);
@@ -78,7 +84,7 @@ d("organization MCP both run", () => {
     const both = await resolve(member, "both-run-v1, member-choices-v1");
     expect(both.body).toEqual({ omitted: [], servers: [
       { id: ownId, name: "linear", transport: "http", url: own.url, auth: "none" },
-      { id: sharedId, name: "linear-org", transport: "http", url: shared.url, auth: "none", disabled_tools: ["delete"] },
+      { id: sharedId, name: "linear-fixture", transport: "http", url: shared.url, auth: "none", disabled_tools: ["delete"] },
     ] });
     // Someone without an own copy keeps the plain name.
     expect(await names(other, "both-run-v1")).toEqual([[sharedId, "linear"]]);
@@ -103,12 +109,38 @@ d("organization MCP both run", () => {
       omitted: [{ id: sharedId, name: "linear", reason: "turned_off" }] });
     expect((await routes(member)(`/${sharedId}/mcp/authorization`, { runtime, repository: "org/a" }, "both-run-v1")).status).toBe(404);
     expect(await stored()).toEqual(before);
-    expect((await store.list(org, member)).find(row => row.id === sharedId)!.use).toBe(true);
+    // Customize says so on the organization's row (D57): Off for you, without a turn-off of its own.
+    const listed = async (user: string) => (await store.list(org, user)).find(row => row.id === sharedId)!;
+    expect(await listed(member)).toMatchObject({ use: true, offByCopy: true });
+    expect(await listed(other)).not.toHaveProperty("offByCopy");
+    expect(await store.setUse(org, member, sharedId, { use: false })).toMatchObject({ use: false, offByCopy: true });
+    expect(await store.setUse(org, member, sharedId, { use: true })).toMatchObject({ use: true, offByCopy: true });
     expect(await names(other, "both-run-v1")).toEqual([[sharedId, "linear"]]);
     // Switching the copy on lets both run; removing it brings the organization's back alone.
     await put(member, "user", own, null, copy, 1);
-    expect(await names(member, "both-run-v1")).toEqual([[copy, "linear"], [sharedId, "linear-org"]]);
+    expect(await names(member, "both-run-v1")).toEqual([[copy, "linear"], [sharedId, "linear-fixture"]]);
+    expect(await listed(member)).not.toHaveProperty("offByCopy");
     await store.remove(org, member, copy, 2);
+    expect(await names(member, "both-run-v1")).toEqual([[sharedId, "linear"]]);
+  });
+
+  it("names the organization's copy by its organization and says nothing of an off copy with the flag off", async () => {
+    await pool.query("UPDATE organizations SET name='Acme, Inc.' WHERE id=$1", [org]);
+    const sharedId = await put(admin, "organization", shared), copy = await put(member, "user", { ...own, enabled: false });
+    // Flag off: the list and resolve are exactly as before.
+    expect((await store.list(org, member)).find(row => row.id === sharedId)).not.toHaveProperty("offByCopy");
+    expect(await names(member, "both-run-v1")).toEqual([]);
+    store.bothRun = true;
+    await put(member, "user", own, null, copy, 1);
+    expect(await names(member, "both-run-v1")).toEqual([[copy, "linear"], [sharedId, "linear-acme-inc"]]);
+  });
+
+  it("lists a required server as on for a member whose own copy is off (D81)", async () => {
+    store.bothRun = true;
+    const sharedId = await put(admin, "organization", shared);
+    await put(member, "user", { ...own, enabled: false });
+    await store.setRequired(org, admin, sharedId, { required: true });
+    expect((await store.list(org, member)).find(row => row.id === sharedId)).not.toHaveProperty("offByCopy");
     expect(await names(member, "both-run-v1")).toEqual([[sharedId, "linear"]]);
   });
 
@@ -129,7 +161,7 @@ d("organization MCP both run", () => {
       await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [org, member]);
       const sharedId = await put(member, "organization", shared), ownId = await put(member, "user", own);
       expect(await names(member)).toEqual([[ownId, "linear"]]);
-      expect(await names(member, "both-run-v1")).toEqual([[ownId, "linear"], [sharedId, "linear-org"]]);
+      expect(await names(member, "both-run-v1")).toEqual([[ownId, "linear"], [sharedId, "linear-fixture"]]);
     } finally { configureCloudPersonal(pool, false); }
   });
 });

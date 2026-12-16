@@ -659,6 +659,31 @@ describe("WorkspaceService settings ops", () => {
     await expect(svc.handle("skills.setZerosEnabled", { name: "notes", enabled: "no" })).rejects.toThrow();
   });
 
+  it("renames a Zeros skill and refuses a name that's taken", async () => {
+    const notes = (await svc.handle("skills.saveZeros", { name: "notes", description: "Take notes", body: "Write them down.", expectedRevision: null })) as { revision: string };
+    await svc.handle("skills.saveZeros", { name: "todo", description: "Todo", body: "List.", expectedRevision: null });
+    await expect(svc.handle("skills.renameZeros", { name: "notes", newName: "todo", expectedRevision: notes.revision })).rejects.toThrow("A skill named todo already exists.");
+    const renamed = (await svc.handle("skills.renameZeros", { name: "notes", newName: "meeting-notes", expectedRevision: notes.revision })) as { id: string };
+    expect(renamed.id).toBe("meeting-notes");
+    expect((await svc.handle("skills.listZeros", {}) as { id: string }[]).map((skill) => skill.id)).toEqual(["meeting-notes", "todo"]);
+    await expect(svc.handle("skills.renameZeros", { name: "todo", newName: "Bad Name", expectedRevision: "r" })).rejects.toThrow();
+  });
+
+  it("keeps a skill to the repositories it's used in, and switches a built-in skill for this computer", async () => {
+    await svc.handle("skills.saveZeros", { name: "notes", description: "Take notes", body: "Write them down.", expectedRevision: null });
+    await svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: [dir] });
+    const listed = (await svc.handle("extensions.list", { category: "skills", provider: "zeros" })) as { entries: { id: string; usedIn?: string[] }[] };
+    expect(listed.entries.find((entry) => entry.id === "notes")?.usedIn).toHaveLength(1);
+    await expect(svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: ["relative"] })).rejects.toThrow("on this computer");
+    await expect(svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: [] })).rejects.toThrow();
+    await expect(svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: null, repoRoot: dir })).rejects.toThrow("your own skills");
+    await svc.handle("skills.setZerosUsedIn", { name: "notes", repoRoots: null });
+    const again = (await svc.handle("extensions.list", { category: "skills", provider: "zeros" })) as { entries: { id: string; usedIn?: string[] }[] };
+    expect(again.entries.find((entry) => entry.id === "notes")?.usedIn).toBeUndefined();
+    await expect(svc.handle("skills.setZerosEnabled", { name: "no-such-builtin", enabled: false, builtin: true })).rejects.toThrow("built into Zeros");
+    await expect(svc.handle("skills.setZerosEnabled", { name: "zeros-design", enabled: false, builtin: true, repoRoot: dir })).rejects.toThrow("for this computer");
+  });
+
   it("refuses every skill and local-only extension read from a paired device, and a local-only read starts no provider", async () => {
     let providerReads = 0;
     svc.setNativeExtensionReader(async () => {
@@ -672,6 +697,8 @@ describe("WorkspaceService settings ops", () => {
       ["skills.saveZeros", { name: "x", description: "x", body: "x", expectedRevision: null }],
       ["skills.removeZeros", { name: "x", expectedRevision: "r" }],
       ["skills.setZerosEnabled", { name: "x", enabled: false }],
+      ["skills.renameZeros", { name: "x", newName: "y", expectedRevision: "r" }],
+      ["skills.setZerosUsedIn", { name: "x", repoRoots: null }],
     ] as const)
       await expect(svc.handle(op, params, { remote: true })).rejects.toThrow("only on this device");
     const home = process.env.HOME;

@@ -38,6 +38,19 @@ d("organization MCP store", () => {
     expect(await withUserTx(pool, member, tx => tx.query("SELECT * FROM organization_extensions"))).toMatchObject({ rowCount: 0 });
   });
 
+  it("refuses a new command or working folder on one computer for Myself and the organization (D19, D77)", async () => {
+    const onMac = (owner: "organization" | "user", extra: Record<string, unknown>) => ({ ...input(owner), config: { ...config, ...extra } });
+    await expect(store.put(org, member, randomUUID(), onMac("user", { command: "/Users/me/bin/db-mcp" }))).rejects.toMatchObject({ status: 422, code: "mcp_command_on_this_computer" });
+    await expect(store.put(org, admin, randomUUID(), onMac("organization", { cwd: "~/db" }))).rejects.toMatchObject({ status: 422 });
+    // Saved before the rule: it still turns off, but can't change to another path.
+    const { id } = await store.put(org, member, randomUUID(), { ...input("user"), config: { name: "legacy", transport: "stdio", command: "npx" } });
+    await pool.query("UPDATE organization_extensions SET config=$2 WHERE id=$1", [id, { name: "legacy", transport: "stdio", command: "./bin/legacy" }]);
+    const legacy = (extra: Record<string, unknown>, expectedRevision: number) => ({ ...input("user"), expectedRevision, config: { name: "legacy", transport: "stdio" as const, command: "./bin/legacy", ...extra } });
+    expect(await store.put(org, member, id, legacy({ enabled: false }, 1))).toMatchObject({ revision: 2 });
+    await expect(store.put(org, member, id, legacy({ command: "./bin/other" }, 2))).rejects.toMatchObject({ status: 422 });
+    expect(await store.put(org, member, id, legacy({ command: "npx", args: ["legacy-mcp"] }, 2))).toMatchObject({ revision: 3 });
+  });
+
   it("uses explicit cloud repository authority for configuration without widening Local runtime admission", async () => {
     const final = vi.fn(async () => {}), authorize = vi.fn(async () => ({ repositoryId: "42", assertCurrent: final }));
     const selected = new McpStore(pool, keys, async () => ["org/repo"], authorize);

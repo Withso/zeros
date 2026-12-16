@@ -1,0 +1,115 @@
+// Separate entry point for disposable runs only. The ordinary Worker has no
+// operator routes. Each run gets two fresh public keys and a fixed deadline.
+import relay, { type Bindings } from "./index";
+import { Directory as Routes, empty } from "./access";
+import { validId, verify } from "./ticket";
+import { duration, proofBytes, rooms, syntheticSlot } from "./staging-proof";
+import { Room as BaseRoom } from "./room";
+import type { Ledger } from "./meter";
+export { OwnerRooms } from "./index";
+
+export class Room extends BaseRoom {
+  counters(slot: string) {
+    const kv = this.ctx.storage.kv;
+    const state = kv.get<Ledger>("usage");
+    if (!state || kv.get<{ slot: string }>("binding")?.slot !== slot)
+      return null;
+    return {
+      messages: state.messages,
+      bytes: state.bytes,
+      unsettled: state.reservedMessages > 0,
+    };
+  }
+}
+
+export class Directory extends Routes {
+  freeze() {
+    this.ctx.storage.kv.put("closed", true);
+  }
+  closed() {
+    return this.ctx.storage.kv.get("closed") === true;
+  }
+}
+
+type Run = {
+  RUN_KEY: string;
+  ROOMS: DurableObjectNamespace<Room>;
+  DIRECTORY: DurableObjectNamespace<Directory>;
+} & Bindings;
+export default {
+  async fetch(req: Request, env: Run) {
+    const { pathname, search } = new URL(req.url);
+    const draining =
+      env.ENABLED === "drain" &&
+      ["/remove", "/counters", "/ready"].includes(pathname);
+    const now = Date.now();
+    const until = Number(env.RUN_UNTIL);
+    if (
+      env.ENVIRONMENT !== "staging" ||
+      (!draining && env.ENABLED !== "1") ||
+      !Number.isSafeInteger(until) ||
+      until <= now ||
+      until > now + duration ||
+      env.RUN_KEY === env.TICKET_PUBLIC_KEY
+    )
+      return empty(503);
+    const h = req.headers;
+    const at = Number(h.get("x-at"));
+    if (
+      search ||
+      !Number.isSafeInteger(at) ||
+      at > now + 5000 ||
+      at <= now - 30_000 ||
+      !verify(env.RUN_KEY, h.get("x-run-proof") ?? "", proofBytes(pathname, h))
+    )
+      return empty(401);
+    try {
+      if (pathname === "/ready" && req.method === "POST")
+        return empty(h.get("x-argument") === env.ENABLED ? 204 : 409);
+      const gate = env.DIRECTORY.getByName("staging:" + env.TICKET_PUBLIC_KEY);
+      if (
+        ["/register", "/host", "/stream", "/certificate"].includes(pathname)
+      ) {
+        if (await gate.closed()) return empty(503);
+        return await relay.fetch(req, env);
+      }
+      if (req.method !== "POST") return empty(404);
+      if (pathname === "/freeze" || pathname === "/pause") {
+        await gate.freeze();
+        if (pathname === "/pause") await gate.setEnabled(false);
+        return empty(204);
+      }
+      const index = Number(h.get("x-slot-number"));
+      if (
+        String(index) !== h.get("x-slot-number") ||
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= rooms
+      )
+        return empty(400);
+      const { owner, roomId } = await syntheticSlot(
+        env.TICKET_PUBLIC_KEY,
+        index,
+      );
+      const argument = h.get("x-argument") ?? "";
+      if (pathname === "/counters" && validId(argument, 16)) {
+        const data = await env.ROOMS.getByName(roomId).counters(argument);
+        return data
+          ? Response.json(data, { headers: { "Cache-Control": "no-store" } })
+          : empty(404);
+      }
+      const ledger = env.OWNERS.getByName(owner);
+      if (pathname === "/remove" && validId(argument, 16))
+        return empty(
+          (await ledger.remove(owner, roomId, argument)) ? 204 : 409,
+        );
+      if (pathname !== "/reserve" || !validId(argument, 32)) return empty(400);
+      if (await gate.closed()) return empty(503);
+      return Response.json(await ledger.reserve(owner, roomId, argument), {
+        headers: { "Cache-Control": "no-store" },
+      });
+    } catch {
+      return empty(503);
+    }
+  },
+} satisfies ExportedHandler<Run>;

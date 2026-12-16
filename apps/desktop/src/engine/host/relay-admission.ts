@@ -24,6 +24,7 @@ interface Options {
   roomId: string;
   invitationKey: Uint8Array;
   broker: RelayBroker;
+  removed?(controllerId: string): void;
   now?: () => number;
 }
 interface Attempt {
@@ -50,6 +51,7 @@ export class HostRelayAdmission {
   private readonly routes: RelayRoutes;
   private readonly now: () => number;
   private readonly room;
+  private readonly active = new Map<RelaySession, string>();
   private readonly seen = new WeakSet<RelaySession>();
   private attempt?: Attempt;
 
@@ -111,6 +113,7 @@ export class HostRelayAdmission {
 
   removeCarrier(controllerId: string) {
     this.routes.retire(controllerId);
+    this.options.removed?.(controllerId);
   }
 
   flush() {
@@ -196,6 +199,10 @@ export class HostRelayAdmission {
           valid(grant);
           this.routes.retire(grant.controllerId, true);
         }
+        if (scope !== "pairing") {
+          this.active.set(channel, passId);
+          this.routes.acknowledged(grant.controllerId, passId, this.active.values());
+        }
         const passes = await this.issueFor(grant, () => route()?.controller_id === grant.controllerId);
         valid(grant);
         const body = { controllerId: grant.controllerId, grant: details, ...passes };
@@ -257,6 +264,7 @@ export class HostRelayAdmission {
       authenticate,
       close: () => {
         closed = true;
+        this.active.delete(channel);
         if (offered && this.attempt === offered) {
           this.attempt = undefined;
           offered.finish("disconnected");

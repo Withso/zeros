@@ -9,6 +9,8 @@ struct TranscriptScreen: View {
     @State private var position = ScrollPosition(idType: String.self)
     @State private var placedTimeline = false
     @State private var atBottom = true
+    /// The chat changed while you were scrolled up: the jump button says so, and your place stays where it is.
+    @State private var unseen = false
     /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
     @State private var refreshing = false
     @State private var planFailed = false
@@ -23,6 +25,10 @@ struct TranscriptScreen: View {
     @State private var userScrolled = false
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
+    private var agentOptions: CloudAgentOptions? {
+        if case .options(let options) = workspaces.agentOptions(key)?.value { return options }
+        return nil
+    }
     /// Only a session started here has no summary: chat routes are otherwise opened from a listed one.
     private var isNew: Bool { store.metadata == nil }
     private var title: String { store.metadata.map(sessionTitle) ?? String(localized: "New session") }
@@ -200,6 +206,8 @@ struct TranscriptScreen: View {
                     Button("Load earlier messages") {
                         Task { await store.open(older: true) }
                     }.frame(minHeight: 44).disabled(store.transcript.loading)
+                } else {
+                    SessionStart(summary: store.metadata, options: agentOptions)
                 }
                 ForEach(page.groups) { group in
                     if group.entries.count >= 3 {
@@ -262,6 +270,13 @@ struct TranscriptScreen: View {
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
         }
+        // Any newer revision of the same chat is activity: a new row, and a row that changed in place too, such as a
+        // tool finishing. Older pages and a refresh that finds nothing new keep the revision as it was.
+        .onChange(of: ChatRevision(page.read)) { old, new in
+            guard old.key == new.key, new.revision > old.revision, placedTimeline else { return }
+            if !atBottom || refreshing { unseen = true }
+        }
+        .onChange(of: atBottom) { _, bottom in if bottom { unseen = false } }
         // A new text size reflows the whole chat: one that was at its end stays at its end, once the reflow is done too.
         .onChange(of: typeSize) {
             guard atBottom, !refreshing else { return }
@@ -288,14 +303,31 @@ struct TranscriptScreen: View {
         }
         .overlay(alignment: .bottom) {
             if !atBottom {
-                Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
-                    Image("lucide-arrow-down").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
-                        .accessibilityHidden(true)
-                        .frame(width: 32, height: 32)
+                Group {
+                    if unseen {
+                        Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                            Label {
+                                Text("New activity")
+                            } icon: {
+                                Image("lucide-arrow-down").accessibilityHidden(true)
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(ZerosColor.ink)
+                            .frame(minHeight: 32)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                    } else {
+                        Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                            Image("lucide-arrow-down").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                                .accessibilityHidden(true)
+                                .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel("Latest messages")
+                    }
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel("Latest messages")
                 .padding(.bottom, 8)
                 .transition(.opacity)
             }
@@ -334,6 +366,15 @@ struct TranscriptScreen: View {
                 guard !userScrolled else { return }
                 position.scrollTo(edge: .bottom)
             }
+        }
+    }
+
+    private nonisolated struct ChatRevision: Equatable {
+        let key: ChatCacheKey
+        let revision: Int
+        init(_ read: ChatCacheRead) {
+            key = read.key
+            revision = read.snapshot?.revision ?? 0
         }
     }
 
@@ -852,5 +893,31 @@ private struct PlanCard: View {
             .accessibilityHint("Keeps the agent in Plan mode so you can ask for changes")
         Button { actions.answer(id, .approve) } label: { ActionTitle("Approve and build") }
             .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
+    }
+}
+
+/// The top of a chat's history, as on the board: when and where the session began, so there is nothing above it to
+/// look for.
+struct SessionStart: View {
+    let summary: CloudChatSummary?
+    let options: CloudAgentOptions?
+
+    var body: some View {
+        let fields = summary?.fields ?? [:]
+        VStack(spacing: 2) {
+            if let started = SessionStartText.started(fields) {
+                Text("Session started \(started, format: .dateTime.day().month(.wide).hour().minute())")
+            } else {
+                Text("Start of the session")
+            }
+            Text(verbatim: SessionStartText.place(fields, options: options))
+        }
+        .font(.footnote)
+        .foregroundStyle(ZerosColor.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session-start")
     }
 }

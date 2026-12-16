@@ -428,6 +428,12 @@ export function listMcpAccounts(serverId: string): McpAccountRecord[] {
   ).map(toAccount);
 }
 
+/** The server an account belongs to, or null when there is no such account. */
+export function mcpAccountServerId(accountId: string): string | null {
+  const row = openZerosDb().prepare("SELECT server_id FROM mcp_accounts WHERE id = ?").get(accountId) as { server_id: string } | undefined;
+  return row?.server_id ?? null;
+}
+
 function makeDefault(db: Database.Database, account: AccountRow): void {
   // Clear first: the partial unique index allows one default at any moment.
   db.prepare(
@@ -646,7 +652,8 @@ export interface McpChatNotice {
   createdAt: string;
 }
 
-/** True only the first time for this (chat, server, reason): emit the toast then, never again in that chat. */
+/** True only the first time for this (chat, server), whatever the reason: at most one toast per server per
+ *  chat (B17), never again in that chat. */
 export function recordMcpChatNotice(notice: {
   chatId: string;
   serverKey: string;
@@ -655,10 +662,11 @@ export function recordMcpChatNotice(notice: {
 }): boolean {
   const { changes } = openZerosDb()
     .prepare(
-      `INSERT INTO mcp_chat_notices (chat_id, server_key, reason, payload_json) VALUES (?, ?, ?, ?)
+      `INSERT INTO mcp_chat_notices (chat_id, server_key, reason, payload_json)
+       SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mcp_chat_notices WHERE chat_id = ? AND server_key = ?)
        ON CONFLICT(chat_id, server_key, reason) DO NOTHING`,
     )
-    .run(notice.chatId, notice.serverKey, notice.reason, json(notice.payload));
+    .run(notice.chatId, notice.serverKey, notice.reason, json(notice.payload), notice.chatId, notice.serverKey);
   return changes > 0;
 }
 

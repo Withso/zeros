@@ -15,7 +15,9 @@ permissions:
 jobs:
   simulator:
     runs-on: macos-26
-    timeout-minutes: 45
+    # The UI tests alone take 25-30 minutes on a slow runner, and both
+    # release builds still follow them, so 45 minutes cut finished runs short.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: apps/ios

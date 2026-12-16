@@ -232,6 +232,9 @@ export interface AgentSessionState {
    * replace the set; completed tasks move into persisted tool-call history. */
   backgroundTasks: BackgroundTask[];
   backgroundActivity: import("@zeros/protocol/agent-events").BackgroundTasksUpdate["activity"];
+  /** Codex terminals that left the live snapshot, newest first and bounded.
+   * In-memory only: Codex keeps their output only while the engine runs. */
+  endedCodexTerminals?: readonly import("./codex-terminal-history").EndedCodexTerminal[];
   /** Foreground multi-agent workflows owned by this exact session. Full
    * engine snapshots replace this ephemeral list; narrator lines live in the
    * ordinary tool-call transcript instead. */

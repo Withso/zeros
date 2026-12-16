@@ -18,7 +18,7 @@ function fixture() {
   const store = { draft: vi.fn(async (_org: string, _user: string, raw: unknown) => {
     const input = McpDraftSchema.parse(raw);
     return { input, ...mergeMcpSecrets(input.config, input.secrets ?? {}, {}), binding: "fixture-binding" };
-  }), requireMember: vi.fn(async () => {}), put: vi.fn() };
+  }), requireMember: vi.fn(async () => {}), put: vi.fn(), recordCheck: vi.fn(async () => {}) };
   const oauth = { draftAuthorization: vi.fn(async () => ({ headers: { Authorization: "Bearer fixture-auth" } })) };
   return { store, oauth, probe: (raw: unknown, fetcher: FetchLike, signal?: AbortSignal) =>
     probeMcp(store as unknown as McpStore, oauth as unknown as McpOAuth, randomUUID(), randomUUID(), raw, signal, fetcher) };

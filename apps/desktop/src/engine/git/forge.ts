@@ -1,4 +1,4 @@
-import type { PR, PrState } from "./types";
+import type { PR, PrBranchDeletion, PrState } from "./types";
 
 export type ForgeId = "github" | "gitlab" | "bitbucket" | "origin";
 
@@ -49,6 +49,9 @@ export interface ChangeRequest {
   requestedReviewers?: PR["requestedReviewers"];
   reviewDecision?: PR["reviewDecision"];
   mergeQueue?: PR["mergeQueue"];
+  autoMerge?: PR["autoMerge"];
+  canEnableAutoMerge?: boolean;
+  canDisableAutoMerge?: boolean;
 }
 
 interface ChangeRequestTarget {
@@ -75,12 +78,15 @@ export interface ChangeRequestMergeInput extends ChangeRequestTarget {
   expectedHeadSha?: string;
   commitTitle?: string;
   commitMessage?: string;
+  deleteBranch?: boolean;
 }
 
 export interface ChangeRequestMergeResult {
   schemaVersion: 1;
   identity: ChangeRequestIdentity;
   resultGitObject: GitObjectId;
+  /** Present when the merge asked to delete the head branch. */
+  branchDeletion?: PrBranchDeletion;
 }
 
 export interface ChangeRequestCommentInput extends ChangeRequestTarget {
@@ -174,5 +180,8 @@ export function changeRequestToLegacyPr(request: ChangeRequest): PR {
     ...(request.requestedReviewers !== undefined ? { requestedReviewers: request.requestedReviewers } : {}),
     ...(request.reviewDecision !== undefined ? { reviewDecision: request.reviewDecision } : {}),
     ...(request.mergeQueue !== undefined ? { mergeQueue: request.mergeQueue } : {}),
+    ...(request.autoMerge !== undefined ? { autoMerge: request.autoMerge } : {}),
+    ...(request.canEnableAutoMerge !== undefined ? { canEnableAutoMerge: request.canEnableAutoMerge } : {}),
+    ...(request.canDisableAutoMerge !== undefined ? { canDisableAutoMerge: request.canDisableAutoMerge } : {}),
   };
 }

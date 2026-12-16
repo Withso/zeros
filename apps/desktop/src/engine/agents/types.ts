@@ -264,6 +264,13 @@ export interface McpRemoteServerRegistration<T extends "http" | "sse"> {
    * Local, computer, browser and simulator use) skip the provider's per-call
    * approval. Never set from user or repository configuration. */
   defaultToolsApproval?: "approve";
+  /** Served by a Zeros per-server gateway route, which also serves a
+   * schema dialect (`?schema=re2`) for agents that need one. Never set from
+   * user or repository configuration. */
+  zerosRoute?: true;
+  /** The server's own registration, kept for a provider that cannot take an
+   * HTTP server: it launches this directly instead, and says why. */
+  direct?: McpServerRegistration;
 }
 
 // ── Gateway construction shape (drop-in with AgentSessionManager) ──

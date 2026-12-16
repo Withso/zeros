@@ -12,9 +12,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { announceMergedArchive } from "./merged-archive";
 import { mergeFailureToast } from "./merge-failure-toast";
+import { noticeBranchDeletion } from "./branch-deletion-notice";
 import { githubSettingsToastAction } from "./pr-github-access";
 import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
-import { mergeButtonTooltip } from "../../platform/pr-merge-method";
+import { defaultGithubMergeMethod, GITHUB_MERGE_METHOD_LABELS, mergeButtonTooltip } from "../../platform/pr-merge-method";
+import { autoMergeWhenReady } from "../../platform/merge-preferences";
+import { githubAutoMergeReachable } from "../../platform/cloud-github-pr";
 import { useWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
 import {
   Archive as ArchiveIcon,
@@ -33,6 +36,7 @@ import { CommitPushIcon } from "../../features/agent/auto-action";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import {
+  ghPrAutoMerge,
   ghPrChecks,
   ghPrGet,
   ghPrMarkReady,
@@ -227,7 +231,21 @@ const ACTION_ICON: Partial<
   archive: ArchiveIcon,
   continue: Play,
   "show-checks": ListChecks,
+  "merge-when-ready": GitPullRequestArrow,
 };
+
+/** PR heads (`dataKey@head`) GitHub refused auto-merge for this session: their bar falls back to the normal Merge. */
+const autoMergeRefused = new Set<string>();
+function rememberAutoMergeRefused(key: string): void {
+  autoMergeRefused.add(key);
+  if (autoMergeRefused.size > 64) autoMergeRefused.delete(autoMergeRefused.values().next().value!);
+}
+
+/** "Squash and merge once required checks pass" — the method Merge when ready arms. */
+function mergeWhenReadyTooltip(allowed: PR["allowedMergeMethods"]): string {
+  const method = defaultGithubMergeMethod(allowed);
+  return method ? `${GITHUB_MERGE_METHOD_LABELS[method]} once required checks pass` : "Merge once required checks pass";
+}
 
 // `enabled:` hovers (not `disabled:pointer-events-none`): a disabled button
 // must still receive pointer events so its Tooltip can explain WHY it's
@@ -242,7 +260,7 @@ const BTN_BASE =
  *  green fill, Continue the violet fill, Archive the white primary. */
 function actionButtonClass(action: PrIslandAction, tone: PrIslandTone): string {
   if (action.variant === "primary") {
-    if (action.kind === "merge") {
+    if (action.kind === "merge" || action.kind === "merge-when-ready") {
       return "bg-green-text text-[var(--pr-status-merge-fg)] enabled:hover:opacity-90";
     }
     // Archive. On the Light closed row the dark inverted fill reads harsh on
@@ -347,6 +365,8 @@ export function PrStatusIsland({
   const remote = useGitRemote(workspace.repoRoot);
   const conflictInstructions = useRepositoryPrompts(workspace, foreground).resolve_merge_conflicts;
   const waitForAllChecks = useWaitForAllChecks();
+  const autoMergeSetting = autoMergeWhenReady.use();
+  const [, setAutoMergeRefusals] = useState(0);
   const refreshKey = useGitRefreshKey(workspace.path, workspace.id, observing);
   const refsVersion = cloudPrRefVersion(workspace.id);
   // Focus workbench's pinned Review tab — shared by the View-PR chip and the
@@ -696,6 +716,38 @@ export function PrStatusIsland({
             }));
             notifyWorkspacesChanged(workspace.repoSlug);
             toast.success(`PR #${prNumber} merged`);
+            noticeBranchDeletion(merged);
+            break;
+          }
+          case "auto-merge": {
+            if (prNumber == null || !data?.pr) break;
+            const method = defaultGithubMergeMethod(data.pr.allowedMergeMethods);
+            if (!method) throw new Error("This repository has no merge method enabled.");
+            const armed = await ghPrAutoMerge({
+              workspaceId: workspace.id,
+              prNumber,
+              enable: true,
+              method,
+              revision: { headSha: data.pr.headSha, baseSha: data.pr.baseSha },
+            });
+            applyOptimistic((d) => ({
+              ...d,
+              // Whoever just armed it may cancel it; the confirming read replaces both.
+              pr: d.pr ? { ...d.pr, autoMerge: armed.autoMerge ?? { method, enabledAt: Date.now() }, canDisableAutoMerge: true } : d.pr,
+              at: Date.now(),
+            }));
+            toast.success(`PR #${prNumber} will merge when ready`);
+            break;
+          }
+          case "cancel-auto-merge": {
+            if (prNumber == null || !data?.pr) break;
+            await ghPrAutoMerge({
+              workspaceId: workspace.id,
+              prNumber,
+              enable: false,
+              revision: { headSha: data.pr.headSha, baseSha: data.pr.baseSha },
+            });
+            applyOptimistic((d) => ({ ...d, pr: d.pr ? { ...d.pr, autoMerge: null, canEnableAutoMerge: true } : d.pr, at: Date.now() }));
             break;
           }
           case "continue": {
@@ -736,9 +788,19 @@ export function PrStatusIsland({
           } else toast.error(err.message);
           return;
         }
+        if (action.behavior === "auto-merge") {
+          // GitHub refused (auto-merge off for the repository, no permission, or mergeable now): say why and offer
+          // the normal Merge for this head instead.
+          rememberAutoMergeRefused(`${dataKey}@${data?.pr?.headSha ?? ""}`);
+          setAutoMergeRefusals((n) => n + 1);
+          toast.error("Couldn't turn on auto-merge", { description: gitErrorDescription(err) });
+          return;
+        }
         const title =
           action.behavior === "merge"
             ? "Couldn't merge PR"
+            : action.behavior === "cancel-auto-merge"
+              ? "Couldn't cancel auto-merge"
             : action.behavior === "push"
               ? "Couldn't push"
               : action.behavior === "pull"
@@ -764,6 +826,7 @@ export function PrStatusIsland({
       actionErrorToast,
       pushRetryKey,
       scope,
+      dataKey,
     ],
   );
 
@@ -869,6 +932,8 @@ export function PrStatusIsland({
   const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, {
     allowContinue: localDesktop && nativeReads && canContinueOnNewBranch(workspace),
     waitForAllChecks,
+    autoMerge: autoMergeSetting && githubAutoMergeReachable(workspace.id) &&
+      !autoMergeRefused.has(`${dataKey}@${pr?.headSha ?? ""}`),
   }) : null;
   // A raw "checking" derivation (GitHub recomputing mergeability) is masked by
   // the generation's last definitive state, so a resume never flaps the row
@@ -1058,7 +1123,8 @@ export function PrStatusIsland({
           <Tooltip
             key={action.kind}
             label={gated ? AGENT_WORKING_REASON : action.disabledReason ??
-              (action.kind === "merge" ? mergeButtonTooltip(data?.pr?.allowedMergeMethods) : action.label)}
+              (action.kind === "merge" ? mergeButtonTooltip(data?.pr?.allowedMergeMethods)
+                : action.kind === "merge-when-ready" ? mergeWhenReadyTooltip(data?.pr?.allowedMergeMethods) : action.label)}
           >
             {/* span keeps the tooltip live over a disabled button (disabled
                 elements receive no pointer events, so the wrapper triggers). */}

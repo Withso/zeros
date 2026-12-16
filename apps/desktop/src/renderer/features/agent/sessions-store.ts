@@ -58,6 +58,7 @@ import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/clou
 import { cloudPresentationRunning, cloudTurnEnding, cloudTurnStart, withCloudTurnPresentation, type CloudTurnEnding } from "./cloud-turn-presentation";
 import { accountPresentationGeneration } from "../../platform/account-presentation-cache";
 import { codexContextKey, persistCodexContext, restoreCodexContext, type CodexContextKey } from "./codex-context-cache";
+import { endCodexTerminals } from "./codex-terminal-history";
 
 type SessionSlot = AgentSessionState & {
   codexContext?: { key: CodexContextKey; generation: number };
@@ -1463,6 +1464,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         if (!slot || (slot.executionId ?? slot.sessionId) !== (notification.executionId ?? notification.sessionId)) return state;
         const tasks = incomingTasks.slice(0, MAX_BACKGROUND_TASKS_PER_CHAT);
         const activity = upd.activity ?? null;
+        const endedCodexTerminals = endCodexTerminals(slot.backgroundTasks, tasks, slot.endedCodexTerminals, Date.now());
         const waitingSince = waiting
           ? activity?.startedAt ?? slot.activeTurnStartedAt ?? (slot.waitingForBackgroundTasks &&
             typeof slot.backgroundTasksWaitingSince === "number"
@@ -1474,7 +1476,8 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
           slot.waitingForBackgroundTasks === waiting &&
           slot.backgroundActivity?.state === activity?.state &&
           slot.backgroundActivity?.startedAt === activity?.startedAt &&
-          slot.backgroundTasksWaitingSince === waitingSince
+          slot.backgroundTasksWaitingSince === waitingSince &&
+          slot.endedCodexTerminals === endedCodexTerminals
         ) {
           return state;
         }
@@ -1485,6 +1488,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
               ...slot,
               backgroundTasks: tasks,
               backgroundActivity: activity,
+              endedCodexTerminals,
               waitingForBackgroundTasks: waiting,
               backgroundTasksWaitingSince: waitingSince,
             },

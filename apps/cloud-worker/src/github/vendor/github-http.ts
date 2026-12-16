@@ -468,6 +468,7 @@ export const githubRepositorySchema = z.object({
   allow_squash_merge: z.boolean().optional(),
   allow_merge_commit: z.boolean().optional(),
   allow_rebase_merge: z.boolean().optional(),
+  delete_branch_on_merge: z.boolean().optional(),
   /** Orders repository pickers, most recently pushed first. */
   pushed_at: z.string().max(64).nullable().optional(),
   permissions: z
@@ -485,6 +486,8 @@ export type CloudGithubRepositoryIdentity = {
   private: boolean;
   canPush: boolean;
   allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
+  /** GitHub deletes merged head branches itself; absent when GitHub did not report it. */
+  deleteBranchOnMerge?: boolean;
 };
 export type CloudGithubRepositoryTarget = {
   repositoryId?: string | null;
@@ -547,5 +550,6 @@ export async function resolveCloudGithubRepository(
     ...(allowedMergeMethods.length > 0 || Object.values(methods).every((allowed) => allowed === false)
       ? { allowedMergeMethods }
       : {}),
+    ...(row.delete_branch_on_merge === undefined ? {} : { deleteBranchOnMerge: row.delete_branch_on_merge }),
   };
 }

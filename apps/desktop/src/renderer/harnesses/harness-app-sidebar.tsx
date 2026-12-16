@@ -31,7 +31,8 @@ if (legacyFilter) {
   localStorage.setItem(
     "zeros:ui-state:v1",
     JSON.stringify({
-      activePage: "dashboard",
+      // Create shows the sidebar; Home has none since the icon rail.
+      activePage: "create",
       workspaceListFilter: legacyFilter,
     }),
   );
@@ -325,11 +326,20 @@ Object.assign(window, {
       setWorkspaceRowsForTesting(project.repoSlug, getCloudWorkspaceRows().filter(row => row.repoSlug === project.repoSlug));
     }
     notifyProjectsChanged();
+    // Home and Customize stay; any other page lands on Create, which shows
+    // the new owner's sidebar (Home has none since the icon rail).
+    const landOwnerPage = () => {
+      const current = useWorkspaceStore.getState().activePage;
+      useWorkspaceStore.getState().dispatch({
+        type: "SET_ACTIVE_PAGE",
+        page: current === "dashboard" || current === "customize" ? current : "create",
+      });
+    };
     setActiveOrganizationSelection(organizationId, false);
-    useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+    landOwnerPage();
     Object.assign(window, { appSidebarSelectOwner: (id: string | null) => {
       setActiveOrganizationSelection(id, id === null);
-      useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+      landOwnerPage();
     }, appSidebarSetCloudStatus: (key: string, status: string) => {
       const prior = cloudWorkspaceDocument(parseCloudWorkspaceKey(key)!)!;
       acceptCloudWorkspaceDocument({ ...prior, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
@@ -502,6 +512,7 @@ const { useWorkspaceStore } = await import("../state/store");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
 const { ShellFrame } = await import("../shell/shell-frame");
+const { sidebarPeekShown, useSidebarPeekPhase } = await import("../shell/sidebar-peek");
 const { ShellTabStrip } = await import("../shell/shell-tab-strip");
 const { useActiveWorkspace } = await import("../state/use-active-workspace");
 const { useSessionsStore, BLANK } =
@@ -876,13 +887,17 @@ function Harness() {
   const { workspace: activeWorkspace } = useActiveWorkspace();
   // Mirrors MainShellBody: the title bar, sidebar column and island panel.
   const collapsed = useSidebarCollapsed();
+  // Home and Customize have no sidebar, as in MainShellBody.
+  const sidebarAvailable = page !== "customize" && page !== "dashboard" && !(page === "repo" && !repoProject);
+  const peeking = sidebarPeekShown(useSidebarPeekPhase());
   return (
     <div className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />
       {shortcutHarness && <ShortcutReference />}
       <ShellFrame
-        sidebar={<AppSidebar hidden={page === "settings" || collapsed} />}
+        sidebar={<AppSidebar hidden={page === "settings" || ((collapsed || !sidebarAvailable) && !peeking)} />}
         sidebarNavActive={page === "settings"}
+        sidebarAvailable={sidebarAvailable}
         tabStrip={<ShellTabStrip />}
       >
       <main
