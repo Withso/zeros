@@ -1,6 +1,28 @@
 import { expect, it, onTestFinished } from "vitest";
 import { rehearsal, provision, stagingTarget } from "./staging-run";
-import { startStage } from "./staging-worker";
+import { bundle, config, startStage } from "./staging-worker";
+import { localRuntime } from "./workerd";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// The root test job installs Relay and workerd. Only explicit rehearsals
+// use Wrangler from the independently installed website.
+async function testStage(
+  keys: ReturnType<typeof provision>,
+  mode: true | "drain" = true,
+) {
+  const worker = await bundle(keys);
+  onTestFinished(worker.dispose);
+  const settings = config(keys, mode);
+  const runtime = localRuntime(
+    worker.dir,
+    readFileSync(join(worker.dir, settings.main), "utf8"),
+    settings.vars,
+  );
+  onTestFinished(() => runtime.dispose());
+  const { origin } = await runtime.ready;
+  return rehearsal(origin, keys);
+}
 
 it("only connects to the dedicated Worker or a numeric loopback rehearsal", () => {
   for (const url of [
@@ -17,19 +39,14 @@ it("only connects to the dedicated Worker or a numeric loopback rehearsal", () =
 
 it("refuses unsigned requests, cross-run signatures, substitutions and out-of-range slots", async () => {
   const keys = provision();
-  const stage = await startStage(keys);
-  onTestFinished(stage.close);
-  const run = rehearsal(stage.origin, keys);
-  const url = stage.origin + "/reserve";
+  const run = await testStage(keys);
+  const url = run.origin + "/reserve";
   const request = (headers: Record<string, string>) =>
     fetch(url, { method: "POST", headers });
   expect((await request({})).status).toBe(401);
   expect(
-    (
-      await request(
-        rehearsal(stage.origin, provision()).headers("/reserve", "0"),
-      )
-    ).status,
+    (await request(rehearsal(run.origin, provision()).headers("/reserve", "0")))
+      .status,
   ).toBe(401);
   expect(
     (await request({ ...run.headers("/reserve", "0"), "x-slot-number": "1" }))
@@ -41,9 +58,7 @@ it("refuses unsigned requests, cross-run signatures, substitutions and out-of-ra
 
 it("issues and deletes synthetic rooms, stopping new reservations before pausing traffic", async () => {
   const keys = provision();
-  const stage = await startStage(keys);
-  onTestFinished(stage.close);
-  const run = rehearsal(stage.origin, keys);
+  const run = await testStage(keys);
   const room = await run.reserve(99);
   expect((await room.register()).status).toBe(201);
   expect((await run.post("/freeze")).status).toBe(204);
@@ -74,7 +89,6 @@ it.skipIf(process.env.ZEROS_REHEARSE_RELAY !== "1")(
 it("keeps credentials out of the deployment package and refuses shared targets", async () => {
   const { checkTarget, credentials, runStage } =
     await import("./staging-deploy");
-  const { config } = await import("./staging-worker");
   const keys = provision();
   const settings = config(keys, true);
   expect(settings.name).toBe("zeros-relay-staging");
@@ -138,9 +152,7 @@ it("requires fresh duration headroom for the whole fleet before any live deploym
 
 it("leaves only cleanup and counters available during immediate drain", async () => {
   const keys = provision();
-  const stage = await startStage(keys, "drain");
-  onTestFinished(stage.close);
-  const run = rehearsal(stage.origin, keys);
+  const run = await testStage(keys, "drain");
   expect((await run.post("/ready", "", "1")).status).toBe(409);
   expect((await run.post("/reserve", "0")).status).toBe(503);
   expect((await run.post("/register")).status).toBe(503);

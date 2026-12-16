@@ -94,6 +94,8 @@ Run these at the repository root. Both use disposable loopback fixtures.
 
 ## Disposable staging rehearsal
 
+Run `npm ci --prefix apps/web` to install the pinned Wrangler CLI for the
+manual rehearsals. The ordinary test suite uses Relay’s own workerd runtime.
 Use the following commands from the repository root. The CLI requires an
 explicit mode. No push, test or build deploys this Worker.
 
