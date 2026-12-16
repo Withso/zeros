@@ -395,6 +395,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Deletes the old runner, then runs the parity tests."].exists)
         XCTAssertTrue(app.buttons["Deny"].exists)
         XCTAssertTrue(app.buttons["Allow for this chat"].exists)
+        // On a slow runner the chat is still settling at its end when the card appears; an audit taken then fails
+        // Contrast on whatever text is sliding under the View PR chip and the card's quieter lines.
+        waitUntilStill(approval)
         try auditNamingIssues(app)
         app.buttons["Allow once"].tap()
         XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
