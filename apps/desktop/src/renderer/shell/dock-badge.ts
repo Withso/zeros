@@ -27,6 +27,25 @@ export function dockBadgeCount(
   return count;
 }
 
+/** A workspace's row would read Needs input, Needs approval or Plan ready:
+ * the rail's Workspaces badge while the list is not on screen. */
+export function anyWorkspaceNeedsYou(
+  workspaces: readonly Workspace[],
+  signalOf: (workspace: Workspace) => SidebarWorkspaceSignal,
+): boolean {
+  return workspaces.some((workspace) => {
+    const signal = signalOf(workspace);
+    return sidebarRowStatus({
+      archiving: false,
+      setupFailed: !!signal.setupFailed,
+      cloudStatus: signal.cloudError ? "error" : null,
+      awaiting: signal.awaiting,
+      working: signal.working,
+      unread: signal.unread,
+    })?.tone === "attention";
+  });
+}
+
 let sent: number | null = null;
 
 /** Main shows the count on the Dock icon while agent notifications are on. */

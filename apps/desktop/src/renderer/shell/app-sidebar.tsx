@@ -2,28 +2,30 @@ import { bootTimeline } from "../platform/observability/boot-timeline";
 import { useOrganizationProjects } from "../state/use-organization-projects";
 import { projectDisplayName, projectGroupLookup } from "../state/project-identity";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
-import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 // ============================================
 // COMPONENT: AppSidebar
-// PURPOSE: The app's single left navigation — window chrome, organization,
-//          Home destinations, Create, and every workspace, grouped by
-//          repository (default), lifecycle status or as one mixed list.
+// PURPOSE: The app's left navigation — window chrome, the icon rail
+//          (organization, Home, Customize, Create, Workspaces, Search,
+//          Settings, profile) and every workspace, grouped by repository
+//          (default), lifecycle status or as one mixed list.
 // USED IN: MainShellBody (app-shell.tsx) on every page, inside ShellFrame's
-//          sidebar column. Settings fills that column with its own section
-//          nav, so the sidebar stays mounted but hidden and inert there.
+//          sidebar column; the rail and the title-bar segment are portalled
+//          into the frame's slots. Settings fills the column with its own
+//          section nav, and Home and Customize have none, so the list stays
+//          mounted but hidden and inert there.
 // ============================================
 //
-//   ┌──────────────────────────────┐
-//   │ ● ● ● [▯]        [cpu][←][→] │  title bar segment (portalled, 38px)
-//   │ ▭ Local ⌄                 [⌕] │  organization switcher, Search (⌘K)
-//   │ Home · Customize · Create     │  destinations (Create is an action)
-//   │ ───────────────────────────── │
-//   │ Workspaces                [⋯] │  Group / Filter / Sort by
-//   │ [W] Zeros          [⚙][⋯] [+] │  Repository grouping
-//   │     ⎇ atlanta          +12 ✎  │  workspace rows
-//   │ ───────────────────────────── │
-//   │ (A) you@example.com    [?][⚙] │  profile, Help, Settings
-//   └──────────────────────────────┘
+//   ┌────┬──────────────────────────────┐
+//   │ ● ● ● [▯]             [cpu][←][→] │  title bar segment (portalled, 38px)
+//   │ [A] │ My workspaces           [⋯] │  rail (portalled) │ Group / Filter / Sort by
+//   │ ⌂   │ [W] Zeros       [⚙][⋯] [+] │  Repository grouping
+//   │ ▦   │     ⎇ atlanta       +12 ✎  │  workspace rows
+//   │ +   │                             │
+//   │ ➤   │                             │  Workspaces: dock or fold this list
+//   │ ⌕   │                             │
+//   │ ⚙   │                             │
+//   │ (A) │                             │  profile menu
+//   └────┴──────────────────────────────┘
 //
 // It also owns the navigation keepers the former top bar owned: project sync,
 // settings prefetch, run-activity sync, idle file warming, and validation of a
@@ -38,24 +40,16 @@ import React, {
   useRef,
   useState,
 } from "react";
-import {
-  Blocks,
-  Folder,
-  House,
-  Plus,
-  Search,
-  Settings,
-} from "lucide-react";
+import { Folder } from "lucide-react";
 
 import { type Workspace } from "../platform/git";
 import { trackWorkspaceOpened } from "../platform/observability/analytics/agent-events";
 import { isElectron, isLocalDevelopment, useNativeRuntime } from "../platform/runtime";
-import { dockBadgeCount, useDockBadge } from "./dock-badge";
+import { anyWorkspaceNeedsYou, dockBadgeCount, useDockBadge } from "./dock-badge";
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAuth } from "../features/auth";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
 import { newestUnreadChatInFolder } from "../features/agent/chat-unread";
-import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
   prefetchSettingsForRepo,
   usePrefetchSettings,
@@ -63,9 +57,9 @@ import {
 import { filterRowsForOrganization, localWorkShowsEverywhere, personalCloudApplicabilityState } from "../features/team/organization-capabilities";
 import { isDeviceOrganizationEntry } from "../features/team/personal-organization";
 import { OrganizationSwitcher } from "../features/team/organization-switcher";
-import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { requestAppPalette } from "./palette-requests";
-import { SidebarHelpMenu } from "./sidebar-help-menu";
+import { ProfileMenu, type ProfileSession } from "./profile-menu";
+import { RAIL_ITEM_CLS, SHELL_RAIL_PX, ShellRail, type RailPage } from "./shell-rail";
 import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganizationContext } from "../features/team/team-store";
 import { useMyUserId, useSharingOrganization } from "../platform/team-sharing-state";
 import { useSharingOwners, useSharingSections } from "../state/cloud-workspace-creators";
@@ -136,9 +130,17 @@ import {
 } from "./prefetch-workspace-surface";
 import { ResourceMonitor } from "./resource-monitor";
 import { useAppSidebarResourceSlot, useAppSidebarWidthCss } from "./app-sidebar-width";
-import { sidebarCollapseAnimates, useSidebarCollapsed } from "./sidebar-collapsed";
+import { sidebarCollapseAnimates, toggleSidebarCollapsed, useSidebarCollapsed } from "./sidebar-collapsed";
+import {
+  closeSidebarPeek,
+  dockSidebarPeek,
+  enterPeekIcon,
+  leavePeekIcon,
+  sidebarPeekShown,
+  useSidebarPeekPhase,
+} from "./sidebar-peek";
 import { useShellSlots } from "./shell-frame";
-import { connectShellTabs, openNewShellTab } from "./shell-tabs-store";
+import { connectShellTabs, openNewShellTab, showLastWorkspaceTab } from "./shell-tabs-store";
 import {
   setRepositoryCollapsed,
   useCollapsedRepositories,
@@ -210,8 +212,6 @@ import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
-import { Avatar, AvatarFallback } from "@/renderer/shared/ui/primitives/avatar";
-import { initialsOf } from "@/renderer/shared/lib/initials";
 
 // --- CONSTANTS ---
 
@@ -344,7 +344,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   const folderDrop = useProjectFolderDrop();
   const openWorkspace = useOpenWorkspace();
   const archiveWorkspace = useArchiveWorkspace();
-  const { status: authStatus, session, email, userId } = useAuth();
+  const { status: authStatus, session, email, userId, signOut, startBrowserSignIn } = useAuth();
   const personalCloudApplicability = personalCloudApplicabilityState({
     unifiedWorkspacesEnabled: isFeatureEnabled("unified-workspaces"),
     cloudWorkspacesEnabled: isFeatureEnabled("cloud-workspaces"),
@@ -512,9 +512,10 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     return next;
   }), []);
   const view = preferences.view;
-  // The Dock badge reads these signals while the sidebar is collapsed or Settings shows.
+  // The Dock badge and the rail's Workspaces badge read these signals while
+  // the list is not on screen too.
   const dockBadge = isElectron();
-  const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden || dockBadge);
+  const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, true);
   // The row's own status inputs, so Group and Filter › Status agree with it.
   const signalOfWorkspace = useWorkspaceStatusSignals(realWorkspaces, signalLookup);
   const dockBadgeTotal = useMemo(
@@ -522,6 +523,10 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     [dockBadge, hiddenPlacements, realWorkspaces, signalOfWorkspace],
   );
   useDockBadge(dockBadgeTotal);
+  const workspacesAttention = useMemo(
+    () => hidden && anyWorkspaceNeedsYou(rowsShownForPlacements(realWorkspaces, hiddenPlacements), signalOfWorkspace),
+    [hidden, hiddenPlacements, realWorkspaces, signalOfWorkspace],
+  );
   // "Setup failed" reports one event: once an agent starts working on the
   // workspace or another status takes its place, it has been answered. Only a
   // change seen after the failure counts, so a failure that lands while an
@@ -957,7 +962,23 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
 
   const { live: resourceSummary, cached: cachedResourceSlot } = useAppSidebarResourceSlot();
   const collapsed = useSidebarCollapsed();
-  const { windowControls } = useShellSlots();
+  const { windowControls, rail, sidebarAvailable } = useShellSlots();
+  const docked = sidebarAvailable && !collapsed;
+  const peeking = sidebarPeekShown(useSidebarPeekPhase());
+  // The list can peek wherever it is not on screen, except over Settings'
+  // own section nav.
+  const canPeek = activePage !== "settings" && !docked;
+  const railPage: RailPage =
+    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "settings"
+      ? effectiveActivePage
+      : effectiveActivePage === "create" ? null : "workspaces";
+  const profileSession: ProfileSession | null = isLocalDevelopment()
+    ? null
+    : authStatus === "authenticated"
+      ? { action: "log-out", run: () => void signOut() }
+      : authStatus === "unauthenticated"
+        ? { action: "sign-in", run: () => void startBrowserSignIn() }
+        : null;
   const sidebarWidthCss = useAppSidebarWidthCss();
   const displayName = session?.user.name ?? null;
 
@@ -1210,10 +1231,10 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
           data-tauri-drag-region
           data-window-controls=""
           className={cn("flex h-full shrink-0 items-center gap-0.5 pr-1.5", sidebarCollapseAnimates() && "duration-slow ease-move transition-[min-width] motion-reduce:transition-none")}
-          style={{ minWidth: collapsed ? 0 : sidebarWidthCss }}
+          style={{ minWidth: docked ? `calc(${SHELL_RAIL_PX}px + ${sidebarWidthCss})` : 0 }}
         >
           <div className={TRAFFIC_LIGHT_RESERVE_CLS} aria-hidden="true" />
-          <SidebarToggleButton collapsed={collapsed} />
+          <SidebarToggleButton collapsed={!docked} unavailable={!sidebarAvailable} />
           <div className="ml-auto flex h-full shrink-0 items-center gap-0.5">
             {!hidden && (
               <ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />
@@ -1229,101 +1250,59 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         </div>,
         windowControls,
       )}
+      {rail && createPortal(
+        <ShellRail
+          page={railPage}
+          organization={
+            <OrganizationSwitcher
+              variant="rail"
+              triggerClassName={RAIL_ITEM_CLS}
+              onOrganizationChanged={restoreOrganizationDestination}
+            />
+          }
+          profile={
+            <ProfileMenu
+              className={cn(RAIL_ITEM_CLS, "rounded-full")}
+              name={displayName}
+              email={email}
+              session={profileSession}
+            />
+          }
+          createDraft={showCreateDraft}
+          workspacesAttention={workspacesAttention}
+          onHome={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" })}
+          onCustomize={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" })}
+          onCreate={handleCreateWorkspace}
+          workspacesOpen={peeking}
+          workspacesTooltip={!peeking}
+          onWorkspacesPointerEnter={() => {
+            if (canPeek) enterPeekIcon();
+          }}
+          onWorkspacesPointerLeave={leavePeekIcon}
+          onWorkspaces={() => {
+            // The sidebar belongs to Workspaces: dock or fold it where the
+            // page has it, else go back to the workspace tab last on screen.
+            const listPage = sidebarAvailable && activePage !== "settings";
+            if (listPage && dockSidebarPeek()) return;
+            closeSidebarPeek({ instant: true });
+            if (listPage) toggleSidebarCollapsed();
+            else showLastWorkspaceTab();
+          }}
+          onSearch={() => requestAppPalette("commands")}
+          onSettings={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" })}
+        />,
+        rail,
+      )}
       <Surface
         as="nav"
         kind="sidebar"
-        className="flex min-w-0 flex-1 flex-col overflow-hidden"
+        className={cn(
+          "flex min-w-0 flex-1 flex-col overflow-hidden",
+          // Peeking over the island, rows hover on the raised surface.
+          peeking && "bg-transparent [--surface-hover:var(--bg1-raised-hover)]",
+        )}
         aria-label="Workspace navigation"
       >
-        <div className="flex shrink-0 flex-col gap-1 px-2">
-          {/* Search ends the organization row: the visible way into ⌘K. */}
-          <div className="flex h-8 min-w-0 items-center gap-1">
-            <div className="flex min-w-0 flex-1">
-              <OrganizationSwitcher
-                onOrganizationChanged={restoreOrganizationDestination}
-                onOpenSettings={() =>
-                  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" })
-                }
-              />
-            </div>
-            <Tooltip label="Search" shortcut="⌘K">
-              <IconButton
-                type="button"
-                size="standard"
-                label="Search"
-                aria-keyshortcuts="Meta+K"
-                className="text-fg3 hover:text-fg1 shrink-0"
-                data-sidebar-search=""
-                onClick={() => requestAppPalette("commands")}
-              >
-                <Search strokeWidth={1.5} />
-              </IconButton>
-            </Tooltip>
-          </div>
-          {/* Destinations sit 2px apart, like the workspace list's rows. */}
-          <div className="flex flex-col gap-0.5">
-            {/* Home is the Dashboard: every live workspace across repositories. */}
-            <Button
-              type="button"
-              variant="ghost"
-              aria-current={
-                effectiveActivePage === "dashboard" ? "page" : undefined
-              }
-              data-state={
-                effectiveActivePage === "dashboard" ? "active" : "inactive"
-              }
-              className={SIDEBAR_ENTRY_CLS}
-              onClick={() =>
-                dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" })
-              }
-            >
-              <House strokeWidth={1.5} />
-              <span className="truncate">Home</span>
-            </Button>
-            {/* Agent capabilities (MCP now; Skills / Plugins later), scoped User
-              or per-repo inside the page itself. */}
-            <Button
-              type="button"
-              variant="ghost"
-              aria-current={
-                effectiveActivePage === "customize" ? "page" : undefined
-              }
-              data-state={
-                effectiveActivePage === "customize" ? "active" : "inactive"
-              }
-              className={SIDEBAR_ENTRY_CLS}
-              onClick={() =>
-                dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" })
-              }
-            >
-              <Blocks strokeWidth={1.5} />
-              <span className="truncate">Customize</span>
-            </Button>
-            {/* An action, not a destination: Create never reads as selected,
-              whether it or a repository's + opened the Create page. */}
-            <Button
-              type="button"
-              variant="ghost"
-              className={cn(SIDEBAR_ENTRY_CLS, "[&_[data-draft-icon]]:size-3")}
-              aria-label="Create workspace"
-              aria-description={showCreateDraft ? "Unsent draft" : undefined}
-              onClick={handleCreateWorkspace}
-              aria-keyshortcuts="Meta+N"
-            >
-              <Plus strokeWidth={1.5} />
-              <span className="truncate">Create</span>
-              <span className="ml-auto inline-flex size-4 shrink-0 items-center justify-center">
-                {showCreateDraft && <ComposerDraftIndicator />}
-              </span>
-            </Button>
-          </div>
-        </div>
-
-        <div
-          className="bg-border1 mx-2 mt-2 h-px shrink-0"
-          aria-hidden="true"
-        />
-
         <div className="sr-only" role="status" aria-live="polite" data-sidebar-status-announcer="">
           {statusAnnouncement}
         </div>
@@ -1415,34 +1394,6 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
           </div>
         </div>
 
-        {/* Profile row — identity + the Settings entry point (⌘, works too).
-            A fixed 48px whether or not there is an email line. */}
-        <div className="border-border1 mx-2 flex h-12 shrink-0 items-center gap-2 border-t px-1">
-          <Avatar size="sm" aria-hidden="true">
-            <AvatarFallback>{initialsOf(displayName?.trim() || email)}</AvatarFallback>
-          </Avatar>
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="text-fg1 truncate text-xs leading-4">
-              {displayName ?? email ?? "Not signed in"}
-            </span>
-            {displayName && email && (
-              <span className="text-fg3 truncate text-3xxs leading-4">{email}</span>
-            )}
-          </span>
-          <SidebarHelpMenu className="text-fg2 hover:text-fg1 data-[state=open]:text-fg1 shrink-0" />
-          <IconButton
-            type="button"
-            size="standard"
-            label="Open settings"
-            data-state={activePage === "settings" ? "active" : "inactive"}
-            className="text-fg2 hover:text-fg1 data-[state=active]:text-fg1 shrink-0"
-            onClick={() =>
-              dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" })
-            }
-          >
-            <Settings size={16} strokeWidth={1.5} />
-          </IconButton>
-        </div>
       </Surface>
     </div>
   );
