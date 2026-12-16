@@ -259,15 +259,30 @@ database("execution material ownership and pins", () => {
         VALUES($1,$3,$4,$5,true,NULL),($2,$3,$4,$5,false,'Work')`, [fallback, work, id, f.organizationId, f.viewer.id]);
       const running = await started("running");
       expect((await authorize(running.contextId, id)).status).toBe(200);
-      expect(authorization.mock.lastCall?.[4]).toBeNull();
+      // The turn records the Default it started with (0324), so it keeps it too.
+      expect(authorization.mock.lastCall?.[4]).toBe(fallback);
       await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: work });
       expect((await authorize(running.contextId, id)).status).toBe(200);
-      expect(authorization.mock.lastCall?.[4]).toBeNull();
+      expect(authorization.mock.lastCall?.[4]).toBe(fallback);
       const next = await started("next");
       expect((await authorize(next.contextId, id)).status).toBe(200);
       expect(authorization.mock.lastCall?.[4]).toBe(work);
       // And back: the next turn keeps the Work account through a return to the Default.
       await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: null });
+      expect((await authorize(next.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBe(work);
+    });
+
+    it("keeps a running turn's Default when another account becomes the Default, and uses the new one from the next turn", async () => {
+      const { mcp, id, authorization } = await setup();
+      const fallback = randomUUID(), work = randomUUID();
+      await pool.query(`INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label)
+        VALUES($1,$3,$4,$5,true,NULL),($2,$3,$4,$5,false,'Work')`, [fallback, work, id, f.organizationId, f.viewer.id]);
+      const running = await started("running");
+      await mcp.updateAccount(f.organizationId, f.viewer.id, id, work, { isDefault: true });
+      expect((await authorize(running.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBe(fallback);
+      const next = await started("next");
       expect((await authorize(next.contextId, id)).status).toBe(200);
       expect(authorization.mock.lastCall?.[4]).toBe(work);
     });
