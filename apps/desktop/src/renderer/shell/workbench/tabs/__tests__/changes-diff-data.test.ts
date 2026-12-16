@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { conflictAnnotations } from "@/renderer/features/code-review/merge-conflict-pierre";
 import { gitDiff } from "@/renderer/platform/git";
-import { readWorkspaceFile } from "@/renderer/platform/files";
+import { readWorkspaceBlobImage, readWorkspaceFile } from "@/renderer/platform/files";
 import { resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-data-cache";
 
 import {
@@ -42,7 +42,7 @@ import {
 } from "../changes-diff-options";
 
 vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
-vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
+vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn(), readWorkspaceBlobImage: vi.fn() }));
 
 const JSDOM = (
   createRequire(import.meta.url)("jsdom") as {
@@ -487,6 +487,23 @@ describe("Changes complete diff data", () => {
     expect(b).toMatchObject({ patch: "", hash: "h" });
     expect(c).toBe(binary);
     expect(d).toBe(conflict);
+  });
+
+  it("loads a changed image's pictures instead of saying a binary file changed", async () => {
+    const patch = "diff --git a/logo.png b/logo.png\nindex 1a2b3c4..5d6e7f8 100644\nBinary files a/logo.png and b/logo.png differ\n";
+    const file: ChangedFile = { path: "logo.png", status: "modified", additions: 0, deletions: 0, patch, binary: true };
+    const other: ChangedFile = { ...file, path: "font.woff2" };
+    expect(initialChangesDiff(file)).toEqual({ loading: true });
+    expect(initialChangesDiff(other)).toEqual({ message: "Binary file changed" });
+    vi.mocked(readWorkspaceBlobImage).mockImplementation(async (_cwd, path, blob) => ({ kind: "image", path, bytes: 3, dataUrl: `data:image/png;base64,${blob}`, blobId: blob }));
+    const query = { workspaceId: "workspace", path: file.path, diffScope: "commit" as const, diffSha: "abc" };
+    expect(await loadChangesDiffData(changesDiffDataKey(query, file, 0), query, file, "/repo")).toEqual({
+      images: {
+        before: { src: "data:image/png;base64,1a2b3c4", bytes: 3 },
+        after: { src: "data:image/png;base64,5d6e7f8", bytes: 3 },
+      },
+    });
+    expect(gitDiff).not.toHaveBeenCalled();
   });
 
   it("keeps the size cap as a last resort when a first-draw patch exceeds the display limit", async () => {

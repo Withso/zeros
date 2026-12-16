@@ -154,3 +154,19 @@ it("returns metadata for 200 MB media and reads only the requested revision's ra
   await expect(files.handle("file.readRange", { path: "large.mp4", version: result.media.version, offset: 0, length: 4 })).rejects.toThrow();
   expect(await files.handle("file.read", { path: "large.mp4", includeVideo: true, streamMedia: true })).toMatchObject({ kind: "too-large" });
 });
+
+it("reads an image as Git stored it, byte for byte, by its blob id", async () => {
+  const { scope, root, git } = await repositoryFixture();
+  const files = new FileService(scope);
+  const old = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xc3]);
+  await writeFile(join(root, "logo.png"), old);
+  await git("add", "logo.png"); await git("commit", "-m", "logo");
+  const blob = (await git("rev-parse", "HEAD:logo.png")).trim();
+  await writeFile(join(root, "logo.png"), Buffer.from([1, 2, 3]));
+  expect(await files.handle("file.read", { path: "logo.png", blob: blob.slice(0, 9) }))
+    .toEqual({ kind: "image", path: "logo.png", bytes: old.length, dataUrl: `data:image/png;base64,${old.toString("base64")}`, blobId: blob });
+  expect(await files.handle("file.read", { path: "logo.png", blob: "0123456789abcdef" }))
+    .toEqual({ kind: "error", path: "logo.png", bytes: 0, error: "This version isn't stored in Git." });
+  await expect(files.handle("file.read", { path: "readme.txt", blob })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await expect(files.handle("file.read", { path: "logo.png", blob: "--output=x" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+});

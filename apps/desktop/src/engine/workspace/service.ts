@@ -1,3 +1,4 @@
+import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
@@ -4546,6 +4547,7 @@ export class WorkspaceService {
               "refusing to read a secret/credential file over a remote connection",
           });
         }
+        if (params.blob !== undefined) return readBlobImage(cwd, rel, params.blob, { remote });
         // readWorkspaceFile re-checks the RESOLVED + realpath target so a
         // collapsing path ('.env/.') or an innocuously-named symlink can't leak.
         const read = readWorkspaceFile(cwd, rel, { remote, includeVideo: params.includeVideo === true, streamMedia: params.streamMedia === true });
