@@ -48,11 +48,11 @@ describe("followShellDestination", () => {
     expect(state.activeId).toBe("t1");
   });
 
-  it("opens a new tab right after the active one when asked", () => {
+  it("opens a new tab at the end of the strip when asked", () => {
     let state = open(ws("/a"), ws("/b"));
     state = { ...state, activeId: "t1" };
     state = followShellDestination(state, ws("/c"), { newTab: true, layout, makeId: () => "n" });
-    expect(kinds(state)).toEqual(["/a", "/c", "/b"]);
+    expect(kinds(state)).toEqual(["/a", "/b", "/c"]);
     expect(state.activeId).toBe("n");
   });
 
@@ -60,7 +60,7 @@ describe("followShellDestination", () => {
     let state = open(ws("/a"), ws("/b"));
     state = { ...state, activeId: "t1" };
     state = followShellDestination(state, { kind: "settings" }, { layout, makeId: () => "s" });
-    expect(kinds(state)).toEqual(["/a", "settings", "/b"]);
+    expect(kinds(state)).toEqual(["/a", "/b", "settings"]);
     state = followShellDestination(state, ws("/a"), { layout, makeId: ids() });
     expect(kinds(state)).toEqual(["/a", "/b"]);
     expect(state.activeId).toBe("t1");

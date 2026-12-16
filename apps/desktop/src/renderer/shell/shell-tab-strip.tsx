@@ -34,6 +34,7 @@ import { useWorkspaceStore } from "../state/store";
 import { useProjects } from "../state/use-projects";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { cn } from "../shared/ui/cn";
+import { prefersReducedMotion } from "../shared/ui/motion/soft-motion";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -67,6 +68,61 @@ const TAB_GAP_PX = 2;
 const STRIP_CONTROLS_PX = 64;
 /** Travel before a press on a tab becomes a reorder drag. */
 const DRAG_THRESHOLD_PX = 4;
+/** Shell-Anatomy motion: a new tab grows in and a closed tab's neighbours
+ * close the gap (--duration-slow, --ease-move); a reorder slides the others
+ * over (--duration-base). Web Animations take numbers, so these mirror the
+ * motion tokens in styles/zeros-tokens.css. */
+const TAB_MOVE_MS = 200;
+const TAB_REORDER_MS = 150;
+const TAB_EASE_MOVE = "cubic-bezier(0.4, 0, 0.2, 1)";
+
+/** Animates the tab list when its tabs change: new tabs grow in, the rest
+ * slide from where they were (FLIP, measured against the list so a sidebar
+ * slide or a window resize never reads as a move). The first paint, an
+ * organization switch and Reduce Motion stay instant. */
+function useTabStripMotion(list: { current: HTMLDivElement | null }, ids: readonly string[], dragging: string | null): void {
+  const positions = useRef<Map<string, number> | null>(null);
+  const key = ids.join("\n");
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (!node) return;
+    const origin = node.getBoundingClientRect().left;
+    const next = new Map<string, number>();
+    const elements = new Map<string, HTMLElement>();
+    for (const element of node.querySelectorAll<HTMLElement>("[data-shell-tab-id]")) {
+      const id = element.dataset.shellTabId!;
+      next.set(id, element.getBoundingClientRect().left - origin);
+      elements.set(id, element);
+    }
+    const before = positions.current;
+    positions.current = next;
+    if (!before || prefersReducedMotion()) return;
+    const kept = [...next.keys()].filter((id) => before.has(id));
+    if (kept.length === 0) return;
+    const reordered = kept.length === before.size && kept.length === next.size;
+    const duration = reordered ? TAB_REORDER_MS : TAB_MOVE_MS;
+    const easing = TAB_EASE_MOVE;
+    for (const [id, element] of elements) {
+      if (id === dragging) continue;
+      const was = before.get(id);
+      if (was === undefined) {
+        element.animate(
+          [
+            { opacity: 0, maxWidth: "0px", minWidth: "0px", paddingLeft: "0px", paddingRight: "0px" },
+            { opacity: 1, maxWidth: `${element.getBoundingClientRect().width}px`, minWidth: "0px" },
+          ],
+          { duration, easing },
+        );
+        continue;
+      }
+      const delta = was - next.get(id)!;
+      if (Math.abs(delta) < 0.5) continue;
+      element.animate([{ transform: `translateX(${delta}px)` }, { transform: "translateX(0)" }], { duration, easing });
+    }
+    // Keys only: a re-render with the same tabs measures nothing new.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+}
 
 const TAB_CLS =
   "group/tab relative flex h-[26px] min-w-0 shrink items-center gap-1.5 rounded-md pr-1 pl-2 text-3xxs leading-4 font-semibold text-fg3 outline-none transition-colors duration-fast ease-standard focus-visible:ring-1 focus-visible:ring-accent data-[state=inactive]:hover:bg-nav-bg-hover data-[state=inactive]:hover:text-fg2 data-[state=active]:bg-bg2 data-[state=active]:text-fg1";
@@ -121,6 +177,7 @@ export function ShellTabStrip() {
     return head;
   }, [tabs, fit, activeId]);
   const hidden = tabs.filter((tab) => !shown.includes(tab));
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const activeTab = tabs.find((tab) => tab.id === activeId);
   const currentProjectId = useWorkspaceStore((state) =>
@@ -130,6 +187,8 @@ export function ShellTabStrip() {
   // Pointer reorder: the drop lands where the pointer crosses a neighbour's middle.
   const drag = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
+  const shownIds = useMemo(() => shown.map((tab) => tab.id), [shown]);
+  useTabStripMotion(listRef, shownIds, dragging);
   const onPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>, id: string) => {
     if (event.button !== 0 || (event.target as Element).closest("button")) return;
     drag.current = { id, startX: event.clientX, moved: false };
@@ -195,6 +254,7 @@ export function ShellTabStrip() {
       className="flex h-full min-w-0 flex-1 items-center gap-0.5 pr-2"
     >
       <div
+        ref={listRef}
         role="tablist"
         aria-label="Workspace tabs"
         className={cn(
