@@ -15,7 +15,7 @@ import type { McpProbeResult } from "../mcp-server-editor";
 
 let host: HTMLDivElement;
 let root: Root;
-let actions: { [K in Exclude<keyof McpServerDrawerActions, "accounts">]-?: ReturnType<typeof vi.fn> };
+let actions: { [K in Exclude<keyof McpServerDrawerActions, "onOpenLogs" | "accounts">]-?: ReturnType<typeof vi.fn> };
 let accountActions: { [K in keyof McpAccountsActions]-?: ReturnType<typeof vi.fn> };
 
 const render = (row: McpRow, extra: {
@@ -794,6 +794,26 @@ describe("the server drawer", () => {
       await render(shared({ accounts }), { repositories });
       expect(section("Your account")!.querySelector('[aria-label="Account in acme/app"]')).toBeNull();
     });
+  });
+
+  it("shows the command and its last output when a command server couldn't start, and opens its logs (States #4, Accounts #3)", async () => {
+    const failure = { at: "2026-12-16T10:00:00.000Z", detail: "The command exited with code 1.", lines: ["npm ERR! code ENOTFOUND", "npm ERR! network request failed"] };
+    const row = localRows({ servers: [{ name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp"] }],
+      gateway: undefined, view: "local", storage: "local", canEdit: true, logs: [{ name: "playwright", failure }] })[0]!;
+    await render(row);
+    const status = section("Status")!;
+    expect(status.querySelector('[role="status"]')!.textContent).toBe("Couldn’t start");
+    expect(status.textContent).toContain("The command exited with code 1.");
+    expect(status.querySelector("[data-mcp-log]")!.textContent).toBe("$ npx -y @playwright/mcp\nnpm ERR! code ENOTFOUND\nnpm ERR! network request failed");
+    // Open logs only where this Mac keeps a log for the server.
+    expect(await menuItems()).not.toContain("Open logs");
+    const onOpenLogs = vi.fn();
+    await act(async () => root.render(createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
+      createElement(McpServerDrawerContent, { row: { ...row, logPath: "/logs/playwright.log" }, organizationName: null, busy: false, signingIn: false, signInWaiting: false,
+        actions: { ...(actions as unknown as McpServerDrawerActions), onOpenLogs } }))));
+    expect(await menuItems()).toEqual(["Edit", "Reconnect", "Copy configuration", "Open logs", "Remove Playwright"]);
+    await menu("Open logs");
+    expect(onOpenLogs).toHaveBeenCalledOnce();
   });
 
   it("offers Edit, Reconnect, Copy configuration and Remove <name>, and copies no secret values", async () => {
