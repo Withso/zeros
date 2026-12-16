@@ -20,6 +20,8 @@ export type McpServerSource =
   | "imported:user"
   | "imported:repo-local"
   | "imported:workspace-local"
+  /** Imported from another tool's configuration, by the tool's name. */
+  | `imported:tool:${string}`
   | "plugin";
 export type McpChatNoticeReason = "sign-in-expired" | "sign-in-needed" | "failed" | "removed";
 
