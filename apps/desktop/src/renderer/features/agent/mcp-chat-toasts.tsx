@@ -25,6 +25,7 @@ import { McpChatToastList } from "./mcp-chat-toast-list";
 import {
   cloudMcpAddBackAllowed,
   cloudMcpChatToasts,
+  cloudMcpToastMarker,
   cloudMcpToastShown,
   dismissMcpChatToast,
   forgetCloudMcpToastsShown,
@@ -136,14 +137,14 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
     const retired = retiredCloudMcpWaits(mcpChatToastsSnapshot(chatId), cloudToasts);
     for (const toast of retired) dismissMcpChatToast(chatId, toast.key);
     // A Stop that was refused makes the wait current again: show it again then.
-    forgetCloudMcpToastsShown(chatId, retired.map((toast) => toast.serverKey));
+    forgetCloudMcpToastsShown(chatId, retired.map(cloudMcpToastMarker));
   }, [chatId, cloud, cloudToasts]);
 
   useEffect(() => {
     if (!active || !chatId || !cloud) return;
-    const fresh = cloudToasts.filter((candidate) => !cloudMcpToastShown(chatId, candidate.serverKey));
+    const fresh = cloudToasts.filter((candidate) => !cloudMcpToastShown(chatId, cloudMcpToastMarker(candidate)));
     if (!fresh.length) return;
-    markCloudMcpToastsShown(chatId, fresh.map((candidate) => candidate.serverKey));
+    markCloudMcpToastsShown(chatId, fresh.map(cloudMcpToastMarker));
     for (const shown of showMcpChatToasts(chatId, fresh.filter((candidate) => candidate.reason !== "removed"))) claimSignIn(shown, folder);
     // A removed server's toast shows once Zeros knows whether this person may add it back.
     const removed = fresh.filter((candidate) => candidate.reason === "removed");

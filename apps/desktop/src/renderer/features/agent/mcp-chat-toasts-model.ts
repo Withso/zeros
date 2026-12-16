@@ -104,13 +104,20 @@ export async function retryLocalMcpChatServerOrCustomize(
   if (!await retryLocalMcpChatServer(op, serverKey) && stillHere()) openCustomize();
 }
 
-/** A wait for sign-in (D36) is over once the chat moved past it: the agent
- * went on, or the person sent another message. The worker sends nothing when
- * a wait ends (signed in, timed out or stopped), so its note alone is history;
- * a turn that is no longer running (Stop) ends it too. */
+/** A wait for sign-in (D36) is over once the agent went on after it. The
+ * worker sends nothing when a wait ends (signed in, timed out or stopped), so
+ * its note alone is history; a turn that is no longer running (Stop) ends it
+ * too. The person's own messages don't: one sent meanwhile waits in the queue. */
 function waitOver(messages: readonly AgentMessage[], index: number): boolean {
   return messages.slice(index + 1).some((message) =>
-    (message.kind === "text" || message.kind === "tool" || message.kind === "thinking") && !("parentToolId" in message && message.parentToolId));
+    ((message.kind === "text" && message.role !== "user") || message.kind === "tool" || message.kind === "thinking")
+    && !("parentToolId" in message && message.parentToolId));
+}
+
+/** What remembers a cloud toast as shown in its chat: a wait for sign-in has
+ * its own, so a wait after an earlier failure of that server still shows. */
+export function cloudMcpToastMarker(toast: Pick<McpChatToast, "serverKey" | "reason">): string {
+  return toast.reason === "sign-in-expired" ? `${toast.serverKey}:wait` : toast.serverKey;
 }
 
 /** The shown cloud wait toasts that are no longer current. */
@@ -130,8 +137,9 @@ export function cloudMcpChatToasts(messages: readonly AgentMessage[], turn: { ru
     if (message.kind !== "error_notice" || (message.code !== CLOUD_MCP_TOOL_CALL_CODE && message.code !== CLOUD_MCP_SIGN_IN_WAIT_CODE
       && message.code !== CLOUD_MCP_REMOVED_CODE)) continue;
     const failure = CloudMcpFailureSchema.safeParse(message.cloud);
-    if (!failure.success || toasts.has(failure.data.serverId)) continue;
     const waits = message.code === CLOUD_MCP_SIGN_IN_WAIT_CODE;
+    // A current wait takes the server's place from an earlier failure's toast.
+    if (!failure.success || (toasts.has(failure.data.serverId) && !waits)) continue;
     if (waits && (failure.data.reason !== "sign-in-required" || turn.running === false || waitOver(messages, index))) continue;
     if ((failure.data.reason === "removed") !== (message.code === CLOUD_MCP_REMOVED_CODE)) continue;
     const reason: McpChatToastReason = waits ? "sign-in-expired" : failure.data.reason === "removed" ? "removed"
@@ -167,8 +175,9 @@ export function markCloudMcpToastsShown(chatId: string, serverKeys: readonly str
   setSetting(CLOUD_SHOWN_KEY, next.slice(-MAX_SHOWN));
 }
 
-/** Lets these servers' toasts show again in this chat: a retired wait that
- * becomes current again (a Stop that was refused) is shown once more. */
+/** Lets these toasts (by cloudMcpToastMarker) show again in this chat: a
+ * retired wait that becomes current again (a Stop that was refused) is shown
+ * once more. */
 export function forgetCloudMcpToastsShown(chatId: string, serverKeys: readonly string[]): void {
   if (!serverKeys.length) return;
   const raw = getSetting<unknown>(CLOUD_SHOWN_KEY, []);
@@ -200,9 +209,13 @@ export function mcpChatToastsSnapshot(chatId: string | null | undefined): readon
 
 /** Add toasts not already showing in the chat. Returns the ones added. */
 export function showMcpChatToasts(chatId: string, toasts: readonly McpChatToast[]): McpChatToast[] {
-  const current = visible.get(chatId) ?? EMPTY;
-  const added = toasts.filter((toast) => !current.some((shown) => shown.serverKey === toast.serverKey));
+  // A cloud wait for sign-in replaces that server's other toast (D36).
+  const waits = (toast: McpChatToast) => toast.source === "cloud" && toast.reason === "sign-in-expired";
+  const all = visible.get(chatId) ?? EMPTY;
+  const added = toasts.filter((toast) => !all.some((shown) => shown.serverKey === toast.serverKey && (shown.key === toast.key || !waits(toast))));
   if (!added.length) return [];
+  const replaced = new Set(added.filter(waits).map((toast) => toast.serverKey));
+  const current = all.filter((shown) => !replaced.has(shown.serverKey));
   visible.delete(chatId);
   visible.set(chatId, [...current, ...added]);
   for (const key of [...visible.keys()].slice(0, Math.max(0, visible.size - MAX_VISIBLE_CHATS))) visible.delete(key);

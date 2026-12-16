@@ -26,6 +26,7 @@ vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
 
 const { McpChatToasts } = await import("../mcp-chat-toasts");
 const { resetMcpChatToastsForTesting } = await import("../mcp-chat-toasts-model");
+const { CLOUD_MCP_SIGN_IN_WAIT_CODE, cloudFailureMessage } = await import("@zeros/protocol/cloud-v2-relay");
 
 let host: HTMLDivElement;
 let root: Root;
@@ -105,5 +106,28 @@ describe("Retry on a Local chat's toast (C5)", () => {
     await act(async () => fixture.retry!({ retried: false }));
     await flush();
     expect(openCustomize).not.toHaveBeenCalled();
+  });
+});
+
+describe("a cloud chat's wait for sign-in (D36)", () => {
+  const cloud = { source: "mcp" as const, serverId: "33333333-3333-4333-8333-333333333333", reason: "sign-in-required" as const };
+  const wait = { id: "wait", kind: "error_notice", severity: "warning", recoverable: true, createdAt: 1,
+    message: cloudFailureMessage(cloud, "Linear"), cloud, code: CLOUD_MCP_SIGN_IN_WAIT_CODE } as never;
+  const renderCloud = (running: boolean) => act(async () => root.render(createElement(McpChatToasts, {
+    chatId: "chat-c", active: true, cloud: true, running, folder: null, messages: [wait], sessionQuery: null,
+    openCustomize: () => {}, openMcpConnection: () => {},
+  })));
+  const waitToast = () => host.textContent?.includes("Linear needs you to sign in again. The chat waits for it.") ?? false;
+
+  it("goes when Stop ends the turn and comes back when Stop is refused", async () => {
+    await renderCloud(true);
+    await flush();
+    expect(waitToast()).toBe(true);
+    await renderCloud(false);
+    await flush();
+    expect(waitToast()).toBe(false);
+    await renderCloud(true);
+    await flush();
+    expect(waitToast()).toBe(true);
   });
 });

@@ -11,7 +11,7 @@ vi.mock("../../../platform/settings", () => ({
 }));
 
 const {
-  cloudMcpAddBackAllowed, cloudMcpChatToasts, cloudMcpToastShown, dismissMcpChatToast, forgetCloudMcpToastsShown, localMcpChatToasts,
+  cloudMcpAddBackAllowed, cloudMcpChatToasts, cloudMcpToastShown, cloudMcpToastMarker, dismissMcpChatToast, localMcpChatToasts,
   markCloudMcpToastsShown,
   mcpChatToastCopy, mcpChatToastsSnapshot, resetMcpChatToastsForTesting, retiredCloudMcpWaits, retryLocalMcpChatServer,
   retryLocalMcpChatServerOrCustomize, showMcpChatToasts,
@@ -130,18 +130,18 @@ describe("cloud chat notices", () => {
     expect(retiredCloudMcpWaits(shown, cloudMcpChatToasts([wait, resumed])).map((toast) => toast.key)).toEqual([`${linear.serverId}:sign-in-expired`]);
   });
 
-  it("shows a retired wait again when a refused Stop leaves the chat waiting (D36)", () => {
+  it("keeps a wait when the person sends a message meanwhile, and lets it replace that server's earlier failure (D36)", () => {
     const linear = failure("sign-in-required"), wait = note(linear, "Linear", CLOUD_MCP_SIGN_IN_WAIT_CODE);
-    markCloudMcpToastsShown("chat-1", [linear.serverId]);
-    const shown = showMcpChatToasts("chat-1", cloudMcpChatToasts([wait], { running: true }));
-    // Stop is asked: the turn reads as stopped, so the wait toast goes and may show again.
-    const retired = retiredCloudMcpWaits(shown, cloudMcpChatToasts([wait], { running: false }));
-    for (const toast of retired) dismissMcpChatToast("chat-1", toast.key);
-    forgetCloudMcpToastsShown("chat-1", retired.map((toast) => toast.serverKey));
-    expect(mcpChatToastsSnapshot("chat-1")).toEqual([]);
-    // Stop was refused: the turn runs on, still waiting, and the toast comes back.
-    expect(cloudMcpToastShown("chat-1", linear.serverId)).toBe(false);
-    expect(cloudMcpChatToasts([wait], { running: true }).map((toast) => toast.reason)).toEqual(["sign-in-expired"]);
+    const queued: AgentMessage = { id: "queued", kind: "text", role: "user", text: "Also check Jira." } as AgentMessage;
+    expect(cloudMcpChatToasts([wait, queued], { running: true }).map((toast) => toast.reason)).toEqual(["sign-in-expired"]);
+    const earlier = note(failure("server-error"), "Linear", CLOUD_MCP_TOOL_CALL_CODE);
+    const toasts = cloudMcpChatToasts([earlier, wait], { running: true });
+    expect(toasts.map((toast) => toast.reason)).toEqual(["sign-in-expired"]);
+    // Shown apart from the failure's toast, and in its place.
+    expect(cloudMcpToastMarker(toasts[0]!)).toBe(`${linear.serverId}:wait`);
+    showMcpChatToasts("chat-1", cloudMcpChatToasts([earlier], { running: true }));
+    expect(showMcpChatToasts("chat-1", toasts).map((toast) => toast.reason)).toEqual(["sign-in-expired"]);
+    expect(mcpChatToastsSnapshot("chat-1").map((toast) => toast.reason)).toEqual(["sign-in-expired"]);
   });
 
   it("toasts a call to a server removed in Customize with Add back, named as configured (D39)", () => {
