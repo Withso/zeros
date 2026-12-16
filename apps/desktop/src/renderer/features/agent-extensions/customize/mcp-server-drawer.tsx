@@ -26,7 +26,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
 import { SETTINGS_CARD_LIST_CLS, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
-import { disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
+import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft, type RawServer } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
   cloudSecretChanges,
@@ -37,7 +37,11 @@ import {
   mcpConfigurationText,
   mcpServerMetadata,
   moveConfirmText,
+  moveNameClash,
+  moveNameError,
   repositoryAccountChoice,
+  serverNames,
+  suggestedMoveName,
   statusPill,
   toolAccessEnforced,
   toolLabel,
@@ -134,8 +138,9 @@ export interface McpServerDrawerActions {
   onSignOut?: () => void;
   onAddToMine?: () => void;
   /** Move between This computer and Myself, after the inline confirm. A
-   * Myself server's stored secrets come typed again (D76). */
-  onMove?: (toThisComputer: boolean, secrets?: McpSecretChanges) => Promise<boolean>;
+   * Myself server's stored secrets come typed again (D76); `name` is the new
+   * name when the other place already has one by its name (D29). */
+  onMove?: (toThisComputer: boolean, secrets?: McpSecretChanges, name?: string) => Promise<boolean>;
   /** An organization server: the person's own Use switch (D5). */
   onUse?: (use: boolean) => void;
   /** An organization server's admins: whether members can turn it off (D81). */
@@ -152,7 +157,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, localUsedIn = null, waitingForCode = false, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, waitingForCode = false, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -172,6 +177,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   removed?: boolean;
   /** The "This computer only" choice, where it applies (D18). */
   placement?: ThisComputerOnly | null;
+  /** Where a move would put it, and the servers already there, so a name
+   * they use stops the move for a new one (D29). */
+  moveDestination?: { place: string; servers: readonly RawServer[] } | null;
   /** The repository view the drawer opened from, if any. */
   repository?: string | null;
   repositories?: McpDrawerRepositories;
@@ -242,12 +250,21 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const secretFields = useMemo(() => confirmMove === true ? cloudSecretFields(row) : [], [confirmMove, row]);
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const typedSecrets = secretFields.length ? cloudSecretChanges(secretFields, secretValues) : undefined;
-  const confirm = confirmMove === null ? null : moveConfirmText(row.server, confirmMove, secretFields.length > 0);
-  const closeConfirm = () => { setConfirmMove(null); setSecretValues({}); };
+  // The name is taken where it goes: it moves under a new one (D29).
+  const takenNames = useMemo(() => serverNames(moveDestination?.servers ?? []), [moveDestination]);
+  const clash = confirmMove === null || !moveDestination ? null : moveNameClash(row.server, moveDestination.servers);
+  const [newName, setNewName] = useState<string | null>(null);
+  const renameTo = clash ? newName ?? suggestedMoveName(asString(row.server.name), confirmMove === true, takenNames) : null;
+  const renameError = renameTo === null ? null : moveNameError(renameTo, takenNames);
+  const confirm = confirmMove === null ? null : moveConfirmText(row.server, confirmMove, {
+    secrets: secretFields.map((field) => field.label),
+    ...(clash && moveDestination ? { rename: { place: moveDestination.place, taken: clash } } : {}),
+  });
+  const closeConfirm = () => { setConfirmMove(null); setSecretValues({}); setNewName(null); };
   const move = async (toThisComputer: boolean) => {
-    if (!actions.onMove || typedSecrets === null) return;
+    if (!actions.onMove || typedSecrets === null || renameError) return;
     setMoving(true);
-    try { await actions.onMove(toThisComputer, typedSecrets); }
+    try { await (renameTo === null ? actions.onMove(toThisComputer, typedSecrets) : actions.onMove(toThisComputer, typedSecrets, renameTo.trim())); }
     finally { setMoving(false); closeConfirm(); }
   };
 
@@ -314,7 +331,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const stopEditing = () => { setEditing(false); setConnection(initial); setFormError(null); };
   const save = async () => {
     const draft = usableConnectionDraft(connection);
-    const error = mcpDraftError(draft);
+    // Myself and organization servers also run in cloud chats (D19, D77).
+    const error = mcpDraftError(draft, undefined, { cloud: row.storage === "cloud", previous: row.server });
     if (error) { setFormError(error); return; }
     setFormError(null);
     setSaving(true);
@@ -526,6 +544,15 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               {placement && actions.onMove && confirm ? (
                 <div role="group" aria-label={confirm.title} className="flex flex-col gap-2">
                   <p className="text-fg2 m-0 text-xs leading-4.5">{confirm.body}</p>
+                  {renameTo !== null ? (
+                    <div className="flex flex-col gap-1">
+                      <Input aria-label="New name" value={renameTo} disabled={moving} spellCheck={false} autoComplete="off"
+                        aria-invalid={!!renameError}
+                        onChange={(event) => setNewName(event.target.value)}
+                        className="text-fg1 font-sans text-xs" />
+                      {renameError ? <p role="alert" className="text-red-text m-0 text-3xxs leading-4">{renameError}</p> : null}
+                    </div>
+                  ) : null}
                   {secretFields.map((field) => {
                     const fieldId = cloudSecretFieldId(field);
                     return (
@@ -540,7 +567,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   })}
                   <div className="flex items-center justify-end gap-2">
                     <Button variant="ghost" size="compact" disabled={moving} onClick={closeConfirm}>Cancel</Button>
-                    <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement.lock || typedSecrets === null}
+                    <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement.lock || typedSecrets === null || !!renameError}
                       onClick={() => void move(confirmMove!)}>{confirm.action}</Button>
                   </div>
                 </div>

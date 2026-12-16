@@ -225,6 +225,43 @@ describe("the Add drawer", () => {
     expect(onAdd).toHaveBeenLastCalledWith(expect.anything(), { thisComputer: false, required: true });
   });
 
+  const commandForm = async (line: string) => {
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("[role='radio'], button")].find((node) => node.textContent === "Command")!.click());
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='npx -y @acme/mcp']")!, line);
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "db");
+  };
+
+  it("keeps a command that is a file on this Mac on This computer from Myself, ticked and locked with the reason (D19, D77)", async () => {
+    await render(false, undefined, true, { inCloud: true });
+    await act(async () => button("Custom server")!.click());
+    await commandForm("/Users/me/bin/db-mcp --readonly");
+    const box = [...host.querySelectorAll("label")].find((node) => node.textContent?.includes("This computer only"))!;
+    const input = box.querySelector<HTMLInputElement>("input[type=checkbox]") ?? host.querySelector<HTMLInputElement>(`#${box.getAttribute("for")}`)!;
+    expect(input.checked).toBe(true);
+    expect(input.disabled).toBe(true);
+    expect(host.textContent).toContain("Its command is a file on this Mac.");
+    await act(async () => exact("Add server")!.click());
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: "/Users/me/bin/db-mcp" }), { thisComputer: true });
+  });
+
+  it("refuses to share a command whose working folder is on this Mac (D77)", async () => {
+    await render(false, undefined, false, { targetLabel: "Acme", shareWith: "Acme", inCloud: true });
+    await commandForm("npx -y db-mcp");
+    await act(async () => button("Advanced")!.click());
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='Workspace folder']")!, "/Users/me/db");
+    await act(async () => exact("Share")!.click());
+    expect(host.querySelector("[role='alert']")!.textContent).toBe("Its working folder is on this Mac. Cloud chats can’t start it.");
+    expect(onAdd).not.toHaveBeenCalled();
+  });
+
+  it("adds a command that runs anywhere to Myself", async () => {
+    await render(false, undefined, true, { inCloud: true });
+    await act(async () => button("Custom server")!.click());
+    await commandForm("npx -y db-mcp");
+    await act(async () => exact("Add server")!.click());
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: "npx" }), { thisComputer: false });
+  });
+
   it("says a command's values stay in this computer's Keychain only when it goes there (Cust-MCP-States #3)", async () => {
     await render(false, undefined, true);
     await act(async () => button("Custom server")!.click());

@@ -18,6 +18,7 @@ import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../sha
 import { SettingsField, SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
 import { parseMcpConfiguration } from "../mcp-configuration-import";
+import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type AuthOption } from "./mcp-connection-form";
@@ -45,7 +46,7 @@ function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
 }
 
-export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, secretsStayHere = false, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange, repository, shareWith }: {
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, inCloud = false, secretsStayHere = false, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange, repository, shareWith }: {
   /** The view the server is added to. */
   targetLabel: string;
   /** Who gets it there, after "Adds to <view>:". */
@@ -68,6 +69,9 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   thisComputerOption?: boolean;
   /** The note when This computer only is ticked, if not the This computer view's. */
   thisComputerNote?: string;
+  /** It adds to Myself or the organization, where cloud chats get it, unless
+   * This computer only is ticked: a command on this Mac stays here (D19, D77). */
+  inCloud?: boolean;
   /** It adds to this computer (This computer, a checkout), so its keys stay
    * in this computer's vault (Cust-MCP-States #3). */
   secretsStayHere?: boolean;
@@ -118,9 +122,15 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     setStep("custom");
   };
 
+  // A command or folder on this Mac can't go to the cloud: This computer
+  // only is ticked and locked with the reason, where it is offered (D19).
+  const macOnly = inCloud && step === "custom" && connection.draft.transport === "stdio"
+    ? mcpMacOnlyCommand({ transport: "stdio", command: connection.draft.command, cwd: connection.draft.cwd }) : null;
+  const keptHere = !!thisComputerOption && (thisComputer || !!macOnly);
+
   const submit = async (force: boolean) => {
     const draft = usableConnectionDraft(connection);
-    const problem = mcpDraftError(draft, new Set(takenNames));
+    const problem = mcpDraftError(draft, new Set(takenNames), { cloud: inCloud && !keptHere });
     if (problem) { setError(problem); return; }
     setError(null);
     if (!force) {
@@ -131,7 +141,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     setSaving(true);
     // Saved: the drawer stays busy until it turns into the new server's.
     let saved = false;
-    try { saved = await onAdd(draft, step === "share" ? { thisComputer: false, required: !membersCanTurnOff } : { thisComputer: !!thisComputerOption && thisComputer }); }
+    try { saved = await onAdd(draft, step === "share" ? { thisComputer: false, required: !membersCanTurnOff } : { thisComputer: keptHere }); }
     finally { if (!saved) setSaving(false); }
   };
 
@@ -254,8 +264,9 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
               </>
             ) : thisComputerOption ? (
               <SettingsField label="Install for">
-                <Checkbox checked={thisComputer} disabled={saving} onChange={() => setThisComputer((value) => !value)}
-                  label="This computer only" hint={thisComputer ? thisComputerNote ?? "Only on this computer, in every organization." : "Off: Myself, runs here and in your cloud chats"} />
+                <Checkbox checked={keptHere} disabled={saving || !!macOnly} onChange={() => setThisComputer((value) => !value)}
+                  label="This computer only"
+                  hint={macOnly ? MCP_MAC_ONLY_COMMAND_HINT[macOnly] : keptHere ? thisComputerNote ?? "Only on this computer, in every organization." : "Off: Myself, runs here and in your cloud chats"} />
               </SettingsField>
             ) : null}
           </McpConnectionForm>

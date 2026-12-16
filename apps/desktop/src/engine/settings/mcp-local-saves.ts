@@ -538,13 +538,19 @@ export function mcpCloudMaterial(row: McpServerRecord, saved: BackendCredentials
   return { config, secrets };
 }
 
+/** A new name for a server Myself already has one of (D29): the rules every server name follows. */
+const moveName = z.string().trim().min(1).max(128)
+  .refine((value) => [...value].every((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127))
+  .refine((value) => value !== "zeros-gateway");
+
 export const mcpMoveToCloudInputSchema = z
-  .object({ previous: z.record(z.string(), z.unknown()), organizationId: z.uuid(), serverId: z.uuid() })
+  .object({ previous: z.record(z.string(), z.unknown()), organizationId: z.uuid(), serverId: z.uuid(), name: moveName.optional() })
   .strict();
 
 export type McpMoveToCloudResult = McpStoredDeleteResult & { extension: { id: string; revision: number } };
 
-/** This computer → Myself: the copy in Zeros is written first, then the server here is soft-deleted, so a failure
+/** This computer → Myself, under `name` when Myself already has one by its name (D29): the copy in Zeros is
+ *  written first, then the server here is soft-deleted, so a failure
  *  leaves one copy. A failed removal here takes the Zeros copy back out; only if that also fails do both remain,
  *  and the error says so. The settings lock is not held across the upload; the removal checks `previous` again. */
 export async function moveStoredMcpServerToCloud(
@@ -560,7 +566,10 @@ export async function moveStoredMcpServerToCloud(
     const macOnly = mcpMacOnlyCommand(current);
     if (macOnly) throw new Error(MCP_MAC_ONLY_MOVE_ERROR[macOnly]);
     const account = defaultAccount(current.id);
-    return { version: current.version, material: mcpCloudMaterial(current, account ? vault.readEntry(mcpAccountKey(account.id)) : undefined) };
+    const material = mcpCloudMaterial(current, account ? vault.readEntry(mcpAccountKey(account.id)) : undefined);
+    // Only the copy in Zeros takes the new name; the one here is removed.
+    if (input.name !== undefined) material.config.name = input.name.trim();
+    return { version: current.version, material };
   });
   const uploaded = await cloud.save({ organizationId: input.organizationId, serverId: input.serverId, ...material });
   let credentials = false;

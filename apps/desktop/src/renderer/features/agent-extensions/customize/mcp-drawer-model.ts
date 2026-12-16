@@ -1,4 +1,4 @@
-import { asString, endpointSummary, transportOf, type RawServer } from "../mcp-server-model";
+import { asString, endpointSummary, MCP_SECRET_SENTINEL, transportOf, type RawServer } from "../mcp-server-model";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
@@ -171,15 +171,86 @@ export function thisComputerOnly(
   return null;
 }
 
+/** "A", "A and B", "A, B and C". */
+function listText(items: readonly string[]): string {
+  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/** The keys a This computer server takes to Zeros when it moves (D20): its
+ * secret variables and API key headers, by name, as the engine uploads them. */
+export function movedSecretNames(server: RawServer): string[] {
+  const secretKeys = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.entries(value as Record<string, unknown>).filter(([, entry]) => entry === MCP_SECRET_SENTINEL).map(([key]) => key) : [];
+  const names = secretKeys(server.env);
+  if (transportOf(server) !== "stdio") {
+    const headers = server.headers && typeof server.headers === "object" && !Array.isArray(server.headers) ? server.headers as Record<string, unknown> : {};
+    const required = [...(Array.isArray(server.header_names) ? server.header_names : []), ...(server.header_name ? [server.header_name] : [])]
+      .filter((name): name is string => typeof name === "string" && headers[name] === undefined);
+    names.push(...secretKeys(headers), ...required);
+  }
+  return [...new Set(names)];
+}
+
+const FOLDED = (name: string) => name.trim().toLowerCase();
+
+/** Why a server can't move under this name, or null (D29). Names already in
+ * the other place count in any case, as the list shows "github" as GitHub. */
+export function moveNameError(name: string, taken: readonly string[]): string | null {
+  const value = name.trim();
+  if (!value) return "Name is required.";
+  if (value.length > 128 || [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) return "Use a server name of up to 128 characters without control characters.";
+  if (value === "zeros-gateway") return "That server name is reserved. Choose another name.";
+  if (taken.some((other) => FOLDED(other) === FOLDED(value))) return `Another server is already named “${value}”.`;
+  return null;
+}
+
+/** The name, as the list shows it, of a server in the other place that has
+ * this server's name, or null (D29). */
+export function moveNameClash(server: RawServer, others: readonly RawServer[]): string | null {
+  const own = [asString(server.name), mcpDisplayName(server)].filter(Boolean).map(FOLDED);
+  const clash = others.find((other) => [asString(other.name), mcpDisplayName(other)].some((name) => name && own.includes(FOLDED(name))));
+  return clash ? mcpDisplayName(clash) || asString(clash.name) : null;
+}
+
+/** Every name a place's servers go by, as typed and as the list shows them. */
+export function serverNames(servers: readonly RawServer[]): string[] {
+  return servers.flatMap((server) => [asString(server.name), mcpDisplayName(server)]).filter(Boolean);
+}
+
+/** The new name a move offers when the name is taken (D29): "-local" for a
+ * server leaving this computer, "-personal" for one coming from Myself. */
+export function suggestedMoveName(name: string, toThisComputer: boolean, taken: readonly string[]): string {
+  const base = `${name.trim() || "server"}-${toThisComputer ? "personal" : "local"}`;
+  if (!moveNameError(base, taken)) return base;
+  for (let index = 2; ; index++) if (!moveNameError(`${base}-${index}`, taken)) return `${base}-${index}`;
+}
+
 /** The inline confirm for a move. Sign-ins can't move between this Mac and
  * Zeros, so a sign-in server needs a fresh one either way; stored values never
- * come back from Zeros, so they are entered again (D76). */
-export function moveConfirmText(server: RawServer, toThisComputer: boolean, secrets = false): { title: string; body: string; action: string } {
+ * come back from Zeros, so they are entered again, by name (D76). Moving to
+ * Myself names the keys that go with it (D20). A name the other place already
+ * has stops the move for a new one (D29). */
+export function moveConfirmText(
+  server: RawServer,
+  toThisComputer: boolean,
+  options: { secrets?: readonly string[]; rename?: { place: string; taken: string } } = {},
+): { title: string; body: string; action: string } {
   const name = mcpDisplayName(server) || "This server";
   const oauth = transportOf(server) !== "stdio" && server.auth === "oauth";
+  const uploaded = toThisComputer ? [] : movedSecretNames(server);
+  if (options.rename) {
+    const keys = uploaded.length ? ` Its ${listText(uploaded)} will be saved to your Zeros account, encrypted.` : "";
+    // Cust-MCP-Edit-flows #3.
+    return {
+      title: "Rename and move?",
+      body: `${options.rename.place} already has a server named ${options.rename.taken}. Give this one a new name to move it.${keys}`,
+      action: "Rename and move",
+    };
+  }
   // Cust-MCP-RunsIn #1 and #2.
   if (toThisComputer) {
-    const keys = secrets ? " Enter its keys and values again; Zeros never sends them back." : "";
+    const typed = (options.secrets ?? []).map((label) => label === "Client secret" ? "its client secret" : label);
+    const keys = typed.length ? ` Enter ${listText(typed)} again; Zeros never sends ${typed.length === 1 ? "it" : "them"} back.` : "";
     return {
       title: "Keep on this computer only?",
       body: `${name} will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it${oauth ? ", and you’ll sign in again here." : "."}${keys}`,
@@ -188,7 +259,7 @@ export function moveConfirmText(server: RawServer, toThisComputer: boolean, secr
   }
   return {
     title: "Move to Myself?",
-    body: `${name} will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.${oauth ? " Your sign-in here isn’t uploaded, so you’ll sign in once more." : ""}`,
+    body: `${name}${uploaded.length ? ` and its ${listText(uploaded)}` : ""} will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.${oauth ? " Your sign-in here isn’t uploaded, so you’ll sign in once more." : ""}`,
     action: "Move to Myself",
   };
 }

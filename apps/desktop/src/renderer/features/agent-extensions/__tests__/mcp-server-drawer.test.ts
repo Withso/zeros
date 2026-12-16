@@ -18,7 +18,7 @@ const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; waitingForCode?: boolean;
-  toolsUpdatedAt?: number; removed?: boolean; localUsedIn?: UsedInChoice[] | null;
+  toolsUpdatedAt?: number; removed?: boolean; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
@@ -26,7 +26,7 @@ const render = (row: McpRow, extra: {
       waitingForCode: extra.waitingForCode ?? false,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
-      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed,
+      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, moveDestination: extra.moveDestination ?? null,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
 ));
@@ -342,7 +342,7 @@ describe("the server drawer", () => {
     await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
     const confirm = storage().querySelector<HTMLElement>('[role="group"]')!;
     expect(confirm.getAttribute("aria-label")).toBe("Keep on this computer only?");
-    expect(confirm.textContent).toContain("Enter its keys and values again; Zeros never sends them back.");
+    expect(confirm.textContent).toContain("Enter TENANT and X-Key again; Zeros never sends them back.");
     const fields = [...confirm.querySelectorAll<HTMLInputElement>("input[type=password]")];
     expect(fields.map((field) => host.querySelector(`label[for="${field.id}"]`)!.textContent)).toEqual(["TENANT", "X-Key"]);
     expect(fields.every((field) => field.value === "")).toBe(true);
@@ -372,6 +372,43 @@ describe("the server drawer", () => {
     expect(section("Use")!.querySelector("input[type=password]")).toBeNull();
     await act(async () => button("Keep on this computer only")!.click());
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined);
+  });
+
+  it("refuses an edit that points a Myself server at a command on this Mac (D19, D77)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "db", transport: "stdio", command: "npx", args: ["-y", "db-mcp"] },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    await render(row);
+    await menu("Edit");
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='npx -y @acme/mcp']")!, "./bin/db-mcp");
+    await act(async () => button("Save")!.click());
+    expect(host.querySelector("[role='alert']")!.textContent).toBe("Its command is a file on this Mac. Cloud chats can’t start it.");
+    expect(actions.onSaveConnection).not.toHaveBeenCalled();
+    // This computer keeps such a command.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(localRow({ name: "db", transport: "stdio", command: "npx", args: ["-y", "db-mcp"] }));
+    await menu("Edit");
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='npx -y @acme/mcp']")!, "./bin/db-mcp");
+    await act(async () => button("Save")!.click());
+    expect(actions.onSaveConnection).toHaveBeenCalledOnce();
+  });
+
+  it("moves a Myself server here under a new name when this computer has one by its name (D29)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    await render(row, { placement: { checked: false, lock: null }, moveDestination: { place: "This computer", servers: [{ name: "Linear", transport: "http", url: "https://mcp.linear.app/mcp" }] } });
+    await act(async () => section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    expect(section("Use")!.textContent).toContain("This computer already has a server named Linear. Give this one a new name to move it.");
+    expect(button("Keep on this computer only")).toBeUndefined();
+    expect(section("Use")!.querySelector<HTMLInputElement>("input[aria-label='New name']")!.value).toBe("linear-personal");
+    await act(async () => button("Rename and move")!.click());
+    expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined, "linear-personal");
   });
 
   it("keeps a command server whose command is a file on this Mac here, ticked, with the reason (D77)", async () => {

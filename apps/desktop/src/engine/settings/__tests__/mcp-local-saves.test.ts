@@ -19,6 +19,7 @@ import {
   listStoredMcpUsedIn,
   MCP_RESTORE_WINDOW_MS,
   moveStoredMcpServerToCloud,
+  mcpMoveToCloudInputSchema,
   purgeExpiredMcpServers,
   restoreStoredMcpServer,
   saveMcpServer,
@@ -543,6 +544,16 @@ describe("moving a This computer server to Zeros with the local store active", (
     expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE, LOG_LEVEL: "info" });
     expect(calls.remove).toEqual([]);
     expect(reloads).toEqual([{ credentials: true }]);
+  });
+
+  it("uploads under a new name when Myself has one by its name (D29)", async () => {
+    const { calls, upload } = cloud();
+    await moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID, name: " files-local " }, store({ cloud: upload }));
+    expect(calls.save[0]!.config).toMatchObject({ name: "files-local", command: "npx" });
+    expect(getMcpServer(FILES_ID)).toBeNull();
+    for (const name of ["", "zeros-gateway", "a\u0007b", "x".repeat(129)]) {
+      expect(() => mcpMoveToCloudInputSchema.parse({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID, name })).toThrow();
+    }
   });
 
   it("carries header values and tools set to Off", async () => {
