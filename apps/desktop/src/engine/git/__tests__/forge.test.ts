@@ -94,6 +94,16 @@ describe("GitHub forge adapter contract", () => {
     }
   });
 
+  it("asks to delete the head branch and passes back what happened", async () => {
+    const fake = operations();
+    const forge = new GithubForgeAdapter(fake.operations);
+    const repository = await forge.resolveRepository("workspace-a");
+    fake.calls.merge.mockResolvedValue({ sha: "b".repeat(40), branchDeletion: { status: "deleted", branch: "topic" } } as never);
+    await expect(forge.merge({ workspaceId: "workspace-a", repository, number: 42, method: "squash", deleteBranch: true }))
+      .resolves.toMatchObject({ branchDeletion: { status: "deleted", branch: "topic" } });
+    expect(fake.calls.merge).toHaveBeenCalledWith(expect.objectContaining({ deleteBranch: true }), expect.anything());
+  });
+
   it("keeps one stable internal ChangeRequest identity across hosted operations", async () => {
     const fake = operations();
     const forge = new GithubForgeAdapter(fake.operations);

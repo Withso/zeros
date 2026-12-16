@@ -1499,6 +1499,84 @@ describe("github", () => {
       });
       expect(getWorkspace(workspaceId).prState).not.toBe("merged");
     });
+
+    describe("deleteBranch", () => {
+      function headBranch(data: { protected?: boolean; sha?: string }) {
+        const pr = mock.getPr(100);
+        vi.mocked(mock.octokit.repos.getBranch).mockResolvedValue({
+          data: { protected: data.protected ?? false, commit: { sha: data.sha ?? pr?.head.sha } },
+        } as never);
+      }
+      function deleteRef(impl: () => Promise<unknown> = async () => ({ status: 204 })) {
+        const fn = vi.fn(impl);
+        (mock.octokit as unknown as { git: unknown }).git = { deleteRef: fn };
+        return fn;
+      }
+
+      it("deletes the merged head branch on GitHub", async () => {
+        const pr = await createPr({ workspaceId, title: "clean up", body: "" });
+        headBranch({});
+        const remove = deleteRef();
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(remove).toHaveBeenCalledWith({ owner: "Acme", repo: "example", ref: `heads/${pr.headBranch}` });
+        expect(result.branchDeletion).toEqual({ status: "deleted", branch: pr.headBranch });
+      });
+
+      it("leaves the branch to a repository that deletes head branches itself", async () => {
+        const pr = await createPr({ workspaceId, title: "auto", body: "" });
+        mock.setRepoGetResponse(() => ({ data: { permissions: { push: true }, delete_branch_on_merge: true } }));
+        const remove = deleteRef();
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(remove).not.toHaveBeenCalled();
+        expect(result.branchDeletion).toMatchObject({ status: "skipped", reason: "repository" });
+      });
+
+      it("keeps a protected branch, a moved branch and one another open PR uses", async () => {
+        const pr = await createPr({ workspaceId, title: "kept", body: "" });
+        const remove = deleteRef();
+        headBranch({ protected: true });
+        const merged = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(merged.branchDeletion).toMatchObject({ status: "skipped", reason: "protected" });
+
+        const second = await createPr({ workspaceId, title: "moved", body: "" });
+        vi.mocked(mock.octokit.repos.getBranch).mockResolvedValue({ data: { protected: false, commit: { sha: "c".repeat(40) } } } as never);
+        expect((await mergePr({ workspaceId, prNumber: second.number, method: "squash", deleteBranch: true })).branchDeletion)
+          .toMatchObject({ status: "skipped", reason: "moved" });
+
+        const third = await createPr({ workspaceId, title: "stacked", body: "" });
+        await createPr({ workspaceId, title: "still open", body: "" });
+        headBranch({ sha: mock.getPr(third.number)?.head.sha });
+        expect((await mergePr({ workspaceId, prNumber: third.number, method: "squash", deleteBranch: true })).branchDeletion)
+          .toMatchObject({ status: "skipped", reason: "open-pull-requests" });
+        expect(remove).not.toHaveBeenCalled();
+      });
+
+      it("keeps a fork's head branch", async () => {
+        const pr = await createPr({ workspaceId, title: "fork", body: "" });
+        mock.getPr(pr.number)!.head.repo = { full_name: "contributor/example" };
+        const remove = deleteRef();
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(result.branchDeletion).toMatchObject({ status: "skipped", reason: "fork" });
+        expect(remove).not.toHaveBeenCalled();
+      });
+
+      it("reports a refused deletion without failing the merge", async () => {
+        const pr = await createPr({ workspaceId, title: "refused", body: "" });
+        headBranch({});
+        deleteRef(async () => { throw makeGithubError(403, "Resource not accessible by integration"); });
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(result.sha).toMatch(/^[0-9a-f]{40}$/);
+        expect(result.branchDeletion?.status).toBe("failed");
+        expect(getWorkspace(workspaceId).prState).toBe("merged");
+      });
+
+      it("reads nothing more when the merge does not ask", async () => {
+        const pr = await createPr({ workspaceId, title: "plain", body: "" });
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash" });
+        expect(result.branchDeletion).toBeUndefined();
+        expect(mock.octokit.repos.getBranch).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe("auth fallthrough", () => {

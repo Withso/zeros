@@ -1,4 +1,4 @@
-import type { PR, PrState } from "./types";
+import type { PR, PrBranchDeletion, PrState } from "./types";
 
 export type ForgeId = "github" | "gitlab" | "bitbucket" | "origin";
 
@@ -75,12 +75,15 @@ export interface ChangeRequestMergeInput extends ChangeRequestTarget {
   expectedHeadSha?: string;
   commitTitle?: string;
   commitMessage?: string;
+  deleteBranch?: boolean;
 }
 
 export interface ChangeRequestMergeResult {
   schemaVersion: 1;
   identity: ChangeRequestIdentity;
   resultGitObject: GitObjectId;
+  /** Present when the merge asked to delete the head branch. */
+  branchDeletion?: PrBranchDeletion;
 }
 
 export interface ChangeRequestCommentInput extends ChangeRequestTarget {

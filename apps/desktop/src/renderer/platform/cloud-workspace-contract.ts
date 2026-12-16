@@ -74,6 +74,8 @@ export const CloudWorkspaceDocumentSchema = z.object({
   capabilities: z.object({
     promptOutbox: z.literal(1).optional(),
     githubPullRequests: z.literal(1).optional(),
+    /** gh.prMerge accepts `deleteBranch`. */
+    githubDeleteBranch: z.literal(1).optional(),
     /** Chat rename and archive go to the control plane route. */
     chatEdits: z.literal(1).optional(),
     canWrite: z.boolean(),

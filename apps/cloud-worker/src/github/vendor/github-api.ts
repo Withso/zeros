@@ -265,6 +265,8 @@ const mergeStateSchema = z.object({
       .nullable(),
   }),
 });
+/** What deleting a merged PR's head branch did; mirrors PrBranchDeletion in the desktop engine's types. */
+type BranchDeletion = { status: "deleted" | "skipped" | "failed"; branch: string; reason?: string };
 type MergeState = {
   reviewDecision?: "approved" | "changes_requested" | "review_required" | null;
   mergeQueue?: { position: number | null } | null;
@@ -562,6 +564,7 @@ export class CloudGithubApi {
       headSha?: string | undefined;
       commitTitle?: string | undefined;
       commitMessage?: string | undefined;
+      deleteBranch?: boolean | undefined;
     },
   ) {
     const { repo, pull } = await this.readPull(target, number);
@@ -596,7 +599,49 @@ export class CloudGithubApi {
         "github_merge_blocked",
         "GitHub did not merge this pull request. Check its required checks and reviews.",
       );
-    return { sha: result.sha };
+    if (!input.deleteBranch) return { sha: result.sha };
+    // The merge is done: a refused deletion is reported beside it, never as its failure.
+    const branchDeletion = await this.deleteMergedBranch(repo, pull).catch(
+      (error: unknown): BranchDeletion => ({
+        status: "failed",
+        branch: pull.head.ref,
+        reason: error instanceof HttpError ? error.message : "GitHub didn't delete the branch.",
+      }),
+    );
+    return { sha: result.sha, branchDeletion };
+  }
+
+  /** Deletes a merged PR's head branch, as GitHub's Delete branch button does. Leaves it when the repository deletes
+   *  head branches itself, it is the default or a protected branch, has moved since the merge, or is still the head or
+   *  base of another open PR. Fork heads never reach here: `validatePull` admits only same-repository PRs. */
+  private async deleteMergedBranch(repo: CloudGithubRepositoryIdentity, pull: Pull): Promise<BranchDeletion> {
+    const branch = pull.head.ref;
+    const skipped = (reason: string): BranchDeletion => ({ status: "skipped", branch, reason });
+    if (repo.deleteBranchOnMerge === true) return skipped("repository");
+    if (branch === repo.defaultBranch) return skipped("default");
+    const ref = branch.split("/").map(encodeURIComponent).join("/");
+    let head: { protected: boolean; commit: { sha: string } };
+    try {
+      head = await this.http.json(`${repoPath(repo)}/branches/${ref}`,
+        z.object({ protected: z.boolean(), commit: z.object({ sha: githubSha }) }));
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404) return skipped("gone");
+      throw error;
+    }
+    if (head.protected) return skipped("protected");
+    if (head.commit.sha !== pull.head.sha) return skipped("moved");
+    const owner = repo.repository.split("/")[0];
+    for (const filter of [`head=${encodeURIComponent(`${owner}:${branch}`)}`, `base=${encodeURIComponent(branch)}`]) {
+      const open = await this.http.json(`${repoPath(repo)}/pulls?state=open&per_page=1&${filter}`, z.array(z.unknown()).max(100));
+      if (open.length > 0) return skipped("open-pull-requests");
+    }
+    try {
+      await this.http.request(`${repoPath(repo)}/git/refs/heads/${ref}`, { method: "DELETE" });
+    } catch (error) {
+      // GitHub deleted it first (the repository's own setting, or another client).
+      if (!(error instanceof HttpError) || (error.status !== 422 && error.status !== 404)) throw error;
+    }
+    return { status: "deleted", branch };
   }
 
   private async sameRevision(

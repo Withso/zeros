@@ -261,6 +261,15 @@ export interface PR {
 
 export type PrReviewDecision = "approved" | "changes_requested" | "review_required";
 
+/** What deleting a merged PR's head branch did. `skipped` names why it was left (the repository deletes head
+ *  branches itself, a fork, the default or a protected branch, moved, or used by another open PR); `failed` never
+ *  fails the merge. */
+export interface PrBranchDeletion {
+  status: "deleted" | "skipped" | "failed";
+  branch?: string;
+  reason?: string;
+}
+
 export interface PrMergeQueueEntry {
   /** 1-based; null when GitHub did not report it. */
   position: number | null;

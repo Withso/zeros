@@ -301,6 +301,75 @@ describe("cloud GitHub API", () => {
     });
   });
 
+  describe("deleting the head branch after merge", () => {
+    function merging(options: {
+      repo?: Record<string, unknown>;
+      branch?: { protected: boolean; sha: string } | null;
+      open?: { head?: unknown[]; base?: unknown[] };
+      remove?: () => Response;
+    } = {}) {
+      return fixture((path, init) => {
+        if (path === "/repositories/42") return Response.json({ ...repository, ...options.repo });
+        if (init.method === "PUT") return Response.json({ merged: true, sha: "d".repeat(40) });
+        if (init.method === "DELETE") return options.remove?.() ?? new Response(null, { status: 204 });
+        if (path.startsWith("/repositories/42/branches/")) {
+          const branch = options.branch === undefined ? { protected: false, sha: head } : options.branch;
+          return branch ? Response.json({ protected: branch.protected, commit: { sha: branch.sha } }) : new Response(null, { status: 404 });
+        }
+        if (path.startsWith("/repositories/42/pulls?"))
+          return Response.json(path.includes("&head=") ? options.open?.head ?? [] : options.open?.base ?? []);
+        return Response.json({ ...pull, draft: false });
+      });
+    }
+    const deletes = (fetch: ReturnType<typeof fixture>["fetch"]) =>
+      fetch.mock.calls.filter(([, init]) => init?.method === "DELETE").map(([url]) => new URL(String(url)).pathname);
+
+    it("deletes the merged head branch", async () => {
+      const { api, fetch } = merging();
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toEqual({ sha: "d".repeat(40), branchDeletion: { status: "deleted", branch: "work/topic" } });
+      expect(deletes(fetch)).toEqual(["/repositories/42/git/refs/heads/work/topic"]);
+    });
+
+    it.each([
+      ["repository", { repo: { delete_branch_on_merge: true } }],
+      ["protected", { branch: { protected: true, sha: head } }],
+      ["moved", { branch: { protected: false, sha: "c".repeat(40) } }],
+      ["gone", { branch: null }],
+      ["open-pull-requests", { open: { base: [{ number: 8 }] } }],
+    ] as const)("leaves the branch: %s", async (reason, options) => {
+      const { api, fetch } = merging(options);
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toMatchObject({ branchDeletion: { status: "skipped", reason } });
+      expect(deletes(fetch)).toEqual([]);
+    });
+
+    it("leaves the default branch", async () => {
+      const { api, fetch } = merging({ repo: { default_branch: "work/topic" } });
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toMatchObject({ branchDeletion: { status: "skipped", reason: "default" } });
+      expect(deletes(fetch)).toEqual([]);
+    });
+
+    it("reports a refused deletion beside a completed merge", async () => {
+      const { api } = merging({ remove: () => new Response("private", { status: 403 }) });
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toMatchObject({ sha: "d".repeat(40), branchDeletion: { status: "failed", branch: "work/topic" } });
+    });
+
+    it("treats a branch GitHub already deleted as deleted", async () => {
+      const { api } = merging({ remove: () => new Response("{}", { status: 422 }) });
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toMatchObject({ branchDeletion: { status: "deleted" } });
+    });
+
+    it("does nothing more for a merge that does not ask", async () => {
+      const { api, fetch } = merging();
+      await expect(api.merge(target, 7, { method: "squash", headSha: head })).resolves.toEqual({ sha: "d".repeat(40) });
+      expect(fetch.mock.calls.some(([url]) => String(url).includes("/branches/"))).toBe(false);
+    });
+  });
+
   it("approves exactly the reviewed head", async () => {
     const { api, fetch } = fixture((path, init) => {
       if (path === "/repositories/42") return Response.json(repository);

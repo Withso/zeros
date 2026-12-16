@@ -287,6 +287,11 @@ describe("cloud PR service authority", () => {
     expect(writes).toBe(1);
     expect(f.deps.access).toHaveBeenCalledOnce();
   });
+  it("passes a merge's request to delete its head branch to the merge", async () => {
+    const f = fixture();
+    await expect(f.service.execute("workspace", "creator", { ...merge, params: { ...merge.params, deleteBranch: true } }))
+      .resolves.toMatchObject({ authority, result: { sha: "c".repeat(40), branchDeletion: { branch: "topic" } } });
+  });
   it("reads a failed check run's annotations for the workspace branch's PR without a lifecycle mutation", async () => {
     const f = fixture();
     f.fetch.mockImplementation(async (url: string | URL | Request) => {
