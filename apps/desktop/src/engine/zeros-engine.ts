@@ -2283,7 +2283,7 @@ export class ZerosEngine {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
     });
-    this.agents.setOrganizationMcpResolver((id, env, signal, local) => this.organizationMcp.resolve(id, env, signal, local));
+    this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
