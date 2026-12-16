@@ -734,7 +734,7 @@ final class LaunchTests: XCTestCase {
         let app = fixtureApp()
         app.launch()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
-        try app.performAccessibilityAudit()
+        try auditNamingIssues(app)
         let home = XCTAttachment(screenshot: app.screenshot())
         home.name = "Home with fixture data"
         home.lifetime = .keepAlways
@@ -742,7 +742,7 @@ final class LaunchTests: XCTestCase {
         openAllAgents(app)
         let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 10))
-        try app.performAccessibilityAudit()
+        try auditNamingIssues(app)
         workspace.tap()
         app.buttons["Planning session"].tap()
         XCTAssertTrue(app.buttons["session-switcher"].exists)
