@@ -7,6 +7,8 @@ import { useId, type ReactNode } from "react";
 import { ChevronRight, Trash2 } from "lucide-react";
 
 import { cn, Input } from "../../../shared/ui";
+import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
+import { toast } from "../../../shared/ui/primitives/elements";
 import { Button } from "../../../shared/ui/primitives/button";
 import { IconButton } from "../../../shared/ui/primitives/icon-button";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
@@ -117,7 +119,26 @@ function VariableRows({ rows, onChange, disabled }: { rows: KV[]; onChange: (row
   );
 }
 
-export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, children }: {
+/** The address the server's own OAuth app must allow (D33): the control
+ * plane's for Zeros-saved servers, the loopback one for This computer. */
+export function McpCallbackUrlField({ url }: { url: string }) {
+  const id = useId();
+  const copy = async () => {
+    if (await copyToClipboardWithFallback(url)) toast.success("Callback URL copied");
+    else toast.error("Couldn’t copy the callback URL. Select it and copy it.");
+  };
+  return (
+    <SettingsField label="Callback URL" htmlFor={`${id}-callback`} hint="Paste this into the OAuth app">
+      <div className="flex items-center gap-2">
+        <Input id={`${id}-callback`} readOnly value={url} onFocus={(event) => event.currentTarget.select()}
+          className="text-fg1 min-w-0 flex-1 font-mono text-xs" spellCheck={false} />
+        <Button variant="secondary" onClick={() => void copy()}>Copy</Button>
+      </div>
+    </SettingsField>
+  );
+}
+
+export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, callbackUrl = null, children }: {
   value: ConnectionDraft;
   onChange: (next: ConnectionDraft) => void;
   /** An existing server's saved transport: its type stays as saved, with no
@@ -131,6 +152,8 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
   nameAutoFocus?: boolean;
   /** The Sign-in choices and their words (the Share form names them for members). */
   authOptions?: readonly AuthOption[];
+  /** Where this server signs in, shown with your own client (D33). */
+  callbackUrl?: string | null;
   /** Fields of the drawer's own, placed after the connection and before the
    * Advanced disclosures (Cust-MCP-Add-flows #2, States #3). */
   children?: ReactNode;
@@ -260,6 +283,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
                     {draft.clearOAuthClientSecret ? "Keep saved client secret" : "Remove saved client secret"}
                   </Button>
                 ) : null}
+                {callbackUrl ? <McpCallbackUrlField url={callbackUrl} /> : null}
               </>
             ) : null}
             <SettingsField label="Scopes" htmlFor={`${id}-scopes`} hint="Optional, space-separated.">

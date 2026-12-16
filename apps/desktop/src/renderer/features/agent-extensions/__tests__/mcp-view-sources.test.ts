@@ -76,6 +76,28 @@ describe("row builders", () => {
     expect(down[1]!.needsAttention).toBe(false);
   });
 
+  it("carry why a sign-in can't be used, from the control plane and from this computer's gateway (Cust-MCP-Signin #3, D33, D34)", () => {
+    const cloud = cloudRows([
+      extension("a", "user", "linear", { oauth: { status: "needs-auth", reason: "expired" } }),
+      extension("b", "user", "notion", { oauth: { status: "needs-auth", reason: "client" } }),
+      extension("c", "organization", "dev", { oauth: { status: "needs-auth", reason: "redirect" } }),
+      extension("d", "user", "never", { oauth: { status: "needs-auth" } }),
+      // A reason never outlives a sign-in.
+      extension("e", "user", "fine", { oauth: { status: "connected", reason: "expired" } }),
+    ], { editable: true });
+    expect(cloud.map((row) => [row.status.action, row.status.signIn, row.needsAttention])).toEqual([
+      ["connect", "expired", true], ["connect", "client", true], ["connect", "redirect", true], ["connect", undefined, true], ["check", undefined, false],
+    ]);
+    const local = localRows({ servers: [
+      { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" },
+      { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" },
+    ], gateway: { running: true, error: null, callbackUrl: "http://127.0.0.1:4100/callback", servers: [
+      { name: "sentry", url: "https://sentry.example/mcp", state: "needs-auth", toolCount: 0, reason: "expired" },
+      { name: "notion", url: "https://notion.example/mcp", state: "needs-auth", toolCount: 0, reason: "client" },
+    ] }, view: "local", storage: "local", canEdit: true });
+    expect(local.map((row) => row.status.signIn)).toEqual(["expired", "client"]);
+  });
+
   it("list managed and other tools' servers read-only, without the ones already added", () => {
     const own = new Set(["docs"]);
     expect(inheritedRows([{ name: "docs", transport: "http", url: "https://x", source: "managed" }, { name: "it", transport: "http", url: "https://it", source: "managed" }], own)

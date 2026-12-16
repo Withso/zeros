@@ -289,6 +289,25 @@ describe("the Customize redesign", () => {
     expect(rowButton("docs")).toBeDefined();
   });
 
+  it("lists why This computer's sign-ins can't be used, and Fix opens the client identity with the loopback callback (D33)", async () => {
+    fixture.doc = { mcp: { servers: [
+      { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" },
+      { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" },
+    ] } };
+    fixture.gatewayStatus.mockImplementation(async () => ({ running: true, error: null, callbackUrl: "http://127.0.0.1:4100/callback", servers: [
+      { name: "notion", url: "https://notion.example/mcp", state: "needs-auth", toolCount: 0, reason: "client" },
+      { name: "sentry", url: "https://sentry.example/mcp", state: "needs-auth", toolCount: 0, reason: "expired" },
+    ] }));
+    await render();
+    expect(rowButton("notion")!.textContent).toContain("Needs a client identity");
+    expect(rowButton("sentry")!.textContent).toContain("Sign-in expired");
+    const sentryRow = rowButton("sentry")!.closest("li") ?? rowButton("sentry")!.parentElement!;
+    expect([...sentryRow.querySelectorAll("button")].map((button) => button.textContent)).toContain("Sign in");
+    await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Fix notion']")!.click());
+    const fix = drawerSection(dialog()!, "Advanced client identity")!;
+    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("http://127.0.0.1:4100/callback");
+  });
+
   it("moves between server rows with the arrow keys, Home and End", async () => {
     await render();
     const docs = rowButton("docs")!, shared = rowButton("shared")!;

@@ -24,7 +24,9 @@ const extensionSchema = z.object({
   id: uuid, kind: z.literal("mcp"), owner: z.enum(["organization", "user"]), repository: z.string().nullable(),
   revision: z.number().int().positive(), config: z.record(z.string(), z.unknown()),
   secrets: z.object({ env: z.array(z.string()), headers: z.array(z.string()), oauthClientSecret: z.boolean() }),
-  canEdit: z.boolean(), updatedAt: z.string(), oauth: z.object({ status: z.enum(["connected", "needs-auth"]) }).optional(),
+  canEdit: z.boolean(), updatedAt: z.string(),
+  // `reason` (control planes from migration 0322): why the sign-in can't be used.
+  oauth: z.object({ status: z.enum(["connected", "needs-auth"]), reason: z.enum(["expired", "client", "redirect"]).optional().catch(undefined) }).optional(),
   // Control planes before member choices (migration 0312) send none of these.
   accounts: z.array(z.object({ id: uuid, label: z.string().nullable(), identity: z.string().nullable(), isDefault: z.boolean(),
     status: z.enum(["connected", "needs-auth"]) })).max(64).optional(),
@@ -134,7 +136,8 @@ export async function startCloudMcpAuth(key: string, initial: CloudMcpExtension,
   return result;
 }
 export async function cloudMcpAuthStatus(key: string, attemptId: string, signal: AbortSignal) {
-  const result = await cloudAccountRequest(`${base(assertMcpOwnerKey(key))}/mcp/oauth/${uuid.parse(attemptId)}`, z.object({ status: z.enum(["pending", "connected", "failed"]), message: z.string().optional() }), undefined, { signal });
+  const result = await cloudAccountRequest(`${base(assertMcpOwnerKey(key))}/mcp/oauth/${uuid.parse(attemptId)}`, z.object({ status: z.enum(["pending", "connected", "failed"]), message: z.string().optional(),
+    reason: z.enum(["client", "redirect"]).optional().catch(undefined) }), undefined, { signal });
   assertMcpOwnerKey(key);
   return result;
 }

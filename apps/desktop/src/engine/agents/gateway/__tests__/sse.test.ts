@@ -594,4 +594,95 @@ describe("MCP gateway explicit SSE", () => {
     ]);
     expect(backend.requests).toEqual([]);
   });
+
+  // ── Why a sign-in can't be used (D33, Cust-MCP-Signin #3) and its page (D35) ──
+
+  it("names a server that takes no registration as needing a client identity, connecting and after Sign in", async () => {
+    const backend = await sseBackend(true);
+    let opened = "";
+    const gw = gateway(new OAuthVault(), (url) => { opened = url; });
+    // No client ID, no published identity, no registration endpoint.
+    await gw.start([{ name: "reports", transport: "sse", url: backend.url, auth: "oauth", source: "user" }]);
+    expect(gw.getStatuses()[0]).toMatchObject({ state: "needs-auth", reason: "client" });
+    await expect(gw.authorize("reports")).rejects.toThrow(/dynamic client registration/);
+    expect(opened).toBe("");
+    expect(gw.getStatuses()[0]).toMatchObject({ state: "needs-auth", reason: "client" });
+    // Its own OAuth app fixes it, and the reason goes.
+    await gw.reload([{ name: "reports", transport: "sse", url: backend.url, auth: "oauth", clientId: "public-client", source: "user" }]);
+    expect(gw.getStatuses()[0]).toMatchObject({ state: "needs-auth" });
+    expect(gw.getStatuses()[0]?.reason).toBeUndefined();
+  });
+
+  it("says a sign-in expired once a saved grant stops working, and not before one or after signing out", async () => {
+    const backend = await sseBackend(true);
+    const vault = new OAuthVault();
+    const gw = gateway(vault);
+    const servers: GatewayBackend[] = [{ name: "reports", transport: "sse", url: backend.url, auth: "oauth", clientId: "public-client", source: "user" }];
+    await gw.start(servers);
+    expect(gw.getStatuses()[0]?.reason).toBeUndefined();
+    await gw.beginAuthorize("reports");
+    await gw.completeAuthorize("reports", "fixture-code");
+    expect(gw.getStatuses()[0]?.reason).toBeUndefined();
+    backend.expire(true);
+    await gw.reload(servers);
+    expect(gw.getStatuses()[0]).toMatchObject({ state: "needs-auth", reason: "expired" });
+    // Restarting keeps it: the vault remembers.
+    const restored = new OAuthVault();
+    restored.restore(vault.snapshot());
+    const resumed = gateway(restored);
+    await resumed.start(servers);
+    expect(resumed.getStatuses()[0]).toMatchObject({ state: "needs-auth", reason: "expired" });
+    await resumed.disconnect("reports");
+    expect(resumed.getStatuses()[0]?.reason).toBeUndefined();
+  });
+
+  it("marks revoked access found by a live tool call as expired", async () => {
+    const backend = await sseBackend(true);
+    const gw = gateway(new OAuthVault());
+    await gw.start([{ name: "reports", transport: "sse", url: backend.url, auth: "oauth", clientId: "public-client", source: "user" }]);
+    await gw.beginAuthorize("reports");
+    await gw.completeAuthorize("reports", "fixture-code");
+    const agent = new Client({ name: "agent", version: "1" });
+    await agent.connect(new StreamableHTTPClientTransport(new URL(gw.url), { requestInit: { headers: { Authorization: gw.authorization } } }));
+    cleanups.push(() => agent.close());
+    const tools = await agent.listTools();
+    backend.expire(true);
+    await agent.callTool({ name: tools.tools[0]!.name, arguments: {} }).catch(() => {});
+    expect(gw.getStatuses()[0]).toMatchObject({ state: "needs-auth", reason: "expired" });
+  });
+
+  it("shows the browser a page naming the server once the code is exchanged", async () => {
+    const backend = await sseBackend(true);
+    let authorization = "";
+    const gw = gateway(new OAuthVault(), (url) => { authorization = url; });
+    await gw.start([{ name: "reports", transport: "sse", url: backend.url, auth: "oauth", clientId: "public-client", source: "user" }]);
+    expect(gw.callbackUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    const signedIn = gw.authorize("reports");
+    await vi.waitFor(() => expect(authorization).not.toBe(""));
+    const auth = new URL(authorization);
+    const callback = new URL(auth.searchParams.get("redirect_uri")!);
+    callback.searchParams.set("code", "fixture-code");
+    callback.searchParams.set("state", auth.searchParams.get("state")!);
+    const page = await fetch(callback);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("<h1>Signed in to reports</h1>");
+    await expect(signedIn).resolves.toMatchObject({ state: "connected" });
+  });
+
+  it("shows the browser the error page when the provider refuses the code", async () => {
+    const backend = await sseBackend(true);
+    let authorization = "";
+    const gw = gateway(new OAuthVault(), (url) => { authorization = url; });
+    await gw.start([{ name: "reports", transport: "sse", url: backend.url, auth: "oauth", clientId: "public-client", source: "user" }]);
+    const signedIn = gw.authorize("reports").catch((error: Error) => error);
+    await vi.waitFor(() => expect(authorization).not.toBe(""));
+    const auth = new URL(authorization);
+    const callback = new URL(auth.searchParams.get("redirect_uri")!);
+    callback.searchParams.set("error", "access_denied");
+    callback.searchParams.set("state", auth.searchParams.get("state")!);
+    const page = await fetch(callback);
+    expect(page.status).toBe(400);
+    expect(await page.text()).toContain("<h1>Couldn’t sign in to reports</h1>");
+    expect(await signedIn).toBeInstanceOf(Error);
+  });
 });

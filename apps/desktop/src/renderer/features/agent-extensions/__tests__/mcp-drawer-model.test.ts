@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  cloudMcpCallbackUrl,
   cloudSecretChanges,
   cloudSecretFieldId,
   cloudSecretFields,
@@ -189,5 +190,13 @@ describe("the tools' read time (Cust-MCP-States #1)", () => {
     expect(toolsUpdatedText(0, now)).toBeNull();
     expect(toolsUpdatedText(undefined, now)).toBeNull();
     expect(toolsUpdatedText(null, now)).toBeNull();
+  });
+});
+
+describe("the callback URL a server's own OAuth app allows (D33)", () => {
+  it("is the control plane's, under its base path", () => {
+    expect(cloudMcpCallbackUrl("https://api.zeros.build")).toBe("https://api.zeros.build/mcp/oauth/callback");
+    expect(cloudMcpCallbackUrl("https://dev-api.example.test/p/zd-1")).toBe("https://dev-api.example.test/p/zd-1/mcp/oauth/callback");
+    expect(cloudMcpCallbackUrl(null)).toBeNull();
   });
 });

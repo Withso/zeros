@@ -8,11 +8,22 @@ export interface McpConnectionView {
   action?: "connect" | "check";
   /** What went wrong, for surfaces that name each kind (Cust-MCP-Signin #3). */
   problem?: "rejected" | "unreachable" | "protocol" | "tools" | "details";
+  /** With action "connect": why signing in can't simply resume. A saved
+   * sign-in "expired"; the server needs its own OAuth app ("client", D33); or
+   * it allows sign-in only on localhost ("redirect", D34). */
+  signIn?: McpSignInReason;
 }
+export type McpSignInReason = "expired" | "client" | "redirect";
+
+const SIGN_IN_HINT: Record<McpSignInReason, string> = {
+  expired: "The sign-in expired. Sign in again to use this server.",
+  client: "This server needs its own OAuth app.",
+  redirect: "This server only allows sign-in on this computer.",
+};
 
 /** Configuration, authorization and a successful MCP check are distinct facts.
  * Every surface uses the same next step; a 401 with API headers is not OAuth. */
-export function mcpConnectionView(server: RawServer, result?: McpProbeResult, status?: string): McpConnectionView {
+export function mcpConnectionView(server: RawServer, result?: McpProbeResult, status?: string, signIn?: McpSignInReason): McpConnectionView {
   if (server.enabled === false) return { label: "Disabled", hint: "Enable this server in the list to use it with your agents.", tone: "neutral" };
   if (transportOf(server) === "stdio") return { label: "Starts with agent", hint: "This server starts when an agent uses it in the selected project.", tone: "neutral" };
   if (result?.status === "connected" || (!result && status === "connected")) return {
@@ -24,7 +35,8 @@ export function mcpConnectionView(server: RawServer, result?: McpProbeResult, st
   const auth = server.auth ?? secureDraftFromServer(server).auth;
   if (result?.status === "needs-auth" || (!result && status === "needs-auth")) return auth === "header"
     ? { label: "Check API key", hint: "The server rejected the credentials. Check your API key headers and try again.", tone: "error", action: "check", problem: "rejected" }
-    : { label: "Sign-in required", hint: "Connect your account to use this server.", tone: "warning", action: "connect" };
+    : { label: "Sign-in required", hint: signIn ? SIGN_IN_HINT[signIn] : "Connect your account to use this server.", tone: "warning", action: "connect",
+      ...(signIn ? { signIn } : {}) };
   if (result?.status === "failed" || (!result && status === "error")) {
     const stage = result?.stages.find(row => row.status === "failed")?.stage;
     return { label: "Connection failed", tone: "error", action: "check",

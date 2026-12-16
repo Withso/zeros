@@ -5,6 +5,14 @@ import { availableToLabel, type McpAvailability } from "./customize-view-model";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import type { McpRow } from "./mcp-view-sources";
 import { mcpDisplayName } from "./mcp-logo-catalog";
+import { CONTROL_PLANE_URL } from "../../team/control-plane";
+import { joinBasePath } from "../../../../../shared/base-url";
+
+/** Where a Zeros-saved server's sign-in returns, the address its own OAuth
+ * app allows (D33); This computer's servers use the gateway's loopback one. */
+export function cloudMcpCallbackUrl(controlPlane: string | null = CONTROL_PLANE_URL): string | null {
+  try { return controlPlane ? joinBasePath(controlPlane, "/mcp/oauth/callback").href : null; } catch { return null; }
+}
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
 
@@ -279,7 +287,13 @@ export function toolsUpdatedText(updatedAt: number | null | undefined, now: numb
 
 /** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
 export function attentionText(row: Pick<McpRow, "status" | "tone"> & { server?: RawServer }): string {
-  if (row.status.action === "connect") return "Sign-in needed";
+  if (row.status.action === "connect") {
+    // Cust-MCP-Signin #3, Signin-2 #1 (D33) and #2 (D34).
+    if (row.status.signIn === "expired") return "Sign-in expired";
+    if (row.status.signIn === "client") return "Needs a client identity";
+    if (row.status.signIn === "redirect") return "Sign-in not allowed from Zeros cloud";
+    return "Sign-in needed";
+  }
   switch (row.status.problem) {
     case "rejected": return "API key rejected";
     case "tools": return "Connected, but tools didn’t load";

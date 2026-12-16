@@ -36,6 +36,12 @@ interface Flight {
 }
 
 const message = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
+/** The control plane's word for a sign-in that can't work as configured (D33, D34). */
+const CLOUD_SIGN_IN_PROBLEMS = new Set(["mcp_oauth_client_required", "mcp_oauth_redirect_refused"]);
+const REASON_MESSAGE = {
+  client: "This server needs its own OAuth app. Add its client ID under Advanced client identity.",
+  redirect: "This server only allows sign-in on this computer.",
+} as const;
 
 export function useMcpSignIn(active: boolean) {
   const flight = useRef<Flight | null>(null);
@@ -100,12 +106,19 @@ export function useMcpSignIn(active: boolean) {
           localConnected(target, result);
         } catch (error) {
           if (!live()) return;
+          // The gateway now says why it failed (D33): read its status again.
+          if (target.statusKey) mcpGatewayStatusCache.invalidate(target.statusKey);
           if (!shouldUseHeadlessMcpAuth(error)) throw error;
           await begin();
         }
         return;
       }
-      const started = await startCloudMcpAuth(target.ownerKey, target.extension, current.abort.signal);
+      const started = await startCloudMcpAuth(target.ownerKey, target.extension, current.abort.signal).catch((error: unknown) => {
+        // The saved server now says why; its row moves to Needs attention.
+        const code = error && typeof error === "object" && "code" in error ? (error as { code?: unknown }).code : null;
+        if (typeof code === "string" && CLOUD_SIGN_IN_PROBLEMS.has(code)) cloudMcpCache.invalidate(target.ownerKey);
+        throw error;
+      });
       current.attemptId = started.attemptId;
       if (!live()) { void cancelCloudMcpAuth(target.ownerKey, started.attemptId).catch(() => {}); return; }
       await shellOpenUrl(started.authorizationUrl);
@@ -113,7 +126,10 @@ export function useMcpSignIn(active: boolean) {
       while (live() && Date.now() < expires) {
         const result = await cloudMcpAuthStatus(target.ownerKey, started.attemptId, current.abort.signal);
         if (!live()) return;
-        if (result.status === "failed") throw new Error(result.message || "Sign-in could not complete. Try again.");
+        if (result.status === "failed") {
+          if (result.reason) cloudMcpCache.invalidate(target.ownerKey);
+          throw new Error(result.message || (result.reason ? REASON_MESSAGE[result.reason] : "Sign-in could not complete. Try again."));
+        }
         if (result.status === "connected") {
           rememberMcpConnection(target.ownerKey, target.extension.config, { status: "connected", stages: [] }, target.extension);
           cloudMcpCache.invalidate(target.ownerKey);

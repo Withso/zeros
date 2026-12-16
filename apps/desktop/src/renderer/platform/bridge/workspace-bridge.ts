@@ -2715,6 +2715,9 @@ export interface GatewayBackendStatusWire {
   detail?: string;
   /** Icons the server reported when it connected (`serverInfo.icons`). */
   icons?: McpServerIconWire[];
+  /** With "needs-auth": a sign-in saved here stopped working ("expired"), or
+   *  the server needs its own OAuth app ("client", D33). Older engines send none. */
+  reason?: "expired" | "client";
 }
 /** A server-reported icon: an anonymous https URL or approved image data. */
 export interface McpServerIconWire {
@@ -2726,6 +2729,8 @@ export interface McpGatewayStatusWire {
   /** Expose gateway failure so a backend needing OAuth cannot silently disappear. */
   error: string | null;
   servers: GatewayBackendStatusWire[];
+  /** The loopback address a server's own OAuth app registers (D33); older engines send none. */
+  callbackUrl?: string;
 }
 
 /** Per-backend gateway status (connected / needs-auth / error + tool count).
@@ -2744,6 +2749,7 @@ export async function bridgeMcpGatewayStatus(
     running: r.running ?? false,
     error: r.error ?? null,
     servers: r.servers ?? [],
+    ...(typeof r.callbackUrl === "string" ? { callbackUrl: r.callbackUrl } : {}),
   };
 }
 

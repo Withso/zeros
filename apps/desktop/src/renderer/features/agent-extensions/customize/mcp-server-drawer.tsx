@@ -23,10 +23,10 @@ import { Badge } from "../../../shared/ui/primitives/badge";
 import { IconButton } from "../../../shared/ui/primitives/icon-button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
-import { SETTINGS_CARD_LIST_CLS, SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { SETTINGS_CARD_LIST_CLS, SettingsField, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
 import { disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
-import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
+import { connectionDraftFrom, McpCallbackUrlField, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
   cloudSecretChanges,
   cloudSecretFieldId,
@@ -148,7 +148,70 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, actions }: {
+/** D33 in place (Cust-MCP-Signin-2 #1): the server takes neither Zeros'
+ * published identity nor registration, so it asks for its own OAuth app here,
+ * with the callback URL to paste into it. Sign in saves the identity, then
+ * signs in once the saved server comes back. Members ask an admin. */
+function ClientIdentityFix({ row, name, organizationName, callbackUrl, disabled, onSave }: {
+  row: McpRow;
+  name: string;
+  organizationName: string | null;
+  callbackUrl: string | null;
+  disabled: boolean;
+  onSave: (draft: Draft) => Promise<boolean>;
+}) {
+  const id = useId();
+  const initial = useMemo(() => secureDraftFromServer(row.server), [row.server]);
+  const [clientId, setClientId] = useState(initial.oauthMode === "custom" ? initial.oauthClientId : "");
+  const [secret, setSecret] = useState("");
+  const [scopes, setScopes] = useState(initial.oauthScopes);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const hint = `${name} needs an OAuth app you create on its site.`;
+  if (!row.canEdit) {
+    return (
+      <Section title="Advanced client identity" hint={hint}>
+        <SettingsList>
+          <SettingsRow label={<span className="text-fg2">{`Ask an admin of ${organizationName ?? "your organization"} to add its client ID.`}</span>} />
+        </SettingsList>
+      </Section>
+    );
+  }
+  const save = async () => {
+    const draft: Draft = { ...initial, oauthMode: "custom", oauthClientId: clientId.trim(), oauthClientSecret: secret, clearOAuthClientSecret: false, oauthScopes: scopes };
+    const problem = mcpDraftError(draft);
+    if (problem) { setError(problem); return; }
+    setError(null);
+    setSaving(true);
+    try { await onSave(draft); } finally { setSaving(false); }
+  };
+  const fieldCls = "text-fg1 font-sans text-xs";
+  return (
+    <Section title="Advanced client identity" hint={`${hint} Add its client ID to sign in.`}>
+      <fieldset disabled={disabled || saving} className={cn("m-0 flex min-w-0 flex-col", SETTINGS_CARD_LIST_CLS)}>
+        <SettingsField label="Client ID" htmlFor={`${id}-client`}>
+          <Input id={`${id}-client`} aria-label="Client ID" value={clientId} onChange={(event) => setClientId(event.target.value)}
+            placeholder="Registered client ID" className={fieldCls} spellCheck={false} autoComplete="off" />
+        </SettingsField>
+        <SettingsField label="Client secret" htmlFor={`${id}-secret`} hint={row.storage === "cloud" ? "Saved on Zeros, encrypted" : "Saved on this computer, encrypted"}>
+          <Input id={`${id}-secret`} aria-label="Client secret" type="password" autoComplete="new-password" value={secret}
+            onChange={(event) => setSecret(event.target.value)} placeholder="Optional" className={fieldCls} />
+        </SettingsField>
+        {callbackUrl ? <McpCallbackUrlField url={callbackUrl} /> : null}
+        <SettingsField label="Scopes" htmlFor={`${id}-scopes`} hint="Optional, space-separated">
+          <Input id={`${id}-scopes`} aria-label="Scopes" value={scopes} onChange={(event) => setScopes(event.target.value)}
+            placeholder="Service defaults" className={fieldCls} spellCheck={false} />
+        </SettingsField>
+        {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
+        <div className="flex justify-end py-3">
+          <Button variant="primary" size="compact" loading={saving} disabled={!clientId.trim()} onClick={() => void save()}>Sign in</Button>
+        </div>
+      </fieldset>
+    </Section>
+  );
+}
+
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, callbackUrl = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -173,6 +236,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   repositories?: McpDrawerRepositories;
   /** Signing this server in without a browser: the link, and whether the code is being checked. */
   noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
+  /** Where this server's sign-in returns: the control plane's callback for
+   * Zeros-saved servers, this computer's loopback one otherwise (D33). */
+  callbackUrl?: string | null;
   actions: McpServerDrawerActions;
 }) {
   const name = mcpDisplayName(row.server) || "(unnamed)";
@@ -231,6 +297,30 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     setMoving(true);
     try { await actions.onMove(toThisComputer, typedSecrets); }
     finally { setMoving(false); closeConfirm(); }
+  };
+
+  // Sign-in edge cases (Cust-MCP-Signin-2). D33: a client identity saved in
+  // place signs in once the saved server comes back with it.
+  const needsClient = oauth && row.status.action === "connect" && row.status.signIn === "client";
+  const [signInWhenSaved, setSignInWhenSaved] = useState<string | null>(null);
+  const saveClientIdentity = async (draft: Draft) => {
+    const saved = await actions.onSaveConnection(draft);
+    if (saved) setSignInWhenSaved(signature);
+    return saved;
+  };
+  useEffect(() => {
+    if (signInWhenSaved === null || signInWhenSaved === signature) return;
+    setSignInWhenSaved(null);
+    actions.onSignIn();
+  }, [signature, signInWhenSaved, actions]);
+  // D34: a provider that allows sign-in only on localhost. A Myself server
+  // can stay on this computer instead, through the same move (and its keys, D76).
+  const cloudSignInRefused = oauth && row.storage === "cloud" && row.status.action === "connect" && row.status.signIn === "redirect";
+  const [refusalDismissed, setRefusalDismissed] = useState(false);
+  const canKeepHere = cloudSignInRefused && !!placement && !placement.checked && !!actions.onMove;
+  const keepHere = () => {
+    if (cloudSecretFields(row).length) { setRefusalDismissed(true); setConfirmMove(true); }
+    else void move(true);
   };
 
   // Used in (D45, D85). An admin's sits in the first card, under the
@@ -310,7 +400,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     actions.onSignOut ? <Button variant="secondary" size="compact" disabled={signInWaiting || busy} onClick={actions.onSignOut}>Sign out</Button> : null
   ) : (
     <Button variant="secondary" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignIn}>
-      {row.status.tone === "error" ? "Reconnect" : "Sign in"}
+      {row.status.tone === "error" ? "Reconnect" : row.status.signIn === "expired" ? "Sign in again" : "Sign in"}
     </Button>
   );
 
@@ -332,7 +422,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   ) : null;
   const showStatus = signingIn || row.tone !== "success" || !!statusAction;
   const accountText = signingIn ? "Finish signing in in your browser." : row.status.label === "Connected" ? "Signed in"
-    : signInWaiting ? "Waiting for another sign-in" : "Not signed in";
+    : signInWaiting ? "Waiting for another sign-in" : row.status.signIn === "expired" ? "Sign-in expired" : "Not signed in";
 
   if (editing && editable) {
     return (
@@ -346,7 +436,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         <SideDrawerBody>
           <section aria-label="Connection" className="flex flex-col gap-4">
             <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} savedClientSecret
-              disabled={saving || busy} />
+              disabled={saving || busy} callbackUrl={callbackUrl} />
             {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
           </section>
         </SideDrawerBody>
@@ -438,6 +528,26 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
 
         {locked && row.storage === "cloud" ? <MessageRow tone="neutral" flush>{locked}</MessageRow> : null}
 
+        {cloudSignInRefused && !refusalDismissed ? (
+          <div role="group" aria-label="Sign-in not allowed from Zeros cloud" className="flex flex-col gap-2" data-mcp-cloud-sign-in="">
+            <p className="text-fg2 m-0 text-xs leading-4.5">{`${name} only allows sign-in on this computer, so cloud chats can’t use it.`}</p>
+            {canKeepHere ? (
+              <>
+                {placement?.lock ? <p className="text-fg3 m-0 text-3xxs leading-4">{placement.lock}</p> : null}
+                <div className="flex items-center justify-end gap-2">
+                  <Button variant="ghost" size="compact" disabled={moving} onClick={() => setRefusalDismissed(true)}>Cancel</Button>
+                  <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement?.lock} onClick={keepHere}>Keep on this computer</Button>
+                </div>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
+        {needsClient && !readOnly && !signingIn ? (
+          <ClientIdentityFix row={row} name={name} organizationName={organizationName} callbackUrl={callbackUrl}
+            disabled={!!locked || busy || signInWaiting || !enabled} onSave={saveClientIdentity} />
+        ) : null}
+
         {readOnly ? (
           <Section title="Read-only">
             <SettingsList>
@@ -526,7 +636,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </section>
         )}
 
-        {oauth && !readOnly ? (
+        {oauth && !readOnly && !(needsClient && row.canEdit && !signingIn) ? (
           // An organization server: each member signs in with their own
           // account. Admins read that (Cust-MCP-Roles #1) and sign in only
           // while they aren't; members manage theirs (Cust-MCP-Roles #2).
