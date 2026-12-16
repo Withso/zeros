@@ -31,6 +31,7 @@ const SETTINGS_MUTATIONS = new Set([
   "skills.saveZeros",
   "skills.removeZeros",
   "skills.setZerosEnabled",
+  "skills.setZerosUsedIn",
   "settings.write",
   "settings.writeRaw",
   "settings.migrateLegacy",
