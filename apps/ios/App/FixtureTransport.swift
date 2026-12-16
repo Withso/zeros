@@ -59,7 +59,7 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived, revisited] + created + (Self.lists ? listRows(template) : [])
+        return [template, shared, archived, revisited] + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
     /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and three that finished within
@@ -67,7 +67,9 @@ actor FixtureTransport: ShellTransport {
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
 
-    private func listRows(_ template: [String: Any]) -> [[String: Any]] {
+    private nonisolated static func listRows(_ sample: CloudWorkspaceDocument) throws -> [[String: Any]] {
+        guard let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]
+        else { throw ShellError.missingFixture }
         let rows: [(String, String, String, Double, String?)] = [
             ("Parity executor", "example/project", "parity", 3, nil),
             ("iOS native redesign", "example/notes", "native", 12, nil),
