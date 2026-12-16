@@ -20,12 +20,24 @@ export const CloudMcpFailureSchema = z.object({
 export const CloudFailureSchema = z.discriminatedUnion("source", [CloudProviderFailureSchema, CloudMcpFailureSchema]);
 export type CloudProviderFailure = z.infer<typeof CloudProviderFailureSchema>;
 export type CloudMcpFailure = z.infer<typeof CloudMcpFailureSchema>;
+/** An MCP note's `code` when the agent's own call to that server failed. Only
+ * these become a chat's toast (B17); a server that failed to connect when the
+ * chat started stays an inline note. Older apps ignore the code. */
+export const CLOUD_MCP_TOOL_CALL_CODE = "mcp-tool-call";
 export type CloudFailure = z.infer<typeof CloudFailureSchema>;
 
 /** A configured MCP server name as one short line, or null when unusable. */
 export function mcpServerLabel(name: string | null | undefined): string | null {
   const line = (name ?? "").replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
   return line ? (line.length > 80 ? `${line.slice(0, 79)}…` : line) : null;
+}
+
+/** The server name an MCP note was written with (cloudFailureMessage), or null
+ * for the unnamed copy or any other text. */
+export function mcpServerNameFromNote(failure: CloudMcpFailure, message: string): string | null {
+  const [before, after] = cloudFailureMessage(failure, "{server}").split("{server}");
+  if (before === undefined || after === undefined || !message.startsWith(before) || !message.endsWith(after)) return null;
+  return mcpServerLabel(message.slice(before.length, message.length - after.length));
 }
 
 /** Public copy is derived from bounded evidence, never from upstream prose.

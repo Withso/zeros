@@ -38,6 +38,7 @@ import {
   type WorkspaceDesignHistoryState,
 } from "../design/workspace-history";
 import { validateMcpWorkingDirectory } from "../agents/mcp-working-directory";
+import { ackMcpChatNoticesOp, listMcpChatNotices } from "../agents/mcp-chat-notices";
 import {
   changesHistorySchema,
   turnHistoryCursorSchema,
@@ -4002,6 +4003,15 @@ export class WorkspaceService {
         if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
         if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
         return restoreStoredMcpServer(mcpRestoreInputSchema.parse(params), this.mcpLocalStore);
+      }
+      // LOCAL-ONLY: a Local chat's MCP toasts (B17); cloud chats read theirs from the transcript.
+      case "mcp.chatNotices.list": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        return { notices: listMcpChatNotices(params) };
+      }
+      case "mcp.chatNotices.ack": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        return ackMcpChatNoticesOp(params);
       }
       // LOCAL-ONLY: where each This computer server for every repository is off (D45, D85; local MCP store only).
       case "mcp.usedIn": {
