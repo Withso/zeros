@@ -435,7 +435,9 @@ describe("sidebar typography and colour", () => {
     expect(switcher).toContain(
       'export const LOCAL_ORGANIZATION_LABEL = "Local";',
     );
-    expect(switcher).toContain("<LaptopMinimal strokeWidth={1.5} />");
+    expect(
+      source("apps/desktop/src/renderer/features/team/organization-icon.tsx"),
+    ).toContain("<LaptopMinimal strokeWidth={1.5} />");
     // Step 2: 32px tall, only as wide as the name and its arrow.
     expect(switcher).toMatch(/\bh-8 w-fit max-w-full min-w-0\b/);
     expect(switcher).toContain(

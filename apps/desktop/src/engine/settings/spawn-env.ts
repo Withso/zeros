@@ -134,6 +134,10 @@ export function resolveSpawnEnv(
   // General preferences are instruction text under an engine-owned name; the gateway resolves the target branch from the workspace separately.
   if (isPlainObject(effective.models) && typeof effective.models.review === "string" && effective.models.review.trim()) {
     out.ZEROS_REVIEW_MODEL = effective.models.review.trim();
+    // Effort and Fast belong to the chosen review model, so they travel only with it.
+    const effort = effective.models.review_effort;
+    if (typeof effort === "string" && effort.trim()) out.ZEROS_REVIEW_EFFORT = effort.trim();
+    if (effective.models.review_fast === true) out.ZEROS_REVIEW_FAST = "1";
   }
   const promptsTable = effective.prompts;
   if (

@@ -11,8 +11,17 @@ export const RepositoryBehaviorSchema = z.object({
   delete_branch_on_archive: z.boolean().optional(),
   auto_run_after_setup: z.boolean().optional(),
   review: z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/).optional(),
+  /** review-effort-v1: effort and Fast for reviews with the review model; absent, the chat's. */
+  review_effort: z.string().regex(/^[a-z]{1,16}$/).optional(),
+  review_fast: z.boolean().optional(),
 }).strict();
 export type RepositoryBehavior = z.infer<typeof RepositoryBehaviorSchema>;
+/** Workers and desktops without it parse behavior strictly, so they never receive review_effort or review_fast. */
+export const REVIEW_EFFORT_FEATURE = "review-effort-v1";
+export function withoutReviewEffort<T extends RepositoryBehavior>(behavior: T): T {
+  const { review_effort: _effort, review_fast: _fast, ...rest } = behavior;
+  return rest as T;
+}
 
 export const CLOUD_V2_RELAY_PROTOCOL = 2;
 export const CLOUD_V2_WORKER_PORT = 41783;

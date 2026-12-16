@@ -675,6 +675,33 @@ struct StoreTests {
         #expect(page.footers.keys.sorted() == ["answer"])
         #expect(page.footers["answer"] == TurnFooter(markdown: "**Done.**", summary: "Worked for 12s · 2 tools", isLast: true))
         #expect(plainText(markdown: "**Done.** See `x`") == "Done. See x")
+        #expect(page.footers["answer"]?.changes.isEmpty == true)
+        let edits: [(String, String, String, Int)] = [
+            ("ask", "text", #"{"role":"user","text":"Fix it"}"#, 0),
+            ("e1", "tool", #"{"title":"Edit","toolCallId":"a","mergeKey":"edit:/r/A.swift","toolKind":"edit","status":"completed","rawInput":{"file_path":"/r/A.swift","old_string":"a","new_string":"b\nc"}}"#, 1000),
+            ("e2", "tool", #"{"title":"Edit","toolCallId":"b","mergeKey":"edit:/r/A.swift","toolKind":"edit","status":"completed","rawInput":{"file_path":"/r/A.swift","old_string":"x","new_string":"y"}}"#, 2000),
+            ("e3", "tool", #"{"title":"Edit","toolCallId":"c","toolKind":"edit","status":"failed","rawInput":{"file_path":"/r/B.swift","old_string":"x","new_string":"y"}}"#, 3000),
+            ("e4", "tool", #"{"title":"Edit","toolCallId":"d","toolKind":"edit","status":"completed","rawInput":{"file_path":"/r/a/index.ts","old_string":"x","new_string":"y"}}"#, 3100),
+            ("e5", "tool", #"{"title":"Delete","toolCallId":"e","toolKind":"delete","status":"completed","rawInput":{"file_path":"/r/b/index.ts"}}"#, 3200),
+            ("done", "text", #"{"role":"agent","text":"Done."}"#, 4000),
+        ]
+        var editRows: [Int: CloudIndexedMessage] = [:]
+        for (index, record) in edits.enumerated() {
+            let data = try JSONSerialization.data(withJSONObject: ["index": index, "msgId": record.0,
+                "kind": record.1, "payload": record.2, "createdAt": record.3])
+            editRows[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
+        }
+        let edited = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: TranscriptSnapshot(
+            revision: 1, messageCount: editRows.count, rows: editRows, historyState: nil))) { _, _ in [] }
+        // Two edits to one file add up; a failed edit changed nothing; two files with one name stay apart.
+        #expect(edited.groups.flatMap(\.entries).map(\.id).contains("e1") == false)
+        let changes = edited.footers["done"]?.changes ?? []
+        #expect(changes.map(\.file) == ["A.swift", "index.ts", "index.ts"])
+        // Both edits to A.swift count, though the second folds the first into its card: "a" -> "b\nc", then "x" -> "y".
+        #expect(changes.first?.added == 3 && changes.first?.removed == 2)
+        #expect(changes.map(\.path) == ["/r/A.swift", "/r/a/index.ts", "/r/b/index.ts"])
+        #expect(changes.map(\.deleted) == [false, false, true])
+        #expect(changes[1].added == 1 && changes[1].removed == 1)
     }
 
     @Test func aChatEndingInAQuestionListensForTheLiveAsk() throws {

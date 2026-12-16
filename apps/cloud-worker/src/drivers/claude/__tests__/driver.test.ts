@@ -25,6 +25,16 @@ it("uses the saved Claude review model for the review turn and resumes with the 
   }
 });
 
+it("runs the review process at the repository's review effort and Fast, and the chat's at its own", async () => {
+  const { driver, queries } = setup();
+  await driver.open({ ...input, model: "claude-sonnet-5", effort: "low", reviewModel: "claude-opus-5", reviewEffort: "high", reviewFast: true });
+  for (const [index, prompt, settings] of [[0, "/review", { effortLevel: "high", fastMode: true }], [1, "Continue", { effortLevel: "low", fastMode: false }]] as const) {
+    const turn = driver.prompt(text(prompt)), query = queries[index], sent = await query.read();
+    expect(query.args.options.settings).toMatchObject(settings);
+    query.push(result(sent.uuid)); await turn;
+  }
+});
+
 it("passes explicit app variables to the native query while retaining only the selected login and redacting echoes", async () => {
   const { driver, queries } = setup(), events: SessionNotification[] = [], canary = 'synthetic-app-"query"';
   driver.onEvent(event => events.push(event));

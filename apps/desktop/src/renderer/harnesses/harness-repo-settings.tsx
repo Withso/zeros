@@ -194,6 +194,20 @@ function openProject(projectId: string) {
 
 const requests: string[] = [];
 const repositorySettings = new Map<string, Record<string, Record<string, unknown>>>();
+// A User layer under every repository's own file, resolved like the engine: the
+// repository's keys win and each key reports the layer it came from.
+let userSettings: Record<string, Record<string, unknown>> = {};
+function resolveSettings(own: Record<string, Record<string, unknown>>) {
+  const effective: Record<string, Record<string, unknown>> = {};
+  const sources: Record<string, string> = {};
+  for (const [layer, doc] of [["user", userSettings], ["repo-local", own]] as const)
+    for (const [table, values] of Object.entries(doc))
+      for (const [key, value] of Object.entries(values)) {
+        (effective[table] ??= {})[key] = value;
+        sources[`${table}.${key}`] = layer;
+      }
+  return { effective, sources, warnings: [] };
+}
 // Only Clone to this Mac reaches the add-project flows from this fixture; it records the request.
 const cloneRequests: unknown[] = [];
 const addProject = { openGithubProject: (options: unknown) => cloneRequests.push(options) } as unknown as AddProjectActions;
@@ -206,6 +220,7 @@ Object.assign(window, {
   repoSettingsOpenProject: openProjectState,
   repoSettingsOpenSelection: openSelection,
   repoSettingsSeedProjects: seedProjects,
+  repoSettingsSeedUser: (doc: Record<string, Record<string, unknown>>) => { userSettings = doc; },
   repoSettingsSeedAgents: (list: BridgeRegistryAgent[]) => refreshAgents(async () => list),
   repoSettingsRequests: requests,
   repoSettingsCloneRequests: cloneRequests,
@@ -274,13 +289,13 @@ RuntimeClient.prototype.request = async function <
   const settings = repositorySettings.get(root) ?? {};
   if (request.op === "settings.write") {
     for (const [table, values] of Object.entries((request.params?.patch ?? {}) as Record<string, Record<string, unknown>>)) {
-      settings[table] = { ...settings[table], ...values };
+      settings[table] = Object.fromEntries(Object.entries({ ...settings[table], ...values }).filter(([, value]) => value !== null));
     }
     repositorySettings.set(root, settings);
     result = { doc: settings, path: `${root}/.zeros/settings.local.toml` };
   }
   if (request.op === "settings.resolve")
-    result = { effective: settings, sources: {}, warnings: [] };
+    result = resolveSettings(settings);
   if (request.op === "settings.read")
     result = {
       doc: settings,

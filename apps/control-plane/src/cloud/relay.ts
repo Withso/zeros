@@ -1,4 +1,4 @@
-import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSupportsHistoryGzip } from "./worker-connection.js";
+import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSupportsHistoryGzip, workerSupportsReviewEffort } from "./worker-connection.js";
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
 // cross-replica app affinity is needed. Only app sockets are retained here.
@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
-import { CLOUD_V2_CLIENT_OPERATIONS, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, type CloudV2ControlFrame, type CloudV2ContextReason } from "./contract.js";
+import { CLOUD_V2_CLIENT_OPERATIONS, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, withoutReviewEffort, type CloudV2ControlFrame, type CloudV2ContextReason } from "./contract.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
 import { type AppAccess, type AppAccessRead, appAccessKey, appAccessMismatch } from "./app-access-cache.js";
 import type { WorkerSessionCacheEntry } from "./worker-session-cache.js";
@@ -1156,11 +1156,15 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (config.workspace.devFixture && !workerSupportsDevFixtureGit(ws)) throw new Error("Dev fixture Git runtime support is required.");
       const { setup, setupScript, baseCommit, github, behavior, repositories, sourceExisting, ...workspaceConfig } = config.workspace;
       const supportsBehavior = workerSupportsRepositoryBehavior(ws);
+      const reviewEffort = workerSupportsReviewEffort(ws);
+      const behaviorFor = (value: NonNullable<typeof behavior>) => reviewEffort ? value : withoutReviewEffort(value);
       if (setupScript !== undefined && !workerSupportsRepositorySetup(ws)) throw new Error("Repository setup runtime support is required.");
       const acceptPushSignals = workerSupportsPushSignals(ws) && config.promptOutbox === 1 && pushSignals === 1;
       send(ws, { ...legacy, workspace: { ...workspaceConfig,
-        ...(behavior && supportsBehavior ? { behavior } : {}),
-        ...(repositories ? { repositories: supportsBehavior ? repositories : repositories.map(({ behavior: _behavior, ...entry }) => entry) } : {}),
+        ...(behavior && supportsBehavior ? { behavior: behaviorFor(behavior) } : {}),
+        ...(repositories ? { repositories: supportsBehavior
+          ? repositories.map(entry => entry.behavior ? { ...entry, behavior: behaviorFor(entry.behavior) } : entry)
+          : repositories.map(({ behavior: _behavior, ...entry }) => entry) } : {}),
         ...(setupScript !== undefined ? { setupScript } : {}),
         ...(workerSupportsGithub(ws) && github ? { github } : {}),
         ...(workerSupportsSetup(ws) && setup !== undefined ? { setup } : {}),

@@ -42,6 +42,7 @@ import {
   setActiveOrganizationSelection,
   subscribeActiveTeam,
 } from "./active-team";
+import { acknowledgeOrganizations, announceOrganizationArrivals, recordOrganizationArrivals } from "./organization-arrivals";
 import { requestTeamResync } from "./team-sync";
 import {
   hasOrganizationOwnershipHistory,
@@ -267,6 +268,10 @@ export function acceptOrganizationSnapshot(
   emit({ me, presentation: null, status: "ready", error: null });
   persistPresentation();
   confirmed = { me, generation, at: performance.now() };
+  const arrivals = recordOrganizationArrivals(me);
+  const active = getActiveTeamId();
+  acknowledgeOrganizations(me.user.id, arrivals.filter(organization => organization.id === active).map(organization => organization.id));
+  announceOrganizationArrivals(me.user.id, arrivals.filter(organization => organization.id !== active));
   return true;
 }
 

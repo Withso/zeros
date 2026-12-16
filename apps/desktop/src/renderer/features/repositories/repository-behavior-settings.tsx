@@ -7,17 +7,19 @@ import type { AgentAgentsListMessage } from "../../platform/bridge/messages";
 import { loadAgents, useAgentsSnapshot } from "../agent/agents-cache";
 import { isSelectableAgent } from "../agent/agent-runnable";
 import { modelsForAgent, type ModelOption } from "../agent/model-catalog";
-import { SettingsRow } from "../settings/settings-ui";
+import { ResetToInherited, SettingsRow, SourceTag, type SettingsSource } from "../settings/settings-ui";
+import type { MenuProvider } from "../settings/models-dock";
+import { ReviewModelMenu, reviewProviders } from "./review-model-menu";
 import { useResolvedSettings, useSettingsLayer } from "../settings/use-settings";
 
 export function localReviewModels(registry: ReturnType<typeof useAgentsSnapshot>) {
   // The optional registry entry lets Bedrock restrict the Local catalog when available.
   const catalog: (id: string, initialize: null, agent?: NonNullable<typeof registry>[number]) => ModelOption[] = modelsForAgent;
-  return ["claude", "codex"].flatMap(id => {
+  return reviewProviders(Object.fromEntries(["claude", "codex"].map(id => {
     const agent = registry?.find(row => row.id === id);
-    return catalog(id, null, agent).map(model =>
-      agent && isSelectableAgent(agent) ? model : { ...model, selectable: false });
-  });
+    return [id, catalog(id, null, agent).map(model =>
+      agent && isSelectableAgent(agent) ? model : { ...model, selectable: false })];
+  })));
 }
 
 export function RepositoryBehaviorSettings({ root, part, active = true }: {
@@ -37,33 +39,56 @@ export function RepositoryBehaviorSettings({ root, part, active = true }: {
   const models = localReviewModels(registry);
   const effective = resolved.resolved?.effective;
   const disabled = saving || !layer.layer || !effective || !!layer.readError || !!resolved.readError;
-  const save = async (table: string, key: string, value: boolean | string | null) => {
+  const save = async (table: string, changes: Record<string, boolean | string | null>) => {
     setSaving(true);
-    try { await layer.write({ [table]: { [key]: value } }); resolved.refresh(); }
+    try { await layer.write({ [table]: changes }); resolved.refresh(); }
     catch (error) { toast.error(error instanceof Error ? error.message : "Couldn't save repository settings"); }
     finally { setSaving(false); }
   };
   const value = (table: string, key: string) =>
     (effective?.[table] as Record<string, unknown> | undefined)?.[key];
-  return <BehaviorRows part={part} cloud={false} models={models} disabled={disabled} value={value} save={save} />;
+  const source = (table: string, key: string) =>
+    resolved.resolved?.sources[`${table}.${key}`] as SettingsSource | undefined;
+  return <BehaviorRows part={part} cloud={false} providers={models} disabled={disabled} value={value} source={source} save={save} />;
 }
 
-export function BehaviorRows({ part, cloud, models, disabled, value, save }: {
-  part: "git" | "actions"; cloud: boolean; models: readonly ModelOption[]; disabled: boolean;
+export function BehaviorRows({ part, cloud, providers, disabled, value, source, save }: {
+  part: "git" | "actions"; cloud: boolean; providers: readonly MenuProvider[]; disabled: boolean;
   value(table: string, key: string): unknown;
-  save(table: string, key: string, value: boolean | string | null): Promise<void>;
+  /** Local only: the settings layer a value comes from. This page edits `repo-local`. */
+  source?(table: string, key: string): SettingsSource | undefined;
+  /** Several keys of one table save together. */
+  save(table: string, changes: Record<string, boolean | string | null>): Promise<void>;
 }) {
-  const toggle = (label: string, hint: string, table: string, key: string) => (
-    <SettingsRow label={label} hint={hint}>
+  // Inherited values name their layer; values this repository sets offer Reset,
+  // which removes the key from this file so the inherited value applies again.
+  const origin = (table: string, key: string) => {
+    const from = source?.(table, key);
+    return { tag: from && from !== "repo-local" && from !== "default" ? from : undefined, here: from === "repo-local" };
+  };
+  const named = (label: string, tag: SettingsSource | undefined) =>
+    tag ? <span className="flex items-center gap-2">{label}<SourceTag source={tag} /></span> : label;
+  const reset = (here: boolean, table: string, keys: readonly string[]) => here && !disabled
+    ? <ResetToInherited onReset={() => void save(table, Object.fromEntries(keys.map(key => [key, null])))} />
+    : null;
+  const toggle = (label: string, hint: string, table: string, key: string) => {
+    const { tag, here } = origin(table, key);
+    return <SettingsRow label={named(label, tag)} hint={hint}>
+      {reset(here, table, [key])}
       <Switch aria-label={label} checked={value(table, key) === true} disabled={disabled}
-        onCheckedChange={on => void save(table, key, on)} />
-    </SettingsRow>
-  );
+        onCheckedChange={on => void save(table, { [key]: on })} />
+    </SettingsRow>;
+  };
+  const runMode = origin("scripts", "run_mode");
+  const reviewKeys = ["review", "review_effort", "review_fast"] as const;
+  const reviewHere = reviewKeys.some(key => origin("models", key).here);
+  const review = { tag: reviewHere ? undefined : origin("models", "review").tag, here: reviewHere };
   if (part === "actions") return <>
     {toggle("Auto-run after setup", "Start the default run action automatically after setup.", "scripts", "auto_run_after_setup")}
-    {!cloud && <SettingsRow label="Run mode" hint="Whether run actions of multiple workspaces may run at once.">
+    {!cloud && <SettingsRow label={named("Run mode", runMode.tag)} hint="Whether run actions of multiple workspaces may run at once.">
+      {reset(runMode.here, "scripts", ["run_mode"])}
       <Select value={value("scripts", "run_mode") === "nonconcurrent" ? "nonconcurrent" : "concurrent"}
-        disabled={disabled} onValueChange={mode => void save("scripts", "run_mode", mode)}>
+        disabled={disabled} onValueChange={mode => void save("scripts", { run_mode: mode })}>
         <SelectTrigger width="fixed" aria-label="Run mode"><SelectValue /></SelectTrigger>
         <SelectContent>
           <SelectItem value="nonconcurrent">One at a time</SelectItem>
@@ -72,22 +97,15 @@ export function BehaviorRows({ part, cloud, models, disabled, value, save }: {
       </Select>
     </SettingsRow>}
   </>;
-  const review = value("models", "review");
-  const selected = typeof review === "string" && review ? review : "inherit";
+  const text = (key: string) => { const saved = value("models", key); return typeof saved === "string" && saved ? saved : null; };
   return <>
     {toggle("Delete branch on archive", "Delete the branch when archiving.", "git", "delete_branch_on_archive")}
     {toggle("Archive on merge", "Archive a workspace automatically when its PR merges.", "git", "archive_on_merge")}
-    <SettingsRow label="Review model" hint="Model used for code reviews in this repository.">
-      <Select value={selected} disabled={disabled} onValueChange={model => void save("models", "review", model === "inherit" ? null : model)}>
-        <SelectTrigger width="fixed" aria-label="Review model"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="inherit">Agent default</SelectItem>
-          {selected !== "inherit" && !models.some(model => model.value === selected) &&
-            <SelectItem value={selected} disabled>{selected}</SelectItem>}
-          {models.map(model => <SelectItem key={model.value} value={model.value}
-            disabled={model.selectable === false}>{model.label}</SelectItem>)}
-        </SelectContent>
-      </Select>
+    <SettingsRow label={named("Review model", review.tag)} hint="Model, effort and Fast for code reviews in this repository.">
+      {reset(review.here, "models", reviewKeys)}
+      <ReviewModelMenu providers={providers} disabled={disabled}
+        value={{ model: text("review"), effort: text("review_effort"), fast: value("models", "review_fast") === true }}
+        onChange={changes => void save("models", changes)} />
     </SettingsRow>
   </>;
 }

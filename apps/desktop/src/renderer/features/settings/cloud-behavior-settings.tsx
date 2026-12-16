@@ -7,6 +7,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { modelsForAgent } from "../agent/model-catalog";
 import { BehaviorRows } from "../repositories/repository-behavior-settings";
+import { reviewProviders } from "../repositories/review-model-menu";
 import { usableCloudOrganization } from "../team/cloud-owner";
 import { getTeamStoreState, subscribeOrganizationSnapshots, useActiveOrganization, useTeams } from "../team/team-store";
 import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "./cloud-provider-connection";
@@ -26,8 +27,9 @@ type CloudPrompts = z.infer<typeof promptsSchema>;
 type CloudPromptKey = keyof CloudPrompts;
 const CLOUD_PROMPTS = ACTION_PROMPTS.filter((field): field is typeof field & { key: CloudPromptKey } => field.key !== "general");
 const NO_PROMPTS: CloudPrompts = Object.freeze({});
+// fields=review-effort: servers hide review_effort and review_fast from desktops that would reject them.
 const documentPath = (organizationId: string, repository: string) =>
-  `/v1/cloud-v2/organizations/${organizationId}/repository-behavior?repository=${encodeURIComponent(repository)}`;
+  `/v1/cloud-v2/organizations/${organizationId}/repository-behavior?repository=${encodeURIComponent(repository)}&fields=review-effort`;
 
 const signedInUserId = () => getTeamStoreState().me?.user.id ?? null;
 
@@ -40,6 +42,16 @@ export function useCloudRepositoryPrompts(organizationId: string | null, reposit
     { enabled: enabled && !!scope, maxAgeMs: 30_000 });
   return scope && snapshot.data?.prompts ? snapshot.data.prompts : NO_PROMPTS;
 }
+type Connection = { provider: string; connected: boolean; allModels?: boolean; models: readonly string[] };
+/** The common catalog, with only models the owner's connections allow selectable. */
+export function cloudReviewProviders(connections: readonly Connection[] | undefined) {
+  return reviewProviders(Object.fromEntries(["claude", "codex"].map(id => {
+    const connection = connections?.find(row => row.provider === id && row.connected);
+    return [id, modelsForAgent(id, null).map(model =>
+      connection && (connection.allModels || connection.models.includes(model.value)) ? model : { ...model, selectable: false })];
+  })));
+}
+
 /** `prompts`: the person's action prompts, which go with Actions rather than Run actions. */
 type Part = { part: "git" | "actions" | "prompts"; active: boolean };
 export function CloudBehaviorSettings({ repository, expectedOrganization, ...props }: Part & { repository: string; expectedOrganization?: string }) {
@@ -58,11 +70,7 @@ function ScopedSettings({ scope, owner, organizationId, repository, part, active
   const snapshot = useRecoveringRead(cache, scope, () => cloudAccountRequest(path, document), { enabled: active, maxAgeMs: 30_000 });
   const connections = useRecoveringRead(cloudOrganizationConnectionsCache, owner, () => readCloudOrganizationConnections(organizationId),
     { enabled: active && part === "git", maxAgeMs: 30_000 });
-  const models = ["claude", "codex"].flatMap(id => {
-    const connection = connections.data?.connections.find(row => row.provider === id && row.connected);
-    return modelsForAgent(id, null).map(model =>
-      connection && (connection.allModels || connection.models.includes(model.value)) ? model : { ...model, selectable: false });
-  });
+  const providers = cloudReviewProviders(connections.data?.connections);
   const [saving, setSaving] = useState(false);
   const patch = async (body: { changes: Record<string, boolean | string | null> } | { prompts: Partial<Record<CloudPromptKey, string | null>> }) => {
     if (!snapshot.data) return false;
@@ -82,9 +90,9 @@ function ScopedSettings({ scope, owner, organizationId, repository, part, active
     save={async (prompts) => { if (await patch({ prompts })) toast.success("Preferences saved"); }} />;
   return <SettingsGroup>
     {snapshot.error && <MessageRow tone="error" role="alert" flush>Cloud repository settings could not be refreshed.</MessageRow>}
-    <BehaviorRows part={part} cloud models={models} disabled={disabled}
+    <BehaviorRows part={part} cloud providers={providers} disabled={disabled}
       value={(_table, key) => snapshot.data?.settings[key as keyof z.infer<typeof RepositoryBehaviorSchema>]}
-      save={async (_table, key, value) => { await patch({ changes: { [key]: value } }); }} />
+      save={async (_table, changes) => { await patch({ changes }); }} />
   </SettingsGroup>;
 }
 

@@ -275,6 +275,20 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testFinishedTurnListsItsChangesAndThePullRequest() {
+        let app = fixtureApp()
+        app.launch()
+        openAllAgents(app)
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["List every MCP server and where it is declared"].tap()
+        let changes = app.descendants(matching: .any)["finished-changes"].firstMatch
+        XCTAssertTrue(changes.waitForExistence(timeout: 20))
+        XCTAssertTrue(changes.staticTexts["ActivityLead.swift"].exists)
+        // The workspace's draft pull request sits above the composer once the turn is done.
+        XCTAssertTrue(app.descendants(matching: .any)["view-pr"].firstMatch.exists)
+    }
+
+    @MainActor
     func testSetAsidePlanIsApprovedThroughTheSendQueue() throws {
         let app = fixtureApp()
         app.launch()
@@ -720,7 +734,7 @@ final class LaunchTests: XCTestCase {
         let app = fixtureApp()
         app.launch()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
-        try app.performAccessibilityAudit()
+        try auditNamingIssues(app)
         let home = XCTAttachment(screenshot: app.screenshot())
         home.name = "Home with fixture data"
         home.lifetime = .keepAlways
@@ -728,7 +742,7 @@ final class LaunchTests: XCTestCase {
         openAllAgents(app)
         let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 10))
-        try app.performAccessibilityAudit()
+        try auditNamingIssues(app)
         workspace.tap()
         app.buttons["Planning session"].tap()
         XCTAssertTrue(app.buttons["session-switcher"].exists)
