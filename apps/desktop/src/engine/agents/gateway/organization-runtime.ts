@@ -31,10 +31,48 @@ export function organizationRepositoryOfOrigin(originUrl: string): string {
 }
 
 /** This computer's servers for the same chat (D91): its sign-in servers join
- * the workspace's gateway, and every name it holds is its own. */
+ * the workspace's gateway, and every name it holds is its own. `off`: the
+ * names it holds turned off. */
 export interface OrganizationMcpLocalServers {
   backends: readonly GatewayBackend[];
   names: ReadonlySet<string>;
+  off: ReadonlySet<string>;
+}
+
+/** What a resolve did with This computer's names, for the servers the chat
+ * launches directly. `bothRun`: the control plane says both run applied
+ * (D2); then `renamed` maps a This computer name a delivered server also has
+ * to the name it runs under (D49). */
+export interface OrganizationMcpDelivery {
+  bothRun?: boolean;
+  renamed?: ReadonlyMap<string, string>;
+}
+
+/** D49: appended to a This computer server's name when a Myself or
+ * organization server of the same name runs beside it ("Linear · This
+ * computer"). Zeros servers keep their names, so they read the same in cloud
+ * chats. */
+export const THIS_COMPUTER_NAME_SUFFIX = "-this-computer";
+/** The tool namespace a name becomes in the gateway, without case. */
+const namespace = (name: string) => name.replace(/[^A-Za-z0-9-]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
+
+/** D49: the This computer names to change so both run, each to
+ * `<name>-this-computer`, then `-2`, `-3`… whichever is free of every other
+ * name (as tool namespaces). Turned-off names are not running, so they keep
+ * theirs. */
+export function thisComputerNames(local: OrganizationMcpLocalServers, delivered: readonly string[]): Map<string, string> {
+  const zeros = new Set(delivered.map(namespace));
+  const running = [...local.names].filter(name => !local.off.has(name)).sort();
+  const taken = new Set([...zeros, ...[...local.names].map(namespace)]);
+  const renamed = new Map<string, string>();
+  for (const name of running) {
+    if (!zeros.has(namespace(name))) continue;
+    let candidate = `${name}${THIS_COMPUTER_NAME_SUFFIX}`;
+    for (let n = 2; taken.has(namespace(candidate)); n++) candidate = `${name}${THIS_COMPUTER_NAME_SUFFIX}-${n}`;
+    taken.add(namespace(candidate));
+    renamed.set(name, candidate);
+  }
+  return renamed;
 }
 
 /** This computer's servers for an organization's chat, from the registry it
@@ -47,12 +85,25 @@ export function organizationLocalServers(
   return {
     backends: registry.gatewayBackends,
     names: new Set([...[...registry.servers, ...registry.gatewayBackends, ...registry.unavailable].map(server => server.name), ...registry.disabled ?? []]),
+    off: new Set(registry.disabled ?? []),
   };
 }
 
-/** This computer's sign-in servers first; an organization one runs only while its name is free. */
-function withLocalBackends(organization: readonly GatewayBackend[], local?: OrganizationMcpLocalServers): GatewayBackend[] {
-  return [...(local?.backends ?? []), ...organization.filter(backend => !local?.names.has(backend.name))];
+/** What the open gateway was resolved with: the organization's sign-in
+ * servers, the names of its directly launched ones, and whether both run applied. */
+interface OrganizationServers { backends: readonly GatewayBackend[]; direct: readonly string[]; bothRun: boolean }
+
+/** This computer's sign-in servers first. Before both run, an organization
+ * one runs only while its name is free. With both run (D2, D49), only a
+ * turned-off This computer name keeps it off, as before; a running This
+ * computer server of its name is renamed instead. */
+function withLocalBackends(organization: OrganizationServers, local?: OrganizationMcpLocalServers): { backends: GatewayBackend[]; renamed: Map<string, string> } {
+  const shadow = organization.bothRun ? local?.off : local?.names;
+  const kept = organization.backends.filter(backend => !shadow?.has(backend.name));
+  if (!organization.bothRun || !local) return { backends: [...(local?.backends ?? []), ...kept], renamed: new Map() };
+  const renamed = thisComputerNames(local, [...organization.direct, ...kept.map(backend => backend.name)]);
+  const own = local.backends.map(backend => renamed.has(backend.name) ? { ...backend, name: renamed.get(backend.name)! } : backend);
+  return { backends: [...own, ...kept], renamed };
 }
 
 function stdioRulesUnenforceable(permissions: RuntimeMcpServer["tool_permissions"]): boolean {
@@ -66,7 +117,7 @@ interface Admission {
   identity: string;
   /** The open gateway's organization backends and the checkout its This
    * computer servers are read for, so a This computer change reaches it. */
-  gateway?: { organization: readonly GatewayBackend[]; repoRoot: string };
+  gateway?: { organization: OrganizationServers; repoRoot: string };
 }
 
 /** Organisation definitions and per-user authorizations come only from the
@@ -75,7 +126,8 @@ interface Admission {
 export class OrganizationMcpRuntime {
   private readonly admissions = new Map<string, Admission>();
   constructor(private readonly deps: Dependencies) {}
-  async resolve(workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers): Promise<McpServerRegistration[]> {
+  async resolve(workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers,
+    delivery: OrganizationMcpDelivery = {}): Promise<McpServerRegistration[]> {
     const workspace = this.deps.workspace(workspaceId);
     if (!workspace?.organizationId || workspace.placement === "cloud") throw new Error("This MCP runtime requires a Local organisation workspace.");
     const identity = JSON.stringify(workspace);
@@ -100,9 +152,11 @@ export class OrganizationMcpRuntime {
     const servers: McpServerRegistration[] = [];
     const backends: GatewayBackend[] = [];
     const variables: Record<string, string> = {};
+    const bothRun = resolved.bothRun === true;
+    const shadow = bothRun ? local?.off : local?.names;
     for (const server of resolved.servers) {
       if (server.transport === "stdio") {
-        if (local?.names.has(server.name)) continue;
+        if (shadow?.has(server.name)) continue;
         // The agent starts a command server itself, so Zeros can't hold or
         // hide one of its calls here yet: rather than run tools set to Off
         // or Ask, this chat goes without that server.
@@ -141,8 +195,8 @@ export class OrganizationMcpRuntime {
     const key = `organization:${workspaceId}`;
     // Every organization sign-in server is kept, so one whose name This
     // computer frees later can join the open gateway.
-    const organization = backends;
-    const gateway = withLocalBackends(organization, local);
+    const organization: OrganizationServers = { backends, direct: servers.map(server => server.name), bothRun };
+    const { backends: gateway, renamed } = withLocalBackends(organization, local);
     if (gateway.length) {
       const endpoint = await this.deps.gateway(key, gateway);
       admission.gateway = { organization, repoRoot: workspace.repoRoot };
@@ -151,10 +205,13 @@ export class OrganizationMcpRuntime {
     if (!current()) { await this.deps.removeGateway(key); throw new Error("The MCP account or workspace changed. Try again."); }
     requestSignal.throwIfAborted();
     Object.assign(env, variables);
+    delivery.bothRun = bothRun;
+    delivery.renamed = renamed;
     return servers;
   }
   /** After This computer's servers or sign-ins change, re-read them for each
-   * open gateway and keep its organization backends whose names stay free.
+   * open gateway and keep its organization backends whose names stay free,
+   * or, with both run, rename This computer's of the same name again.
    * Servers the chat already launched directly are unchanged until it reopens. */
   async refreshLocal(local: (repoRoot: string) => Promise<OrganizationMcpLocalServers>, force = false): Promise<void> {
     for (const [workspaceId, admission] of [...this.admissions]) {
@@ -163,7 +220,7 @@ export class OrganizationMcpRuntime {
       try {
         const servers = await local(open.repoRoot);
         if (this.admissions.get(workspaceId) !== admission || admission.gateway !== open || admission.controller.signal.aborted) continue;
-        await this.deps.gateway(`organization:${workspaceId}`, withLocalBackends(open.organization, servers), force);
+        await this.deps.gateway(`organization:${workspaceId}`, withLocalBackends(open.organization, servers).backends, force);
       } catch { /* A failed refresh is reported by that chat's next operation. */ }
     }
   }

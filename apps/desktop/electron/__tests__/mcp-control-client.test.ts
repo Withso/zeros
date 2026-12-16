@@ -39,8 +39,8 @@ describe("main private MCP control courier", () => {
   });
 
   it("asks for both run on resolve and authorization only in the channels that ship it", async () => {
-    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "tool-permissions-v1"]);
-    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "tool-permissions-v1"]);
+    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1"]);
+    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1"]);
     // Every channel's gateway asks before a tool set to Ask runs (B16).
     expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1"]);
     const released = fixture();
@@ -50,8 +50,20 @@ describe("main private MCP control courier", () => {
     await f.client.receive(request());
     f.fetcher.mockImplementation(async () => Response.json({ headers: {} }));
     await f.client.receive({ ...request(), action: "authorization", serverId, accountId: session.accountId });
-    expect(f.fetcher.mock.calls.map(call => (call[1]!.headers as Record<string, string>)["x-zeros-mcp-features"])).toEqual(["both-run-v1,tool-permissions-v1", "both-run-v1,tool-permissions-v1"]);
+    expect(f.fetcher.mock.calls.map(call => (call[1]!.headers as Record<string, string>)["x-zeros-mcp-features"]))
+      .toEqual(["both-run-v1,both-run-local-v1,tool-permissions-v1", "both-run-v1,both-run-local-v1,tool-permissions-v1"]);
     expect(f.output.map(message => message.error)).toEqual([undefined, undefined]);
+  });
+
+  it("passes on that both run applied only when the control plane says so (D49)", async () => {
+    const f = fixture(undefined, undefined, () => mcpResolveFeatures("dev"));
+    f.fetcher.mockImplementation(async () => Response.json({ servers: [server], bothRun: true }));
+    const value = request();
+    await f.client.receive(value);
+    expect(f.output).toEqual([{ type: "host.mcp.response", requestId: value.requestId, data: { accountId: session.accountId, servers: [server], bothRun: true } }]);
+    f.fetcher.mockImplementation(async () => Response.json({ servers: [server], bothRun: false }));
+    await f.client.receive({ ...request(), requestId: randomUUID() });
+    expect(f.output[1]).toHaveProperty("error");
   });
 
   it("requires the expected account for authorization and fences A to B to A during I/O", async () => {

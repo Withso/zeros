@@ -10,6 +10,9 @@ export type CloudGithubPrPin = Readonly<{ repository: string; repositoryId: stri
 type CatalogContext = Readonly<{ signature: string; presentation: string; version: number; pin: CloudGithubPrPin | null;
   head: string | null }>;
 let contexts: ReadonlyMap<string, CatalogContext> = new Map();
+/** Workspace keys whose control plane accepts `deleteBranch` on a merge, and gh.prAutoMerge. */
+let deleteBranchKeys: ReadonlySet<string> = new Set();
+let autoMergeKeys: ReadonlySet<string> = new Set();
 let version = 0, documentVersion = 0;
 /** Each key's own document, as last published: its revision moves only when that document changed (its update time or
  * GitHub state), never for another workspace's change or an unchanged re-read. */
@@ -30,6 +33,7 @@ export function publishCloudGithubPrCapabilities(
   workspaces: Iterable<CloudWorkspaceDocument>,
 ): void {
   const next = new Map<string, CatalogContext>(), nextDocuments = new Map<string, { signature: string; revision: number }>();
+  const nextDeleteBranch = new Set<string>(), nextAutoMerge = new Set<string>();
   const publish = (key: string, repository: unknown, github: CloudWorkspaceDocument["github"], updatedAt: unknown) => {
     const shown = JSON.stringify([updatedAt, github]), held = documents.get(key);
     nextDocuments.set(key, held?.signature === shown ? held : { signature: shown, revision: ++documentVersion });
@@ -50,6 +54,8 @@ export function publishCloudGithubPrCapabilities(
       workspaceId: document.id,
     });
     publish(key, document.repository, document.github, document.updatedAt);
+    if (document.capabilities.githubDeleteBranch === 1) nextDeleteBranch.add(key);
+    if (document.capabilities.githubAutoMerge === 1) nextAutoMerge.add(key);
     // A workspace of several repositories: each repository's own context, under
     // its key, so a branch or head change in one retires only its authority.
     const root = document.root, list = document.repositories;
@@ -60,7 +66,7 @@ export function publishCloudGithubPrCapabilities(
     });
   }
   const previous = contexts;
-  contexts = next; documents = nextDocuments;
+  contexts = next; documents = nextDocuments; deleteBranchKeys = nextDeleteBranch; autoMergeKeys = nextAutoMerge;
   // Notify only after publishing new authority; switching A → B → A must not revive the original lifetime.
   for (const key of new Set([...previous.keys(), ...next.keys()])) {
     if (previous.get(key) !== next.get(key))
@@ -71,6 +77,12 @@ export function hasCloudGithubPrCapability(
   target: CloudWorkspaceTarget,
 ): boolean {
   return contexts.has(cloudWorkspaceKey(target));
+}
+export function cloudGithubPrAcceptsDeleteBranch(target: CloudWorkspaceTarget): boolean {
+  return deleteBranchKeys.has(cloudWorkspaceKey(target));
+}
+export function cloudGithubPrAcceptsAutoMerge(target: CloudWorkspaceTarget): boolean {
+  return autoMergeKeys.has(cloudWorkspaceKey(target));
 }
 /** `repositoryKey`: one repository of a workspace of several, by its key. */
 export function cloudGithubPrCatalogContext(

@@ -26,6 +26,7 @@ import {
   readGhCliCredential,
   resetBehindByCacheForTesting,
   setOctokitFactoryForTesting,
+  setPrAutoMerge,
   setPushForTesting,
   setRunFileForTesting,
   setStateRootForTesting,
@@ -1106,6 +1107,69 @@ describe("github", () => {
       }
     });
 
+    it("reads the auto-merge GitHub has armed and whether it may be turned on or off", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      Object.assign(mock.getPr(pr.number)!, { draft: false, mergeable_state: "blocked" });
+      const original = mock.octokit.graphql;
+      try {
+        mock.octokit.graphql = async (query: string, vars: unknown) => query.includes("autoMergeRequest")
+          ? { repository: { pullRequest: { reviewDecision: null, mergeQueueEntry: null,
+            autoMergeRequest: { mergeMethod: "SQUASH", enabledAt: "2026-01-03T00:00:00Z" },
+            viewerCanEnableAutoMerge: false, viewerCanDisableAutoMerge: true } } }
+          : original(query, vars);
+        await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+          autoMerge: { method: "squash", enabledAt: Date.parse("2026-01-03T00:00:00Z") },
+          canEnableAutoMerge: false,
+          canDisableAutoMerge: true,
+        });
+      } finally {
+        mock.octokit.graphql = original;
+      }
+    });
+
+    describe("setPrAutoMerge", () => {
+      it("turns auto-merge on with the method for the head the person saw, and off", async () => {
+        const pr = await createPr({ workspaceId, title: "t", body: "b" });
+        const original = mock.octokit.graphql;
+        const sent: Array<{ query: string; vars: Record<string, unknown> }> = [];
+        try {
+          mock.octokit.graphql = async (query: string, vars: unknown) => {
+            sent.push({ query, vars: vars as Record<string, unknown> });
+            return query.includes("enablePullRequestAutoMerge")
+              ? { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { mergeMethod: "MERGE", enabledAt: null } } } }
+              : { disablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } };
+          };
+          await expect(setPrAutoMerge({ workspaceId, prNumber: pr.number, enable: true, method: "merge", expectedHeadSha: pr.headSha }))
+            .resolves.toEqual({ autoMerge: { method: "merge", enabledAt: null } });
+          expect(sent[0]?.vars).toEqual({ id: mock.getPr(pr.number)!.node_id, method: "MERGE", head: pr.headSha });
+          await expect(setPrAutoMerge({ workspaceId, prNumber: pr.number, enable: false })).resolves.toEqual({ autoMerge: null });
+          expect(sent[1]?.query).toContain("disablePullRequestAutoMerge");
+        } finally {
+          mock.octokit.graphql = original;
+        }
+      });
+
+      it("says plainly why GitHub refused", async () => {
+        const pr = await createPr({ workspaceId, title: "t", body: "b" });
+        const original = mock.octokit.graphql;
+        try {
+          mock.octokit.graphql = async () => {
+            throw Object.assign(new Error("Request failed"), { errors: [{ message: "Pull request Auto merge is not allowed for this repository" }] });
+          };
+          await expect(setPrAutoMerge({ workspaceId, prNumber: pr.number, enable: true, method: "squash" }))
+            .rejects.toMatchObject({ code: "GITHUB_API_ERROR", message: "Auto-merge is turned off for this repository." });
+        } finally {
+          mock.octokit.graphql = original;
+        }
+      });
+
+      it("refuses a PR that moved past the head the person saw", async () => {
+        const pr = await createPr({ workspaceId, title: "t", body: "b" });
+        await expect(setPrAutoMerge({ workspaceId, prNumber: pr.number, enable: true, method: "squash", expectedHeadSha: "b".repeat(40) }))
+          .rejects.toMatchObject({ code: "PR_CHANGED" });
+      });
+    });
+
     it("reports the base repository's allowed merge method and the connected user's permission", async () => {
       const pr = await createPr({ workspaceId, title: "t", body: "b" });
       Object.assign(mock.getPr(pr.number)!, {
@@ -1498,6 +1562,84 @@ describe("github", () => {
         message: "The pull request changed on GitHub.",
       });
       expect(getWorkspace(workspaceId).prState).not.toBe("merged");
+    });
+
+    describe("deleteBranch", () => {
+      function headBranch(data: { protected?: boolean; sha?: string }) {
+        const pr = mock.getPr(100);
+        vi.mocked(mock.octokit.repos.getBranch).mockResolvedValue({
+          data: { protected: data.protected ?? false, commit: { sha: data.sha ?? pr?.head.sha } },
+        } as never);
+      }
+      function deleteRef(impl: () => Promise<unknown> = async () => ({ status: 204 })) {
+        const fn = vi.fn(impl);
+        (mock.octokit as unknown as { git: unknown }).git = { deleteRef: fn };
+        return fn;
+      }
+
+      it("deletes the merged head branch on GitHub", async () => {
+        const pr = await createPr({ workspaceId, title: "clean up", body: "" });
+        headBranch({});
+        const remove = deleteRef();
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(remove).toHaveBeenCalledWith({ owner: "Acme", repo: "example", ref: `heads/${pr.headBranch}` });
+        expect(result.branchDeletion).toEqual({ status: "deleted", branch: pr.headBranch });
+      });
+
+      it("leaves the branch to a repository that deletes head branches itself", async () => {
+        const pr = await createPr({ workspaceId, title: "auto", body: "" });
+        mock.setRepoGetResponse(() => ({ data: { permissions: { push: true }, delete_branch_on_merge: true } }));
+        const remove = deleteRef();
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(remove).not.toHaveBeenCalled();
+        expect(result.branchDeletion).toMatchObject({ status: "skipped", reason: "repository" });
+      });
+
+      it("keeps a protected branch, a moved branch and one another open PR uses", async () => {
+        const pr = await createPr({ workspaceId, title: "kept", body: "" });
+        const remove = deleteRef();
+        headBranch({ protected: true });
+        const merged = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(merged.branchDeletion).toMatchObject({ status: "skipped", reason: "protected" });
+
+        const second = await createPr({ workspaceId, title: "moved", body: "" });
+        vi.mocked(mock.octokit.repos.getBranch).mockResolvedValue({ data: { protected: false, commit: { sha: "c".repeat(40) } } } as never);
+        expect((await mergePr({ workspaceId, prNumber: second.number, method: "squash", deleteBranch: true })).branchDeletion)
+          .toMatchObject({ status: "skipped", reason: "moved" });
+
+        const third = await createPr({ workspaceId, title: "stacked", body: "" });
+        await createPr({ workspaceId, title: "still open", body: "" });
+        headBranch({ sha: mock.getPr(third.number)?.head.sha });
+        expect((await mergePr({ workspaceId, prNumber: third.number, method: "squash", deleteBranch: true })).branchDeletion)
+          .toMatchObject({ status: "skipped", reason: "open-pull-requests" });
+        expect(remove).not.toHaveBeenCalled();
+      });
+
+      it("keeps a fork's head branch", async () => {
+        const pr = await createPr({ workspaceId, title: "fork", body: "" });
+        mock.getPr(pr.number)!.head.repo = { full_name: "contributor/example" };
+        const remove = deleteRef();
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(result.branchDeletion).toMatchObject({ status: "skipped", reason: "fork" });
+        expect(remove).not.toHaveBeenCalled();
+      });
+
+      it("reports a refused deletion without failing the merge", async () => {
+        const pr = await createPr({ workspaceId, title: "refused", body: "" });
+        headBranch({});
+        deleteRef(async () => { throw makeGithubError(403, "Resource not accessible by integration"); });
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash", deleteBranch: true });
+        expect(result.sha).toMatch(/^[0-9a-f]{40}$/);
+        expect(result.branchDeletion?.status).toBe("failed");
+        expect(getWorkspace(workspaceId).prState).toBe("merged");
+      });
+
+      it("reads nothing more when the merge does not ask", async () => {
+        const pr = await createPr({ workspaceId, title: "plain", body: "" });
+        const result = await mergePr({ workspaceId, prNumber: pr.number, method: "squash" });
+        expect(result.branchDeletion).toBeUndefined();
+        expect(mock.octokit.repos.getBranch).not.toHaveBeenCalled();
+      });
     });
   });
 

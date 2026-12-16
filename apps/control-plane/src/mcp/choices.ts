@@ -13,6 +13,10 @@ export interface McpChoices {
   usedIn: { excluded: string[] };
   /** The caller's account for a repository; any other repository uses the Default account (D21, D22). */
   accountRepositories: { repository: string; accountId: string }[];
+  /** D57, sent only while MCP_BOTH_RUN is on: the caller's own copy of this
+   * organization server's name is switched off, which keeps this one off for
+   * them too. Absent otherwise. */
+  offByCopy?: true;
 }
 
 /** A required server's turn-off and D57 off-by-copy are ignored (D81). `$id` is the server's ID. */

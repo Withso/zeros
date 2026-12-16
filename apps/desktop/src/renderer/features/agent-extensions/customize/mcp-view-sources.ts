@@ -18,6 +18,8 @@ import { useEffect, useMemo, useRef } from "react";
 
 import {
   bridgeMcpScanNative,
+  bridgeMcpSetUsedIn,
+  bridgeMcpUsedIn,
   bridgeSettingsRead,
   workspaceOp,
   type ComposedMcpServerWire,
@@ -25,14 +27,17 @@ import {
   type GatewayBackendStatusWire,
   type McpGatewayStatusWire,
   type McpServerIconWire,
+  type McpServerLogWire,
+  bridgeMcpServerLogs,
+  type McpUsedInWire,
   type SettingsReadWire,
 } from "../../../platform/bridge/workspace-bridge";
 import { runtimeExecutionKey, type RuntimeClient } from "../../../platform/bridge/ws-client";
 import { KeyedAsyncCache } from "../../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../../state/use-cached-read";
 import { useRecoveringRead } from "../../../state/use-recovering-read";
-import { mcpGatewayStatusCache } from "../../../state/read-caches";
-import { primeSettingsLayer, useSettingsLayer } from "../../settings/use-settings";
+import { mcpGatewayStatusCache, mcpServerLogsCache, mcpServerLogsKey } from "../../../state/read-caches";
+import { primeSettingsLayer, useSettingsChanged, useSettingsLayer } from "../../settings/use-settings";
 import { getMcpSecret } from "../../agent/mcp-secrets";
 import { layerLabel, rawFromComposed, useMcpComposedRead, useMcpGatewayStatusRead } from "../customize-mcp";
 import { mcpConnectionView, type McpConnectionView } from "../mcp-connection-view";
@@ -51,9 +56,11 @@ import {
   setCloudMcpUse,
   setCloudMcpUsedIn,
   type CloudMcpExtension,
+  type CloudMcpLastCheck,
 } from "../mcp-cloud-api";
-import { cloudSecretFields, mcpRowIds } from "./mcp-drawer-model";
-import { rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
+import type { McpProbeResult } from "../mcp-server-editor";
+import { cloudSecretFields, mcpRowIds, mcpSourceText } from "./mcp-drawer-model";
+import { githubRepositoryOfRemote, rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
   /** Unique across views and stable while the server exists. */
@@ -75,10 +82,23 @@ export interface McpRow extends McpAvailability {
   cloud?: CloudMcpExtension;
   /** Local repository rows: the repository root they belong to. */
   repoRoot?: string;
-  /** An organization server the person turned off for themselves (D5). */
+  /** An organization server the person turned off for themselves (D5), or
+   * one their own off copy keeps off (D57, `offByCopy`). */
   memberOff?: boolean;
+  /** D57: the person's own copy of its name is off, which keeps this
+   * organization server off for them until they turn theirs on or remove it. */
+  offByCopy?: boolean;
   /** Repository views: its Used in leaves this repository out (D45). */
   notUsedHere?: boolean;
+  /** A This computer command server that couldn't start for a chat (Cust-MCP-States #4). */
+  startFailure?: NonNullable<McpServerLogWire["failure"]>;
+  /** Its output log on this Mac, for Open logs (Cust-MCP-Accounts #3). */
+  logPath?: string;
+  /** A repository view you lost access to: its own servers don't run (Cust-MCP-Repo-view #5). */
+  notRunning?: boolean;
+  /** A Myself server moved here from This computer while this page was open:
+   * its sign-ins here weren't uploaded (Cust-MCP-RunsIn #4). */
+  movedToCloud?: boolean;
   /** Rows from other tools' configs (D1): the discovered definition. */
   found?: DiscoveredMcpSourceWire["servers"][number];
 }
@@ -110,13 +130,22 @@ export function localRows(input: {
   repoRoot?: string;
   repositoryName?: string;
   canEdit: boolean;
+  /** The engine's start failures and logs, by server name (`mcp.serverLogs`). */
+  logs?: readonly McpServerLogWire[];
+  /** When each server was added, by lowercase name (zeros.db; settings files have none). */
+  addedAt?: Readonly<Record<string, string>>;
 }): McpRow[] {
   const statuses = new Map<string, GatewayBackendStatusWire>((input.gateway?.servers ?? []).map((row) => [row.name, row]));
+  const logs = new Map((input.logs ?? []).map((entry) => [entry.name, entry]));
   const ids = mcpRowIds(input.servers, input.view);
   return input.servers.map((server, index) => {
     const managed = server.auth === "oauth" || server.auth === "header";
     const status = managed && statuses.get(asString(server.name))?.url === server.url ? statuses.get(asString(server.name)) : undefined;
     const down = managed && !!input.gateway?.error;
+    const logged = logs.get(asString(server.name));
+    // A command the engine couldn't start (Cust-MCP-States #4); sign-in and
+    // API-key servers report through the gateway instead.
+    const failure = transportOf(server) === "stdio" ? logged?.failure : undefined;
     return finishRow({
       key: ids[index]!,
       server,
@@ -124,18 +153,29 @@ export function localRows(input: {
       storage: input.storage,
       ...(input.repoRoot ? { repoRoot: input.repoRoot } : {}),
       ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
-      source: "Added by you",
+      source: mcpSourceText("added", undefined, input.addedAt?.[asString(server.name).toLowerCase()]),
       canEdit: input.canEdit,
-      status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, status?.state),
-      detail: (down ? input.gateway?.error : status?.detail) ?? undefined,
+      status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, failure ? "error" : status?.state, status?.reason),
+      detail: (down ? input.gateway?.error : failure ? failure.detail : status?.detail) ?? undefined,
+      ...(failure ? { startFailure: failure } : {}),
+      ...(logged?.log?.path ? { logPath: logged.log.path } : {}),
       ...(status?.state === "connected" ? { toolCount: status.tools?.length ?? status.toolCount, ...(status.tools ? { tools: status.tools } : {}) } : {}),
       ...(status?.icons?.length ? { icons: status.icons } : {}),
     });
   });
 }
 
+/** Who sets a server from another settings layer, in place of its state
+ * (Cust-MCP-Repos #3). */
+function inheritedStatus(source: string): McpConnectionView {
+  const label = source === "managed" ? "Set by this computer’s admin profile"
+    : source === "team" ? "Set by your team’s settings" : `Set by ${layerLabel(source)} settings`;
+  return { label, hint: "", tone: "neutral" };
+}
+
 /** Servers this computer gets from other settings layers (managed, team),
- * read-only. Names already in the user layer win. */
+ * read-only. Names already in the user layer win. They list with This
+ * computer's servers, saying who sets them (Cust-MCP-Repos #3). */
 export function inheritedRows(composed: readonly ComposedMcpServerWire[] | undefined, ownNames: ReadonlySet<string>): McpRow[] {
   return (composed ?? [])
     .filter((row) => row.source !== "user" && !ownNames.has(row.name))
@@ -146,7 +186,7 @@ export function inheritedRows(composed: readonly ComposedMcpServerWire[] | undef
       storage: "inherited",
       source: layerLabel(row.source),
       canEdit: false,
-      status: mcpConnectionView(rawFromComposed(row)),
+      status: inheritedStatus(row.source),
     }));
 }
 
@@ -186,12 +226,42 @@ export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, 
       storage: "cloud",
       owner: extension.owner,
       repository: extension.repository,
-      source: extension.owner === "organization" ? "Shared by organization" : "Added by you",
+      source: mcpSourceText(extension.owner === "organization" ? "shared" : "added", extension.createdBy, extension.createdAt),
       canEdit: input.editable && extension.canEdit,
-      ...(extension.owner === "organization" && extension.use === false ? { memberOff: true } : {}),
-      status: mcpConnectionView(extension.config, undefined, extension.config.auth === "oauth" ? extension.oauth?.status : undefined),
+      ...(extension.owner === "organization" && (extension.use === false || extension.offByCopy) ? { memberOff: true } : {}),
+      ...(extension.owner === "organization" && extension.offByCopy ? { offByCopy: true } : {}),
+      ...cloudStatus(extension),
     });
   });
+}
+
+/** A cloud row's status: a sign-in server's account, else the last check of
+ * this revision (anyone's for a shared server, as its keys are everyone's). */
+function cloudStatus(extension: CloudMcpExtension): Pick<McpRow, "status" | "toolCount"> {
+  const check = extension.lastCheck ?? undefined;
+  const toolCount = check?.status === "connected" ? check.toolCount : undefined;
+  if (extension.config.auth === "oauth") {
+    const status = mcpConnectionView(extension.config, undefined, extension.oauth?.status, extension.oauth?.reason);
+    return { status, ...(extension.oauth?.status === "connected" && toolCount !== undefined ? { toolCount } : {}) };
+  }
+  return {
+    status: mcpConnectionView(extension.config, check && checkResult(check)),
+    ...(toolCount !== undefined ? { toolCount } : {}),
+  };
+}
+
+const checkResult = (check: CloudMcpLastCheck): McpProbeResult => ({
+  status: check.status,
+  stages: check.failedStage ? [{ stage: check.failedStage, status: "failed" }] : [],
+  ...(check.toolCount !== undefined ? { toolCount: check.toolCount } : {}),
+});
+
+/** Whether a check the drawer just made differs from the list's, so the
+ * list reads the one the control plane recorded. */
+export function cloudCheckChanged(listed: CloudMcpLastCheck | null | undefined, result: McpProbeResult): boolean {
+  if (!listed || listed.status !== result.status) return true;
+  if (result.status === "connected") return listed.toolCount !== result.toolCount;
+  return listed.failedStage !== result.stages.find((stage) => stage.status === "failed")?.stage;
 }
 
 /** Where a row in a repository view comes from. */
@@ -209,21 +279,33 @@ export function usedInRepository(row: Pick<McpRow, "cloud">, repository: string)
 }
 
 /** A repository view (D42): servers added only for this repository, then the
- * ones it gets from the organization, Myself and This computer. Servers whose
+ * ones it gets from Myself, This computer and the organization. Servers whose
  * Used in leaves this repository out stay listed, off, after the rest.
  * `placed` holds rows switched in the list during this visit (D83) by key,
  * with whether they were used before: they keep that place until the view
- * opens again, so the row stays under the pointer and Undo is easy. */
-export function repositoryViewRows(repository: string, cloud: readonly McpRow[], local: readonly McpRow[], placed?: ReadonlyMap<string, boolean>): { own: McpRow[]; also: McpRow[] } {
+ * opens again, so the row stays under the pointer and Undo is easy.
+ * `lostAccess`: the person can no longer reach the repository on GitHub. */
+export function repositoryViewRows(repository: string, cloud: readonly McpRow[], local: readonly McpRow[], placed?: ReadonlyMap<string, boolean>, lostAccess = false): { own: McpRow[]; also: McpRow[] } {
   const name = repository.toLowerCase();
-  const own = cloud.filter((row) => row.repository?.toLowerCase() === name);
+  // Lost access (Cust-MCP-Repo-view #5): its own servers are kept but don't
+  // run, so they need nothing until access comes back.
+  const own = cloud.filter((row) => row.repository?.toLowerCase() === name)
+    .map((row) => lostAccess ? { ...row, notRunning: true, tone: "neutral" as const, needsAttention: false } : row);
   const shared = cloud.filter((row) => !row.repository);
-  const ordered = [
-    ...shared.filter((row) => row.owner === "organization"),
-    ...shared.filter((row) => row.owner !== "organization"),
-  ].map((row) => usedInRepository(row, name) ? row : { ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false });
+  const here = (row: McpRow): McpRow => usedInRepository(row, name) ? row : { ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false };
+  const mine = shared.filter((row) => row.owner !== "organization").map(here);
+  const organization = shared.filter((row) => row.owner === "organization").map(here);
   const listedUsed = (row: McpRow) => placed?.get(row.key) ?? !row.notUsedHere;
-  return { own, also: [...ordered.filter(listedUsed), ...local, ...ordered.filter((row) => !listedUsed(row))] };
+  const unused = (row: McpRow) => !listedUsed(row);
+  // Myself, This computer, then the organization; those off here last (Cust-MCP-Repo-view #2),
+  // This computer ones off here after every other (D45).
+  return {
+    own,
+    also: [
+      ...mine.filter(listedUsed), ...local.filter(listedUsed), ...organization.filter(listedUsed),
+      ...mine.filter(unused), ...organization.filter(unused), ...local.filter(unused),
+    ],
+  };
 }
 
 /** Whether a row's Used in can change from a repository list (D83, D85):
@@ -231,6 +313,85 @@ export function repositoryViewRows(repository: string, cloud: readonly McpRow[],
  * organization's, the owner for their own). Offline only disables it. */
 export function canSwitchUsedIn(row: Pick<McpRow, "storage" | "repository" | "cloud">): boolean {
   return row.storage === "cloud" && !row.repository && !!row.cloud?.canEdit && row.cloud.usedIn !== undefined;
+}
+
+// ── Used in for This computer servers (D45, D85) ─────────
+
+/** Per repository folder, the This computer servers that are off there, by name without case. */
+export type LocalUsedInOff = ReadonlyMap<string, ReadonlySet<string>>;
+
+export function localUsedInOff(wire: McpUsedInWire): LocalUsedInOff {
+  return new Map(wire.repositories.map((entry) => [entry.repoRoot, new Set(entry.off.map((name) => name.trim().toLowerCase()))]));
+}
+
+/** A This computer server for every repository, which can be turned off for single repositories. Repository-only
+ * servers already belong to one repository. */
+export function canSwitchLocalUsedIn(row: Pick<McpRow, "storage" | "canEdit">): boolean {
+  return row.storage === "local" && row.canEdit;
+}
+
+/** Whether a This computer server is used in these folders (a view's checkouts): off in any reads as off. */
+export function localUsedInRepositories(row: Pick<McpRow, "server">, repoRoots: readonly string[], off: LocalUsedInOff): boolean {
+  const name = asString(row.server.name).trim().toLowerCase();
+  return !repoRoots.some((root) => off.get(root)?.has(name));
+}
+
+/** This computer rows in a repository view: those off there are marked, like an organization server whose
+ * Used in leaves the repository out. Rows that can't switch stay as they are. */
+export function markLocalUsedHere(rows: readonly McpRow[], repoRoots: readonly string[], off: LocalUsedInOff | null): McpRow[] {
+  if (!off || repoRoots.length === 0) return [...rows];
+  return rows.map((row) => !canSwitchLocalUsedIn(row) || localUsedInRepositories(row, repoRoots, off)
+    ? row : { ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false });
+}
+
+/** The folders a repository view's This computer switches change: the checkout the view is for, or every
+ * checkout on this Mac whose origin is the GitHub repository the view is for. */
+export function localViewRoots(view: { repoRoot?: string | null; githubRepository?: string | null }, projects: readonly { repoRoot: string; originUrl?: string | null }[]): string[] {
+  if (view.repoRoot) return [view.repoRoot];
+  const name = view.githubRepository?.toLowerCase();
+  if (!name) return [];
+  return projects.filter((project) => githubRepositoryOfRemote(project.originUrl) === name).map((project) => project.repoRoot);
+}
+
+export interface LocalUsedIn {
+  off: LocalUsedInOff;
+  /** Turn a This computer server on or off in these folders; resolves once the new choices are read back. */
+  set: (input: { name: string; repoRoots: readonly string[]; used: boolean }) => Promise<void>;
+}
+
+const localUsedInCache = new KeyedAsyncCache<McpUsedInWire>(4);
+
+/** Used in for This computer servers, read from the Local engine for these folders. Null while unread, through a
+ * cloud connection, or while This computer servers still come from settings files (no Used in there). */
+export function useLocalUsedIn(input: { bridge: RuntimeClient | null; execution: string; repoRoots: readonly string[]; active: boolean }): LocalUsedIn | null {
+  const { bridge, execution, repoRoots, active } = input;
+  const roots = useMemo(() => [...new Set(repoRoots)].sort(), [repoRoots]);
+  const local = !!bridge && bridge.executionIdentity.kind === "local";
+  const key = bridge && local && roots.length ? JSON.stringify([nativeScanOwner(bridge, execution), roots]) : null;
+  const fetcher = useMemo(() => async (requested: string) => {
+    const matches = () => bridge && requested === JSON.stringify([nativeScanOwner(bridge, runtimeExecutionKey(bridge.executionIdentity)), roots]);
+    if (!bridge || !matches()) throw new Error("MCP connection changed.");
+    const wire = await bridgeMcpUsedIn(bridge, roots);
+    if (!matches()) throw new Error("MCP connection changed.");
+    return wire;
+  }, [bridge, roots]);
+  const read = useCachedRead(localUsedInCache, key, fetcher, { enabled: active, maxAgeMs: 60_000 });
+  // Another window, Undo, or the engine moving a folder changes these too.
+  const refresh = read.refresh;
+  useSettingsChanged(useMemo(() => () => { if (active) refresh(); }, [active, refresh]));
+  const data = key && read.data?.available ? read.data : null;
+  const off = useMemo(() => data ? localUsedInOff(data) : null, [data]);
+  return useMemo(() => {
+    if (!off || !bridge || !key) return null;
+    return {
+      off,
+      set: async ({ name, repoRoots: folders, used }) => {
+        if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before changing it.");
+        await bridgeMcpSetUsedIn(bridge, { name, repoRoots: folders, used });
+        await localUsedInCache.load(key, () => fetcher(key), { force: true }).catch(() => undefined);
+      },
+    };
+  }, [off, bridge, key, execution, fetcher]);
 }
 
 // ── This computer ────────────────────────────────────────
@@ -252,6 +413,8 @@ export interface LocalSource {
   gatewayFailed: boolean;
   /** The gateway of this layer couldn't start: why, as it reported. */
   gatewayError: string | null;
+  /** The loopback address this layer's servers sign in through (D33), once the engine says. */
+  callbackUrl: string | null;
   refreshGateway: () => void;
 }
 
@@ -281,15 +444,33 @@ export function useLocalMcpSource(input: {
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, [active, refreshGateway]);
+  // Start failures and logs come from this Mac's engine; another client is refused and shows none.
+  const logsKey = bridge ? mcpServerLogsKey(bridge, execution) : null;
+  const logsRead = useCachedRead(mcpServerLogsCache, logsKey, async (key) => {
+    const matches = () => bridge && key === mcpServerLogsKey(bridge, runtimeExecutionKey(bridge.executionIdentity));
+    if (!bridge || !matches()) throw new Error("MCP connection changed.");
+    const entries = await bridgeMcpServerLogs(bridge);
+    if (!matches()) throw new Error("MCP connection changed.");
+    return entries;
+  }, { enabled: active, maxAgeMs: 30_000 });
+  const refreshLogs = logsRead.refresh;
+  useEffect(() => {
+    if (!active) return;
+    const refresh = () => { if (document.visibilityState !== "hidden") refreshLogs(); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [active, refreshLogs]);
   const rows = useMemo(() => localRows({
     servers, gateway: gatewayRead.data, view, storage: repoRoot ? "repo-local" : "local", repoRoot, repositoryName, canEdit,
-  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit]);
+    ...(logsRead.data ? { logs: logsRead.data } : {}),
+    ...(layer?.mcpServersAddedAt ? { addedAt: layer.mcpServersAddedAt } : {}),
+  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, logsRead.data, layer?.mcpServersAddedAt]);
   return {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
     gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined,
     gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null,
-    gatewayError: gatewayRead.data?.error ?? null, refreshGateway,
+    gatewayError: gatewayRead.data?.error ?? null, callbackUrl: gatewayRead.data?.callbackUrl ?? null, refreshGateway,
   };
 }
 
@@ -371,13 +552,13 @@ export async function restoreLocalServer(bridge: RuntimeClient, input: { id: str
 
 /** This computer → Myself in one engine step (`mcp.moveToCloud`): the engine
  * uploads the server with its vault values over the private host pipe, so they
- * never reach the renderer, then soft-deletes it here. Answers the Myself
- * row's key. */
-export async function moveLocalServerToCloud(bridge: RuntimeClient, execution: string, input: { previous: RawServer; organizationId: string; key: string }): Promise<{ key: string }> {
+ * never reach the renderer, then soft-deletes it here. `name` uploads it under
+ * a new name when Myself has one by its own (D29). Answers the Myself row's key. */
+export async function moveLocalServerToCloud(bridge: RuntimeClient, execution: string, input: { previous: RawServer; organizationId: string; key: string; name?: string }): Promise<{ key: string }> {
   if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before moving it.");
   const serverId = crypto.randomUUID();
   const result = await workspaceOp(bridge, "mcp.moveToCloud", {
-    previous: input.previous, organizationId: input.organizationId, serverId,
+    previous: input.previous, organizationId: input.organizationId, serverId, ...(input.name !== undefined ? { name: input.name } : {}),
   }, 60_000) as Pick<SettingsReadWire, "path" | "doc"> & { extension?: { id?: unknown } };
   primeSettingsLayer("user", undefined, result);
   cloudMcpCache.invalidate(input.key);
@@ -418,10 +599,13 @@ export function localServerFromCloud(row: McpRow, typed: McpSecretChanges = {}):
 }
 
 /** Myself → This computer: write the copy here first, with any secrets typed
- * again into this Mac's vault, then remove it from Zeros; if that fails, take
- * the copy here back out so one remains. Answers the This computer row's key. */
-export async function moveCloudServerToLocal(bridge: RuntimeClient, execution: string, input: { key: string; row: McpRow; secrets?: McpSecretChanges }): Promise<{ key: string }> {
-  const { server, secrets } = localServerFromCloud(input.row, input.secrets);
+ * again into this Mac's vault, under `name` when this computer has one by its
+ * own (D29), then remove it from Zeros; if that fails, take the copy here back
+ * out so one remains. Answers the This computer row's key. */
+export async function moveCloudServerToLocal(bridge: RuntimeClient, execution: string, input: { key: string; row: McpRow; secrets?: McpSecretChanges; name?: string }): Promise<{ key: string }> {
+  const local = localServerFromCloud(input.row, input.secrets);
+  const server = input.name !== undefined ? { ...local.server, name: input.name } : local.server;
+  const secrets = local.secrets;
   const saved = await writeLocalServer(bridge, execution, { previous: null, server, ...(secrets ? { secrets } : {}) });
   const id = saved.savedId ?? server.credential_id;
   const index = saved.servers.findIndex((candidate) => candidate.credential_id === id);

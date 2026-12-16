@@ -41,6 +41,8 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_NSCameraUsageDescription: "Zeros uses the camera to attach a photo to your message."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Zeros uses the microphone when you dictate a message. Your voice is turned into text on this iPhone."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Zeros turns what you dictate into text on this iPhone, so you can send it as a message."
       configs:
         Alpha:
           PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.alpha

@@ -279,6 +279,9 @@ export class CloudGithubPrService {
           request.params.headSha,
         );
         break;
+      case "gh.prAutoMerge":
+        result = await api.autoMerge(canonical, request.params.prNumber, request.params);
+        break;
       case "gh.prMerge":
         result = await api.merge(
           canonical,

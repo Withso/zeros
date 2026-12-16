@@ -330,6 +330,34 @@ describe("McpGateway (networking)", () => {
     expect(tools.map((t) => t.name)).toEqual(["good__ok"]); // only the healthy backend's tool
   });
 
+  it("names the server when a tool call can't reach it, so the chat can tell sign-in from a removed server", async () => {
+    const good = await makeFakeBackend(["ok"]);
+    cleanups.push(good.close);
+    const deadPort = await freePort();
+    const vault = new OAuthVault();
+    vault.setHeader(canonicalResourceUri(good.url), { name: "Authorization", value: "x" });
+    vault.setHeader(canonicalResourceUri(`http://127.0.0.1:${deadPort}/mcp`), { name: "Authorization", value: "x" });
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([
+      { name: "good", url: good.url, auth: "header", headerName: "Authorization", source: "user" },
+      { name: "bad", url: `http://127.0.0.1:${deadPort}/mcp`, auth: "header", headerName: "Authorization", source: "user" },
+    ]);
+    const agent = await connectAgentClient(gw);
+    cleanups.push(() => agent.close());
+    const text = async (name: string) => {
+      try {
+        const result = (await agent.callTool({ name, arguments: {} })) as { content?: { text?: string }[] };
+        return result.content?.map((part) => part.text).join("\n") ?? "";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    expect(await text("bad__ok")).toMatch(/bad is unavailable/);
+    expect(await text("bad__ok")).not.toMatch(/unknown tool/);
+    expect(await text("gone__ok")).toMatch(/unknown tool: gone__ok/);
+  });
+
   it("supports ephemeral ports (port 0) — url reports the OS-assigned port (#3 per-repo gateways)", async () => {
     const backend = await makeFakeBackend(["t"]);
     cleanups.push(backend.close);

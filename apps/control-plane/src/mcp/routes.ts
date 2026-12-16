@@ -9,6 +9,7 @@ import { McpRepositorySchema } from "./model.js";
 import { McpOAuth } from "./oauth.js";
 import { MCP_CALLBACK_PATH, MCP_CLIENT_PATH, clientMetadataDocument } from "./oauth-provider.js";
 import { probeMcp } from "./probe.js";
+import { MCP_SIGN_IN_PAGE_CSP, mcpSignInPage } from "./sign-in-page.js";
 import { McpStore } from "./store.js";
 
 const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted: z.literal(true) }).strict();
@@ -19,7 +20,9 @@ const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted
  * `both-run-v1`, on resolve and authorization alike, while MCP_BOTH_RUN is on:
  * the caller's own server and an organization server of the same name both
  * run (McpRuntimeDelivery.bothRun); without it the own server hides the
- * organization's, as released desktops expect. */
+ * organization's, as released desktops expect. `both-run-local-v1`: the
+ * answer says `bothRun: true` when both run applied, so the Mac also runs
+ * its This computer server beside a Zeros server of the same name (D49). */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 /** `tool-permissions-v1`, on resolve: the desktop asks before a tool set to
  * Ask runs, so it gets `tool_permissions` and Ask is left out of
@@ -53,7 +56,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const features = resolveFeatures(c);
     const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository, undefined, undefined,
       { bothRun: features.has("both-run-v1"), toolPermissions: features.has(MCP_TOOL_PERMISSIONS_FEATURE) });
-    return c.json({ servers: resolution.servers, ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}) });
+    return c.json({ servers: resolution.servers, ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}),
+      ...(features.has("both-run-local-v1") && store.bothRun && features.has("both-run-v1") ? { bothRun: true } : {}) });
   });
   app.post(`${base}/mcp/probe`, rateLimit("mcp-probe", 10, 60_000), async c =>
     c.json(await probeMcp(store, oauth, c.req.param("organization"), c.get("user").id, await c.req.json().catch(() => null), c.req.raw.signal)));
@@ -67,8 +71,20 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     return c.json(await oauth.authorizationForRepository(org, user, input.repository, id, input.force, undefined,
       { bothRun: resolveFeatures(c).has("both-run-v1") }));
   });
+  // Sign out: only the caller's own sign-in to this server.
+  app.delete(`${base}/:id/mcp/authorization`, async c => {
+    await store.signOut(c.req.param("organization"), c.get("user").id, c.req.param("id"));
+    return c.json({ ok: true });
+  });
   app.post(`${base}/:id/mcp/accounts`, async c =>
     c.json({ account: await store.addAccount(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null)) }, 201));
+  // Each answers with the caller's accounts on the server, Default first.
+  app.patch(`${base}/:id/mcp/accounts/:accountId`, async c => c.json({ accounts: await store.updateAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId"), await c.req.json().catch(() => null)) }));
+  app.delete(`${base}/:id/mcp/accounts/:accountId`, async c => c.json({ accounts: await store.removeAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId")) }));
+  app.delete(`${base}/:id/mcp/accounts/:accountId/sign-in`, async c => c.json({ accounts: await store.signOutAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId")) }));
   app.put(`${base}/:id/mcp/use`, async c =>
     c.json(await store.setUse(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/required`, async c =>
@@ -92,6 +108,7 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const removed = await store.remove(c.req.param("organization"), c.get("user").id, c.req.param("id"), input.expectedRevision);
     return c.json({ ok: true, restorableUntil: removed.restorableUntil });
   });
+  app.get(`${base}/:id/mcp/removal`, async c => c.json(await store.removal(c.req.param("organization"), c.get("user").id, c.req.param("id"))));
   app.post(`${base}/:id/mcp/restore`, async c => {
     await body(c, z.object({}).strict());
     return c.json({ extension: await store.restore(c.req.param("organization"), c.get("user").id, c.req.param("id")) });
@@ -115,11 +132,16 @@ export function createMcpPublicRoutes(oauth: McpOAuth): Hono {
     const ip = c.req.header("x-real-ip"); return ip && isIP(ip) ? ip : "unknown";
   }), async c => {
     c.header("Cache-Control", "no-store"); c.header("Referrer-Policy", "no-referrer");
-    c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    c.header("Content-Security-Policy", MCP_SIGN_IN_PAGE_CSP); c.header("X-Content-Type-Options", "nosniff");
+    c.header("Content-Type", "text/html; charset=utf-8");
+    // A static page naming the server; Zeros updates by itself (D35).
     try {
-      await oauth.callback(c.req.query("state") ?? "", c.req.query("code") ?? "", c.req.query("iss"), c.req.query("error"));
-      return c.text("MCP sign-in completed. You can close this window and return to Zeros.");
-    } catch { return c.text("MCP sign-in could not complete or was cancelled. Return to Zeros and start sign-in again.", 400); }
+      const { name } = await oauth.callback(c.req.query("state") ?? "", c.req.query("code") ?? "", c.req.query("iss"), c.req.query("error"));
+      return c.body(mcpSignInPage({ ok: true, name }));
+    } catch (error) {
+      const name = error && typeof error === "object" && "serverName" in error && typeof error.serverName === "string" ? error.serverName : undefined;
+      return c.body(mcpSignInPage({ ok: false, ...(name ? { name } : {}) }), 400);
+    }
   });
   return app;
 }

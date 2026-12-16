@@ -89,3 +89,15 @@ describe("MCP sign-in rows", () => {
     expect(html).toContain('aria-label="Available"');
   });
 });
+
+describe("same-named MCP servers", () => {
+  it("shows the owner's name instead of a scope once owners tell them apart", () => {
+    const html = renderToStaticMarkup(createElement(ComposerToolGroups, {
+      snapshot: { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [
+        { id: "Linear_a", name: "Linear", status: "connected" }, { id: "Linear_b", name: "Linear", status: "connected" }] }] },
+      authBusy: null, onAuthenticate: () => {}, displayNames: new Map([["Linear_b", "Linear · Acme"]]),
+    }));
+    expect(html).toContain("Linear · Acme");
+    expect(html).not.toContain("(Thread)");
+  });
+});

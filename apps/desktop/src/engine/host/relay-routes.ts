@@ -14,6 +14,7 @@ export interface RelayBroker {
 
 type Route = {
   pass_id: string;
+  issue_set: number;
   scope: Pass["scope"];
   expires_at: number;
   controller_id: string | null;
@@ -113,12 +114,15 @@ export class RelayRoutes {
       if (session.scope !== "session" || reentry.scope !== "reentry" || session.epoch !== reentry.epoch)
         throw new Error("invalid-pass");
       withImmediate(this.db, () => {
+        const { generation } = this.db.prepare(`SELECT COALESCE(MAX(issue_set), 0) + 1 AS generation
+          FROM host_relay_routes WHERE room_id = ? AND controller_id = ?`)
+          .get(this.roomId, controllerId) as { generation: number };
         for (const p of [session, reentry]) {
           if (p.roomId !== this.roomId || p.exp <= this.now() || (until !== undefined && p.exp > until))
             throw new Error("invalid-pass");
           this.db.prepare(`INSERT INTO host_relay_routes
-            (room_id, pass_id, scope, expires_at, controller_id) VALUES (?, ?, ?, ?, ?)`)
-            .run(this.roomId, p.passId, p.scope, p.exp, controllerId);
+            (room_id, pass_id, scope, expires_at, controller_id, issue_set) VALUES (?, ?, ?, ?, ?, ?)`)
+            .run(this.roomId, p.passId, p.scope, p.exp, controllerId, generation);
         }
         validate();
       });
@@ -133,6 +137,32 @@ export class RelayRoutes {
       }
       throw error;
     }
+  }
+
+  /** A signed login proves that this pair reached the controller. Keep the
+   * presented pair, any in use by other sessions and the newest outstanding
+   * response. A dropped welcome can be retried with the previous pair. */
+  acknowledged(controllerId: string, passId: string, active: Iterable<string>) {
+    const presented = this.find(passId);
+    if (!presented || presented.scope === "pairing" || presented.controller_id !== controllerId)
+      throw new Error("unknown-pass");
+    const keep = new Set([presented.issue_set]);
+    for (const id of active) {
+      const route = this.find(id);
+      if (route?.controller_id === controllerId) keep.add(route.issue_set);
+    }
+    const generations = this.db.prepare(`SELECT DISTINCT issue_set FROM host_relay_routes
+      WHERE room_id = ? AND controller_id = ? AND scope <> 'pairing' AND revoked = 0 ORDER BY issue_set DESC`)
+      .all(this.roomId, controllerId) as { issue_set: number }[];
+    const latest = generations[0]?.issue_set;
+    if (latest > presented.issue_set) keep.add(latest);
+    const retire = this.db.prepare(`UPDATE host_relay_routes SET revoked = 1
+      WHERE room_id = ? AND controller_id = ? AND scope <> 'pairing' AND issue_set = ? AND revoked = 0`);
+    withImmediate(this.db, () => {
+      for (const { issue_set } of generations) {
+        if (!keep.has(issue_set)) retire.run(this.roomId, controllerId, issue_set);
+      }
+    });
   }
 
   cancel(id: string) {
