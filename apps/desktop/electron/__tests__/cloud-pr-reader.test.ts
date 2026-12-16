@@ -244,6 +244,24 @@ describe("cloud PR status read on the Mac", () => {
     expect(read.declined).toEqual([]);
   });
 
+  it("reads the armed auto-merge and whether it may be turned on or off, and a refused one as off", async () => {
+    expect(projectCloudPrStatus(graph({ autoMergeRequest: { mergeMethod: "SQUASH", enabledAt: "2026-12-02T15:00:00Z" },
+      viewerCanEnableAutoMerge: false, viewerCanDisableAutoMerge: true })).pr).toMatchObject({
+      autoMerge: { method: "squash", enabledAt: Date.parse("2026-12-02T15:00:00Z") }, canEnableAutoMerge: false, canDisableAutoMerge: true,
+    });
+    expect(projectCloudPrStatus(graph({ autoMergeRequest: null, viewerCanEnableAutoMerge: true })).pr)
+      .toMatchObject({ autoMerge: null, canEnableAutoMerge: true });
+    // Fields GitHub did not report stay unknown rather than "off".
+    expect(projectCloudPrStatus(graph()).pr).not.toHaveProperty("autoMerge");
+    expect(projectCloudPrStatus(graph()).pr).not.toHaveProperty("canEnableAutoMerge");
+    const { reader, githubFetch } = harness();
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ autoMergeRequest: null }),
+      errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "autoMergeRequest"] }] }));
+    const read = await reader.read(request);
+    expect(read.pr).toMatchObject({ autoMerge: null });
+    expect(String(githubFetch.mock.calls[0]![1]!.body)).toContain("viewerCanEnableAutoMerge");
+  });
+
   it("never shows incomplete checks as complete", async () => {
     const contexts = (value: object) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: value } } }] } });
     const { reader, githubFetch } = harness();

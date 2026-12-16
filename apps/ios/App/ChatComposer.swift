@@ -10,6 +10,8 @@ struct ChatComposerArea: View {
     let workspaces: WorkspaceStore
     @State private var sendFailed = false
     @State private var tooLarge = false
+    @State private var voice = VoiceInput()
+    @Environment(\.scenePhase) private var scenePhase
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
     private var sender: ChatSender { store.sender }
@@ -66,12 +68,26 @@ struct ChatComposerArea: View {
                         }
                         .padding(.horizontal, 18)
                     }
-                    ChatComposer(store: store, agentOptions: agentOptions, canSend: !noAgent, send: send) {
-                        await workspaces.loadAgentOptions(key, again: true)
+                    if let problem = voice.problem {
+                        VoiceProblemNotice(problem: problem) { voice.dismissProblem() }
+                    }
+                    if voice.active {
+                        VoiceBar(voice: voice, send: sendSpoken)
+                            .transition(.opacity)
+                    } else {
+                        ChatComposer(store: store, agentOptions: agentOptions, canSend: !noAgent, send: send,
+                                     dictate: { Task { await voice.start() } }) {
+                            await workspaces.loadAgentOptions(key, again: true)
+                        }
                     }
                 }
                 .padding(.horizontal, 12).padding(.bottom, 8)
                 .animation(.snappy(duration: 0.25), value: sender.card(inChat: inChat))
+                .animation(.snappy(duration: 0.2), value: voice.active)
+                // Words spoken before leaving the chat or the app are kept in the draft, never sent.
+                .onChange(of: scenePhase) { _, phase in if phase != .active { keepSpoken() } }
+                .onChange(of: store.key) { voice.cancel() }
+                .onDisappear { keepSpoken() }
                 .task(id: store.key) {
                     #if DEBUG
                     if ProcessInfo.processInfo.arguments.contains("-fixture-attachments"), store.attachments.isEmpty {
@@ -109,6 +125,22 @@ struct ChatComposerArea: View {
         }
     }
 
+    /// The tick: the words join anything already typed and go as one message; with nothing to send with, they stay.
+    private func sendSpoken(_ words: String) {
+        guard !words.isEmpty else { return }
+        store.draft = VoiceText.join(store.draft, words)
+        if !noAgent { send() }
+    }
+
+    private func keepSpoken() {
+        guard voice.active else { return }
+        let store = store
+        Task {
+            let words = await voice.finish()
+            if !words.isEmpty { store.draft = VoiceText.join(store.draft, words) }
+        }
+    }
+
     private func send() {
         let text = store.draft
         let drafted = store.attachments
@@ -138,6 +170,7 @@ private struct ChatComposer: View {
     let agentOptions: AgentOptionsRead?
     let canSend: Bool
     let send: () -> Void
+    let dictate: () -> Void
     let refreshAgents: () async -> Void
     @FocusState private var focused: Bool
     @State private var choosingAgent = false
@@ -215,14 +248,27 @@ private struct ChatComposer: View {
         .accessibilityIdentifier("agent-chip")
     }
 
+    private var mic: some View {
+        Button(action: dictate) {
+            Image("lucide-mic").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                .accessibilityHidden(true)
+                .frame(width: 32, height: 32)
+        }
+        .buttonStyle(.glass).buttonBorderShape(.circle)
+        .accessibilityLabel("Dictate").accessibilityIdentifier("voice")
+    }
+
     @ViewBuilder private var trailing: some View {
         if hasContent {
-            Button(action: send) {
-                Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
+            HStack(spacing: 6) {
+                mic
+                Button(action: send) {
+                    Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
+                }
+                .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
+                .disabled(sender.submitting || !canSend || !store.attachments.allSatisfy(\.canSend))
+                .accessibilityLabel("Send").accessibilityIdentifier("send")
             }
-            .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-            .disabled(sender.submitting || !canSend || !store.attachments.allSatisfy(\.canSend))
-            .accessibilityLabel("Send").accessibilityIdentifier("send")
         } else if sender.stop == .stopping {
             ProgressView().frame(width: 44, height: 44).accessibilityLabel("Stopping")
         } else if sender.canStop {
@@ -231,6 +277,8 @@ private struct ChatComposer: View {
             }
             .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
             .accessibilityLabel("Stop").accessibilityIdentifier("stop")
+        } else {
+            mic
         }
     }
 }

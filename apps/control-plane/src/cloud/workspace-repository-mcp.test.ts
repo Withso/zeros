@@ -58,6 +58,13 @@ describe("MCP servers of a workspace of several repositories", () => {
       .toEqual({ repository: "withso/web", admitted: { repositoryId: "43" } });
   });
 
+  it("moves a clashing alias on with its organization's suffix (D21)", async () => {
+    const own = server("own-1", "linear"), alias = withMcpGeneratedName(server("0f2e9a1c-0000-4000-8000-000000000001", "linear"), "linear-acme", "-acme");
+    const resolve = vi.fn(async (_org: string, _user: string, repository: string) => repository === "withso/api" ? [own, alias] : [server("web-1", "linear-acme")]);
+    const servers = await resolveWorkspaceMcpServers({ resolve }, tx, workspace, "user", { repositoryId: "42" });
+    expect(servers.map(entry => entry.name)).toEqual(["linear", "linear-acme-0f2e9a1c", "linear-acme"]);
+  });
+
   it("compares names as the Mac gateway's tool namespaces, without case", async () => {
     const own = server("own-1", "Linear"), alias = withMcpGeneratedName(server("0f2e9a1c-0000-4000-8000-000000000001", "Linear"), "Linear-org");
     const resolve = vi.fn(async (_org: string, _user: string, repository: string) =>

@@ -38,6 +38,7 @@ import {
 import { approvePr, getPrReviewDiff } from "../../platform/github-review";
 import { retryCloudPrReviewDiff } from "../../platform/cloud-pr-direct";
 import { GITHUB_MERGE_METHOD_LABELS } from "../../platform/pr-merge-method";
+import { noticeBranchDeletion } from "./branch-deletion-notice";
 import type { PrReviewDiff } from "@zeros/protocol/github-review";
 
 export type ForgeFamily =
@@ -167,7 +168,10 @@ const githubProvider: ReviewProvider = {
     if (method !== "squash" && method !== "merge" && method !== "rebase") {
       throw new Error(`Unsupported GitHub merge method: ${method}`);
     }
-    return ghPrMerge({ ...githubArgs(target), method });
+    return ghPrMerge({ ...githubArgs(target), method }).then((result) => {
+      noticeBranchDeletion(result);
+      return result;
+    });
   },
   markReady: (target) => ghPrMarkReady(githubArgs(target)),
   updateBody: (target, body) => ghPrUpdate({ ...githubArgs(target), body }),

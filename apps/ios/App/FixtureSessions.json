@@ -25,6 +25,9 @@
         "id": "chat-5",
         "title": "List every MCP server and where it is declared",
         "model": "claude-opus-5-5",
+        "agentId": "claude",
+        "agentName": "Claude Code",
+        "createdAt": 1796832720000,
         "historyCache": {"revision": 1, "messageCount": 9}
       },
       {

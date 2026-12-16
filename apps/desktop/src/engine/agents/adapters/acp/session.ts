@@ -72,13 +72,25 @@ const modeState = z.object({
   ),
 });
 
-function mcpConfig(
+/** The `mcpServers` an ACP agent receives: stdio always, HTTP and SSE only
+ *  when the runtime declares them. A server behind a Zeros gateway route
+ *  falls back to its own registration when the runtime cannot take HTTP, so
+ *  the agent keeps it (without Zeros' rules) and the log says why. */
+export function acpMcpServers(
   servers: McpServerRegistration[],
   env: Record<string, string>,
   caps: Record<string, unknown>,
   dialect: McpSchemaDialect | undefined,
-) {
+  agentName = "This agent",
+): Record<string, unknown>[] {
   return servers.flatMap((server): Record<string, unknown>[] => {
+    if (server.transport !== "stdio" && caps[server.transport] !== true && server.direct) {
+      const direct = server.direct;
+      if (direct.transport === "stdio" || caps[direct.transport] === true) {
+        console.warn(`[agents] ${agentName} does not accept ${server.transport.toUpperCase()} MCP servers; "${server.name}" connects directly, without Zeros tool rules.`);
+        return acpMcpServers([direct], env, caps, dialect, agentName);
+      }
+    }
     const refs =
       server.transport === "stdio" ? server.envFromEnv : server.headersFromEnv;
     const resolved = Object.fromEntries(
@@ -103,7 +115,7 @@ function mcpConfig(
       {
         type: server.transport,
         name: server.name,
-        url: dialect && server.name === MCP_GATEWAY_SERVER_NAME
+        url: dialect && (server.name === MCP_GATEWAY_SERVER_NAME || server.zerosRoute)
           ? gatewaySchemaDialectUrl(server.url, dialect) : server.url,
         headers: pairs({ ...server.headers, ...resolved }),
       },
@@ -279,11 +291,12 @@ export class AcpSession {
     const sessionCaps = record(this.capabilities.sessionCapabilities);
     const params = {
       cwd,
-      mcpServers: mcpConfig(
+      mcpServers: acpMcpServers(
         servers,
         env,
         record(this.capabilities.mcpCapabilities),
         this.descriptor.mcpSchemaDialect,
+        this.descriptor.name,
       ),
     };
     if (fork && (!resumeId || !sessionCaps.fork))

@@ -61,6 +61,7 @@ export async function latestRelayCertificate(options: DevRelayOptions) {
   const reader = response.body?.getReader();
   check(reader);
   try {
+    if (response.status === 403) throw new RelayOpenError({ kind: "relay-notice", code: "pass-revoked" });
     check(response.status === 200);
     const bytes = Buffer.alloc(2048);
     let n = 0;
@@ -124,7 +125,9 @@ export async function openDevRelay(
     ws.on("error", close);
     ws.once("unexpected-response", (_request, response) => {
       const code = response.headers["x-relay-notice"];
-      if (response.statusCode === 503 && (code === "host-offline" || code === "host-stale")) {
+      if (response.statusCode === 403) {
+        stop({ kind: "relay-notice", code: "pass-revoked" });
+      } else if (response.statusCode === 503 && (code === "host-offline" || code === "host-stale")) {
         stop({ kind: "relay-notice", code });
       } else {
         stop({ kind: "relay-unavailable" });

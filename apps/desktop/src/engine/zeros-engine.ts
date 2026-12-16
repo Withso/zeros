@@ -1,7 +1,10 @@
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
+import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
+import { McpServerRoutes } from "./agents/gateway/server-routes";
+import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
@@ -140,7 +143,7 @@ import {
   LocalOrchestrationServer,
 } from "./local-orchestration/server";
 import { LocalOrchestrationService } from "./local-orchestration/service";
-import { localCliSkillFile } from "./local-orchestration/skill";
+import { deliveredLocalCliSkillFile } from "./agents/zeros-skills";
 import {
   acquireZerosBrowserToolSession,
   browserRouteForWorkspace,
@@ -248,6 +251,7 @@ import { buildPtyEnv } from "./pty/shell-setup";
 import { setWorkspaceLinkResolver } from "./env/workspace-identity";
 import { resolveMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./agents/mcp-registry";
 import { McpServerStartError } from "./agents/mcp-registration";
+import { noteMcpToolFailure } from "./agents/mcp-chat-notices";
 import {
   CONFIG_ROOT_ENV_VARS,
   stripEngineAuthorityEnv,
@@ -868,6 +872,11 @@ export class ZerosEngine {
   });
   private vaultTransactionCount = 0;
   private readonly launchedMcp: LaunchedMcpServers;
+  /** Start failures and masked output of This computer's MCP servers, for Customize. */
+  private readonly mcpServerLogs = new McpServerLogs(path.join(zerosDataDir(), "logs", "mcp"));
+  /** Task 9 per-server gateway routes; listens only once a chat is routed.
+   *  Command servers start inside the same execution boundary as listen_url ones. */
+  private readonly mcpServerRoutes: McpServerRoutes;
   private readonly mcpProbes = new Map<string, AbortController>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
@@ -1125,7 +1134,8 @@ export class ZerosEngine {
     const repoTaskBoundaryFactory = createRepoTaskBoundaryFactory(
       this.executionBoundary,
     );
-    this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory);
+    this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory, this.mcpServerLogs);
+    this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory) });
     configureSettingsOwnerLookup(getLocalWorkspaceOwnerForPath);
     // Workspace overrides are keyed by workspace id, so archive, restore and moves keep them.
     configureWorkspaceSettingsKeyLookup((checkout) => {
@@ -1310,6 +1320,7 @@ export class ZerosEngine {
       return Promise.resolve(null);
     });
     this.workspace.setGatewayErrorAccessor(() => this.gatewayError);
+    this.workspace.setMcpServerLogs(() => this.mcpServerLogs.list());
     this.workspace.setGatewayHeaderSecretSetter((url, name, value) =>
       this.setMcpHeaderSecret(url, name, value),
     );
@@ -2294,7 +2305,12 @@ export class ZerosEngine {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
     });
-    this.agents.setOrganizationMcpResolver((id, env, signal, local) => this.organizationMcp.resolve(id, env, signal, local));
+    this.agents.setMcpStartReporter(({ started, unavailable }) => {
+      this.mcpServerLogs.started(started);
+      for (const server of unavailable) this.mcpServerLogs.recordFailure(server.name, server.detail);
+    });
+    this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
+    this.agents.setMcpServerRoutes(this.mcpServerRoutes);
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
@@ -3251,6 +3267,7 @@ export class ZerosEngine {
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
     this.vaultConfirmation.close();
+    await settle(() => this.mcpServerRoutes.stop());
     await settle(() => this.launchedMcp.stop());
     await settle(() => this.organizationMcp.reset());
     for (const abort of this.mcpProbes.values()) abort.abort();
@@ -7794,6 +7811,9 @@ export class ZerosEngine {
       this.sessionMessages.set(sessionId, next);
       const changed = next.filter((m) => !prevSet.has(m));
       if (changed.length === 0) return;
+      // Recorded before the renderer can ask: it lists the chat's notices
+      // when it sees this failed row.
+      for (const m of changed) if (m.kind === "tool" && m.status === "failed") noteMcpToolFailure(chatId, m);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,
@@ -9080,7 +9100,7 @@ export class ZerosEngine {
     });
     const registry = new LocalCapabilityRegistry();
     const service = new LocalOrchestrationService(ports, {
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
       isKnownAgent: (agentId) =>
         agentId in LOCAL_AGENT_NAMES || this.localAgentNames().has(agentId),
     });
@@ -9106,7 +9126,7 @@ export class ZerosEngine {
       server,
       dropbox,
       binDir: () => this.localCliBinDir,
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
     });
     return { ports, registry, service, server, dropbox, admissions };
   }

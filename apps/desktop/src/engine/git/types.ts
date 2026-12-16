@@ -257,9 +257,31 @@ export interface PR {
   /** The PR's place in its base branch's merge queue; null when it is not
    *  queued. Absent when it could not be read (older engines included). */
   mergeQueue?: PrMergeQueueEntry | null;
+  /** GitHub auto-merge armed on this PR; null when off. Absent when it could not be read (older engines included). */
+  autoMerge?: PrAutoMerge | null;
+  /** Whether GitHub lets this connection turn auto-merge on (the repository allows it, the viewer may merge and the
+   *  PR is not mergeable yet) or off. Absent when unknown. */
+  canEnableAutoMerge?: boolean;
+  canDisableAutoMerge?: boolean;
+}
+
+export interface PrAutoMerge {
+  /** The method GitHub will merge with; null when GitHub reported another. */
+  method: "squash" | "merge" | "rebase" | null;
+  /** Epoch milliseconds; null when unknown. */
+  enabledAt: number | null;
 }
 
 export type PrReviewDecision = "approved" | "changes_requested" | "review_required";
+
+/** What deleting a merged PR's head branch did. `skipped` names why it was left (the repository deletes head
+ *  branches itself, a fork, the default or a protected branch, moved, or used by another open PR); `failed` never
+ *  fails the merge. */
+export interface PrBranchDeletion {
+  status: "deleted" | "skipped" | "failed";
+  branch?: string;
+  reason?: string;
+}
 
 export interface PrMergeQueueEntry {
   /** 1-based; null when GitHub did not report it. */

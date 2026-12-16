@@ -22,7 +22,10 @@ export type McpAuthorizationRequest = (id: string, force?: boolean, signal?: Abo
 export type DriverMcpServers = Record<string, { type: "http"; url: string; headers: Record<string, string> }>;
 /** How one execution's latest connection to a server ended. */
 export type McpConnectionOutcome = "connected" | CloudMcpFailure;
-interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike; onFailure?: (executionId: string, failure: CloudMcpFailure) => void;
+/** "tool-call": the agent's own tools/call failed, the one case a chat toast follows (B17). */
+export type McpFailureDuring = "tool-call";
+interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike;
+  onFailure?: (executionId: string, failure: CloudMcpFailure, during?: McpFailureDuring) => void;
   onConnection?: (executionId: string, serverId: string, outcome: McpConnectionOutcome) => void; admit?: () => Promise<() => void>; toolListTimeoutMs?: number;
   /** Asks the execution's chat before a tool set to Ask runs. */
   approve?: (executionId: string, request: McpToolApprovalRequest, signal: AbortSignal) => Promise<McpToolDecision> }
@@ -226,7 +229,7 @@ export class McpGateway {
               return this.redact(entry, { ...list, tools: list.tools.filter(tool => this.toolMode(session, tool.name) !== "off") });
             }
             return this.redact(entry, result);
-          } catch (error) { throw this.failure(session, error); }
+          } catch (error) { throw this.failure(session, error, request.method === "tools/call" ? "tool-call" : undefined); }
         });
       };
       session.client.fallbackRequestHandler = (request, extra) => this.call(async () => {
@@ -295,9 +298,12 @@ export class McpGateway {
     return this.activity.run(action);
   }
 
-  private failure(session: Session, error: unknown): McpError {
+  private failure(session: Session, error: unknown, during?: McpFailureDuring): McpError {
     const cloud = mcpFailure(session.entry.config.id, error);
-    if (this.owned(session)) this.options.onFailure?.(session.executionId!, cloud);
+    if (this.owned(session)) {
+      if (during) this.options.onFailure?.(session.executionId!, cloud, during);
+      else this.options.onFailure?.(session.executionId!, cloud);
+    }
     return new McpError(-32603, cloudFailureMessage(cloud), { cloud });
   }
 

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
+import { CLOUD_MCP_TOOL_CALL_CODE } from "@zeros/protocol/cloud-v2-relay";
 import { CloudWorker } from "../worker";
 import { mcpInventory } from "../mcp/session-inventory";
 import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, WORKSPACE_ID, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
@@ -63,4 +64,6 @@ it("names the server in the chat's sign-in note", async () => {
   const notes = JSON.stringify(f.relay.frames).match(/[^"\\]*needs sign-in[^"\\]*/g) ?? [];
   expect(notes.length).toBeGreaterThan(0);
   expect(new Set(notes)).toEqual(new Set(["Team docs needs sign-in. Connect the server to continue."]));
+  // Connecting when the chat starts is not the agent calling it: no toast code.
+  expect(JSON.stringify(f.relay.frames)).not.toContain(CLOUD_MCP_TOOL_CALL_CODE);
 });

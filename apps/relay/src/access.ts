@@ -71,7 +71,11 @@ export class Directory extends DurableObject {
 }
 
 export const directory = (env: Bindings) =>
-  env.DIRECTORY.getByName(env.ENVIRONMENT);
+  env.DIRECTORY.getByName(
+    env.ENVIRONMENT === "staging"
+      ? "staging:" + env.TICKET_PUBLIC_KEY
+      : env.ENVIRONMENT,
+  );
 export const empty = (status: number) => new Response(null, { status });
 export function exact(
   o: unknown,
