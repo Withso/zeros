@@ -375,6 +375,20 @@ d("organization MCP accounts", () => {
     expect(await authorize("org/b", id, { account: first })).toBe("Bearer first");
   });
 
+  it("refuses a keyed server's headers when the member turns it off while they are read", async () => {
+    const id = randomUUID();
+    await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null,
+      config: { name: "keyed", transport: "http", url: "https://mcp.example.test/mcp", auth: "header", header_name: "X-Key", headers: { "X-Key": "${zeros.secret}" } },
+      secrets: { headers: { "X-Key": "fixture-key" } } });
+    const headers = () => oauth.authorizationForRepository(org, admin, "org/b", id).then(result => result.headers);
+    expect(await headers()).toEqual({ "X-Key": "fixture-key" });
+    // No account: the check after the headers are read still asks whether the repository uses the server.
+    const get = store.get.bind(store);
+    store.get = async (...args) => { await store.setUse(org, admin, id, { use: false }); return get(...args); };
+    await expect(headers()).rejects.toMatchObject({ code: "not_found" });
+    store.get = get;
+  });
+
   it("drops every account's grant when the server's sign-in identity changes", async () => {
     const { id, second } = await twoSignedIn();
     await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...service, url: "https://other.example.test/mcp" } });

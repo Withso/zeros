@@ -411,7 +411,9 @@ export class McpOAuth {
     // one an older replica saved, which is the Default's whatever it becomes.
     const account = await selected() ?? await this.defaultAccount(user, id);
     const result = await this.authorization(org, user, id, force, account);
-    if (account !== null && (await selected() ?? await this.defaultAccount(user, id)) !== account) throw mcpConflict();
+    // Always recheck: a server without an account must still be the repository's.
+    const after = await selected();
+    if (account !== null && (after ?? await this.defaultAccount(user, id)) !== account) throw mcpConflict();
     return result;
   }
   private async authorize(org: string, user: string, id: string, force: boolean, account: string | null): Promise<McpAuthorization> {
