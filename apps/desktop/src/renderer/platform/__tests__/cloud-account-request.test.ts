@@ -10,7 +10,7 @@ vi.mock("../../features/team/control-plane", () => ({
     constructor(public status: number, public code: string, message: string) { super(message); }
   },
 }));
-import { editCloudV2Chat, listCloudV2Workspaces } from "../cloud-v2";
+import { editCloudV2Chat, getCloudV2BuildLog, listCloudV2Workspaces } from "../cloud-v2";
 import { retryableCloudRequest } from "../cloud-request-retry";
 import { CloudWorkspaceDocumentSchema, changeCloudWorkspaceLifecycle, cloudAccountRequest, createCloudWorkspaceDocument,
   getCloudWorkspaceDocument } from "../cloud-workspaces";
@@ -66,6 +66,19 @@ describe("cloud request account boundaries", () => {
       })));
       await expect(cloudAccountRequest("/v1/test", z.unknown())).rejects.toMatchObject({ status: 429, retryAfterMs: delay });
     } finally { vi.restoreAllMocks(); }
+  });
+
+  it("reads a build log as plain text, while its refusal stays a structured error", async () => {
+    state.session.mockResolvedValue(session);
+    const id = "11111111-1111-4111-8111-111111111111";
+    const fetch = vi.fn(async (url: string) => {
+      expect(url).toBe(`https://api.example.test/v1/cloud-v2/organizations/${id}/computer/builds/${id}/log`);
+      return new Response("step 1\n{\"not\": json", { headers: { "content-type": "text/plain" } });
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(getCloudV2BuildLog(id, id)).resolves.toBe("step 1\n{\"not\": json");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { code: "forbidden", message: "Admins only." } }, { status: 403 })));
+    await expect(getCloudV2BuildLog(id, id)).rejects.toMatchObject({ status: 403, code: "forbidden" });
   });
 
   it("keeps the server's recovery details on its error, and nothing that is not an object", async () => {
