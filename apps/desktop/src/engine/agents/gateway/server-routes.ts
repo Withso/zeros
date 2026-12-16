@@ -47,6 +47,7 @@ import type { McpSchemaDialect } from "./capability";
 import { re2CompatibleTools } from "./re2-schema";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
 import { childProcessLauncher, McpProcessTransport, type McpProcessLauncher, type McpProcessSpec } from "./process-transport";
+import { mcpSecretForms } from "./secret-forms";
 
 /** The session env variable that carries an execution's route capability. */
 export const MCP_ROUTE_CAPABILITY_ENV = "ZEROS_MCP_ROUTE_CAPABILITY";
@@ -405,9 +406,8 @@ export class McpServerRoutes implements McpServerRouter {
   private redact<T>(route: Route, value: T, exempt = true): T {
     if (route.redactor === undefined) {
       const upstream = route.spec.upstream;
-      const secrets = [...new Set([...Object.values(upstream.transport === "stdio" ? {} : upstream.headers ?? {}), ...route.spec.redact ?? []]
-        .flatMap((secret) => /^Bearer /i.test(secret) ? [secret, secret.slice(7)] : [secret])
-        .filter((secret) => secret.length >= 8))].sort((a, b) => b.length - a.length);
+      // Each value, its credential without the auth scheme, and their encoded forms (Basic, base64).
+      const secrets = mcpSecretForms([...Object.values(upstream.transport === "stdio" ? {} : upstream.headers ?? {}), ...route.spec.redact ?? []]);
       route.redactor = secrets.length ? new RegExp(secrets.map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
     }
     const pattern = route.redactor;

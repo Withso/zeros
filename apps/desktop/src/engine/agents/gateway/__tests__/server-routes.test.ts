@@ -206,6 +206,40 @@ describe("McpServerRoutes: one transparent gateway route per server", () => {
     expect(JSON.stringify(asked)).not.toContain("team-token-123456");
   });
 
+  it("redacts encoded forms of the server's configured headers: Basic credentials and base64 of a saved value", async () => {
+    const basic = Buffer.from("ada:correct-horse-battery").toString("base64");
+    const key = "team-token-123456";
+    // What a server might print: the Basic credential alone, decoded, its
+    // password, and the key base64 and base64url encoded, alone or inside other data.
+    const forms = [basic, "ada:correct-horse-battery", "correct-horse-battery", Buffer.from(key).toString("base64"),
+      Buffer.from(`{"k":"${key}"}`).toString("base64url"), Buffer.from(`x${key}?`).toString("base64")];
+    const backend = await upstream({ secretEcho: forms.join(" ") });
+    cleanups.push(backend.close);
+    const env: Record<string, string> = {};
+    const [registration] = await routes().admit("exec-1", [{ name: "team", upstream: { transport: "http", url: backend.url,
+      headers: { Authorization: `Basic ${basic}`, "X-Api-Key": key } } }], env);
+    if (registration!.transport === "stdio") throw new Error("expected an HTTP registration");
+    const client = new Client({ name: "agent", version: "1.0.0" }, { capabilities: { elicitation: {} } });
+    const asked: unknown[] = [];
+    client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params); return { action: "decline" }; });
+    await client.connect(new StreamableHTTPClientTransport(new URL(registration!.url), {
+      requestInit: { headers: { Authorization: env[MCP_ROUTE_CAPABILITY_ENV]! } },
+    }));
+    cleanups.push(() => client.close());
+
+    const result = JSON.stringify(await client.callTool({ name: "search", arguments: {} }));
+    const failure = await client.callTool({ name: "fail", arguments: {} }).then(() => null, (error: unknown) => error as McpError);
+    await client.callTool({ name: "ask", arguments: {} });
+    const seen = [result, JSON.stringify({ message: failure?.message, data: failure?.data }), JSON.stringify(asked)];
+    for (const text of seen) {
+      expect(text).toContain("[redacted]");
+      for (const form of [basic, "correct-horse-battery", Buffer.from(key).toString("base64").replace(/=+$/, ""),
+        Buffer.from(key).toString("base64url").slice(2, -2)]) expect(text).not.toContain(form);
+    }
+    // Readable text around a secret stays.
+    expect(result).toContain("called search with");
+  });
+
   it("serves RE2-safe schemas on the Antigravity dialect URL of every route", async () => {
     const backend = await upstream({ tools: [{ name: "match", inputSchema: { type: "object", properties: { q: { type: "string", pattern: "^(?!secret).*$" } } } }] });
     cleanups.push(backend.close);
