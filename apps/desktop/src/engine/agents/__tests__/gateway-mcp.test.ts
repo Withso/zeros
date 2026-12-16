@@ -302,6 +302,28 @@ describe("AgentGateway per-session MCP resolution", () => {
     }
   });
 
+  it("leaves a command server behind a gateway route to report its own start", async () => {
+    writeUser(`[[mcp.servers]]\nname = "notes"\ntransport = "stdio"\ncommand = "notes-mcp"\n\n` +
+      `[[mcp.servers]]\nname = "docs"\ntransport = "http"\nurl = "https://docs.example.test/mcp"\n`);
+    const gw = makeGateway();
+    gw.setMcpServerRoutes({
+      async admit(_owner, specs) {
+        return specs.map((spec, index) => ({ name: spec.name, transport: "http" as const, url: `http://127.0.0.1:4300/mcp/r/${String(index).padStart(32, "0")}`, zerosRoute: true as const }));
+      },
+      async release() {},
+    }, () => true);
+    const reports: string[][] = [];
+    gw.setMcpStartReporter((report) => reports.push([...report.started]));
+    (gw as unknown as GwInternals).adapters.set("claude", capturingAdapter("claude", {}));
+    try {
+      await (gw as unknown as GwInternals).newSession("claude", { cwd: repoDir });
+      // The route reports "notes" once its process answers, or why it couldn't start.
+      expect(reports).toEqual([["docs"]]);
+    } finally {
+      await gw.dispose();
+    }
+  });
+
   it.each([null, "http://127.0.0.1:39218/mcp"])("omits an empty project gateway without falling back to the global endpoint (%s)", async retained => {
     writeUser(`[[mcp.servers]]\nname = "ctx7"\ntransport = "stdio"\ncommand = "npx"\n`);
     const scoped = vi.fn(async () => retained ? { url: retained, authorization: `Bearer ${"b".repeat(43)}` } : null);
