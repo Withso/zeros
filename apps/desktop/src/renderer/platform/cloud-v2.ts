@@ -29,6 +29,10 @@ export const CloudV2CapabilitiesSchema = z.object({
   agents: z.array(CloudAgentProviderSchema),
   promptOutbox: z.literal(1).optional(),
   githubPullRequests: z.literal(1).optional(),
+  /** gh.prMerge accepts `deleteBranch`; older control planes refuse it. */
+  githubDeleteBranch: z.literal(1).optional(),
+  /** gh.prAutoMerge is available. */
+  githubAutoMerge: z.literal(1).optional(),
 });
 export type CloudV2Capabilities = z.infer<typeof CloudV2CapabilitiesSchema>;
 
@@ -155,6 +159,8 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     capabilities: {
       ...(workspace.capabilities.promptOutbox === 1 ? { promptOutbox: 1 as const } : {}),
       ...(workspace.capabilities.githubPullRequests === 1 ? { githubPullRequests: 1 as const } : {}),
+      ...(workspace.capabilities.githubDeleteBranch === 1 ? { githubDeleteBranch: 1 as const } : {}),
+      ...(workspace.capabilities.githubAutoMerge === 1 ? { githubAutoMerge: 1 as const } : {}),
       ...(workspace.chatEdits === 1 ? { chatEdits: 1 as const } : {}),
       canWrite: !readOnly, canEdit: !readOnly || canManage, canManage,
       canStart: !readOnly && startable(workspace),

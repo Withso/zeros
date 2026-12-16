@@ -25,12 +25,14 @@ const PROJECT_MUTATIONS = new Set([
 ]);
 
 const SETTINGS_MUTATIONS = new Set([
-  "mcp.saveServer", "mcp.deleteServer", "mcp.restoreServer", "mcp.moveToCloud",
+  "mcp.saveServer", "mcp.deleteServer", "mcp.restoreServer", "mcp.moveToCloud", "mcp.account", "mcp.setUsedIn",
   "settings.syncPreferences",
   "settings.syncAgentPreferences",
   "skills.saveZeros",
   "skills.removeZeros",
   "skills.setZerosEnabled",
+  "skills.renameZeros",
+  "skills.setZerosUsedIn",
   "settings.write",
   "settings.writeRaw",
   "settings.migrateLegacy",
@@ -129,6 +131,7 @@ const WORKSPACE_MUTATIONS = new Set([
   "gh.prMerge",
   "gh.prComment",
   "gh.prRerunFailed",
+  "gh.prAutoMerge",
   "gh.prSync",
 
   // Turn reset and undo emit a separate messages event scoped to the affected chat.

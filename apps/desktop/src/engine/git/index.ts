@@ -309,6 +309,7 @@ export {
   markPrReady,
   initRepoInPlace,
   mergePr,
+  setPrAutoMerge,
   parseGitHubRemote,
   publishRepoToGithub,
   readGhCliCredential,

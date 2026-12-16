@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { HttpError } from "../authz.js";
-import { materializeMcp } from "./model.js";
+import { materializeMcp, McpDraftSchema } from "./model.js";
 import { safeMcpFetch, withMcpSignal } from "./safe-fetch.js";
 import type { McpStore } from "./store.js";
 import type { McpOAuth } from "./oauth.js";
@@ -19,9 +19,19 @@ export interface ProbeResult {
   message?: string;
 }
 /** Only the native runtime may execute an unsaved command. The control plane
- * validates and verifies remote MCP with real protocol requests, then closes. */
+ * validates and verifies remote MCP with real protocol requests, then closes.
+ * A check of a saved server's definition is kept as its last check, which the
+ * list shows (McpStore.recordCheck); recording never changes the answer. */
 export async function probeMcp(store: McpStore, oauth: McpOAuth, org: string, user: string, raw: unknown,
   signal?: AbortSignal, fetchImpl: FetchLike = safeMcpFetch): Promise<ProbeResult> {
+  const result = await checkMcp(store, oauth, org, user, raw, signal, fetchImpl);
+  const input = McpDraftSchema.safeParse(raw);
+  if (input.success) await store.recordCheck(org, user, input.data, result).catch(() => console.warn("[mcp] connection check not recorded"));
+  return result;
+}
+
+async function checkMcp(store: McpStore, oauth: McpOAuth, org: string, user: string, raw: unknown,
+  signal: AbortSignal | undefined, fetchImpl: FetchLike): Promise<ProbeResult> {
   const stages: ProbeResult["stages"] = [];
   const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20_000); timeout.unref();
   const abort = () => controller.abort();

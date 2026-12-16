@@ -173,6 +173,45 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
+    @MainActor func testNewActivity() {
+        let app = launch(["-fixture-new-activity"])
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["List every MCP server and where it is declared"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20))
+        let timeline = app.scrollViews["transcript-timeline"]
+        let start = app.descendants(matching: .any)["session-start"].firstMatch
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<8 where !(start.exists && start.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
+        shoot(app, "chat-17-start-of-session", settled: start)
+        let pill = app.buttons["New activity"]
+        let deadline = Date().addingTimeInterval(30)
+        while !pill.exists, Date() < deadline {
+            let top = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            top.press(forDuration: 0.1, thenDragTo: timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+            _ = pill.waitForExistence(timeout: 2)
+        }
+        shoot(app, "chat-18-new-activity", settled: pill)
+    }
+
+    @MainActor func testVoice() throws {
+        let app = launch(["-fixture-voice"])
+        try writable(app)
+        let session = app.buttons["Planning session"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        let mic = app.buttons["voice"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 10))
+        mic.tap()
+        let words = app.descendants(matching: .any)["voice-transcript"].firstMatch
+        _ = words.waitForExistence(timeout: 5)
+        let midway = NSPredicate(format: "label CONTAINS %@", "make the")
+        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: midway, object: words)], timeout: 5)
+        shoot(app, "chat-19-voice")
+    }
+
     @MainActor func testLiveAsks() throws {
         let app = launch()
         try writable(app)

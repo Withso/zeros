@@ -61,7 +61,7 @@ function fixture() {
     startGateway: vi.fn(), writePortFile: vi.fn(), gatewayReloadChain: Promise.resolve(),
     scopedMcpGateways: { stop: vi.fn() }, mcpCallback: { stop: vi.fn() },
     mcpHost: { close: vi.fn() }, vaultConfirmation: { close: vi.fn() },
-    launchedMcp: { stop: vi.fn() }, organizationMcp: { reset: vi.fn() },
+    launchedMcp: { stop: vi.fn() }, mcpServerRoutes: { stop: vi.fn() }, organizationMcp: { reset: vi.fn() },
     mcpProbes: new Map<string, AbortController>(),
     pendingPermissionRequests: new Map(),
     agents: { revokeSessionTools: vi.fn(), dispose: vi.fn() },
@@ -392,6 +392,8 @@ describe("engine startup readiness", () => {
     const engine = Object.assign(fixture(), {
       startGateway: ZerosEngine.prototype["startGateway" as keyof ZerosEngine],
       ensureMcpCallback: vi.fn(() => ({})), ensureMcpVault: vi.fn(() => ({})), mcpClientOrigin: vi.fn(() => undefined),
+      // An instance field the prototype-built fixture doesn't run: the Ask approver and Always allow.
+      mcpGatewayOptions: () => ({}),
       agents: { revokeSessionTools: vi.fn(), dispose: vi.fn(), setGatewayServer: vi.fn() },
     });
     try {

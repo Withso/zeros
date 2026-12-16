@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import { HttpError, roleAtLeast, type OrganizationRole } from "../authz.js";
@@ -6,22 +7,52 @@ import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-creden
 import { McpUuidSchema, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
-import { defaultMcpAccount, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
+import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
-  materializeMcp, mcpBothRunNames, mergeMcpSecrets, newOAuthBinding, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
+  assertMcpCommandRunsInCloud, materializeMcp, mcpBothRunNames, mcpOffByCopy, mcpOrganizationNameSuffix, MCP_ORGANIZATION_NAME_SUFFIX, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
 export interface McpRow {
   id: string; org_id: string; owner_user_id: string | null; kind: "mcp"; repository: string | null; repository_id: string | null; repository_identity_revision: number | null; revision: number;
   config: McpConfig; secret_names: { env: string[]; headers: string[]; oauthClientSecret: boolean };
-  secret_envelope: McpEnvelope; oauth_binding: string; updated_at: Date; connected?: boolean; legacy_grant?: boolean;
+  secret_envelope: McpEnvelope; oauth_binding: string; created_at: Date; updated_at: Date; connected?: boolean; legacy_grant?: boolean;
+  /** Who inserted the row (migration 0322); null for rows saved before it. */
+  created_by?: string | null;
+  /** Read with the row: the author's display name, while their account exists. */
+  created_by_name?: string | null;
+  /** Read with the row: the caller's last check of this revision (organization_mcp_checks). */
+  last_check?: { status: McpLastCheck["status"]; tool_count: number | null; failed_stage: McpLastCheck["failedStage"] | null; checked_at: string } | null;
+  /** List and present only: why the caller's sign-in can't be used (MCP_SIGN_IN_REASON). */
+  sign_in_reason?: McpSignInReason | null;
   /** Resolve only: the caller's choices for the repository resolved. */
-  turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null; required?: boolean;
+  turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null; default_account_id?: string | null; required?: boolean;
+}
+/** A person as the drawer names them: `you`, or their display name (null
+ * when they have none or deleted their account). Never an email. */
+export interface McpAuthor { you: boolean; name: string | null }
+/** The last connection check of a saved server (migration 0323): the list's
+ * status for a server without sign-in. Never its tool names. */
+export interface McpLastCheck {
+  status: "connected" | "needs-auth" | "failed";
+  toolCount?: number;
+  failedStage?: "validation" | "transport" | "initialize" | "tools";
+  checkedAt: string;
 }
 export interface McpExtension {
   id: string; kind: "mcp"; owner: "organization" | "user"; repository: string | null; revision: number; config: McpConfig;
-  secrets: McpRow["secret_names"]; canEdit: boolean; updatedAt: string; oauth: { status: "connected" | "needs-auth" };
+  secrets: McpRow["secret_names"]; canEdit: boolean; updatedAt: string;
+  /** `status` is the Default account's. `reason`, while it needs sign-in: the
+   * Default's sign-in expired, or no sign-in can work as configured (D33
+   * "client", D34 "redirect"). Clients in the field parse `oauth` loosely and ignore it. */
+  oauth: { status: "connected" | "needs-auth"; reason?: McpSignInReason };
+  /** The drawer's Source line. Clients in the field parse this response
+   * loosely and ignore both. `createdBy` is null when nobody is recorded: a
+   * shared server saved before authors were (migration 0322). */
+  createdAt: string; createdBy: McpAuthor | null;
+  /** The caller's last check of this revision; for a shared server without
+   * sign-in, anyone's (its keys are the same for everyone). Null when none. */
+  lastCheck: McpLastCheck | null;
   /** The caller's accounts on this server. Clients in the field parse this
    * response loosely and ignore it; `oauth.status` stays the Default's. */
   accounts: McpAccount[];
@@ -50,31 +81,37 @@ export interface McpResolutionOptions extends McpRuntimeDelivery {
   startedWith?: ReadonlySet<string>;
 }
 /** What resolve selected for one repository. `accounts` maps a server to the
- * caller's account chosen for this repository; a server absent from it uses
- * the Default account. `omitted` names the servers the caller's choices left
+ * caller's account for this repository: its own choice, else the Default at
+ * resolve time; a server absent from it (no account yet) uses the Default. `omitted` names the servers the caller's choices left
  * out; only a client that opts in receives it. */
 export interface McpResolution {
   servers: RuntimeMcpServer[]; accounts: Map<string, string>;
   omitted: { id: string; name: string; reason: McpOmission }[];
 }
 /** Organization servers that both run delivers under a generated name, with
- * the name they are configured with. Kept beside the object, never sent: a
- * workspace of several repositories reads it so a name configured in one
- * repository wins over a name generated in another. */
-const generatedNames = new WeakMap<RuntimeMcpServer, string>();
-export function withMcpGeneratedName(server: RuntimeMcpServer, name: string): RuntimeMcpServer {
+ * the name they are configured with and their organization's suffix (D21).
+ * Kept beside the object, never sent: a workspace of several repositories
+ * reads it so a name configured in one repository wins over a name generated
+ * in another. */
+const generatedNames = new WeakMap<RuntimeMcpServer, { name: string; suffix: string }>();
+export function withMcpGeneratedName(server: RuntimeMcpServer, name: string, suffix = MCP_ORGANIZATION_NAME_SUFFIX): RuntimeMcpServer {
   const renamed = { ...server, name };
-  generatedNames.set(renamed, generatedNames.get(server) ?? server.name);
+  generatedNames.set(renamed, generatedNames.get(server) ?? { name: server.name, suffix });
   return renamed;
 }
 /** The configured name of a server delivered under a generated name; undefined for every other server. */
-export const mcpConfiguredName = (server: RuntimeMcpServer): string | undefined => generatedNames.get(server);
+export const mcpConfiguredName = (server: RuntimeMcpServer): string | undefined => generatedNames.get(server)?.name;
+/** The suffix a server delivered under a generated name was named with (mcpOrganizationNameSuffix). */
+export const mcpGeneratedSuffix = (server: RuntimeMcpServer): string => generatedNames.get(server)?.suffix ?? MCP_ORGANIZATION_NAME_SUFFIX;
 export type AttachOAuth = (tx: Tx, organizationId: string, userId: string, attemptId: string, row: McpRow) => Promise<void>;
 export type CloudMcpRepositoryTarget = { repositoryId: string };
 export type CloudMcpRepositoryAdmission = (organizationId: string, userId: string, repository: string) => Promise<
   CloudMcpRepositoryTarget & { assertCurrent(tx: Tx): Promise<void> }>;
-const McpAccountInputSchema = z.object({ label: z.string().trim().min(1).max(128)
-  .refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127)).optional() }).strict();
+const McpAccountLabelSchema = z.string().trim().min(1).max(128)
+  .refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
+const McpAccountInputSchema = z.object({ label: McpAccountLabelSchema.optional() }).strict();
+const McpAccountPatchSchema = z.object({ label: McpAccountLabelSchema.nullable().optional(), isDefault: z.literal(true).optional() }).strict()
+  .refine(value => value.label !== undefined || value.isDefault !== undefined);
 export const mcpNotFound = () => new HttpError(404, "not_found", "MCP configuration not found");
 export const mcpConflict = () => new HttpError(409, "revision_conflict", "MCP configuration changed. Reload it before saving.");
 export function uuid(value: string): string {
@@ -83,12 +120,53 @@ export function uuid(value: string): string {
   return result.data.toLowerCase();
 }
 const noChoices = (): McpChoices => ({ use: true, required: false, usedIn: { excluded: [] }, accountRepositories: [] });
-const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts: McpAccount[], choices: McpChoices): McpExtension => ({
-  id: row.id, kind: row.kind, owner: row.owner_user_id ? "user" : "organization", repository: row.repository,
-  revision: row.revision, config: withToolPermissions(McpConfigSchema.parse(row.config)), secrets: row.secret_names,
-  canEdit: row.owner_user_id === userId || (row.owner_user_id === null && roleAtLeast(role, "admin")),
-  updatedAt: row.updated_at.toISOString(), oauth: { status: row.connected ? "connected" : "needs-auth" }, accounts, ...choices,
-});
+/** Who added the row: its recorded author, or for a personal row saved
+ * before authors were recorded, its owner (only the owner saves one). */
+const authorOf = (row: McpRow) => row.created_by ?? row.owner_user_id;
+/** Selects the author's display name beside `e.*` (alias of organization_extensions). */
+const AUTHOR_NAME = `(SELECT u.display_name FROM users u WHERE u.id=coalesce(e.created_by,e.owner_user_id) AND u.deleted_at IS NULL) AS created_by_name`;
+/** Selects the last check beside `e.*` for the user in parameter `user` (such as "$2"). */
+const lastCheckSql = (user: string) => `(SELECT jsonb_build_object('status',c.status,'tool_count',c.tool_count,'failed_stage',c.failed_stage,'checked_at',c.checked_at)
+  FROM organization_mcp_checks c WHERE c.extension_id=e.id AND c.revision=e.revision
+    AND (c.user_id=${user} OR (e.owner_user_id IS NULL AND coalesce(e.config->>'auth','none')<>'oauth'))
+  ORDER BY c.user_id=${user} DESC,c.checked_at DESC LIMIT 1) AS last_check`;
+const lastCheckOf = (row: McpRow): McpLastCheck | null => row.last_check ? {
+  status: row.last_check.status,
+  ...(row.last_check.status === "connected" && row.last_check.tool_count !== null ? { toolCount: row.last_check.tool_count } : {}),
+  ...(row.last_check.status !== "connected" && row.last_check.failed_stage ? { failedStage: row.last_check.failed_stage } : {}),
+  checkedAt: new Date(row.last_check.checked_at).toISOString(),
+} : null;
+/** The fields that decide what a check connects to, as saved (secret values are references). */
+const connectionOf = (config: McpConfig) => config.transport === "stdio" ? JSON.stringify([config.transport, config.command, config.args ?? []])
+  : JSON.stringify([config.transport, config.url, config.auth ?? null, config.header_name ?? null, config.header_names ?? null,
+    Object.entries(config.headers ?? {}).sort(), Object.entries(config.env ?? {}).sort(), oauthClientMode(config), config.oauth_client_id ?? null, config.oauth_scopes ?? null]);
+/** `oauth.status` is the Default account's; without accounts, the member's one grant. */
+const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts: McpAccount[], choices: McpChoices): McpExtension => {
+  const fallback = accounts.find(account => account.isDefault);
+  return {
+    id: row.id, kind: row.kind, owner: row.owner_user_id ? "user" : "organization", repository: row.repository,
+    revision: row.revision, config: withToolPermissions(McpConfigSchema.parse(row.config)), secrets: row.secret_names,
+    canEdit: row.owner_user_id === userId || (row.owner_user_id === null && roleAtLeast(role, "admin")),
+    updatedAt: row.updated_at.toISOString(),
+    oauth: (fallback ? fallback.status === "connected" : row.connected) ? { status: "connected" }
+      : { status: "needs-auth", ...(row.sign_in_reason ? { reason: row.sign_in_reason } : {}) },
+    accounts, ...choices,
+    createdAt: row.created_at.toISOString(),
+    createdBy: authorOf(row) ? { you: authorOf(row) === userId, name: row.created_by_name ?? null } : null,
+    lastCheck: lastCheckOf(row),
+  };
+};
+export type McpSignInReason = "expired" | "client" | "redirect";
+/** Why the caller ($2) can't use their Default sign-in to server `e`: a
+ * recorded problem for its current definition, else a Default grant that ran
+ * out (an access-only token past expiry, or a renewal that never finished). */
+const MCP_SIGN_IN_REASON = `coalesce((SELECT p.problem FROM organization_mcp_sign_in_problems p
+    WHERE p.extension_id=e.id AND p.owner_user_id=$2 AND p.binding=e.oauth_binding),
+  CASE WHEN EXISTS(SELECT 1 FROM organization_mcp_oauth g LEFT JOIN organization_mcp_accounts a ON a.id=g.account_id
+      WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.binding=e.oauth_binding AND (g.account_id IS NULL OR a.is_default))
+    OR EXISTS(SELECT 1 FROM organization_mcp_account_grants n JOIN organization_mcp_accounts a ON a.id=n.account_id
+      WHERE n.extension_id=e.id AND n.owner_user_id=$2 AND n.binding=e.oauth_binding AND a.is_default)
+    THEN 'expired' END)`;
 const connected = MCP_GRANT_CONNECTED;
 /** How long a removed server can be restored (migration 0316). */
 export const MCP_RESTORE_DAYS = 30;
@@ -147,8 +225,10 @@ function withoutCopiesOfRequired<T extends McpRow & Parameters<typeof selectMcpE
   const required = new Set(shared.filter(row => row.required && !row.excluded).map(row => row.config.name));
   return required.size ? view.filter(row => row.owner_user_id === null || !required.has(row.config.name)) : view.slice();
 }
-/** Until the grant key moves to account_id, a member has one account per server. */
-export const mcpAccountLimit = () => new HttpError(409, "mcp_account_limit", "Only one account per MCP server is available for now");
+export const mcpAccountLimit = () => new HttpError(409, "mcp_account_limit", `You can keep up to ${MCP_ACCOUNT_LIMIT} accounts on one MCP server`);
+export const mcpAccountNotFound = () => new HttpError(404, "mcp_account_not_found", "MCP account not found");
+/** Removing a member's only account would leave the server without one; sign out of it instead. */
+export const mcpAccountOnly = () => new HttpError(409, "mcp_account_only", "This is the server's only account. Sign out of it instead.");
 
 export class McpStore {
   attachOAuth?: AttachOAuth;
@@ -158,6 +238,27 @@ export class McpStore {
     private readonly repositories: (organizationId: string, userId: string, tx?: Tx) => Promise<readonly (string | McpRepository)[] | null>,
     private readonly cloudRepositoryAdmission?: CloudMcpRepositoryAdmission) {}
 
+  /** D57 in the list, only while MCP_BOTH_RUN is on: an organization server
+   * the caller's own copy, switched off, keeps off for them is `offByCopy`.
+   * Its `use` stays the caller's own turn-off. A required one is never off (D81). */
+  private markOffByCopy(rows: readonly McpRow[], userId: string, choices: Map<string, McpChoices>): void {
+    if (!this.bothRun) return;
+    const entries = rows.map(row => ({ id: row.id, ownerUserId: row.owner_user_id, repository: row.repository, config: row.config }));
+    for (const id of mcpOffByCopy(entries, userId)) {
+      const choice = choices.get(id);
+      if (choice && !choice.required) choice.offByCopy = true;
+    }
+  }
+  /** One organization server's choices, as the list shows them. */
+  private async choicesOf(tx: Tx, row: McpRow, userId: string): Promise<McpChoices> {
+    const choices = await mcpChoices(tx, userId, [row.id]);
+    if (this.bothRun) {
+      const copies = (await tx.query<McpRow>(`SELECT * FROM organization_extensions WHERE org_id=$1 AND owner_user_id=$2
+        AND config->>'name'=$3`, [row.org_id, userId, row.config.name])).rows;
+      this.markOffByCopy([row, ...copies], userId, choices);
+    }
+    return choices.get(row.id)!;
+  }
   async member(tx: Tx, organizationId: string, userId: string, mutation = false): Promise<OrganizationRole> {
     const result = await tx.query<{ role: OrganizationRole }>(
       `SELECT m.role FROM organization_members m JOIN organizations o ON o.id=m.org_id
@@ -246,13 +347,15 @@ export class McpStore {
       const role = await this.member(tx, organizationId, userId);
       const result = await tx.query<McpRow>(`SELECT e.*, EXISTS(SELECT 1 FROM organization_mcp_oauth g
         WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.binding=e.oauth_binding AND ${connected}) AS connected,
-        EXISTS(SELECT 1 FROM organization_mcp_oauth g WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.account_id IS NULL) AS legacy_grant
+        EXISTS(SELECT 1 FROM organization_mcp_oauth g WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.account_id IS NULL) AS legacy_grant,
+        ${AUTHOR_NAME}, ${lastCheckSql("$2")}, ${MCP_SIGN_IN_REASON} AS sign_in_reason
         FROM organization_extensions e WHERE e.org_id=$1 AND (e.owner_user_id IS NULL OR e.owner_user_id=$2)
         ORDER BY e.created_at,e.id LIMIT 129`, [organizationId, userId]);
       if (result.rows.length > 128) throw new HttpError(409, "mcp_limit", "Too many MCP configurations");
       // A sign-in an older replica saved has no account yet: it is the Default.
       for (const row of result.rows) if (row.legacy_grant) await defaultMcpAccount(tx, row.id, row.org_id, userId);
       const ids = result.rows.map(row => row.id), accounts = await mcpAccounts(tx, userId, ids), choices = await mcpChoices(tx, userId, ids);
+      this.markOffByCopy(result.rows, userId, choices);
       return result.rows.map(row => publicRow(row, userId, role, accounts.get(row.id) ?? [], choices.get(row.id) ?? noChoices()));
     });
   }
@@ -301,8 +404,10 @@ export class McpStore {
         const count = await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM organization_extensions
           WHERE org_id=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid AND id<>$3`, [organizationId, ownerUserId, id]);
         if (count.rows[0]!.count >= 64) throw new HttpError(409, "mcp_limit", "This owner already has 64 MCP configurations");
+        const saved = existing ? McpConfigSchema.parse(existing.config) : undefined;
+        assertMcpCommandRunsInCloud(input.config, saved);
         const previous = existing ? this.secrets(existing) : {};
-        const next = mergeMcpSecrets(reconcileToolPermissions(input.config, existing && McpConfigSchema.parse(existing.config)), input.secrets ?? {}, previous);
+        const next = mergeMcpSecrets(reconcileToolPermissions(input.config, saved), input.secrets ?? {}, previous);
         // Historical SHA/HMAC markers stay opaque; only decrypted identity
         // equality permits retention, independently of the current server key.
         const retainedBinding = existing && sameOAuthIdentity({ config: existing.config, secrets: previous }, next) ? existing.oauth_binding : undefined;
@@ -311,16 +416,19 @@ export class McpStore {
         const revision = (existing?.revision ?? 0) + 1;
         const names = { env: Object.keys(next.secrets.env ?? {}), headers: Object.keys(next.secrets.headers ?? {}), oauthClientSecret: !!next.secrets.oauthClientSecret };
         const envelope = sealMcpMaterial(next.secrets, { organizationId, ownerUserId, id, revision, purpose: "config" }, this.keys);
-        const result = await tx.query<McpRow>(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding,repository_id,repository_identity_revision)
-          VALUES($1,$2,$3,'mcp',$4,$5,$6,$7,$8,$9,$10,CASE WHEN $10::bigint IS NOT NULL THEN $5::integer END)
+        // `created_by` is written by the insert only: an edit keeps the first author.
+        const result = await tx.query<McpRow>(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding,repository_id,repository_identity_revision,created_by)
+          VALUES($1,$2,$3,'mcp',$4,$5,$6,$7,$8,$9,$10,CASE WHEN $10::bigint IS NOT NULL THEN $5::integer END,$11)
           ON CONFLICT(id) DO UPDATE SET owner_user_id=excluded.owner_user_id,repository=excluded.repository,repository_id=excluded.repository_id,
             repository_identity_revision=excluded.repository_identity_revision,revision=excluded.revision,
             config=excluded.config,secret_names=excluded.secret_names,secret_envelope=excluded.secret_envelope,oauth_binding=excluded.oauth_binding,updated_at=clock_timestamp()
-          RETURNING *`, [id, organizationId, ownerUserId, input.repository, revision, next.config, names, envelope, binding, repositoryId]);
+          RETURNING *`, [id, organizationId, ownerUserId, input.repository, revision, next.config, names, envelope, binding, repositoryId, userId]);
         const row = result.rows[0]!;
         if (existing && (existing.oauth_binding !== binding || existing.owner_user_id !== ownerUserId ||
-          existing.repository_id !== repositoryId || (!repositoryId && existing.repository !== input.repository)))
+          existing.repository_id !== repositoryId || (!repositoryId && existing.repository !== input.repository))) {
           await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1", [id]);
+          await tx.query("DELETE FROM organization_mcp_account_grants WHERE extension_id=$1", [id]);
+        }
         if (input.oauthAttemptId) {
           if (!this.attachOAuth) throw new HttpError(409, "mcp_auth_unavailable", "OAuth is unavailable");
           await this.attachOAuth(tx, organizationId, userId, input.oauthAttemptId, row);
@@ -333,28 +441,120 @@ export class McpStore {
       throw error;
     }
   }
-  /** Adds the caller's first account on an OAuth server; it becomes the
-   * Default and needs sign-in. A second account waits for the grant key to
-   * move to account_id, so any existing account or sign-in answers 409. */
+  /** Adds an account of the caller's on an OAuth server; it needs sign-in.
+   * The first becomes the Default; a sign-in an older replica saved without
+   * an account is adopted as the Default before another is added. */
   async addAccount(organizationId: string, userId: string, id: string, raw: unknown): Promise<McpAccount> {
     const parsed = McpAccountInputSchema.safeParse(raw);
     if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
     return withSystemTx(this.pool, async tx => {
-      await this.mutation(tx, organizationId, userId);
-      const row = await this.read(tx, organizationId, userId, id, true);
-      const config = McpConfigSchema.parse(row.config);
-      if (config.transport === "stdio" || config.auth !== "oauth") throw new HttpError(422, "mcp_accounts_unsupported", "This MCP server does not use sign-in accounts");
+      const row = await this.accountServer(tx, organizationId, userId, id);
       userId = uuid(userId);
-      const existing = await tx.query(`SELECT 1 FROM organization_mcp_accounts WHERE extension_id=$1 AND owner_user_id=$2
-        UNION ALL SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 LIMIT 1`, [row.id, userId]);
-      if (existing.rowCount) throw mcpAccountLimit();
-      const account = await defaultMcpAccount(tx, row.id, row.org_id, userId);
+      const existing = (await tx.query<{ count: number; grants: number }>(`SELECT
+          (SELECT count(*)::int FROM organization_mcp_accounts WHERE extension_id=$1 AND owner_user_id=$2) AS count,
+          (SELECT count(*)::int FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2) AS grants`, [row.id, userId])).rows[0]!;
+      if (existing.count >= MCP_ACCOUNT_LIMIT) throw mcpAccountLimit();
+      let account: string;
+      if (!existing.count && !existing.grants) account = await defaultMcpAccount(tx, row.id, row.org_id, userId);
+      else {
+        await defaultMcpAccount(tx, row.id, row.org_id, userId);
+        account = randomUUID();
+        await tx.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default) VALUES($1,$2,$3,$4,false)",
+          [account, row.id, row.org_id, userId]);
+      }
       if (parsed.data.label !== undefined) await tx.query("UPDATE organization_mcp_accounts SET label=$2 WHERE id=$1", [account, parsed.data.label]);
       return (await mcpAccounts(tx, userId, [row.id])).get(row.id)!.find(value => value.id === account)!;
     });
   }
+  /** Renames one of the caller's accounts (`label: null` clears it), or makes
+   * it the Default. A new Default applies to repositories without their own
+   * account from the next turn: a running cloud turn keeps the account it
+   * started with (D86). Nothing here writes a server or a grant. */
+  async updateAccount(organizationId: string, userId: string, id: string, accountId: string, raw: unknown): Promise<McpAccount[]> {
+    const parsed = McpAccountPatchSchema.safeParse(raw);
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    return withSystemTx(this.pool, async tx => {
+      const row = await this.accountServer(tx, organizationId, userId, id), account = await this.ownAccount(tx, row, userId, accountId);
+      userId = uuid(userId);
+      if (parsed.data.label !== undefined) await tx.query("UPDATE organization_mcp_accounts SET label=$2 WHERE id=$1", [account, parsed.data.label]);
+      if (parsed.data.isDefault) {
+        // Adopt an older replica's grant into the current Default before the Default moves.
+        await defaultMcpAccount(tx, row.id, row.org_id, userId);
+        await tx.query("UPDATE organization_mcp_accounts SET is_default=false WHERE extension_id=$1 AND owner_user_id=$2 AND is_default AND id<>$3", [row.id, userId, account]);
+        await tx.query("UPDATE organization_mcp_accounts SET is_default=true WHERE id=$1", [account]);
+      }
+      return (await mcpAccounts(tx, userId, [row.id])).get(row.id)!;
+    });
+  }
+  /** Removes one of the caller's accounts with its sign-in and the
+   * repositories that used it, which then use the Default. Removing the
+   * Default makes the oldest other account the Default. The only account is
+   * refused (`mcp_account_only`): sign out of it instead, so the server keeps
+   * an account to sign in to again. */
+  async removeAccount(organizationId: string, userId: string, id: string, accountId: string): Promise<McpAccount[]> {
+    return withSystemTx(this.pool, async tx => {
+      const row = await this.accountServer(tx, organizationId, userId, id), account = await this.ownAccount(tx, row, userId, accountId);
+      userId = uuid(userId);
+      await defaultMcpAccount(tx, row.id, row.org_id, userId);
+      const others = (await tx.query<{ id: string }>(`SELECT id FROM organization_mcp_accounts WHERE extension_id=$1 AND owner_user_id=$2 AND id<>$3
+        ORDER BY is_default DESC,created_at,id`, [row.id, userId, account])).rows;
+      if (!others.length) throw mcpAccountOnly();
+      const removed = await tx.query<{ is_default: boolean }>("DELETE FROM organization_mcp_accounts WHERE id=$1 RETURNING is_default", [account]);
+      if (removed.rows[0]?.is_default) await tx.query("UPDATE organization_mcp_accounts SET is_default=true WHERE id=$1", [others[0]!.id]);
+      return (await mcpAccounts(tx, userId, [row.id])).get(row.id)!;
+    });
+  }
+  /** Signs one of the caller's accounts out: its grant is deleted and the
+   * account stays, needing sign-in. Its sign-ins still finishing (the
+   * Default's include those started without an account) are deleted too, so
+   * none can bring the grant back. */
+  async signOutAccount(organizationId: string, userId: string, id: string, accountId: string): Promise<McpAccount[]> {
+    return withSystemTx(this.pool, async tx => {
+      const row = await this.accountServer(tx, organizationId, userId, id), account = await this.ownAccount(tx, row, userId, accountId);
+      userId = uuid(userId);
+      const fallback = await defaultMcpAccount(tx, row.id, row.org_id, userId);
+      await tx.query(`DELETE FROM organization_mcp_oauth_attempts WHERE extension_id=$1 AND owner_user_id=$2
+        AND (account_id=$3 OR (account_id IS NULL AND $3=$4::uuid))`, [row.id, userId, account, fallback]);
+      await tx.query("DELETE FROM organization_mcp_account_grants WHERE extension_id=$1 AND account_id=$2", [row.id, account]);
+      await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id=$3", [row.id, userId, account]);
+      return (await mcpAccounts(tx, userId, [row.id])).get(row.id)!;
+    });
+  }
+  /** An OAuth server the caller can see, under the organization's MCP lock. */
+  private async accountServer(tx: Tx, organizationId: string, userId: string, id: string): Promise<McpRow> {
+    await this.mutation(tx, organizationId, userId);
+    const row = await this.read(tx, organizationId, userId, id);
+    const config = McpConfigSchema.parse(row.config);
+    if (config.transport === "stdio" || config.auth !== "oauth") throw new HttpError(422, "mcp_accounts_unsupported", "This MCP server does not use sign-in accounts");
+    return row;
+  }
+  private async ownAccount(tx: Tx, row: McpRow, userId: string, accountId: string): Promise<string> {
+    const parsed = McpUuidSchema.safeParse(accountId);
+    if (!parsed.success) throw mcpAccountNotFound();
+    const account = parsed.data.toLowerCase();
+    if (!(await tx.query("SELECT 1 FROM organization_mcp_accounts WHERE id=$1 AND extension_id=$2 AND owner_user_id=$3 FOR UPDATE",
+      [account, row.id, uuid(userId)])).rowCount) throw mcpAccountNotFound();
+    return account;
+  }
   /** D5: the caller turns an organization-shared server off, or back on, for
    * themselves alone. A personal server is changed or removed instead. */
+  /** Sign out (Cust-MCP-Accounts #2): forget the caller's own sign-in to a
+   * server they can see. The server and its accounts stay, now needing
+   * sign-in; other members' sign-ins are untouched. Deleting the grant fires
+   * the sign-in trigger, as a new sign-in does. */
+  async signOut(organizationId: string, userId: string, id: string): Promise<void> {
+    await withSystemTx(this.pool, async tx => {
+      await this.mutation(tx, organizationId, userId);
+      const row = await this.read(tx, organizationId, userId, id);
+      // The caller's sign-in attempts for it go too: one still finishing can't
+      // bring the sign-in back, and a finished one keeps no tokens.
+      await tx.query("DELETE FROM organization_mcp_oauth_attempts WHERE extension_id=$1 AND owner_user_id=$2", [row.id, uuid(userId)]);
+      // Every one of the caller's accounts: each grant lives in one of the two tables.
+      await tx.query(`DELETE FROM organization_mcp_account_grants g USING organization_mcp_accounts a
+        WHERE g.extension_id=$1 AND g.account_id=a.id AND a.owner_user_id=$2`, [row.id, uuid(userId)]);
+      await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2", [row.id, uuid(userId)]);
+    });
+  }
   async setUse(organizationId: string, userId: string, id: string, raw: unknown): Promise<McpChoices> {
     const parsed = z.object({ use: z.boolean() }).strict().safeParse(raw);
     if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
@@ -369,7 +569,7 @@ export class McpStore {
       const changed = parsed.data.use ? await tx.query("DELETE FROM organization_mcp_member_off WHERE extension_id=$1 AND user_id=$2", [row.id, userId])
         : await tx.query("INSERT INTO organization_mcp_member_off(extension_id,org_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [row.id, row.org_id, userId]);
       if (changed.rowCount) await reloadCreatorWorkspaces(tx, row.org_id, userId);
-      return (await mcpChoices(tx, userId, [row.id])).get(row.id)!;
+      return this.choicesOf(tx, row, userId);
     });
   }
   /** D81: an organization admin requires a shared server ("Members can turn
@@ -386,7 +586,7 @@ export class McpStore {
         ? await tx.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1) ON CONFLICT DO NOTHING", [row.id])
         : await tx.query("DELETE FROM organization_mcp_required WHERE extension_id=$1", [row.id]);
       if (changed.rowCount) await reloadCreatorWorkspaces(tx, row.org_id, null);
-      return (await mcpChoices(tx, uuid(userId), [row.id])).get(row.id)!;
+      return this.choicesOf(tx, row, uuid(userId));
     });
   }
   /** D45 Used in: whoever can edit the server includes it in, or excludes it
@@ -485,23 +685,60 @@ export class McpStore {
       // A server added again under a removed one's id and removed once more replaces that earlier removal.
       await tx.query("DELETE FROM organization_mcp_removed WHERE id=$1 AND org_id=$2 AND owner_user_id IS NOT DISTINCT FROM $3::uuid",
         [row.id, row.org_id, row.owner_user_id]);
-      const removed = await tx.query<{ removed_at: Date }>(`INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server,exclusions,required)
+      const removed = await tx.query<{ removed_at: Date }>(`INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server,exclusions,required,removed_by)
         SELECT e.id,e.org_id,e.owner_user_id,to_jsonb(e),coalesce((SELECT jsonb_agg(to_jsonb(x)) FROM organization_mcp_repository_exclusions x
-          WHERE x.extension_id=e.id),'[]'::jsonb),EXISTS(SELECT 1 FROM organization_mcp_required r WHERE r.extension_id=e.id)
-        FROM organization_extensions e WHERE e.id=$1 RETURNING removed_at`, [row.id]);
-      await tx.query(`INSERT INTO organization_mcp_removed_members(server_id,org_id,user_id,accounts,oauth,account_repositories,member_off)
+          WHERE x.extension_id=e.id),'[]'::jsonb),EXISTS(SELECT 1 FROM organization_mcp_required r WHERE r.extension_id=e.id),$2::uuid
+        FROM organization_extensions e WHERE e.id=$1 RETURNING removed_at`, [row.id, uuid(userId)]);
+      await tx.query(`INSERT INTO organization_mcp_removed_members(server_id,org_id,user_id,accounts,oauth,account_grants,account_repositories,member_off)
         SELECT $1,$2,u.user_id,
           coalesce((SELECT jsonb_agg(to_jsonb(a)) FROM organization_mcp_accounts a WHERE a.extension_id=$1 AND a.owner_user_id=u.user_id),'[]'::jsonb),
           coalesce((SELECT jsonb_agg(to_jsonb(g)) FROM organization_mcp_oauth g WHERE g.extension_id=$1 AND g.owner_user_id=u.user_id),'[]'::jsonb),
+          coalesce((SELECT jsonb_agg(to_jsonb(n)) FROM organization_mcp_account_grants n WHERE n.extension_id=$1 AND n.owner_user_id=u.user_id),'[]'::jsonb),
           coalesce((SELECT jsonb_agg(to_jsonb(m)) FROM organization_mcp_account_repositories m WHERE m.extension_id=$1 AND m.owner_user_id=u.user_id),'[]'::jsonb),
           coalesce((SELECT jsonb_agg(to_jsonb(o)) FROM organization_mcp_member_off o WHERE o.extension_id=$1 AND o.user_id=u.user_id),'[]'::jsonb)
         FROM (SELECT owner_user_id AS user_id FROM organization_mcp_accounts WHERE extension_id=$1
           UNION SELECT owner_user_id FROM organization_mcp_oauth WHERE extension_id=$1
+          UNION SELECT owner_user_id FROM organization_mcp_account_grants WHERE extension_id=$1
           UNION SELECT owner_user_id FROM organization_mcp_account_repositories WHERE extension_id=$1
           UNION SELECT user_id FROM organization_mcp_member_off WHERE extension_id=$1) u`, [row.id, row.org_id]);
       await tx.query("DELETE FROM organization_extensions WHERE id=$1", [row.id]);
       await purgeRemovedMcp(tx);
       return { restorableUntil: new Date(removed.rows[0]!.removed_at.getTime() + MCP_RESTORE_DAYS * 86_400_000).toISOString() };
+    });
+  }
+  /** Keeps a check of a saved server's definition as the caller's last check:
+   * only with its id and current revision, no new secret values and the saved
+   * connection fields. A draft is never recorded. Writes only
+   * organization_mcp_checks, never the server row. */
+  async recordCheck(organizationId: string, userId: string, input: McpDraft, result: { status: McpLastCheck["status"]; stages: { stage: NonNullable<McpLastCheck["failedStage"]>; status: string }[]; toolCount?: number }): Promise<void> {
+    if (!input.extensionId || input.expectedRevision === undefined || input.oauthAttemptId) return;
+    const patch = input.secrets ?? {};
+    if (Object.keys(patch.env ?? {}).length || Object.keys(patch.headers ?? {}).length || patch.oauthClientSecret !== undefined) return;
+    const extensionId = input.extensionId, revision = input.expectedRevision;
+    await withSystemTx(this.pool, async tx => {
+      await this.member(tx, organizationId, userId);
+      const row = (await tx.query<McpRow>(`SELECT * FROM organization_extensions WHERE id=$1 AND org_id=$2 AND (owner_user_id IS NULL OR owner_user_id=$3)`,
+        [uuid(extensionId), uuid(organizationId), uuid(userId)])).rows[0];
+      if (!row || row.revision !== revision || connectionOf(McpConfigSchema.parse(row.config)) !== connectionOf(input.config)) return;
+      const failed = result.stages.find(stage => stage.status !== "passed")?.stage ?? null;
+      const tools = result.status === "connected" && result.toolCount !== undefined ? Math.min(result.toolCount, 1024) : null;
+      await tx.query(`INSERT INTO organization_mcp_checks(extension_id,org_id,user_id,revision,status,failed_stage,tool_count) VALUES($1,$2,$3,$4,$5,$6,$7)
+        ON CONFLICT (extension_id,user_id) DO UPDATE SET revision=excluded.revision,status=excluded.status,failed_stage=excluded.failed_stage,
+          tool_count=excluded.tool_count,checked_at=clock_timestamp()`,
+      [row.id, row.org_id, uuid(userId), revision, result.status, failed, tools]);
+    });
+  }
+  /** Who removed a server the caller could see, and when, while it can be
+   * restored: the drawer of a server removed while it was open says so. */
+  async removal(organizationId: string, userId: string, id: string): Promise<{ removedAt: string; removedBy: McpAuthor | null }> {
+    return withSystemTx(this.pool, async tx => {
+      await this.member(tx, organizationId, userId);
+      const row = (await tx.query<{ removed_at: Date; removed_by: string | null; name: string | null }>(`SELECT r.removed_at,r.removed_by,
+          (SELECT u.display_name FROM users u WHERE u.id=r.removed_by AND u.deleted_at IS NULL) AS name
+        FROM organization_mcp_removed r WHERE r.id=$1 AND r.org_id=$2 AND (r.owner_user_id IS NULL OR r.owner_user_id=$3)
+          AND r.removed_at>clock_timestamp()-make_interval(days=>$4)`, [uuid(id), uuid(organizationId), uuid(userId), MCP_RESTORE_DAYS])).rows[0];
+      if (!row) throw mcpNotFound();
+      return { removedAt: row.removed_at.toISOString(), removedBy: row.removed_by ? { you: row.removed_by === uuid(userId), name: row.name } : null };
     });
   }
   /** Brings a removed server back as it was: the same id, keys, sign-ins,
@@ -538,6 +775,7 @@ export class McpStore {
         await children("accounts", "organization_mcp_accounts");
         // A renewal that was under way when the server was removed never finished.
         await children("oauth", "organization_mcp_oauth", { refresh_claim: null, refresh_started_at: null });
+        await children("account_grants", "organization_mcp_account_grants", { refresh_claim: null, refresh_started_at: null });
         await children("account_repositories", "organization_mcp_account_repositories");
         await children("member_off", "organization_mcp_member_off");
         if (removed.required) await tx.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1)", [id]);
@@ -559,8 +797,14 @@ export class McpStore {
   /** A saved row as the caller sees it, with their sign-in, accounts and choices. */
   private async present(tx: Tx, row: McpRow, userId: string, role: OrganizationRole): Promise<McpExtension> {
     const id = row.id;
+    const extra = (await tx.query<Pick<McpRow, "created_by_name" | "last_check">>(`SELECT ${AUTHOR_NAME}, ${lastCheckSql("$2")}
+      FROM organization_extensions e WHERE e.id=$1`, [id, userId])).rows[0];
+    row.created_by_name = extra?.created_by_name ?? null;
+    row.last_check = extra?.last_check ?? null;
     row.connected = (await tx.query<{ connected: boolean }>(`SELECT EXISTS(SELECT 1 FROM organization_mcp_oauth g
       WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.binding=$3 AND ${connected}) AS connected`, [id, userId, row.oauth_binding])).rows[0]!.connected;
+    row.sign_in_reason = (await tx.query<{ sign_in_reason: McpSignInReason | null }>(`SELECT ${MCP_SIGN_IN_REASON} AS sign_in_reason
+      FROM (SELECT $1::uuid AS id, $3::text AS oauth_binding) e`, [id, userId, row.oauth_binding])).rows[0]!.sign_in_reason;
     // As in list: a sign-in an older replica saved has no account yet.
     if ((await tx.query("SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id IS NULL", [id, userId])).rowCount)
       await defaultMcpAccount(tx, id, row.org_id, userId);
@@ -608,7 +852,8 @@ export class McpStore {
           (e.owner_user_id IS NULL AND ${mcpRequired("e.id")}) AS required,
           EXISTS(SELECT 1 FROM organization_mcp_repository_exclusions x WHERE x.extension_id=e.id AND ${mcpRepositoryChoice("x", "$3", "$4")}) AS excluded,
           (SELECT m.account_id FROM organization_mcp_account_repositories m WHERE m.extension_id=e.id AND m.owner_user_id=$2
-            AND ${mcpRepositoryChoice("m", "$3", "$4")} ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1) AS chosen_account_id
+            AND ${mcpRepositoryChoice("m", "$3", "$4")} ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1) AS chosen_account_id,
+          (SELECT a.id FROM organization_mcp_accounts a WHERE a.extension_id=e.id AND a.owner_user_id=$2 AND a.is_default) AS default_account_id
         FROM organization_extensions e WHERE e.org_id=$1
         AND (e.owner_user_id IS NULL OR e.owner_user_id=$2) AND (e.repository IS NULL OR (e.repository_id=$4::bigint AND e.repository_identity_revision=e.revision)
           OR ($5::boolean AND e.repository_id IS NULL AND e.repository=$3))
@@ -624,6 +869,9 @@ export class McpStore {
       const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
         : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
       const result: McpResolution = { servers: [], accounts: new Map(), omitted: [] };
+      // D21: the organization's copy is named by its owner.
+      const suffix = bothRun ? mcpOrganizationNameSuffix((await tx.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1",
+        [organizationId])).rows[0]?.name) : MCP_ORGANIZATION_NAME_SUFFIX;
       const owners = new Map<string, "user" | "organization">();
       for (const row of selected) {
         // D57 needs no stored conversion: the own copy that is off is read
@@ -634,11 +882,14 @@ export class McpStore {
         if (reason && !delivery.startedWith?.has(row.id)) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
         result.servers.push(this.runtime(row, delivery));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");
-        if (row.chosen_account_id) result.accounts.set(row.id, row.chosen_account_id);
+        // D86: a turn records its Default too, so making another account the
+        // Default applies from the next turn, like a repository's own choice.
+        const account = row.chosen_account_id ?? row.default_account_id;
+        if (account) result.accounts.set(row.id, account);
       }
       if (bothRun) {
-        const names = mcpBothRunNames(result.servers.map(server => ({ id: server.id, name: server.name, owner: owners.get(server.id)! })));
-        result.servers = result.servers.map(server => names.has(server.id) ? withMcpGeneratedName(server, names.get(server.id)!) : server);
+        const names = mcpBothRunNames(result.servers.map(server => ({ id: server.id, name: server.name, owner: owners.get(server.id)! })), suffix);
+        result.servers = result.servers.map(server => names.has(server.id) ? withMcpGeneratedName(server, names.get(server.id)!, suffix) : server);
       }
       return result;
     };

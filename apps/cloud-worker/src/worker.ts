@@ -308,7 +308,7 @@ export class CloudWorker {
       const transport = this.options.transport;
       const created = new McpGateway({ workspaceRoot, admit: async () => this.runtimeGate.admit(),
         ...(transport.mcpAuthorization ? { authorization: (id: string, force?: boolean, signal?: AbortSignal) => transport.mcpAuthorization!(id, force, signal, contextId) } : {}),
-        onFailure: (executionId, failure) => agents.mcpFailure(executionId, failure),
+        onFailure: (executionId, failure, during) => agents.mcpFailure(executionId, failure, during),
         onConnection: (executionId, serverId, outcome) => agents.mcpConnection(executionId, serverId, outcome),
         approve: (executionId, request, signal) => agents.mcpApproval(executionId, request, signal) });
       gateway = created.configure(context.servers, contextId).then(() => created, async error => { await created.dispose(); throw error; });
@@ -1068,7 +1068,7 @@ export class CloudWorker {
       await writeWorkspaceInstructions(scope).catch(() => this.options.log?.("[repositories] workspace instructions could not be written"));
       if (this.disposed || this.stopping) { await Promise.allSettled([...repositories.values()].map(entry => entry.dispose())); return false; }
       mcp = new McpGateway({ workspaceRoot: rootScope.root, authorization: this.options.transport.mcpAuthorization?.bind(this.options.transport), admit: async () => this.runtimeGate.admit(),
-        onFailure: (executionId, failure) => agents?.mcpFailure(executionId, failure),
+        onFailure: (executionId, failure, during) => agents?.mcpFailure(executionId, failure, during),
         onConnection: (executionId, serverId, outcome) => agents?.mcpConnection(executionId, serverId, outcome),
         approve: async (executionId, request, signal) => agents ? agents.mcpApproval(executionId, request, signal) : "deny" });
       await measureStartup("worker_services_mcp", () => mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);

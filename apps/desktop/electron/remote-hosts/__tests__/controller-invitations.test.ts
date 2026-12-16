@@ -169,7 +169,20 @@ it("ends a held comparison on shutdown and never signs a stale answer", async ()
   await expect.poll(() => c.authority.review()).toMatchObject({ state: "suspended" });
   expect(c.keys.signatures).toBe(count);
   const restarted = c.boot();
-  const retry = restarted.resumeRelay(restarted.pendingRelayPairings()[0].alias, c.input);
+  // Wait for the fresh controller to send its own confirmation. Polling
+  // the host before that point includes key loading and a new handshake
+  // in the host's delivery deadline, and observes the suspended attempt.
+  let sent!: () => void;
+  const confirmed = new Promise<void>(resolve => { sent = resolve; });
+  const retry = restarted.resumeRelay(restarted.pendingRelayPairings()[0].alias, {
+    ...c.input, onWaiting: () => sent(),
+  });
+  const stage = await Promise.race([
+    confirmed.then(() => "confirmed"),
+    retry.then(result => result.ok ? "unexpected-approval" : result.reason),
+  ]);
+  expect(stage).toBe("confirmed");
+  expect(c.views).toHaveLength(1);
   await c.approve();
   expect((await retry).ok).toBe(true);
 });

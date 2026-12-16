@@ -20,7 +20,8 @@ import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOption
 import { distinctProviderLog, isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { preparePromptFiles } from "./prompt-files";
-import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome } from "./mcp/gateway";
+import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome, type McpFailureDuring } from "./mcp/gateway";
+import { mcpFailureNotice } from "./mcp/failure";
 import { withCloudMcp } from "./mcp/session-inventory";
 import { mcpToolDecision, mcpToolPermissionRequest, type McpToolApprovalRequest, type McpToolDecision } from "./mcp/tool-permissions";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
@@ -211,16 +212,14 @@ export class Agents {
     const route = this.routes.get(executionId);
     return route && !route.closed ? route.chatId : undefined;
   }
-  mcpFailure(executionId: string, cloud: CloudMcpFailure): void {
+  mcpFailure(executionId: string, cloud: CloudMcpFailure, during?: McpFailureDuring): void {
     const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
     if (!route || route.closed || this.chats.get(route.chatId) !== route) return;
     const ownsFailure = () => !route.closed && route.mcpExecutionId === executionId && this.chats.get(route.chatId) === route;
-    const key = `${cloud.serverId}:${cloud.reason}`;
+    const { key, notification } = mcpFailureNotice(route.id, cloud, this.mcpServerName(route, cloud.serverId), during);
     route.mcpFailures ??= new Set();
     if (route.mcpFailures.has(key)) return;
     route.mcpFailures.add(key);
-    const notification: SessionNotification = { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `mcp:${randomUUID()}`,
-      severity: "warning", recoverable: true, message: cloudFailureMessage(cloud, this.mcpServerName(route, cloud.serverId)), cloud, at: Date.now() } };
     route.events = route.events.then(async () => {
       if (!ownsFailure()) return;
       await this.store.fold(route.chatId, notification, ownsFailure);

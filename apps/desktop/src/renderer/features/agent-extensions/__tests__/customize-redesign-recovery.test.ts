@@ -23,6 +23,8 @@ const fixture = vi.hoisted(() => ({
   saved: [] as unknown[],
   choices: [] as unknown[][],
   failRequired: false,
+  removal: null as null | { removedAt: string; removedBy: { you: boolean; name: string | null } | null },
+  removalReads: [] as unknown[][],
 }));
 vi.mock("../../../config/release-channel", async (original) => ({
   ...await original<typeof import("../../../config/release-channel")>(),
@@ -62,6 +64,11 @@ vi.mock("../mcp-cloud-api", async () => {
     cloudMcpAuthStatus: async () => ({ status: "pending" }),
     saveCloudMcp: vi.fn(async (key: string, input: { id: string }) => { fixture.saves.push(key); fixture.saved.push(input); return { ...(fixture.rows[0] as object), id: input.id }; }),
     removeCloudMcp: vi.fn(),
+    readCloudMcpRemoval: async (...args: unknown[]) => {
+      fixture.removalReads.push(args);
+      if (!fixture.removal) throw new Error("Not found");
+      return fixture.removal;
+    },
     setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
     setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return {}; },
     setCloudMcpRequired: async (...args: unknown[]) => {
@@ -109,6 +116,8 @@ beforeEach(() => {
   fixture.choices = [];
   fixture.failRequired = false;
   fixture.recovery = null;
+  fixture.removal = null;
+  fixture.removalReads = [];
   cloudRepositoriesCache.clear();
   mcpConnectionCache.clear();
   removeSetting(`customize:github-placement:${ORG}`);
@@ -329,6 +338,24 @@ describe("tool checks in the redesign", () => {
     expect(probe).toHaveBeenCalledTimes(2);
   });
 
+  it("reads the list again only when the drawer's check differs from the listed one", async () => {
+    const reads: string[] = [];
+    fixture.readCloudMcp = async (key) => { reads.push(key); return fixture.rows; };
+    fixture.probe = vi.fn(async () => ({ status: "connected", stages: [], toolCount: 2, tools: ["a", "b"] }));
+    await openServer();
+    await flush();
+    expect(reads).toEqual([KEY, KEY]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    cloudMcpCache.clear();
+    mcpConnectionCache.clear();
+    reads.length = 0;
+    fixture.rows = [{ ...oauthServer, lastCheck: { status: "connected", toolCount: 2, checkedAt: "2026-12-01T09:00:00.000Z" } }];
+    await openServer();
+    await flush();
+    expect(reads).toEqual([KEY]);
+  });
+
   it("a confirmed empty inventory for the exact key needs no check", async () => {
     const probe = vi.fn(async () => ({ status: "connected", stages: [] }));
     fixture.probe = probe;
@@ -370,7 +397,7 @@ describe("member choices and repository views in the redesign", () => {
     expect([...own.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual(["repo-docsMyself · Needs connection"]);
     const also = host.querySelector("[aria-label='From your views']")!;
     expect([...also.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual([
-      "notionAcme · Needs connection", "linearMyself · Needs connection", "sentryAcme · Not used in this repository",
+      "linearMyself · Needs connection", "notionAcme · Needs connection", "sentryAcme · off in this repository",
     ]);
   });
 
@@ -403,6 +430,15 @@ describe("member choices and repository views in the redesign", () => {
     expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
   });
 
+  it("keeps Add server in place while Myself loads (Cust-MCP-Page-states #1)", async () => {
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "user");
+    fixture.readCloudMcp = () => new Promise(() => {});
+    await render();
+    expect(host.querySelector("[aria-label='Servers'] [aria-busy='true'], [aria-busy='true']")).not.toBeNull();
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(true);
+  });
+
   it.each([["member", false], ["admin", true]])("ends the organization list with Add a shared server for an admin (%s, Cust-MCP-Scope #3)", async (role, shown) => {
     fixture.role = role;
     setSetting(`customize:view:${ORG}`, "org");
@@ -428,10 +464,26 @@ describe("member choices and repository views in the redesign", () => {
     expect(dialog.querySelector("[data-mcp-status]")!.textContent).toBe("Removed");
     expect(dialog.querySelector('[role="switch"]')).toBeNull();
     expect(host.querySelector("[data-customize-removed-row]")!.textContent).toContain("Removed by an admin");
+    // Without a removal record (an older control plane), Source names no one.
+    expect(drawerSection(dialog, "Metadata")!.textContent).toContain("SourceRemoved by an admin");
     await act(async () => dialog.querySelector<HTMLButtonElement>("button[aria-label='Close']")!.click());
     await flush();
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(host.querySelector("[data-customize-removed-row]")).toBeNull();
+  });
+
+  it("names who removed a shared server in its Source line (Cust-MCP-Roles #3)", async () => {
+    setSetting(`customize:view:${ORG}`, "org");
+    fixture.removal = { removedAt: new Date().toISOString(), removedBy: { you: false, name: "Ravi" } };
+    await render();
+    await act(async () => rowButton("notion").click());
+    await flush();
+    fixture.rows = fixture.rows.filter((row) => (row as { id: string }).id !== SERVER);
+    await act(async () => cloudMcpCache.invalidate(KEY));
+    await flush();
+    expect(fixture.removalReads).toEqual([[KEY, SERVER]]);
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(drawerSection(dialog, "Metadata")!.textContent).toContain("SourceRemoved by Ravi (admin) · just now");
   });
 
   it("offline, lists every shared server under Servers with greyed switches (Cust-MCP-Page-states #2)", async () => {

@@ -26,18 +26,21 @@ export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-[var(--traffic-light-reserve,
 const TOGGLE_CLS =
   "-translate-y-px shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
 
-export function SidebarToggleButton({ collapsed }: { collapsed: boolean }) {
+/** `unavailable`: the page has no sidebar (Home, Customize), so the toggle
+ * is dimmed and does nothing. */
+export function SidebarToggleButton({ collapsed, unavailable = false }: { collapsed: boolean; unavailable?: boolean }) {
   const label = collapsed ? "Show sidebar" : "Hide sidebar";
   return (
-    <Tooltip label={label} side="bottom">
+    <Tooltip label={unavailable ? "" : label} side="bottom">
       <IconButton
         type="button"
         size="dense"
         className={TOGGLE_CLS}
         label={label}
-        aria-expanded={!collapsed}
+        aria-expanded={unavailable ? undefined : !collapsed}
         aria-controls={APP_SIDEBAR_ID}
-        onClick={toggleSidebarCollapsed}
+        aria-disabled={unavailable || undefined}
+        onClick={unavailable ? undefined : toggleSidebarCollapsed}
       >
         <PanelLeft strokeWidth={1.75} />
       </IconButton>

@@ -18,7 +18,7 @@ import { signed } from "../../../../../apps/relay/test/client";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
 
-export async function relayFixture() {
+export async function relayFixture(rotateSoon = false) {
   const dir = tempDir("zrw-");
   const { headers, slot, pair, roomId } = await ticket();
   const room = { roomId, environment: "dev" as const };
@@ -27,9 +27,11 @@ export async function relayFixture() {
   const device = generateDeviceKey().signer;
   const roomKey = signed(pair);
   const keys = new RelayKeys(host, room);
+  const clock = { now: Date.now() - (rotateSoon ? 1000 : 0) };
+  if (rotateSoon) keys.current(clock.now - 90 * 86400_000 + 500);
   const pin = { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey };
   let ingress!: RelayIngress;
-  const h = await startHarness(dir, { clock: { now: Date.now() }, device: { signer: host, relay(db, controllers) {
+  const h = await startHarness(dir, { clock, device: { signer: host, relay(db, controllers) {
     return ingress = new RelayIngress({
       enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, keys, invitationKey: randomBytes(32),
     });
@@ -86,5 +88,12 @@ export async function relayFixture() {
     await client.waitFor(f => f.type === "welcome");
     return client;
   }
-  return { h, port, connector, device, pin, cert, authority: ingress.authority, open, opts, direct };
+  async function restartConnector() {
+    await connector.ended;
+    await expect.poll(() => ingress.connected).toBe(false);
+    const replacement = await RelayConnector.connect(options);
+    await ingress.publish();
+    return replacement;
+  }
+  return { h, port, connector, restartConnector, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct };
 }

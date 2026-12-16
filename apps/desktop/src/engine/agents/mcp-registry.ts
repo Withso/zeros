@@ -52,9 +52,13 @@ import { mcpSecretEnvAlias } from "@zeros/protocol/mcp-secrets";
  *     same server twice, doubling its tools.
  *
  *  Scope note: this deduplicates the Zeros registry against itself. Native
- *  pass-through agent configuration remains outside this registry. */
+ *  pass-through agent configuration remains outside this registry.
+ *  `endpoints: false` keeps same-endpoint entries under different names:
+ *  both run (D49) runs This computer's server beside a Zeros one at the
+ *  same address. */
 export function dedupeMcpServers(
   servers: readonly McpServerRegistration[],
+  { endpoints = true }: { endpoints?: boolean } = {},
 ): McpServerRegistration[] {
   const seenNames = new Set<string>();
   const seenTargets = new Set<string>();
@@ -66,7 +70,7 @@ export function dedupeMcpServers(
       s.transport !== "stdio"
         ? `${s.transport}:${s.url}`
         : `stdio:${JSON.stringify([s.command, s.args ?? [], s.cwd ?? ""])}`;
-    if (seenNames.has(s.name) || seenTargets.has(target)) continue;
+    if (seenNames.has(s.name) || (endpoints && seenTargets.has(target))) continue;
     seenNames.add(s.name);
     seenTargets.add(target);
     out.push(s);
@@ -236,6 +240,9 @@ export interface ResolvedMcpRegistry {
   disabled?: string[];
   /** Human-readable notes (e.g. a committed-repo stdio server that was gated). */
   warnings: string[];
+  /** Tools turned Off, by direct server name. Only a gateway route can apply
+   *  them; a direct registration cannot hide a tool. */
+  directDisabledTools?: Record<string, string[]>;
 }
 
 /** Read a settings file's parsed doc for resolution — a malformed layer
@@ -493,9 +500,11 @@ function storedSource(row: McpServerRecord): SettingsLayerName {
 function storedEntry(row: McpServerRecord, repoId: string | null): ComposeEntry {
   const account = mcpAccountForRepo(row.id, repoId ?? "");
   const toolPermissions = storedToolPermissions(row);
+  const off = mcpOffTools(row);
   return {
     raw: mcpStoredServerSettings(row, !!account), layer: storedSource(row),
     ...(account ? { credentialKey: mcpAccountKey(account.id) } : {}),
+    ...(off.length ? { offTools: off } : {}),
     // The row id lets an Ask card save Always allow; without Ask there is nothing to save.
     ...(toolPermissions ? { toolPermissions, storeId: row.id } : {}),
   };
@@ -510,10 +519,16 @@ function storedToolPermissions(row: McpServerRecord): GatewayToolPermissions | u
   return { ...(defaults ? { defaults } : {}), ...(Object.keys(tools).length ? { tools } : {}) };
 }
 
+/** Tools turned Off on a stored row, for every transport (the settings-file
+ *  shape has no disabled_tools for a command server). */
+function mcpOffTools(row: McpServerRecord): string[] {
+  return Object.entries(row.toolPermissions.tools ?? {}).filter(([, value]) => value === "off").map(([tool]) => tool);
+}
+
 /** A stored row as a `[[mcp.servers]]` entry. Customize reads and edits this
  *  same shape, so a save compares against exactly what the registry runs. */
 export function mcpStoredServerSettings(row: McpServerRecord, hasAccount: boolean): Record<string, unknown> {
-  const off = Object.entries(row.toolPermissions.tools ?? {}).filter(([, value]) => value === "off").map(([tool]) => tool);
+  const off = mcpOffTools(row);
   // Customize edits Off, Ask and group defaults in the control plane's form.
   // Only stored rows carry it, which is how Customize knows a save keeps them.
   const permissions = { tool_permissions: cloudToolPermissions(row.toolPermissions) };
@@ -578,6 +593,8 @@ interface ComposeEntry {
   /** Store rows only: Ask and group rules, which the settings shape can't hold. */
   toolPermissions?: GatewayToolPermissions;
   storeId?: string;
+  /** A stored row's tools turned Off (any transport). */
+  offTools?: string[];
 }
 
 function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): ResolvedMcpRegistry {
@@ -586,6 +603,8 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   const gatewayBackends: GatewayBackend[] = [];
   const unavailable: UnavailableMcpServer[] = [];
   const disabled: string[] = [];
+  // Null prototype: any server name, "__proto__" too, is an ordinary key.
+  const directDisabledTools: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
   const seenNames = new Set<string>();
   const seenTargets = new Set<string>();
   /** Endpoints claimed by an entry without a key of its own: no other entry may use them. */
@@ -593,7 +612,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   /** Endpoint plus key of each header sign-in, so two keys for one endpoint both run. */
   const keyedTargets = new Set<string>();
 
-  for (const { raw: entry, layer, secretRoot, credentialKey, toolPermissions, storeId } of entries) {
+  for (const { raw: entry, layer, secretRoot, credentialKey, offTools, toolPermissions, storeId } of entries) {
     const parsed = mcpServerSchema.safeParse(entry);
     if (!parsed.success) continue;
     // A URL whose query keeps a value in the vault is only ever opened by the gateway, which adds the value;
@@ -687,6 +706,9 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
     }
     servers.push(reg);
     sources.push(layer);
+    const off = offTools ?? (s.transport !== "stdio" ? s.disabled_tools : undefined);
+    if (off?.length) directDisabledTools[s.name] = [...off];
   }
-  return { servers, sources, gatewayBackends, unavailable, disabled, warnings };
+  return { servers, sources, gatewayBackends, unavailable, disabled, warnings,
+    ...(Object.keys(directDisabledTools).length ? { directDisabledTools } : {}) };
 }

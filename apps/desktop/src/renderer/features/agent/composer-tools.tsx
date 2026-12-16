@@ -13,9 +13,17 @@ import { Blocks, RefreshCw } from "lucide-react";
 import { ComposerToolGroups } from "./composer-tool-groups";
 import { NativeBrowserAvailability } from "./native-browser-availability";
 import {
+  sessionToolGroups,
   sessionToolQuerySchema,
   type SessionToolQuery,
 } from "@zeros/protocol/agent-extensions";
+import { Button } from "../../shared/ui/primitives/button";
+import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { cloudMcpCache, cloudMcpKey, readCloudMcp } from "../agent-extensions/mcp-cloud-api";
+import { getTeamStoreState } from "../team/team-store";
+import { cloudOrganizationFor } from "../team/cloud-owner";
+import { desktopOrganizationChoices } from "../team/personal-organization";
+import { mcpOwnerNames } from "./composer-tool-owners";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import {
   Popover,
@@ -55,6 +63,8 @@ interface ComposerToolsProps {
   preparing?: boolean;
   preparationError?: string;
   cloudWorkspace?: boolean;
+  /** "Manage in Customize" (Cust-MCP-Chat #3): the MCP servers this chat gets. */
+  onManageMcp?: () => void;
 }
 
 /** A locally stateful composer island; opening never re-renders the transcript. */
@@ -83,6 +93,7 @@ function ToolsPopover({
   preparing = false,
   preparationError,
   cloudWorkspace = false,
+  onManageMcp,
 }: ComposerToolsProps) {
   const bridge = useBridge();
   const resource = bridge ? sessionToolsResource(bridge) : offline;
@@ -125,6 +136,21 @@ function ToolsPopover({
     folder: workspaceId ?? "",
   });
   const titleId = useId();
+  // A cloud chat can get your server and your organization's of one name;
+  // name them by owner from the organization's list Customize reads.
+  const cloudOrganizationId = cloudWorkspace ? parseCloudWorkspaceKey(workspaceId)?.organizationId ?? null : null;
+  const cloudListKey = cloudOrganizationId ? cloudMcpKey(cloudOrganizationId) : null;
+  const cloudList = useRecoveringRead(cloudMcpCache, cloudListKey, readCloudMcp, {
+    enabled: visible && cloudListKey !== null,
+    maxAgeMs: 5 * 60_000,
+  });
+  const displayNames = useMemo(() => {
+    if (!cloudOrganizationId || !cloudList.data || !read.data) return undefined;
+    const organizationName = desktopOrganizationChoices(getTeamStoreState().me ?? null)
+      .find((candidate) => cloudOrganizationFor(candidate)?.id === cloudOrganizationId)?.name ?? null;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return mcpOwnerNames(entries, cloudList.data, organizationName);
+  }, [read.data, cloudList.data, cloudOrganizationId]);
   const refreshTools = read.refresh;
   useEffect(() => {
     if (concealed) setOpen(false);
@@ -306,6 +332,7 @@ function ToolsPopover({
             authBusy={authBusy}
             authFailed={authState?.key === key && authState.error ? (authState.toolId ?? null) : null}
             onAuthenticate={authenticate}
+            displayNames={displayNames}
           />
         )}
         {(read.error || authError) && (
@@ -315,6 +342,20 @@ function ToolsPopover({
                 ? "Could not refresh. Showing the last confirmed tool status."
                 : "Could not load tools. Refresh to retry.")}
           </p>
+        )}
+        {onManageMcp && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="mt-2 w-full justify-start"
+            data-composer-tools-manage=""
+            onClick={() => {
+              setOpen(false);
+              onManageMcp();
+            }}
+          >
+            Manage in Customize
+          </Button>
         )}
       </PopoverContent>
     </Popover>

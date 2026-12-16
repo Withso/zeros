@@ -48,6 +48,29 @@ export type McpConfig = z.infer<typeof McpConfigSchema>;
 export function oauthClientMode(config: McpConfig): "auto" | "metadata" | "dynamic" | "custom" {
   return config.transport === "stdio" ? "auto" : config.oauth_client_mode ?? (config.oauth_client_id ? "custom" : "auto");
 }
+/** Why a command server can only run on the computer that added it, or null:
+ * a command that names a file (absolute, home, relative or drive path, or any
+ * path with a separator) or any working folder. A bare command such as `npx`
+ * or `uvx` resolves anywhere. The desktop applies the same rule
+ * (apps/desktop/shared/mcp-mac-only-command.ts). */
+export function mcpCommandOnOneComputer(config: McpConfig): "command" | "cwd" | null {
+  if (config.transport !== "stdio") return null;
+  const command = config.command.trim();
+  if (command === "~" || command === "." || command === ".." || /[\\/]/.test(command) || /^[A-Za-z]:/.test(command)) return "command";
+  return config.cwd?.trim() ? "cwd" : null;
+}
+
+/** Myself and organization servers also run in cloud chats, so a new command
+ * or working folder on one computer is refused (D19, D77). A definition saved
+ * so before this rule keeps them through other edits. */
+export function assertMcpCommandRunsInCloud(config: McpConfig, previous: McpConfig | undefined): void {
+  const kind = mcpCommandOnOneComputer(config);
+  if (!kind || (previous?.transport === "stdio" && config.transport === "stdio"
+    && previous.command.trim() === config.command.trim() && (previous.cwd ?? "").trim() === (config.cwd ?? "").trim())) return;
+  throw new HttpError(422, "mcp_command_on_this_computer", kind === "command"
+    ? "This server's command is a file on one computer, so cloud chats can't start it"
+    : "This server's working folder is on one computer, so cloud chats can't start it");
+}
 export const McpSecretsPatchSchema = z.object({
   env: z.record(envName, text.nullable()).refine(value => Object.keys(value).length <= 128).optional(),
   headers: z.record(headerName, text.refine(value => !/[\r\n]/.test(value)).nullable()).refine(value => Object.keys(value).length <= 128).optional(),
@@ -62,7 +85,9 @@ export const McpWriteSchema = z.object({
 }).strict();
 export type McpWrite = z.infer<typeof McpWriteSchema>;
 export const McpDraftSchema = z.object({ config: McpConfigSchema, secrets: McpSecretsPatchSchema.optional(),
-  extensionId: McpUuidSchema.optional(), expectedRevision: z.number().int().positive().safe().optional(), oauthAttemptId: McpUuidSchema.optional() }).strict();
+  extensionId: McpUuidSchema.optional(), expectedRevision: z.number().int().positive().safe().optional(), oauthAttemptId: McpUuidSchema.optional(),
+  /** Sign-in only: the caller's account on the saved server to sign in; absent is the Default. */
+  accountId: McpUuidSchema.optional() }).strict();
 export type McpDraft = z.infer<typeof McpDraftSchema>;
 const invalid = () => new HttpError(422, "invalid_mcp_config", "MCP configuration or a required secret is missing");
 
@@ -260,12 +285,42 @@ export function selectMcpEntriesByOwner<T extends McpSelectable>(entries: readon
   return { entries: running, offByCopy: new Set(running.filter(entry => entry.ownerUserId === null && offCopies.has(entry.config.name)).map(entry => entry.id)) };
 }
 
+/** D57 as Customize lists it: the organization servers an own copy of the
+ * same name that is switched off keeps off for the caller, as resolve does
+ * with both run (selectMcpEntriesByOwner). The copy that decides is the one
+ * resolve would pick for the server's repository: an own copy for that
+ * repository, else the own every-repository copy. Required servers are left
+ * out by the caller (D81). */
+export function mcpOffByCopy<T extends McpSelectable>(entries: readonly T[], userId: string): Set<string> {
+  const own = entries.filter(entry => entry.ownerUserId === userId);
+  const result = new Set<string>();
+  for (const shared of entries.filter(entry => entry.ownerUserId === null)) {
+    const copies = own.filter(entry => entry.config.name === shared.config.name);
+    const repository = shared.repository?.toLowerCase();
+    const copy = (repository ? copies.find(entry => entry.repository?.toLowerCase() === repository) : undefined)
+      ?? copies.find(entry => entry.repository === null);
+    if (copy?.config.enabled === false) result.add(shared.id);
+  }
+  return result;
+}
+
 /** Appended to an organization server's name when the caller's own server of
- * the same name also runs. Agents and their permission rules address servers
- * by name, so the caller's own server keeps its name and only the newly
- * running one changes. */
+ * the same name also runs and its organization's name leaves nothing to use
+ * (mcpOrganizationNameSuffix). Agents and their permission rules address
+ * servers by name, so the caller's own server keeps its name and only the
+ * newly running one changes. */
 export const MCP_ORGANIZATION_NAME_SUFFIX = "-org";
+const MCP_ORGANIZATION_SUFFIX_MAX = 32;
 const MCP_NAME_MAX = 128;
+/** D21: the suffix an organization's server takes beside an own server of the
+ * same name, named by its owner: the organization's name as a tool namespace
+ * ("Acme, Inc." gives "-acme-inc"), at most 32 characters after the hyphen;
+ * "-org" when no letter or digit of it survives. */
+export function mcpOrganizationNameSuffix(organizationName: string | null | undefined): string {
+  const slug = (organizationName ?? "").normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, MCP_ORGANIZATION_SUFFIX_MAX).replace(/-+$/, "");
+  return slug ? `-${slug}` : MCP_ORGANIZATION_NAME_SUFFIX;
+}
 /** The tool namespace a name becomes: the Mac gateway's sanitizing, without case. */
 const mcpNamespace = (name: string) => name.replace(/[^A-Za-z0-9-]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
 
@@ -273,21 +328,22 @@ const mcpNamespace = (name: string) => name.replace(/[^A-Za-z0-9-]+/g, "_").repl
 export const mcpNameNamespace = (name: string) => mcpNamespace(name);
 
 /** Both run: the name an organization server takes beside an own server of
- * the same name. `<name>-org`, then `<name>-org-<8 hex of its ID>`, then the
- * whole ID, whichever is first free of `taken` (tool namespaces); each cut to
- * 128 characters. */
-export function mcpOrganizationAlias(name: string, id: string, taken: ReadonlySet<string>): string {
+ * the same name. `<name><suffix>` (mcpOrganizationNameSuffix, e.g.
+ * `linear-acme`), then `<name><suffix>-<8 hex of its ID>`, then the whole ID,
+ * whichever is first free of `taken` (tool namespaces); each cut to 128
+ * characters. */
+export function mcpOrganizationAlias(name: string, id: string, taken: ReadonlySet<string>, suffix = MCP_ORGANIZATION_NAME_SUFFIX): string {
   const hex = id.replaceAll("-", "").toLowerCase();
-  const withSuffix = (suffix: string) => {
-    let base = name.slice(0, MCP_NAME_MAX - suffix.length);
+  const withSuffix = (ending: string) => {
+    let base = name.slice(0, MCP_NAME_MAX - ending.length);
     if (/[\uD800-\uDBFF]$/.test(base)) base = base.slice(0, -1);
-    return `${base}${suffix}`;
+    return `${base}${ending}`;
   };
-  const names = [MCP_ORGANIZATION_NAME_SUFFIX, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex.slice(0, 8)}`, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}`].map(withSuffix);
+  const names = [suffix, `${suffix}-${hex.slice(0, 8)}`, `${suffix}-${hex}`].map(withSuffix);
   let alias = names.find(candidate => !taken.has(mcpNamespace(candidate)));
   // Every candidate taken by other delivered names: count up after the whole ID.
   for (let n = 2; !alias; n++) {
-    const candidate = withSuffix(`${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}-${n}`);
+    const candidate = withSuffix(`${suffix}-${hex}-${n}`);
     if (!taken.has(mcpNamespace(candidate))) alias = candidate;
   }
   return alias;
@@ -296,13 +352,14 @@ export function mcpOrganizationAlias(name: string, id: string, taken: ReadonlySe
 /** Both run: the names to deliver, by server ID, for organization servers whose
  * name a running own server also has (mcpOrganizationAlias), each free of
  * every other delivered name's tool namespace. */
-export function mcpBothRunNames(servers: readonly { id: string; name: string; owner: "user" | "organization" }[]): Map<string, string> {
+export function mcpBothRunNames(servers: readonly { id: string; name: string; owner: "user" | "organization" }[],
+  suffix = MCP_ORGANIZATION_NAME_SUFFIX): Map<string, string> {
   const own = new Set(servers.filter(server => server.owner === "user").map(server => server.name));
   const renamed = servers.filter(server => server.owner === "organization" && own.has(server.name)).sort((a, b) => a.id.localeCompare(b.id));
   const taken = new Set(servers.filter(server => !renamed.includes(server)).map(server => mcpNamespace(server.name)));
   const result = new Map<string, string>();
   for (const server of renamed) {
-    const name = mcpOrganizationAlias(server.name, server.id, taken);
+    const name = mcpOrganizationAlias(server.name, server.id, taken, suffix);
     taken.add(mcpNamespace(name));
     result.set(server.id, name);
   }
