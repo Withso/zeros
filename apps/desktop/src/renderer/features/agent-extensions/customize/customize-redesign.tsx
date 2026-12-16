@@ -237,6 +237,14 @@ export function moveRowFocus(container: HTMLElement | null, from: Element, key: 
 
 type Opened = { kind: "server"; owner: string; key: string } | { kind: "add"; owner: string; view: CustomizeViewId; step?: "import" };
 
+/** The open pages' moved-key states: a save reaches every page, not only the one that saved. */
+const movedToCloudListeners = new Set<(keys: readonly string[]) => void>();
+function saveMovedToMyself(change: (keys: readonly string[]) => readonly string[]): void {
+  const next = change(decodeMovedToMyself(getSetting<unknown>(MOVED_TO_MYSELF_KEY, [])));
+  setSetting(MOVED_TO_MYSELF_KEY, next);
+  for (const listener of movedToCloudListeners) listener(next);
+}
+
 /** The redesigned Customize page (dev channel). */
 export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -285,18 +293,18 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // sign-ins here weren't uploaded, so they ask once for cloud chats (Cust-MCP-RunsIn #4).
   // Kept on this device until the sign-in lands, as it waits in Needs attention.
   const [movedToCloud, setMovedToCloud] = useState<readonly string[]>(() => decodeMovedToMyself(getSetting<unknown>(MOVED_TO_MYSELF_KEY, [])));
-  // Read and written through the setting, so a move that lands after the page closed is kept too.
-  const saveMovedToCloud = useCallback((change: (keys: readonly string[]) => readonly string[]) => {
-    const next = change(decodeMovedToMyself(getSetting<unknown>(MOVED_TO_MYSELF_KEY, [])));
-    setSetting(MOVED_TO_MYSELF_KEY, next);
-    setMovedToCloud(next);
+  // Read and written through the setting, so a move that lands after the page closed is kept too,
+  // and shown by the page open when it lands (another owner's page may have started it).
+  useEffect(() => {
+    movedToCloudListeners.add(setMovedToCloud);
+    return () => { movedToCloudListeners.delete(setMovedToCloud); };
   }, []);
   const cloud = useCloudMcpSource({ organizationId: signedIn ? cloudOrganization?.id ?? null : null, githubPlacement, active: mcpActive, editable: online });
   useEffect(() => {
     if (!cloud.data) return;
     const settled = new Set(settledMovedToMyself(movedToCloud, cloud.rows));
-    if (settled.size) saveMovedToCloud((keys) => keys.filter((key) => !settled.has(key)));
-  }, [cloud.data, cloud.rows, movedToCloud, saveMovedToCloud]);
+    if (settled.size) saveMovedToMyself((keys) => keys.filter((key) => !settled.has(key)));
+  }, [cloud.data, cloud.rows, movedToCloud]);
   const offline = !online || (!!cloud.error && !!cloud.data);
   const [warmRepos, setWarmRepos] = useState(false);
   const rawGithub = typeof raw === "string" && raw.startsWith("gh:");
@@ -651,7 +659,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           ? await moveCloudServerToLocal(bridge, local.execution, { key: cloudKey, row, secrets, ...(rename !== undefined ? { name: rename } : {}) })
           : await moveLocalServerToCloud(bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloudKey, ...(rename !== undefined ? { name: rename } : {}) });
         local.refreshGateway();
-        if (!toThisComputer) saveMovedToCloud((keys) => rememberMovedToMyself(keys, key));
+        if (!toThisComputer) saveMovedToMyself((keys) => rememberMovedToMyself(keys, key));
         toast.success(toThisComputer ? `${name} moved to This computer` : `${name} moved to Myself`);
         // This computer's list is primed by the write; Myself lists the server once Zeros is read again.
         let arrived = true;
