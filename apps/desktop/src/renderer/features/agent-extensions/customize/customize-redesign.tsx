@@ -76,6 +76,7 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
+import { changeLocalMcpAccount, localAccountServerId, refreshLocalMcpAccounts, useLocalMcpAccounts, type LocalMcpAccountChange } from "./mcp-local-accounts";
 import { attentionText, thisComputerOnly, toolText } from "./mcp-drawer-model";
 import {
   canSwitchUsedIn,
@@ -608,6 +609,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // sign in again, Make default, rename, remove or sign the only one out,
   // and the repositories each one is used for. Each person has their own.
   const accountActions = (row: McpRow): McpAccountsActions | undefined => {
+    if (row.storage === "local" || row.storage === "repo-local") return localAccountActions(row);
     const ownerKey = cloud.key, extension = row.cloud;
     if (row.storage !== "cloud" || !ownerKey || !extension) return undefined;
     const signInAccount = (accountId: string) => {
@@ -631,6 +633,32 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           await setRepositoryAccount(repositoryKey, row, repository, use ? accountId : fallback!);
         }, "Couldn’t change the account for this repository."),
       } : {}),
+    };
+  };
+  // A This computer sign-in server's accounts in the local store: the same
+  // list, with this computer's repositories; sign-in runs through the gateway.
+  const localAccountActions = (row: McpRow): McpAccountsActions | undefined => {
+    const source = row.repoRoot ? repoLocal : local;
+    const id = localAccountServerId(row.server, source.inLocalStore), bridge = source.bridge, execution = source.execution;
+    if (!id || !bridge) return undefined;
+    const change = async (input: LocalMcpAccountChange) => {
+      const added = await changeLocalMcpAccount(bridge, execution, id, input);
+      source.refreshGateway();
+      return added;
+    };
+    const signInAccount = (accountId: string) => {
+      const target = signInTarget(row);
+      if (target?.kind === "local") void signIn.signIn({ ...target, accountId, onSignedIn: () => refreshLocalMcpAccounts(execution, id) });
+    };
+    return {
+      onSignIn: signInAccount,
+      onAdd: () => void run(async () => { const added = await change({ action: "add" }); if (added) signInAccount(added); }, "Couldn’t add an account."),
+      onMakeDefault: (accountId) => void run(async () => { await change({ action: "makeDefault", accountId }); }, "Couldn’t change the default account."),
+      onRename: (accountId, label) => void run(async () => { await change({ action: "rename", accountId, label }); }, "Couldn’t rename this account."),
+      onRemove: (accountId) => void run(async () => { await change({ action: "remove", accountId }); }, "Couldn’t remove this account."),
+      onSignOut: (accountId) => void run(async () => { await change({ action: "signOut", accountId }); }, "Couldn’t sign out of this account."),
+      onRepository: (accountId, repoId, use) => void run(async () => { await change({ action: "repository", accountId, repoId, use }); },
+        "Couldn’t change the account for this repository."),
     };
   };
   // The switch on a repository list row (D83): Used in for this repository,
@@ -735,6 +763,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     ? mcpConnectionKey(cloud.key, openRow.server, openRow.cloud) : null;
   const openLocalSource = openRow && (openRow.storage === "local" || openRow.storage === "repo-local") ? (openRow.repoRoot ? repoLocal : local) : null;
   // Gateway-managed servers (sign-in, API key) report through the gateway.
+  const openLocalAccountsId = openRow && openLocalSource ? localAccountServerId(openRow.server, openLocalSource.inLocalStore) : null;
+  const openLocalAccounts = useLocalMcpAccounts(openLocalSource?.bridge ?? null, openLocalSource?.execution ?? "", mcpActive ? openLocalAccountsId : null);
   const localCheckable = !!openLocalSource && !!openRow && openRow.server.auth !== "oauth" && openRow.server.auth !== "header";
   const localCheckKey = localCheckable && openLocalSource.statusKey ? mcpConnectionKey(openLocalSource.statusKey, openRow.server) : null;
   const checkKey = cloudToolsKey ?? localCheckKey;
@@ -1231,6 +1261,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             placement={thisComputerOnly(openRow, placementContext)}
             repository={viewRepository}
             repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
+            localAccounts={openLocalAccountsId ? openLocalAccounts.data ?? null : null}
             noBrowser={noBrowserHere ? { url: signIn.headless!.url, busy: signIn.headlessBusy, onComplete: (code) => void signIn.completeHeadless(code) } : null}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),

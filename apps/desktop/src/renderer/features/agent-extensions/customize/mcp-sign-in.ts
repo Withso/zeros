@@ -25,7 +25,9 @@ import { rememberMcpConnection } from "../mcp-connection-status";
 import type { RawServer } from "../mcp-server-model";
 
 export type McpSignInTarget =
-  | { kind: "local"; key: string; name: string; server: RawServer; bridge: RuntimeClient; execution: string; repoRoot?: string; statusKey: string | null }
+  | { kind: "local"; key: string; name: string; server: RawServer; bridge: RuntimeClient; execution: string; repoRoot?: string; statusKey: string | null;
+    /** One of this server's accounts in the local store; none signs in the one it runs with. */
+    accountId?: string; onSignedIn?: () => void }
   | { kind: "cloud"; key: string; name: string; ownerKey: string; extension: CloudMcpExtension;
     /** One of the person's accounts on this server; none signs in the Default. */
     accountId?: string };
@@ -76,7 +78,9 @@ export function useMcpSignIn(active: boolean) {
       });
       mcpGatewayStatusCache.invalidate(target.statusKey);
     }
-    if (result.state === "connected") toast.success(`Signed in to ${target.name}`);
+    target.onSignedIn?.();
+    // Another account's sign-in finished; the status is the running account's.
+    if (result.state === "connected" || target.accountId) toast.success(`Signed in to ${target.name}`);
     else toast.error(`${target.name}: ${result.detail ?? result.state}`);
   };
 
@@ -89,7 +93,7 @@ export function useMcpSignIn(active: boolean) {
     try {
       if (target.kind === "local") {
         const begin = async () => {
-          const url = await bridgeMcpGatewayBeginAuth(target.bridge, target.name, target.repoRoot);
+          const url = await bridgeMcpGatewayBeginAuth(target.bridge, target.name, target.repoRoot, target.accountId);
           if (!live()) return;
           current.awaitingCode = true;
           setHeadless({ server: target.name, url });
@@ -97,7 +101,7 @@ export function useMcpSignIn(active: boolean) {
         };
         if (options.browser === false) { await begin(); return; }
         try {
-          const result = await bridgeMcpGatewayAuthorize(target.bridge, target.name, target.repoRoot);
+          const result = await bridgeMcpGatewayAuthorize(target.bridge, target.name, target.repoRoot, target.accountId);
           if (!live()) return;
           localConnected(target, result);
         } catch (error) {

@@ -47,6 +47,7 @@ import {
 } from "./mcp-drawer-model";
 import { McpLogo } from "./mcp-logo";
 import { McpAccountsList, type McpAccountsActions } from "./mcp-accounts-section";
+import type { LocalMcpAccounts } from "./mcp-local-accounts";
 import { McpNoBrowserSignIn } from "./mcp-no-browser-sign-in";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
@@ -141,8 +142,9 @@ export interface McpServerDrawerActions {
   onUsedIn?: (repository: string, used: boolean) => void;
   /** A repository view: the account this repository signs in with. */
   onRepositoryAccount?: (accountId: string) => void;
-  /** A Myself or organization server's own accounts (Cust-MCP-Accounts):
-   * the list with its ··· menu and Add account, in place of one sign-in row. */
+  /** A Myself or organization server's own accounts, or a This computer
+   * server's (Cust-MCP-Accounts): the list with its ··· menu and Add account,
+   * in place of one sign-in row. */
   accounts?: McpAccountsActions;
 }
 
@@ -152,7 +154,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, localAccounts = null, noBrowser = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -175,6 +177,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** The repository view the drawer opened from, if any. */
   repository?: string | null;
   repositories?: McpDrawerRepositories;
+  /** A This computer sign-in server's accounts in the local store, once read. */
+  localAccounts?: LocalMcpAccounts | null;
   /** Signing this server in without a browser: the link, and whether the code is being checked. */
   noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
   actions: McpServerDrawerActions;
@@ -221,8 +225,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const repoChoices = useMemo(() => usedIn && repositories?.data ? usedInChoices(repositories.data, usedIn) : [], [usedIn, repositories?.data]);
   const matchingRepos = repoQuery.trim() ? repoChoices.filter((choice) => choice.label.toLowerCase().includes(repoQuery.trim().toLowerCase())) : repoChoices;
   const account = oauth && repository && row.storage === "cloud" ? repositoryAccountChoice(row.cloud, repository) : null;
-  // The person's own accounts on a Zeros server, once they have one.
-  const ownAccounts = oauth && row.storage === "cloud" && actions.accounts && row.cloud?.accounts?.length ? row.cloud.accounts : null;
+  // The person's own accounts on a Zeros server, or a This computer server's in the local store, once there is one.
+  const accountList = !oauth || !actions.accounts ? null : row.storage === "cloud" ? row.cloud?.accounts ?? null : localAccounts?.accounts ?? null;
+  const ownAccounts = accountList?.length ? accountList : null;
+  const accountChoices = row.storage === "cloud" ? row.cloud?.accountRepositories ?? [] : localAccounts?.accountRepositories ?? [];
+  const accountRepositories = row.storage === "cloud" ? repositories : localAccounts ? { data: localAccounts.repositories, error: null } : undefined;
   // The move waits for an inline confirm; null when none is open.
   const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
   const [moving, setMoving] = useState(false);
@@ -558,8 +565,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                 </SettingsRow>
               )}
               {ownAccounts && actions.accounts ? (
-                <McpAccountsList name={name} accounts={ownAccounts} chosen={row.cloud?.accountRepositories ?? []}
-                  {...(repositories ? { repositories } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
+                <McpAccountsList name={name} accounts={ownAccounts} chosen={accountChoices}
+                  {...(accountRepositories ? { repositories: accountRepositories } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
                   actions={actions.accounts} />
               ) : null}
               {account && repository ? (

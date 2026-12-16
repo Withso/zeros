@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpServerDrawerContent, type McpDrawerRepositories, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
+import type { LocalMcpAccounts } from "../customize/mcp-local-accounts";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
 import type { ThisComputerOnly } from "../customize/mcp-drawer-model";
@@ -20,7 +21,7 @@ const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
-  toolsUpdatedAt?: number; removed?: boolean; accounts?: boolean;
+  toolsUpdatedAt?: number; removed?: boolean; accounts?: boolean; localAccounts?: LocalMcpAccounts | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
@@ -28,7 +29,7 @@ const render = (row: McpRow, extra: {
       noBrowser: extra.noBrowser ?? null,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories,
-      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed,
+      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, localAccounts: extra.localAccounts ?? null,
       actions: {
         ...Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))),
         ...(extra.accounts ? { accounts: accountActions } : {}),
@@ -624,6 +625,28 @@ describe("the server drawer", () => {
         expect(host.querySelector("[data-mcp-account]")).toBeNull();
         await render(two(), { repositories });
         expect(section("Your account")).toBeDefined();
+        expect(host.querySelector("[data-mcp-account]")).toBeNull();
+      });
+
+      it("lists a This computer server's accounts from the local store, naming this computer's repositories", async () => {
+        const server = { name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "oauth", credential_id: "44444444-4444-4444-8444-444444444444" };
+        const localAccounts: LocalMcpAccounts = {
+          accounts: [{ ...personal, status: "needs-auth" }, acme],
+          accountRepositories: [{ repository: "repo-1", accountId: personal.id }],
+          repositories: [{ value: "repo-1", label: "app" }, { value: "repo-2", label: "site" }],
+        };
+        await render(localRow(server), { accounts: true, localAccounts });
+        const list = section("Accounts")!;
+        expect([...list.querySelectorAll("[data-mcp-account]")].map((node) => node.getAttribute("data-mcp-account"))).toEqual([acme.id, personal.id]);
+        expect(accountRow(personal.id).textContent).toContain("ada@example.test · Not signed in · used in app");
+        expect(await accountMenu(personal.id)).toEqual(["Sign in", "Make default", "Use for repositories…", "Rename", "Remove"]);
+        await accountMenu(personal.id, "Use for repositories…");
+        const boxes = [...host.querySelectorAll<HTMLInputElement>("[data-mcp-account-repositories] input[type=checkbox]")];
+        expect(boxes.map((box) => box.checked)).toEqual([true, false]);
+        await act(async () => boxes[1]!.click());
+        expect(accountActions.onRepository).toHaveBeenCalledExactlyOnceWith(personal.id, "repo-2", true);
+        // Not read yet, or no account actions: the single sign-in row.
+        await render(localRow(server), { accounts: true });
         expect(host.querySelector("[data-mcp-account]")).toBeNull();
       });
 

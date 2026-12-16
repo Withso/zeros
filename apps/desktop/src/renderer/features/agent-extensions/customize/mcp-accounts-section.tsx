@@ -53,7 +53,7 @@ export function McpAccountsList({ name, accounts, chosen = [], repositories, dis
   signingIn: boolean;
   actions: McpAccountsActions;
 }) {
-  const rows = mcpAccountRows(accounts, chosen);
+  const rows = mcpAccountRows(accounts, chosen, repositories?.data ? new Map(repositories.data.map((repository) => [repository.value, repository.label])) : undefined);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
   const [confirmOnly, setConfirmOnly] = useState<string | null>(null);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { mcpAccountRepositoryChoices, mcpAccountRows, onlyAccountText } from "../customize/mcp-accounts-model";
+import { localAccountServerId, parseLocalMcpAccounts } from "../customize/mcp-local-accounts";
 
 const account = (id: string, extra: Partial<{ label: string | null; identity: string | null; isDefault: boolean; status: "connected" | "needs-auth" }> = {}) =>
   ({ id, label: null, identity: null, isDefault: false, status: "connected" as const, ...extra });
@@ -37,5 +38,35 @@ describe("Use for repositories…", () => {
   });
   it("words the only-account confirm as the frame does", () => {
     expect(onlyAccountText("Sentry")).toBe("This is Sentry’s only account. Agents lose its tools until you sign in again.");
+  });
+});
+
+describe("This computer accounts from the local store", () => {
+  it("keeps only well-formed accounts, choices and repositories from the engine's answer", () => {
+    expect(parseLocalMcpAccounts({
+      accounts: [{ id: "a", label: null, identity: "ada@example.test", isDefault: true, status: "connected" }, { label: "no id" }, "junk"],
+      accountRepositories: [{ repository: "repo-1", accountId: "a" }, { repository: "repo-2" }],
+      repositories: [{ value: "repo-1", label: "app" }, { value: 4 }],
+    })).toEqual({
+      accounts: [{ id: "a", label: null, identity: "ada@example.test", isDefault: true, status: "connected" }],
+      accountRepositories: [{ repository: "repo-1", accountId: "a" }],
+      repositories: [{ value: "repo-1", label: "app" }],
+    });
+    expect(parseLocalMcpAccounts(null)).toEqual({ accounts: [], accountRepositories: [], repositories: [] });
+  });
+
+  it("reads accounts only for a sign-in server kept in the local store", () => {
+    const docs = { name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "oauth", credential_id: "id-1" };
+    expect(localAccountServerId(docs, true)).toBe("id-1");
+    expect(localAccountServerId(docs, false)).toBeNull();
+    expect(localAccountServerId({ ...docs, auth: "header" }, true)).toBeNull();
+    expect(localAccountServerId({ name: "files", transport: "stdio", command: "files", credential_id: "id-2" }, true)).toBeNull();
+    expect(localAccountServerId({ ...docs, credential_id: undefined }, true)).toBeNull();
+  });
+
+  it("names repositories chosen by id with this computer's labels", () => {
+    const [row] = mcpAccountRows([{ id: "a", label: "Work", identity: null, isDefault: false, status: "connected" }],
+      [{ repository: "repo-1", accountId: "a" }], new Map([["repo-1", "app"]]));
+    expect(row!.detail).toBe("used in app");
   });
 });

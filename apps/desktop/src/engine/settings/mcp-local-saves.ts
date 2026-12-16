@@ -1,17 +1,24 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { z } from "zod";
 import { openZerosDb } from "../db/database";
 import { projectIdForRoot } from "../db/projects";
 import {
   addMcpAccount,
+  clearMcpAccountForRepo,
   getMcpServer,
   insertMcpServer,
+  listMcpAccountRepos,
   listMcpAccounts,
   listMcpServers,
   McpStoreError,
   purgeRemovedMcpServer,
+  removeMcpAccount,
   restoreMcpServer,
+  setDefaultMcpAccount,
+  setMcpAccountForRepo,
   softDeleteMcpServer,
+  updateMcpAccount,
   updateMcpServer,
   type McpAccountRecord,
   type McpServerPatch,
@@ -20,6 +27,7 @@ import {
 } from "../db/mcp-servers";
 import { mcpAccountKey } from "../agents/gateway/credential-key";
 import type { BackendCredentials, OAuthVault } from "../agents/gateway/oauth-provider";
+import type { GatewayAccountSignIn } from "../agents/gateway/server";
 import type { VaultSnapshot } from "../agents/gateway/vault-persist";
 import { MCP_SECRET_SENTINEL, mcpStoredServerSettings } from "../agents/mcp-registry";
 import { GitError } from "../git/errors";
@@ -249,19 +257,22 @@ export function assertPatchLeavesMcpServers(layer: string, repoRoot: string | un
   if (touches && storedLayer(layer, repoRoot)) throw movedError();
 }
 
-async function stageAndWrite<T>(store: McpLocalStoreDeps, key: string, server: McpSettingsServer, changes: McpGatewaySecretChanges, write: () => T): Promise<T> {
+/** Stages each key's next vault entry durably, runs `write`, then publishes the entries. `next(key)` returns the entry
+ *  a key gets, or undefined to delete it. Each key fences OAuth refresh on its account while it is staged. */
+async function stageEntries<T>(store: McpLocalStoreDeps, keys: readonly string[], next: (key: string, saved: BackendCredentials | undefined) => BackendCredentials | undefined,
+  write: () => T): Promise<T> {
   const vault = store.vault();
-  // Fences OAuth refresh on this account while its entry is staged, as the settings-file path does per key.
-  return vault.exclusive(key, async () => {
+  const sorted = [...new Set(keys)].sort();
+  const run = async () => {
     const release = store.holdVaultPersist?.();
     try {
-      const next = sealMcpCredentials(vault.readEntry(key), server, changes);
+      const entries = new Map(sorted.map((key) => [key, next(key, vault.readEntry(key))]));
       const snapshot = vault.snapshot();
-      snapshot[key] = next;
+      for (const [key, value] of entries) { if (value === undefined) delete snapshot[key]; else snapshot[key] = value; }
       await store.persist?.(snapshot);
       try {
         const result = write();
-        vault.replaceEntry(key, next);
+        for (const [key, value] of entries) vault.replaceEntry(key, value);
         return result;
       } catch (error) {
         // Restore the confirmed vault, including unrelated refreshes, not the staged snapshot.
@@ -271,7 +282,13 @@ async function stageAndWrite<T>(store: McpLocalStoreDeps, key: string, server: M
     } finally {
       release?.();
     }
-  });
+  };
+  return sorted.reduceRight<() => Promise<T>>((inner, key) => () => vault.exclusive(key, inner), run)();
+}
+
+/** A server's secrets live in each of its accounts' vault entries: a save seals the change into every one. */
+function stageAndWrite<T>(store: McpLocalStoreDeps, keys: readonly string[], server: McpSettingsServer, changes: McpGatewaySecretChanges, write: () => T): Promise<T> {
+  return stageEntries(store, keys, (_key, saved) => sealMcpCredentials(saved, server, changes), write);
 }
 
 /** A This computer save into zeros.db. Runs under MCP_SETTINGS_LOCK. Secrets go to the vault under the server's
@@ -301,7 +318,9 @@ async function saveStored(input: McpSaveInput, server: McpSettingsServer, store:
       throw storeError(error);
     }
   };
-  if (accountId) await stageAndWrite(store, mcpAccountKey(accountId), server, input.secrets ?? {}, write);
+  // Every account of the server keeps the same keys; each keeps its own sign-in.
+  const accountKeys = current ? listMcpAccounts(current.id).map((row) => mcpAccountKey(row.id)) : [];
+  if (accountId) await stageAndWrite(store, [mcpAccountKey(accountId), ...accountKeys], server, input.secrets ?? {}, write);
   else write();
   return { result: { ...storedLayerResult(scope), savedId: id }, credentials: vaultBacked };
 }
@@ -526,4 +545,122 @@ export async function moveStoredMcpServerToCloud(
   // Outside the rollback: the removal here has committed, so the Zeros copy is now the only one.
   store.afterWrite?.({ credentials });
   return { ...result, extension: uploaded };
+}
+
+// ── Accounts (Cust-MCP-Accounts) ────────────────────────────────────────────
+
+/** Most accounts one This computer server keeps. */
+export const MCP_LOCAL_ACCOUNT_LIMIT = 16;
+export const MCP_ACCOUNT_ONLY_MESSAGE = "This is the server’s only account. Sign out of it instead.";
+
+export const mcpAccountsInputSchema = z.object({ id: z.uuid() }).strict();
+const label = z.string().trim().min(1).max(128).refine((value) => [...value].every((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
+export const mcpAccountInputSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("add"), id: z.uuid(), label: label.optional() }).strict(),
+  z.object({ action: z.literal("rename"), id: z.uuid(), accountId: z.uuid(), label: label.nullable() }).strict(),
+  z.object({ action: z.literal("makeDefault"), id: z.uuid(), accountId: z.uuid() }).strict(),
+  z.object({ action: z.literal("remove"), id: z.uuid(), accountId: z.uuid() }).strict(),
+  z.object({ action: z.literal("signOut"), id: z.uuid(), accountId: z.uuid() }).strict(),
+  z.object({ action: z.literal("repository"), id: z.uuid(), accountId: z.uuid(), repoId: z.string().min(1).max(256), use: z.boolean() }).strict(),
+]);
+
+/** A This computer server's accounts as Customize lists them: the same shape as a Zeros server's, with the repositories
+ *  on this computer by id. `status` reads the vault: an account is connected while it holds a token. */
+export interface McpLocalAccounts {
+  accounts: Array<{ id: string; label: string | null; identity: string | null; isDefault: boolean; status: "connected" | "needs-auth" }>;
+  accountRepositories: Array<{ repository: string; accountId: string }>;
+  repositories: Array<{ value: string; label: string }>;
+}
+
+/** The vault entry a new account starts from: the server's keys, never another account's sign-in. */
+function withoutSignIn(saved: BackendCredentials | undefined): BackendCredentials | undefined {
+  if (!saved) return undefined;
+  const { tokens: _tokens, client: _client, ...rest } = saved;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
+function signInServer(id: string): McpServerRecord {
+  const row = getMcpServer(id);
+  if (!row || row.deletedAt !== null) throw changed();
+  if (row.transport === "stdio" || row.auth !== "oauth") throw new Error("This MCP server does not use sign-in accounts.");
+  return row;
+}
+
+function localAccounts(row: McpServerRecord, vault: OAuthVault): McpLocalAccounts {
+  const accounts = listMcpAccounts(row.id)
+    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
+    .map((account) => ({
+      id: account.id, label: account.label, identity: account.identity, isDefault: account.isDefault,
+      status: vault.readEntry(mcpAccountKey(account.id))?.tokens?.access_token ? "connected" as const : "needs-auth" as const,
+    }));
+  const repositories = (openZerosDb().prepare("SELECT id, name, root_path FROM repos WHERE hidden = 0 AND root_path IS NOT NULL ORDER BY name, id")
+    .all() as Array<{ id: string; name: string | null; root_path: string }>)
+    .map((repo) => ({ value: repo.id, label: repo.name || path.basename(repo.root_path) }));
+  return { accounts, accountRepositories: listMcpAccountRepos(row.id).map((choice) => ({ repository: choice.repoId, accountId: choice.accountId })), repositories };
+}
+
+/** mcp.accounts: the accounts of a This computer sign-in server. */
+export async function listStoredMcpAccounts(input: z.infer<typeof mcpAccountsInputSchema>, store: McpLocalStoreDeps): Promise<McpLocalAccounts> {
+  return store.vault().exclusive(MCP_SETTINGS_LOCK, async () => {
+    if (!mcpLocalStoreActive()) throw new Error("MCP accounts are available only from the local store.");
+    return localAccounts(signInServer(input.id), store.vault());
+  });
+}
+
+/** mcp.account: add an account (it then signs in through the gateway), rename one, make it the Default, remove it with
+ *  its sign-in and keys, sign it out, or use it in one repository (clearing returns the repository to the Default).
+ *  The only account is refused with MCP_ACCOUNT_ONLY: sign out of it instead. Runs under the settings lock. */
+export async function changeStoredMcpAccount(request: z.input<typeof mcpAccountInputSchema>, store: McpLocalStoreDeps): Promise<McpLocalAccounts & { accountId?: string }> {
+  const input = mcpAccountInputSchema.parse(request);
+  const vault = store.vault();
+  let added: string | undefined;
+  const result = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
+    if (!mcpLocalStoreActive()) throw new Error("MCP accounts are available only from the local store.");
+    const row = signInServer(input.id), accounts = listMcpAccounts(row.id);
+    const account = input.action === "add" ? undefined : accounts.find((candidate) => candidate.id === input.accountId);
+    if (input.action !== "add" && !account) throw changed();
+    try {
+      switch (input.action) {
+        case "add": {
+          if (accounts.length >= MCP_LOCAL_ACCOUNT_LIMIT) throw new Error(`You can keep up to ${MCP_LOCAL_ACCOUNT_LIMIT} accounts on one MCP server.`);
+          const id = randomUUID(), fallback = accounts.find((candidate) => candidate.isDefault);
+          const keys = fallback ? withoutSignIn(vault.readEntry(mcpAccountKey(fallback.id))) : undefined;
+          const write = () => { addMcpAccount(row.id, { id, label: input.label ?? null }); };
+          if (keys) await stageEntries(store, [mcpAccountKey(id)], () => keys, write);
+          else write();
+          added = id;
+          break;
+        }
+        case "rename": updateMcpAccount(account!.id, { label: input.label }); break;
+        case "makeDefault": setDefaultMcpAccount(account!.id); break;
+        case "remove":
+          if (accounts.length <= 1) throw new GitError({ code: "MCP_ACCOUNT_ONLY", message: MCP_ACCOUNT_ONLY_MESSAGE });
+          await stageEntries(store, [mcpAccountKey(account!.id)], () => undefined, () => removeMcpAccount(account!.id));
+          break;
+        case "signOut":
+          await stageEntries(store, [mcpAccountKey(account!.id)], (_key, saved) => withoutSignIn(saved), () => {});
+          break;
+        case "repository":
+          if (input.use) setMcpAccountForRepo(account!.id, input.repoId);
+          else if (listMcpAccountRepos(row.id).some((choice) => choice.repoId === input.repoId && choice.accountId === account!.id))
+            clearMcpAccountForRepo(row.id, input.repoId);
+          break;
+      }
+    } catch (error) {
+      throw storeError(error);
+    }
+    return localAccounts(row, vault);
+  });
+  store.afterWrite?.({ credentials: true });
+  return { ...result, ...(added ? { accountId: added } : {}) };
+}
+
+/** mcp.gateway.authorize / beginAuth with `accountId`: the vault entry that account signs in under, with its server's
+ *  other accounts, so the gateway refuses a server name whose running account is not one of them. */
+export function mcpAccountSignIn(accountId: string): GatewayAccountSignIn {
+  if (!mcpLocalStoreActive()) throw new Error("MCP accounts are available only from the local store.");
+  const owner = openZerosDb().prepare("SELECT server_id FROM mcp_accounts WHERE id = ?").get(z.uuid().parse(accountId)) as { server_id: string } | undefined;
+  if (!owner) throw changed();
+  signInServer(owner.server_id);
+  return { credentialKey: mcpAccountKey(accountId), siblings: new Set(listMcpAccounts(owner.server_id).map((account) => mcpAccountKey(account.id))) };
 }

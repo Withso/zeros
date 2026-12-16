@@ -15,8 +15,12 @@ import { importMcpServersFromToml } from "../mcp-import";
 import { MCP_LOCAL_STORE_FLAG } from "../mcp-local-store";
 import { commitMcpCredentials, MCP_SERVER_CHANGED_MESSAGE, MCP_SERVER_NAME_TAKEN_MESSAGE, withMcpSettingsLock, type McpSettingsCommit } from "../mcp-configuration";
 import {
+  changeStoredMcpAccount,
   deleteMcpServer,
+  listStoredMcpAccounts,
+  MCP_ACCOUNT_ONLY_MESSAGE,
   MCP_RESTORE_WINDOW_MS,
+  mcpAccountSignIn,
   moveStoredMcpServerToCloud,
   purgeExpiredMcpServers,
   restoreStoredMcpServer,
@@ -652,5 +656,117 @@ describe("moving a Myself server to This computer with the local store active", 
     const back = localServerFromCloud(row, { headers: { "X-Team": "acme" } });
     await saveMcpServer({ layer: "user", previous: null, server: back.server, secrets: back.secrets }, writers());
     expect(sentHeaders("wiki")).toEqual({ "X-Team": "acme" });
+  });
+});
+
+describe("a This computer server's accounts with the local store active (Cust-MCP-Accounts)", () => {
+  const DOCS = { name: "docs", transport: "http", url: "https://docs.example.test/mcp", auth: "oauth" };
+  const TOKENS = { access_token: "fake-access", token_type: "bearer" };
+  const CLIENT = { client_id: "fake-client", redirect_uris: ["http://127.0.0.1/callback"] };
+
+  async function docs(): Promise<{ id: string; fallback: string }> {
+    const result = await saveMcpServer({ layer: "user", previous: null, server: DOCS }, writers());
+    const id = result.savedId!;
+    const [account] = listMcpAccounts(id);
+    vault.replaceEntry(mcpAccountKey(account!.id), { oauthConfig: "kept", tokens: TOKENS, client: CLIENT });
+    persisted = [];
+    reloads = [];
+    return { id, fallback: account!.id };
+  }
+  const backend = async (repoRoot?: string) =>
+    (repoRoot ? await resolveMcpServersForRepo(repoRoot) : resolveMcpServers()).gatewayBackends.find((b) => b.name === "docs")?.credentialKey;
+
+  it("lists the Default account as signed in while its vault entry holds a token, with this computer's repositories", async () => {
+    const { id, fallback } = await docs();
+    const listed = await listStoredMcpAccounts({ id }, store());
+    expect(listed.accounts).toEqual([{ id: fallback, label: null, identity: null, isDefault: true, status: "connected" }]);
+    expect(listed.accountRepositories).toEqual([]);
+    expect(listed.repositories).toEqual([{ value: projectIdForRoot(app), label: "app" }]);
+  });
+
+  it("adds a second account with the server's keys but never the Default's sign-in", async () => {
+    const { id, fallback } = await docs();
+    const added = await changeStoredMcpAccount({ action: "add", id, label: "Work" }, store());
+    const second = added.accountId!;
+    expect(added.accounts.map((a) => [a.id, a.label, a.isDefault, a.status])).toEqual([[fallback, null, true, "connected"], [second, "Work", false, "needs-auth"]]);
+    expect(vault.readEntry(mcpAccountKey(second))).toEqual({ oauthConfig: "kept" });
+    expect(persisted.at(-1)?.[mcpAccountKey(second)]).toEqual({ oauthConfig: "kept" });
+    expect(vault.readEntry(mcpAccountKey(fallback))?.tokens).toEqual(TOKENS);
+    expect(reloads).toEqual([{ credentials: true }]);
+    // The running server keeps its Default.
+    expect(await backend()).toBe(mcpAccountKey(fallback));
+  });
+
+  it("renames, makes another account the Default and points a repository at one account", async () => {
+    const { id, fallback } = await docs();
+    const second = (await changeStoredMcpAccount({ action: "add", id }, store())).accountId!;
+    await changeStoredMcpAccount({ action: "rename", id, accountId: second, label: "  Personal " }, store());
+    expect(listMcpAccounts(id).find((a) => a.id === second)?.label).toBe("Personal");
+
+    const repoId = projectIdForRoot(app);
+    const chosen = await changeStoredMcpAccount({ action: "repository", id, accountId: second, repoId, use: true }, store());
+    expect(chosen.accountRepositories).toEqual([{ repository: repoId, accountId: second }]);
+    expect(await backend(app)).toBe(mcpAccountKey(second));
+    expect(await backend()).toBe(mcpAccountKey(fallback));
+    // Clearing returns the repository to the Default; clearing another account's choice changes nothing.
+    await changeStoredMcpAccount({ action: "repository", id, accountId: fallback, repoId, use: false }, store());
+    expect(await backend(app)).toBe(mcpAccountKey(second));
+    await changeStoredMcpAccount({ action: "repository", id, accountId: second, repoId, use: false }, store());
+    expect(await backend(app)).toBe(mcpAccountKey(fallback));
+
+    const made = await changeStoredMcpAccount({ action: "makeDefault", id, accountId: second }, store());
+    expect(made.accounts[0]).toMatchObject({ id: second, isDefault: true });
+    expect(await backend()).toBe(mcpAccountKey(second));
+  });
+
+  it("refuses removing the only account, removes another with its vault entry, and signs one out keeping its keys", async () => {
+    const { id, fallback } = await docs();
+    await expect(changeStoredMcpAccount({ action: "remove", id, accountId: fallback }, store()))
+      .rejects.toMatchObject({ code: "MCP_ACCOUNT_ONLY", message: MCP_ACCOUNT_ONLY_MESSAGE });
+    expect(listMcpAccounts(id)).toHaveLength(1);
+
+    const second = (await changeStoredMcpAccount({ action: "add", id }, store())).accountId!;
+    await changeStoredMcpAccount({ action: "makeDefault", id, accountId: second }, store());
+    const removed = await changeStoredMcpAccount({ action: "remove", id, accountId: fallback }, store());
+    expect(removed.accounts.map((a) => a.id)).toEqual([second]);
+    expect(vault.readEntry(mcpAccountKey(fallback))).toBeUndefined();
+    expect(persisted.at(-1)?.[mcpAccountKey(fallback)]).toBeUndefined();
+
+    vault.replaceEntry(mcpAccountKey(second), { oauthConfig: "kept", tokens: TOKENS, client: CLIENT });
+    const out = await changeStoredMcpAccount({ action: "signOut", id, accountId: second }, store());
+    expect(out.accounts).toEqual([expect.objectContaining({ id: second, isDefault: true, status: "needs-auth" })]);
+    expect(vault.readEntry(mcpAccountKey(second))).toEqual({ oauthConfig: "kept" });
+  });
+
+  it("answers an account's sign-in key with its server's accounts, and refuses one that is gone", async () => {
+    const { id, fallback } = await docs();
+    const second = (await changeStoredMcpAccount({ action: "add", id }, store())).accountId!;
+    const signIn = mcpAccountSignIn(second);
+    expect(signIn.credentialKey).toBe(mcpAccountKey(second));
+    expect([...signIn.siblings].sort()).toEqual([mcpAccountKey(fallback), mcpAccountKey(second)].sort());
+    await changeStoredMcpAccount({ action: "remove", id, accountId: second }, store());
+    expect(() => mcpAccountSignIn(second)).toThrow(MCP_SERVER_CHANGED_MESSAGE);
+  });
+
+  it("refuses accounts on a server that doesn't sign in, and on a changed account", async () => {
+    const { id } = await docs();
+    await expect(listStoredMcpAccounts({ id: FILES_ID }, store())).rejects.toThrow("does not use sign-in accounts");
+    await expect(changeStoredMcpAccount({ action: "makeDefault", id, accountId: MINTED_ID }, store()))
+      .rejects.toMatchObject({ code: "MCP_SERVER_CHANGED" });
+  });
+
+  it("seals a saved secret into every account's vault entry, keeping each one's sign-in", async () => {
+    const server = { ...DOCS, headers: { "X-Fake": SECRET } };
+    const result = await saveMcpServer({ layer: "user", previous: null, server, secrets: { headers: { "X-Fake": FILES_VALUE } } }, writers());
+    const id = result.savedId!;
+    const second = (await changeStoredMcpAccount({ action: "add", id }, store())).accountId!;
+    const [first] = listMcpAccounts(id);
+    vault.replaceEntry(mcpAccountKey(second), { ...vault.readEntry(mcpAccountKey(second)), tokens: TOKENS });
+    expect(vault.readEntry(mcpAccountKey(second))?.headers).toEqual({ "X-Fake": FILES_VALUE });
+
+    const saved = entry("docs");
+    await saveMcpServer({ layer: "user", previous: saved, server: saved, secrets: { headers: { "X-Fake": NEW_VALUE } } }, writers());
+    expect(vault.readEntry(mcpAccountKey(first!.id))?.headers).toEqual({ "X-Fake": NEW_VALUE });
+    expect(vault.readEntry(mcpAccountKey(second))).toMatchObject({ headers: { "X-Fake": NEW_VALUE }, tokens: TOKENS });
   });
 });

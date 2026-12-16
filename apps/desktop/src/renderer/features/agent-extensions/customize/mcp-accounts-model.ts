@@ -33,12 +33,13 @@ export interface McpAccountRow {
 
 const repositoryName = (repository: string) => repository.split("/").pop() || repository;
 
-/** The rows, Default first, as the list shows them. */
-export function mcpAccountRows(accounts: readonly McpAccountInput[], chosen: readonly McpAccountRepositoryInput[] = []): McpAccountRow[] {
+/** The rows, Default first, as the list shows them. `labels` names repositories chosen by id (This computer). */
+export function mcpAccountRows(accounts: readonly McpAccountInput[], chosen: readonly McpAccountRepositoryInput[] = [],
+  labels?: ReadonlyMap<string, string>): McpAccountRow[] {
   const ordered = [...accounts].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
   return ordered.map((account, index) => {
     const name = account.label ?? account.identity ?? (account.isDefault ? "Default account" : `Account ${index + 1}`);
-    const repositories = chosen.filter((row) => row.accountId === account.id).map((row) => row.repository).sort();
+    const repositories = chosen.filter((row) => row.accountId === account.id).map((row) => labels?.get(row.repository) ?? row.repository).sort();
     const parts = [
       account.label && account.identity ? account.identity : null,
       account.status === "connected" ? null : "Not signed in",

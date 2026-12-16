@@ -3,7 +3,7 @@ import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } 
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
-import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -3986,6 +3986,15 @@ export class WorkspaceService {
         if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
         return moveStoredMcpServerToCloud(mcpMoveToCloudInputSchema.parse(params), this.mcpLocalStore);
       }
+      // LOCAL-ONLY: a This computer sign-in server's accounts (Cust-MCP-Accounts).
+      case "mcp.accounts":
+      case "mcp.account": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return op === "mcp.accounts"
+          ? listStoredMcpAccounts(mcpAccountsInputSchema.parse(params), this.mcpLocalStore)
+          : changeStoredMcpAccount(mcpAccountInputSchema.parse(params), this.mcpLocalStore);
+      }
       case "mcp.probe":
       case "mcp.cancelProbe": {
         if (remote || !hostLocalResources || !this.mcpProbe) throw new Error("Connection checks are unavailable on this device.");
@@ -4045,7 +4054,8 @@ export class WorkspaceService {
               "The MCP gateway isn't running — add an OAuth server first.",
           });
         }
-        return { status: await gw.authorize(reqStr(params, "server")) };
+        const accountId = optStr(params, "accountId");
+        return { status: await gw.authorize(reqStr(params, "server"), accountId ? mcpAccountSignIn(accountId) : undefined) };
       }
       case "mcp.gateway.disconnect": {
         const gw = await this.gatewayForScope(params, remote);
@@ -4062,7 +4072,9 @@ export class WorkspaceService {
             message: "The MCP gateway isn't running.",
           });
         }
-        return await gw.beginAuthorize(reqStr(params, "server"));
+        const accountId = optStr(params, "accountId");
+        if (accountId && remote) throw new Error("Signing in another account is desktop-only.");
+        return await gw.beginAuthorize(reqStr(params, "server"), accountId ? mcpAccountSignIn(accountId) : undefined);
       }
       case "mcp.gateway.completeAuth": {
         // Headless sign-in step 2 — finish with the pasted code/URL.

@@ -2753,9 +2753,11 @@ export async function bridgeMcpGatewayAuthorize(
   bridge: RuntimeClient,
   server: string,
   repoRoot?: string,
+  /** One of a This computer server's accounts; none signs in the one the server runs with. */
+  accountId?: string,
 ): Promise<GatewayBackendStatusWire> {
   const r = (await workspaceOp(bridge, "mcp.gateway.authorize", {
-    server, ...(repoRoot ? { repoRoot } : {}),
+    server, ...(repoRoot ? { repoRoot } : {}), ...(accountId ? { accountId } : {}),
   }, 330_000)) as {
     status: GatewayBackendStatusWire;
   };
@@ -2803,9 +2805,10 @@ export async function bridgeMcpGatewayBeginAuth(
   bridge: RuntimeClient,
   server: string,
   repoRoot?: string,
+  accountId?: string,
 ): Promise<string> {
   const r = (await workspaceOp(bridge, "mcp.gateway.beginAuth", {
-    server, ...(repoRoot ? { repoRoot } : {}),
+    server, ...(repoRoot ? { repoRoot } : {}), ...(accountId ? { accountId } : {}),
   }, 60_000)) as {
     authorizationUrl?: string;
   };
