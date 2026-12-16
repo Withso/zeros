@@ -17,7 +17,7 @@ import type { McpConfig, McpSecrets } from "./model.js";
 interface Attempt {
   id: string; org_id: string; owner_user_id: string; extension_id: string | null; expected_revision: number | null;
   binding: string; status: "preparing" | "pending" | "exchanging" | "connected" | "failed" | "cancelled" | "used";
-  envelope: McpEnvelope; expires_at: Date; account_id: string | null;
+  envelope: McpEnvelope; expires_at: Date; account_id: string | null; failure_reason: McpSignInProblem | null;
 }
 interface AttemptMaterial { config: McpConfig; secrets: McpSecrets; material: OAuthMaterial; state: string }
 interface Grant {
@@ -30,6 +30,55 @@ const stateHash = (state: string) => createHash("sha256").update(state).digest()
 const authRequired = () => new HttpError(409, "mcp_auth_required", "Sign in to this MCP server");
 const authBusy = () => new HttpError(503, "mcp_auth_busy", "MCP sign-in is already updating. Try again shortly.");
 const failed = () => new HttpError(422, "mcp_oauth_failed", "MCP sign-in could not complete. Check the client configuration and try again.");
+
+/** Why a sign-in can't work as configured: the server takes neither Zeros'
+ * published identity nor registration, or refuses the client (D33), or it
+ * allows sign-in only on localhost (D34). */
+export type McpSignInProblem = "client" | "redirect";
+/** The last OAuth error an authorization server answered a POST with
+ * (registration or token). Its description is only matched, never kept. */
+export interface McpOAuthRejection { registration: boolean; status: number; error?: string; description?: string }
+const REDIRECT_WORDS = /redirect|localhost|loopback|127\.0\.0\.1/i;
+export function mcpSignInProblem(error: unknown, rejection?: McpOAuthRejection, callbackError?: string): McpSignInProblem | null {
+  if (callbackError === "unauthorized_client") return "client";
+  if (rejection) {
+    if (rejection.error === "invalid_redirect_uri") return "redirect";
+    if (rejection.description && REDIRECT_WORDS.test(rejection.description) &&
+      ["invalid_client_metadata", "invalid_request", "invalid_client", "unauthorized_client"].includes(rejection.error ?? "")) return "redirect";
+    if (rejection.error === "invalid_client" || rejection.error === "unauthorized_client") return "client";
+    // A registration refused outright (not an outage or a rate limit).
+    if (rejection.registration && rejection.status >= 400 && rejection.status < 500 && rejection.status !== 429) return "client";
+  }
+  const message = error instanceof Error ? error.message : "";
+  return /does not support dynamic client registration|does not support published OAuth client identities/.test(message) ? "client" : null;
+}
+const problemError = (problem: McpSignInProblem | null) => problem === "client"
+  ? new HttpError(422, "mcp_oauth_client_required", "This server needs its own OAuth app. Add its client ID under Advanced client identity.")
+  : problem === "redirect" ? new HttpError(422, "mcp_oauth_redirect_refused", "This server only allows sign-in on this computer.") : failed();
+/** Reads an authorization server's OAuth error body without consuming the response the SDK reads. */
+async function oauthRejection(request: Request, response: Response): Promise<McpOAuthRejection | undefined> {
+  if (response.ok || request.method !== "POST") return undefined;
+  const registration = (request.headers.get("content-type") ?? "").includes("application/json");
+  const rejection: McpOAuthRejection = { registration, status: response.status };
+  if (!(response.headers.get("content-type") ?? "").includes("json")) return rejection;
+  try {
+    const body = JSON.parse((await response.clone().text()).slice(0, 16384)) as { error?: unknown; error_description?: unknown };
+    if (typeof body.error === "string") rejection.error = body.error.slice(0, 64);
+    if (typeof body.error_description === "string") rejection.description = body.error_description.slice(0, 512);
+  } catch { /* Not an OAuth error body. */ }
+  return rejection;
+}
+/** Remembers why a member's sign-in can't work, for the saved server's current definition only. */
+async function recordSignInProblem(tx: Tx, extensionId: string, userId: string, binding: string, problem: McpSignInProblem | "expired"): Promise<void> {
+  // Only a server the member sees: the organization's, or their own.
+  await tx.query(`INSERT INTO organization_mcp_sign_in_problems(extension_id,owner_user_id,org_id,binding,problem)
+    SELECT e.id,$2,e.org_id,$3,$4 FROM organization_extensions e WHERE e.id=$1 AND e.oauth_binding=$3
+      AND (e.owner_user_id IS NULL OR e.owner_user_id=$2) AND EXISTS(SELECT 1 FROM organization_members m WHERE m.org_id=e.org_id AND m.user_id=$2)
+    ON CONFLICT (extension_id,owner_user_id) DO UPDATE SET binding=excluded.binding,problem=excluded.problem,updated_at=clock_timestamp()`,
+  [extensionId, userId, binding, problem]);
+}
+/** A callback that failed, with the server's name when its attempt was known (D35). */
+const callbackFailed = (name?: string) => Object.assign(failed(), name ? { serverName: name } : {});
 
 /** Durable OAuth attempts survive API replica changes. No timer or refresh
  * loop runs while idle; refresh happens only on an admitted runtime request. */
@@ -86,20 +135,30 @@ export class McpOAuth {
     }
     return challenge;
   }
-  private async run(provider: McpOAuthProvider, config: McpConfig, code?: string, signal?: AbortSignal): Promise<void> {
+  /** `observed.rejection`: the last OAuth error an authorization server
+   * answered while authenticating, to say why a sign-in can't work. */
+  private async run(provider: McpOAuthProvider, config: McpConfig, code?: string, signal?: AbortSignal, observed: { rejection?: McpOAuthRejection } = {}): Promise<void> {
     if (config.transport === "stdio" || config.auth !== "oauth") throw failed();
     mcpPublicUrl(config.url);
     const timeout = AbortSignal.timeout(30_000), combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const fetchFn: FetchLike = (input, init) => {
+    let authenticating = false;
+    const fetchFn: FetchLike = async (input, init) => {
       combined.throwIfAborted();
       const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       requestSignal?.throwIfAborted();
-      return this.fetchImpl(input, { ...init, signal: requestSignal ? AbortSignal.any([combined, requestSignal]) : combined });
+      const response = await this.fetchImpl(input, { ...init, signal: requestSignal ? AbortSignal.any([combined, requestSignal]) : combined });
+      // Only the OAuth flow's own requests: the resource's challenge POSTs are MCP, not OAuth.
+      if (authenticating && !response.ok) {
+        const rejection = await oauthRejection(new Request(input, init), response);
+        if (rejection) observed.rejection = rejection;
+      }
+      return response;
     };
     const challenge = !code && !provider.discoveryState()?.authorizationServerUrl ? await this.challenge(config, fetchFn, combined) : {};
     const resourceMetadataUrl = challenge.resourceMetadataUrl ? mcpPublicUrl(challenge.resourceMetadataUrl) : undefined;
     const scope = challenge.scope ?? config.oauth_scopes?.join(" ");
     combined.throwIfAborted();
+    authenticating = true;
     await this.authenticate(provider, { serverUrl: config.url, fetchFn,
       ...(code ? { authorizationCode: code } : {}), ...(scope ? { scope } : {}), ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}) });
     combined.throwIfAborted();
@@ -122,9 +181,9 @@ export class McpOAuth {
         VALUES($1,$2,$3,$4,$5,$6,$7,'preparing',$8,clock_timestamp()+interval '10 minutes') RETURNING *`,
       [id, organizationId, userId, draft.input.extensionId ?? null, draft.input.expectedRevision ?? null, draft.binding, stateHash(state), envelope])).rows[0]!;
     });
-    const provider = this.provider(material);
+    const provider = this.provider(material), observed: { rejection?: McpOAuthRejection } = {};
     try {
-      await this.run(provider, draft.config, undefined, signal);
+      await this.run(provider, draft.config, undefined, signal, observed);
       if (!provider.authorizationUrl) throw failed();
       const envelope = sealMcpMaterial({ ...material, material: provider.material }, this.attemptBinding(attempt), this.store.keys);
       await withSystemTx(this.store.pool, async tx => {
@@ -133,18 +192,29 @@ export class McpOAuth {
         if (!result.rowCount) throw failed();
       });
       return { attemptId: id, authorizationUrl: provider.authorizationUrl, redirectUrl: provider.redirectUrl, expiresAt: attempt.expires_at.getTime() };
-    } catch {
-      await this.failAttempt(id);
-      throw failed();
+    } catch (error) {
+      const problem = signal?.aborted ? null : mcpSignInProblem(error, observed.rejection);
+      await this.failAttempt(id, problem);
+      if (problem && draft.input.extensionId) await this.remember(organizationId, userId, draft.input.extensionId, draft.binding, problem);
+      throw problemError(problem);
     }
+  }
+  /** A saved server's sign-in problem for this member; never fails the request that found it. */
+  private async remember(organizationId: string, userId: string, extensionId: string, binding: string, problem: McpSignInProblem): Promise<void> {
+    await withSystemTx(this.store.pool, async tx => {
+      await this.store.member(tx, organizationId, userId);
+      await recordSignInProblem(tx, uuid(extensionId), uuid(userId), binding, problem);
+    }).catch(() => {});
   }
   async status(organizationId: string, userId: string, id: string) {
     return withSystemTx(this.store.pool, async tx => {
       await this.store.member(tx, organizationId, userId);
       const attempt = (await tx.query<Attempt>("SELECT * FROM organization_mcp_oauth_attempts WHERE id=$1 AND org_id=$2 AND owner_user_id=$3", [uuid(id), organizationId, userId])).rows[0];
       if (!attempt) throw mcpNotFound();
-      return { status: attempt.status === "connected" && attempt.expires_at.getTime() > Date.now() ? "connected" as const
-        : ["preparing", "pending", "exchanging"].includes(attempt.status) && attempt.expires_at.getTime() > Date.now() ? "pending" as const : "failed" as const };
+      const status = attempt.status === "connected" && attempt.expires_at.getTime() > Date.now() ? "connected" as const
+        : ["preparing", "pending", "exchanging"].includes(attempt.status) && attempt.expires_at.getTime() > Date.now() ? "pending" as const : "failed" as const;
+      // Clients in the field parse this loosely; `reason` says why it can't work (D33, D34).
+      return { status, ...(status === "failed" && attempt.failure_reason ? { reason: attempt.failure_reason } : {}) };
     });
   }
   async cancel(organizationId: string, userId: string, id: string): Promise<void> {
@@ -154,7 +224,9 @@ export class McpOAuth {
       await tx.query("DELETE FROM organization_mcp_oauth_attempts WHERE id=$1 AND org_id=$2 AND owner_user_id=$3", [uuid(id), organizationId, userId]);
     });
   }
-  async callback(state: string, code: string, issuer?: string, error?: string): Promise<void> {
+  /** Returns the server's name for the page the browser lands on (D35); a
+   * failure carries it as `serverName` once the attempt is known. */
+  async callback(state: string, code: string, issuer?: string, error?: string): Promise<{ name: string }> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(state) || code.length > 4096) throw failed();
     const attempt = await withSystemTx(this.store.pool, async tx => {
       const observed = (await tx.query<Attempt>("SELECT * FROM organization_mcp_oauth_attempts WHERE state_hash=$1", [stateHash(state)])).rows[0];
@@ -166,14 +238,17 @@ export class McpOAuth {
       await tx.query("UPDATE organization_mcp_oauth_attempts SET status='exchanging' WHERE id=$1", [row.id]);
       return row;
     });
+    let name: string | undefined;
+    const observed: { rejection?: McpOAuthRejection } = {};
     try {
+      const material = openMcpMaterial(attempt.envelope, this.attemptBinding(attempt), this.store.keys) as AttemptMaterial;
+      name = material.config.name;
       // Claim only a live pending attempt before consuming denial. Late or
       // replayed callbacks cannot fail an exchange that already owns it.
       if (!code || error !== undefined) throw failed();
-      const material = openMcpMaterial(attempt.envelope, this.attemptBinding(attempt), this.store.keys) as AttemptMaterial;
       if (issuer && new URL(issuer).href !== new URL(material.material.discovery?.authorizationServerUrl ?? "").href) throw failed();
       const provider = this.provider(material);
-      await this.run(provider, material.config, code);
+      await this.run(provider, material.config, code, undefined, observed);
       if (!provider.material.tokens?.access_token) throw failed();
       delete provider.material.verifier;
       await withSystemTx(this.store.pool, async tx => {
@@ -188,13 +263,17 @@ export class McpOAuth {
         const envelope = sealMcpMaterial({ ...material, material: provider.material }, this.attemptBinding(attempt), this.store.keys);
         await tx.query("UPDATE organization_mcp_oauth_attempts SET status='connected',envelope=$2 WHERE id=$1", [attempt.id, envelope]);
       });
-    } catch {
-      await this.failAttempt(attempt.id);
-      throw failed();
+      return { name: name ?? "" };
+    } catch (failure) {
+      const problem = mcpSignInProblem(failure, observed.rejection, error);
+      await this.failAttempt(attempt.id, problem);
+      if (problem && attempt.extension_id) await this.remember(attempt.org_id, attempt.owner_user_id, attempt.extension_id, attempt.binding, problem);
+      throw callbackFailed(name);
     }
   }
-  private async failAttempt(id: string): Promise<void> {
-    await withSystemTx(this.store.pool, tx => tx.query("UPDATE organization_mcp_oauth_attempts SET status='failed',envelope='{}' WHERE id=$1 AND status IN ('preparing','pending','exchanging')", [id])).catch(() => {});
+  private async failAttempt(id: string, reason: McpSignInProblem | null = null): Promise<void> {
+    await withSystemTx(this.store.pool, tx => tx.query(`UPDATE organization_mcp_oauth_attempts SET status='failed',envelope='{}',failure_reason=$2
+      WHERE id=$1 AND status IN ('preparing','pending','exchanging')`, [id, reason])).catch(() => {});
   }
   private async saveGrant(tx: Tx, row: McpRow, userId: string, material: OAuthMaterial, accountId: string | null): Promise<void> {
     if (!material.tokens?.access_token || /[\r\n\0]/.test(material.tokens.access_token) ||
@@ -214,6 +293,7 @@ export class McpOAuth {
       account_id=excluded.account_id,envelope_binding=excluded.envelope_binding,
       sign_in_revision=organization_mcp_oauth.sign_in_revision+1,refresh_claim=NULL,refresh_started_at=NULL`,
     [row.id, userId, row.org_id, row.oauth_binding, revision, envelope, material.expiresAt === undefined ? null : new Date(material.expiresAt), !!material.tokens.refresh_token, account]);
+    await tx.query("DELETE FROM organization_mcp_sign_in_problems WHERE extension_id=$1 AND owner_user_id=$2", [row.id, userId]);
   }
   private async attach(tx: Tx, org: string, user: string, id: string, row: McpRow): Promise<void> {
     const attempt = (await tx.query<Attempt>(`SELECT * FROM organization_mcp_oauth_attempts
@@ -344,8 +424,10 @@ export class McpOAuth {
       } catch {
         await withSystemTx(this.store.pool, async tx => {
           await this.store.mutation(tx, org, user);
-          await tx.query(`DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND refresh_claim=$3
+          const removed = await tx.query(`DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND refresh_claim=$3
             AND account_id IS NOT DISTINCT FROM $4::uuid`, [id, user, claim, state.grant.account_id]);
+          // The sign-in ran out rather than never happening (Cust-MCP-Signin #3).
+          if (removed.rowCount) await recordSignInProblem(tx, uuid(id), uuid(user), state.grant.binding, "expired");
         }).catch(() => {});
         throw authRequired();
       }

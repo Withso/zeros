@@ -22,6 +22,8 @@ d("durable organization MCP OAuth", () => {
   let pool: pg.Pool, store: McpStore, oauth: McpOAuth, org: string, admin: string, member: string;
   let onToken: (body: URLSearchParams) => Promise<Response>;
   let onResource: (request: Request) => Promise<Response>, resourceMetadataUrl: string | undefined;
+  /** Changes to the authorization server's metadata and its registration endpoint. */
+  let serverMetadata: Record<string, unknown>, onRegister: ((request: Request) => Promise<Response>) | undefined;
   const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
   const fetcher = vi.fn<FetchLike>(async (input, init) => {
     const request = new Request(input, init), url = new URL(request.url);
@@ -34,8 +36,10 @@ d("durable organization MCP OAuth", () => {
       issuer: "https://auth.example.test", authorization_endpoint: "https://auth.example.test/authorize",
       token_endpoint: "https://auth.example.test/token", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"], client_id_metadata_document_supported: true, token_endpoint_auth_methods_supported: ["none"],
+      ...serverMetadata,
     });
     if (url.href === "https://auth.example.test/token") return onToken(new URLSearchParams(await request.text()));
+    if (url.href === "https://auth.example.test/register" && onRegister) return onRegister(request);
     throw new Error("Unexpected fixture OAuth endpoint");
   });
   const write = (id: string, overrides: object = {}) => store.put(org, admin, id, {
@@ -76,6 +80,7 @@ d("durable organization MCP OAuth", () => {
     oauth = new McpOAuth(store, "https://api.example.test", fetcher);
     fetcher.mockClear();
     resourceMetadataUrl = undefined;
+    serverMetadata = {}; onRegister = undefined;
     onResource = async () => new Response(null, { status: 401 });
     onToken = async body => {
       expect(body.get("grant_type")).toBe("authorization_code");
@@ -676,5 +681,99 @@ d("durable organization MCP OAuth", () => {
         config: { ...config, auth: "none" } });
     } finally { held.release(); }
     expect(await authorization).toBe(false);
+  });
+
+  // ── Why a sign-in can't work (D33, D34) and an expired one (Cust-MCP-Signin #3) ──
+
+  const oauthStatus = async (id: string, user = admin) => (await store.list(org, user)).find(row => row.id === id)?.oauth;
+  /** A server that takes neither Zeros' published identity nor registration. */
+  const noRegistration = () => { serverMetadata = { client_id_metadata_document_supported: false }; };
+  /** A server that registers clients but only for localhost callbacks. */
+  const localhostOnly = () => {
+    serverMetadata = { client_id_metadata_document_supported: false, registration_endpoint: "https://auth.example.test/register" };
+    onRegister = async () => Response.json({ error: "invalid_redirect_uri", error_description: "Only http://localhost redirect URIs are allowed" }, { status: 400 });
+  };
+
+  it("names a server that needs its own OAuth app, on start and on the saved server, for that member only", async () => {
+    const id = randomUUID(); await write(id); noRegistration();
+    await expect(oauth.start(org, admin, { config, extensionId: id, expectedRevision: 1 })).rejects.toMatchObject({ status: 422, code: "mcp_oauth_client_required" });
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth", reason: "client" });
+    expect(await oauthStatus(id, member)).toEqual({ status: "needs-auth" });
+    // A draft that isn't saved yet has nowhere to keep it.
+    await expect(oauth.start(org, member, { config })).rejects.toMatchObject({ code: "mcp_oauth_client_required" });
+    expect(await oauthStatus(id, member)).toEqual({ status: "needs-auth" });
+  });
+
+  it("names a registration that refuses the Zeros callback as localhost-only sign-in", async () => {
+    const id = randomUUID(); await write(id); localhostOnly();
+    await expect(oauth.start(org, admin, { config, extensionId: id, expectedRevision: 1 })).rejects.toMatchObject({ status: 422, code: "mcp_oauth_redirect_refused" });
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth", reason: "redirect" });
+  });
+
+  it("keeps a registration refused for another reason as needing a client identity, and a provider outage as a plain failure", async () => {
+    const id = randomUUID(); await write(id);
+    serverMetadata = { client_id_metadata_document_supported: false, registration_endpoint: "https://auth.example.test/register" };
+    onRegister = async () => Response.json({ error: "invalid_client_metadata", error_description: "Registration requires an initial access token" }, { status: 401 });
+    await expect(oauth.start(org, admin, { config, extensionId: id, expectedRevision: 1 })).rejects.toMatchObject({ code: "mcp_oauth_client_required" });
+    onRegister = async () => new Response("Bad gateway", { status: 502 });
+    await expect(oauth.start(org, admin, { config, extensionId: id, expectedRevision: 1 })).rejects.toMatchObject({ code: "mcp_oauth_failed" });
+    // A failure that says nothing new leaves the last reason.
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth", reason: "client" });
+  });
+
+  it("reports a client the provider rejects at the code exchange on the attempt and the server, and serves an error page", async () => {
+    const id = randomUUID(); await write(id); const attempt = await connect(id), app = createMcpPublicRoutes(oauth);
+    onToken = async () => Response.json({ error: "invalid_client", error_description: "private-provider-detail" }, { status: 401 });
+    const response = await app.request(`/mcp/oauth/callback?${new URLSearchParams({ state: attempt.state, code: "fixture-code" })}`);
+    expect(response.status).toBe(400);
+    const page = await response.text();
+    expect(page).toContain("Couldn’t sign in to service");
+    expect(page).not.toContain("private-provider-detail");
+    expect(await oauth.status(org, admin, attempt.attemptId)).toEqual({ status: "failed", reason: "client" });
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth", reason: "client" });
+  });
+
+  it("serves a static page naming the server once signed in, and clears an earlier problem", async () => {
+    const id = randomUUID(); await write(id, { config: { ...config, name: "<b>linear</b>" } });
+    noRegistration();
+    await expect(oauth.start(org, admin, { config: { ...config, name: "<b>linear</b>" }, extensionId: id, expectedRevision: 1 })).rejects.toBeDefined();
+    serverMetadata = {};
+    const started = await oauth.start(org, admin, { config: { ...config, name: "<b>linear</b>" }, extensionId: id, expectedRevision: 1 });
+    const state = new URL(started.authorizationUrl).searchParams.get("state")!;
+    const response = await createMcpPublicRoutes(oauth).request(`/mcp/oauth/callback?${new URLSearchParams({ state, code: "fixture-code" })}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-security-policy")).toMatch(/^default-src 'none'; style-src 'sha256-[A-Za-z0-9+/=]+'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$/);
+    const page = await response.text();
+    expect(page).toContain("Signed in to &lt;b&gt;linear&lt;/b&gt;");
+    expect(page).toContain("You can close this tab. Zeros has updated.");
+    expect(page).not.toMatch(/<script|<b>linear/i);
+    expect(await oauthStatus(id)).toEqual({ status: "connected" });
+  });
+
+  it("tells an expired sign-in from one never made, per member and only for the current definition", async () => {
+    const id = randomUUID(); await write(id);
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth" });
+    onToken = async () => Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 0 });
+    const attempt = await connect(id); await oauth.callback(attempt.state, "fixture-code");
+    expect(await oauthStatus(id)).toEqual({ status: "connected" });
+    // The provider refuses the renewal: the grant goes, and the server says why.
+    onToken = async () => Response.json({ error: "invalid_grant" }, { status: 400 });
+    await expect(oauth.authorization(org, admin, id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    expect(await grantRow(id)).toBeUndefined();
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth", reason: "expired" });
+    expect(await oauthStatus(id, member)).toEqual({ status: "needs-auth" });
+    // Another address is another sign-in: nothing expired there yet.
+    await write(id, { expectedRevision: 1, config: { ...config, url: "https://other.example.test/mcp" } });
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth" });
+  });
+
+  it("reports an access-only grant past its expiry as expired", async () => {
+    const id = await signedIn(0, false);
+    expect(await oauthStatus(id)).toEqual({ status: "needs-auth", reason: "expired" });
+    const [saved] = await store.list(org, admin);
+    expect(saved?.accounts).toEqual([expect.objectContaining({ status: "needs-auth" })]);
   });
 });
