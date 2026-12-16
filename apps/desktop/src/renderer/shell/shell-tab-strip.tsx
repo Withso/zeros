@@ -22,7 +22,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Blocks, Check, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "lucide-react";
+import { Blocks, Check, ChevronDown, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "lucide-react";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
 import { useAnyChatUnread } from "../features/agent/chat-unread";
@@ -194,7 +194,19 @@ export function ShellTabStrip() {
       data-shell-tab-strip=""
       className="flex h-full min-w-0 flex-1 items-center gap-0.5 pr-2"
     >
-      <div role="tablist" aria-label="Workspace tabs" className="flex h-full min-w-0 items-center gap-0.5" data-tauri-drag-region onKeyDown={onTabListKeyDown}>
+      <div
+        role="tablist"
+        aria-label="Workspace tabs"
+        className={cn(
+          "flex h-full min-w-0 items-center gap-0.5",
+          // Tabs behind the count: the strip fades out over its last 40px,
+          // unless the tab there is the one on screen.
+          hidden.length > 0 && shown[shown.length - 1]?.id !== activeId &&
+            "[mask-image:linear-gradient(90deg,#000_calc(100%-40px),transparent)]",
+        )}
+        data-tauri-drag-region
+        onKeyDown={onTabListKeyDown}
+      >
         {shown.map((tab) => (
           <ShellTabItem
             key={tab.id}
@@ -220,16 +232,18 @@ export function ShellTabStrip() {
               type="button"
               size="dense"
               label={`${hidden.length} more tabs`}
-              className={cn(STRIP_BUTTON_CLS, "w-auto px-1.5 text-xs font-medium tabular-nums")}
+              className={cn(STRIP_BUTTON_CLS, "w-auto gap-0.5 px-1.5 text-3xxs font-semibold tabular-nums")}
               data-shell-tab-overflow=""
             >
-              +{hidden.length}
+              {hidden.length}
+              <ChevronDown strokeWidth={1.75} />
             </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-60">
             <DropdownMenuRadioGroup value={activeId ?? ""} onValueChange={showShellTab}>
               {tabs.map((tab) => (
                 <DropdownMenuRadioItem key={tab.id} value={tab.id}>
+                  <ShellTabMark tab={tab} workspace={tabWorkspace(tab, workspaces)} />
                   <span className="truncate">{tabTitle(tab, workspaces, projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null)}</span>
                 </DropdownMenuRadioItem>
               ))}
@@ -292,7 +306,6 @@ const ShellTabItem = memo(function ShellTabItem({
 }) {
   const workspace = tabWorkspace(tab, workspaces);
   const title = tabTitle(tab, workspaces, projectName);
-  const destination = tab.destination;
   return (
     <div
       role="tab"
@@ -319,18 +332,7 @@ const ShellTabItem = memo(function ShellTabItem({
       }}
       title={title}
     >
-      <span className="text-fg3 flex size-3.5 shrink-0 items-center justify-center" aria-hidden={destination.kind !== "workspace" || undefined}>
-        {destination.kind === "workspace" ? (
-          <WorkspaceTabMark workspace={workspace} folder={destination.folder} />
-        ) : destination.kind === "repo" ? (
-          <FolderGit2 className="size-3.5" strokeWidth={1.5} />
-        ) : (
-          (() => {
-            const Icon = PAGE_TABS[destination.kind].icon;
-            return <Icon className="size-3.5" strokeWidth={1.5} />;
-          })()
-        )}
-      </span>
+      <ShellTabMark tab={tab} workspace={workspace} />
       <span className="min-w-0 flex-1 truncate">{title}</span>
       <IconButton
         type="button"
@@ -348,6 +350,25 @@ const ShellTabItem = memo(function ShellTabItem({
     </div>
   );
 });
+
+/** A tab's leading mark: a workspace's state, else the page's icon. */
+function ShellTabMark({ tab, workspace }: { tab: ShellTab; workspace: Workspace | null }) {
+  const destination = tab.destination;
+  return (
+    <span className="text-fg3 flex size-3.5 shrink-0 items-center justify-center" aria-hidden={destination.kind !== "workspace" || undefined}>
+      {destination.kind === "workspace" ? (
+        <WorkspaceTabMark workspace={workspace} folder={destination.folder} />
+      ) : destination.kind === "repo" ? (
+        <FolderGit2 className="size-3.5" strokeWidth={1.5} />
+      ) : (
+        (() => {
+          const Icon = PAGE_TABS[destination.kind].icon;
+          return <Icon className="size-3.5" strokeWidth={1.5} />;
+        })()
+      )}
+    </span>
+  );
+}
 
 /** The tab's state mark: the agent loader, a status dot, a check once a
  * finished run is read, else where it runs. */

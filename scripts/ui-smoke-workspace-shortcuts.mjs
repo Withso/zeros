@@ -166,7 +166,23 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   // neighbour is the tab that was second before the run.
   await page.keyboard.press("Meta+KeyW");
   await expect(row(ids[9])).toHaveAttribute("data-active", "true");
-  await expect(page.locator("[data-shell-tab-overflow]")).toHaveText("+3");
+  // The count reads "N ⌄", the strip fades into it, and its list holds every
+  // tab with its mark.
+  await expect(page.locator("[data-shell-tab-overflow]")).toHaveText("3");
+  // The tab on screen sits in the last slot here, so nothing fades over it.
+  const tablist = page.getByRole("tablist", { name: "Workspace tabs", exact: true });
+  await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+  expect(await tablist.evaluate(node => getComputedStyle(node).maskImage)).toBe("none");
+  await tabs.first().click();
+  await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+  expect(await tablist.evaluate(node => getComputedStyle(node).maskImage)).toContain("linear-gradient");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/tabs-overflow-fade.png` });
+  await page.locator("[data-shell-tab-overflow]").click();
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/tabs-overflow-list.png` });
+  const listed = page.getByRole("menuitemradio");
+  await expect(listed).toHaveCount(await page.evaluate(async () => (await import("/apps/desktop/src/renderer/shell/shell-tabs-store.ts")).getShellTabs().tabs.length));
+  await expect(listed.locator("[data-shell-tab-mark], svg").first()).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1600, height: 1000 });
   if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/tabs.png` });
   check("Workspace keys keep drafts; ⌘-click opens a tab, ⌘1–8 and ⌘9 (last) and ⌃Tab pick tabs, ⌥⌘↑/↓ follow the sidebar", true);
