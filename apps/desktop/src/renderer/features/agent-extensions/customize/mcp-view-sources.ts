@@ -79,6 +79,8 @@ export interface McpRow extends McpAvailability {
   memberOff?: boolean;
   /** Repository views: its Used in leaves this repository out (D45). */
   notUsedHere?: boolean;
+  /** A repository view you lost access to: its own servers don't run (Cust-MCP-Repo-view #5). */
+  notRunning?: boolean;
   /** Rows from other tools' configs (D1): the discovered definition. */
   found?: DiscoveredMcpSourceWire["servers"][number];
 }
@@ -134,8 +136,17 @@ export function localRows(input: {
   });
 }
 
+/** Who sets a server from another settings layer, in place of its state
+ * (Cust-MCP-Repos #3). */
+function inheritedStatus(source: string): McpConnectionView {
+  const label = source === "managed" ? "Set by this computer’s admin profile"
+    : source === "team" ? "Set by your team’s settings" : `Set by ${layerLabel(source)} settings`;
+  return { label, hint: "", tone: "neutral" };
+}
+
 /** Servers this computer gets from other settings layers (managed, team),
- * read-only. Names already in the user layer win. */
+ * read-only. Names already in the user layer win. They list with This
+ * computer's servers, saying who sets them (Cust-MCP-Repos #3). */
 export function inheritedRows(composed: readonly ComposedMcpServerWire[] | undefined, ownNames: ReadonlySet<string>): McpRow[] {
   return (composed ?? [])
     .filter((row) => row.source !== "user" && !ownNames.has(row.name))
@@ -146,7 +157,7 @@ export function inheritedRows(composed: readonly ComposedMcpServerWire[] | undef
       storage: "inherited",
       source: layerLabel(row.source),
       canEdit: false,
-      status: mcpConnectionView(rawFromComposed(row)),
+      status: inheritedStatus(row.source),
     }));
 }
 
@@ -213,10 +224,14 @@ export function usedInRepository(row: Pick<McpRow, "cloud">, repository: string)
  * Used in leaves this repository out stay listed, off, after the rest.
  * `placed` holds rows switched in the list during this visit (D83) by key,
  * with whether they were used before: they keep that place until the view
- * opens again, so the row stays under the pointer and Undo is easy. */
-export function repositoryViewRows(repository: string, cloud: readonly McpRow[], local: readonly McpRow[], placed?: ReadonlyMap<string, boolean>): { own: McpRow[]; also: McpRow[] } {
+ * opens again, so the row stays under the pointer and Undo is easy.
+ * `lostAccess`: the person can no longer reach the repository on GitHub. */
+export function repositoryViewRows(repository: string, cloud: readonly McpRow[], local: readonly McpRow[], placed?: ReadonlyMap<string, boolean>, lostAccess = false): { own: McpRow[]; also: McpRow[] } {
   const name = repository.toLowerCase();
-  const own = cloud.filter((row) => row.repository?.toLowerCase() === name);
+  // Lost access (Cust-MCP-Repo-view #5): its own servers are kept but don't
+  // run, so they need nothing until access comes back.
+  const own = cloud.filter((row) => row.repository?.toLowerCase() === name)
+    .map((row) => lostAccess ? { ...row, notRunning: true, tone: "neutral" as const, needsAttention: false } : row);
   const shared = cloud.filter((row) => !row.repository);
   const ordered = [
     ...shared.filter((row) => row.owner === "organization"),

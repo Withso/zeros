@@ -156,8 +156,8 @@ describe("D83: the Used in switch on a repository's rows", () => {
     expect(rowsOf("From your views")).toEqual([
       ["notionAcme · Needs connection", true], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with each chat", null], ["sentryAcme · Not used in this repository", false],
     ]);
-    // The repository's own server is not switched by Used in.
-    expect(group("Only in this repository").querySelector('[role="switch"]')).toBeNull();
+    // The repository's own server has its Use switch, which turns it on or off here (Cust-MCP-Repo-view #2).
+    expect(rowsOf("Only in this repository")).toEqual([["repo-docsMyself · Needs connection", true]]);
 
     await act(async () => switchFor("notion").click());
     await flush();
@@ -228,7 +228,45 @@ describe("D83: the Used in switch on a repository's rows", () => {
   });
 });
 
+describe("a repository's own servers (Cust-MCP-Repo-view #2)", () => {
+  it("turns one off with its Use switch, as only this repository has it", async () => {
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    const toggle = group("Only in this repository").querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use repo-docs"]')!;
+    expect(toggle.disabled).toBe(false);
+    await act(async () => toggle.click());
+    await flush();
+    const { saveCloudMcp } = await import("../mcp-cloud-api");
+    expect(saveCloudMcp).toHaveBeenLastCalledWith(KEY, expect.objectContaining({
+      id: REPO, owner: "user", repository: "acme/app", config: expect.objectContaining({ name: "repo-docs", enabled: false }),
+    }));
+  });
+
+  it("gives a member the switch on their own repository server, and their own Use on a shared one", async () => {
+    fixture.role = "member";
+    fixture.rows = [
+      server(REPO, "user", "repo-docs", { repository: "acme/app", canEdit: true }),
+      server(NOTION, "organization", "app-notion", { repository: "acme/app", canEdit: false }),
+    ];
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(rowsOf("Only in this repository")).toEqual([["repo-docsMyself · Needs connection", true], ["app-notionAcme · Needs connection", true]]);
+    await act(async () => group("Only in this repository").querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use app-notion"]')!.click());
+    await flush();
+    expect(fixture.choices).toEqual([["use", KEY, NOTION, false]]);
+  });
+});
+
 describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
+  it("shows its own servers not running, with their switch greyed", async () => {
+    fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(rowsOf("Only in this repository")).toEqual([["repo-docsMyself · not running", true]]);
+    expect(group("Only in this repository").querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
+  });
+
+
   it("says so and keeps its servers", async () => {
     fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
     setSetting(`customize:view:${ORG}`, "gh:acme/app");

@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Download, Lock, Plus, RefreshCw } from "lucide-react";
+import { Badge } from "../../../shared/ui/primitives/badge";
 
 import { cn } from "../../../shared/ui/cn";
 import { Button } from "../../../shared/ui/primitives/button";
@@ -37,7 +38,6 @@ import { cloudMcpRecoverySnapshot, consumeCloudMcpRecovery, subscribeCloudMcpRec
 import { SettingsList } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";
 import { prefetchExtensions } from "../extensions-cache";
-import { HeadlessAuthModal } from "../customize-mcp";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
 import { cloudMcpCache, probeCloudMcp, readCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
@@ -69,6 +69,7 @@ import {
 } from "./customize-view-model";
 import { CustomizeViewPicker } from "./customize-view-picker";
 import { McpServerDrawerContent, statusLine, type McpServerDrawerActions } from "./mcp-server-drawer";
+import { McpNoBrowserSignInDialog } from "./mcp-no-browser-sign-in";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
 import { ListSection } from "./list-section";
 import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
@@ -147,8 +148,10 @@ export function removedToastText(row: Pick<McpRow, "server" | "storage" | "owner
 
 /** A row's one-line status: what it has when connected ("2 accounts · 24
  * tools"), else its state. */
-export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "cloud">): string {
-  if (row.notUsedHere || (row.memberOff && isEnabled(row.server))) return statusLine(row);
+export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning" | "cloud"> & { storage?: McpRow["storage"] }): string {
+  // Who sets a managed server (Cust-MCP-Repos #3).
+  if (row.storage === "inherited") return row.status.label;
+  if (row.notRunning || row.notUsedHere || (row.memberOff && isEnabled(row.server))) return statusLine(row);
   if (!isEnabled(row.server)) return "Off";
   if (row.tone === "warning" || row.tone === "error") return attentionText(row);
   // A command server starts with each chat; its last tool count, if known.
@@ -337,25 +340,29 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const viewRepository = githubRepo ?? checkoutRepo;
   const placedScope = JSON.stringify([viewOwner, view, cloud.key, viewRepository]);
   const placedRows = placed.scope === placedScope ? placed.rows : undefined;
+  // The person can no longer reach this repository on GitHub (Cust-MCP-Repo-view #5).
+  const lostAccess = !!viewRepository && !!githubRepos && !githubRepos.has(viewRepository.toLowerCase());
   const lists = useMemo((): { own: McpRow[]; groups: ListGroup[] } => {
-    if (view === "local") return { own: local.rows, groups: [
-      { title: "Managed", rows: extras.inherited, meta: "Read-only" },
+    // Managed servers list with this computer's own, locked (Cust-MCP-Repos #3).
+    if (view === "local") return { own: [...local.rows, ...extras.inherited], groups: [
       { title: "Found in other tools", rows: local.rows.length === 0 ? [] : extras.found, meta: "Read-only" },
     ] };
     if (view === "user" || view === "org") return { own: cloudRows.filter((row) => row.views.includes(view)), groups: [] };
     if (githubRepo) {
-      const rows = repositoryViewRows(githubRepo, cloudRows, local.rows, placedRows);
+      const rows = repositoryViewRows(githubRepo, cloudRows, local.rows, placedRows, lostAccess);
       return { own: rows.own, groups: [{ title: "From your views", rows: rows.also, note: "Switches here only change this repository." }] };
     }
     // This computer first: its rows are on the Mac at once, so the
     // organization's, read later, never move them (D84).
     // A checkout of one of the organization's repositories reads as that
     // repository: its own servers here, the rest from your views (Cust-MCP-Repo-view #2).
-    const cloudHere = checkoutRepo ? repositoryViewRows(checkoutRepo, cloudRows, [], placedRows) : null;
+    const cloudHere = checkoutRepo ? repositoryViewRows(checkoutRepo, cloudRows, [], placedRows, lostAccess) : null;
     const own = repoProject ? repoLocal.rows : [];
     if (!cloudHere) return { own, groups: [{ title: "From your views", rows: local.rows }] };
     return { own: [...own, ...cloudHere.own], groups: [{ title: "From your views", rows: [...local.rows, ...cloudHere.also], note: "Switches here only change this repository." }] };
-  }, [view, local.rows, extras.inherited, extras.found, cloudRows, githubRepo, repoProject, repoLocal.rows, checkoutRepo, placedRows]);
+  }, [view, local.rows, extras.inherited, extras.found, cloudRows, githubRepo, repoProject, repoLocal.rows, checkoutRepo, placedRows, lostAccess]);
+  // The rows under "Only in this repository" in a repository view.
+  const ownKeys = useMemo(() => new Set(lists.own.map((row) => row.key)), [lists.own]);
   const attention = useMemo(() => viewsNeedingAttention([...local.rows, ...cloudRows, ...(repoProject ? repoLocal.rows : [])]),
     [local.rows, cloudRows, repoProject, repoLocal.rows]);
   const allRows = useMemo(() => [...local.rows, ...extras.inherited, ...extras.found, ...(repoProject ? repoLocal.rows : []), ...cloudRows],
@@ -872,7 +879,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const rowControl = (row: McpRow, name: string, usedHere: boolean | null) => {
     if (signIn.signingIn === row.key) return <Button onClick={signIn.cancel}>Cancel</Button>;
     if (row.storage === "found") return <Button disabled={busy} onClick={() => addToMine(row)}>Add to mine</Button>;
-    if (row.storage === "inherited") return null;
+    if (row.storage === "inherited") {
+      // Set outside Zeros, so it has no switch here (Cust-MCP-Repos #3).
+      return <Badge variant="neutral" className="font-normal" data-mcp-managed=""><Lock aria-hidden="true" />Managed</Badge>;
+    }
+    // Lost access: kept, not running, its switch greyed (Cust-MCP-Repo-view #5).
+    if (row.notRunning) return <Switch aria-label={`Use ${name}`} checked={isEnabled(row.server)} disabled />;
     if (usedHere !== null && viewRepository) {
       return <Switch aria-label={`Use ${name} in ${viewRepository}`} checked={usedHere} disabled={!!cloudLocked || busy}
         onCheckedChange={(used) => switchUsedHere(row, used)} />;
@@ -898,8 +910,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       return null;
     }
     // A repository view switches only Used in (D83); turning a server on or
-    // off everywhere stays in its own view and its drawer.
-    if (repositoryView) return null;
+    // off everywhere stays in its own view and its drawer. A server only in
+    // this repository keeps its Use switch, which acts here only (Cust-MCP-Repo-view #2).
+    if (repositoryView && !ownKeys.has(row.key)) return null;
     if (row.canEdit) {
       return <Switch aria-label={`Use ${name}`} checked={isEnabled(row.server)} disabled={rowLocked || busy}
         onCheckedChange={(enabled) => toggle(row, enabled)} />;
@@ -1088,7 +1101,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                       Zeros couldn’t start the tool gateway on this computer.
                     </MessageRow>
                   ) : null}
-                  {viewRepository && repositories.data && githubRepos && !githubRepos.has(viewRepository.toLowerCase())
+                  {lostAccess
                     ? (
                       // Lost access (Cust-MCP-Repo-view #5): the servers stay, cloud chats stop using them.
                       <MessageRow tone="warning" flush
@@ -1201,7 +1214,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             placement={thisComputerOnly(openRow, placementContext)}
             repository={viewRepository}
             repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
-            noBrowser={noBrowserHere ? { url: signIn.headless!.url, busy: signIn.headlessBusy, onComplete: (code) => void signIn.completeHeadless(code) } : null}
+            waitingForCode={noBrowserHere}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),
               onToolChange: (tool, allow) => setTool(openRow, tool, allow),
@@ -1260,9 +1273,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           />
         ) : null}
       </SideDrawer>
-      <HeadlessAuthModal
-        // The drawer shows it inline when it is open on that server (Cust-MCP-Signin #2).
-        state={noBrowserHere ? null : signIn.headless}
+      <McpNoBrowserSignInDialog
+        // A dialog over the page, with the drawer waiting behind it (Cust-MCP-Signin #2).
+        state={signIn.headless}
         busy={signIn.headlessBusy}
         onCancel={signIn.cancel}
         onComplete={(code) => void signIn.completeHeadless(code)}

@@ -287,7 +287,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
 
     await row(page, "filesystem").click();
     await expect(page.getByRole("dialog")).toHaveCount(1);
-    await expect(page.getByRole("dialog", { name: "filesystem", exact: true }).locator("dl")).toContainText("npx fixture-files --root .");
+    await expect(page.getByRole("dialog", { name: "filesystem", exact: true }).getByRole("region", { name: "Command", exact: true })).toContainText("npx fixture-files --root .");
     await expect(docs).not.toHaveAttribute("data-selected", /.*/);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);

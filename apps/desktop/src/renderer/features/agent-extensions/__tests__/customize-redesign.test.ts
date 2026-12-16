@@ -28,6 +28,8 @@ const fixture = vi.hoisted(() => {
     settingsRead: vi.fn(async () => ({ layer: "user", path: "/settings.toml", doc: {}, exists: true })),
     gatewayStatus: vi.fn(async (): Promise<unknown> => ({ running: true, error: null, servers: [] })),
     loadArtwork: vi.fn(async (_source: unknown): Promise<string | null> => null),
+    authorize: vi.fn(async (): Promise<unknown> => ({ name: "", url: "", state: "connected", toolCount: 0 })),
+    beginAuth: vi.fn(async (): Promise<string> => ""),
   };
 });
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge, useBridgeStatus: () => "connected" }));
@@ -37,6 +39,8 @@ vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   bridgeMcpResolveComposed: fixture.resolveComposed,
   workspaceOp: fixture.workspaceOp,
   bridgeSettingsRead: fixture.settingsRead,
+  bridgeMcpGatewayAuthorize: fixture.authorize,
+  bridgeMcpGatewayBeginAuth: fixture.beginAuth,
 }));
 vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
   ...await original<object>(),
@@ -225,6 +229,32 @@ describe("the Customize redesign", () => {
     expect(storage.textContent).toContain("Sign in to Zeros to store it there.");
   });
 
+  it("lists a managed server inside Servers, with who sets it and a Managed pill (Cust-MCP-Repos #3)", async () => {
+    await render();
+    const servers = host.querySelector("[aria-label='Servers']")!;
+    expect(servers.contains(rowButton("shared")!)).toBe(true);
+    expect(host.querySelector("[aria-label='Managed']")).toBeNull();
+    expect(rowButton("shared")!.textContent).toContain("Set by this computer’s admin profile");
+    const pill = rowButton("shared")!.parentElement!.querySelector("[data-mcp-managed]")!;
+    expect(pill.textContent).toBe("Managed");
+    expect(pill.querySelector("svg")).not.toBeNull();
+    expect(rowButton("shared")!.parentElement!.querySelector('[role="switch"]')).toBeNull();
+  });
+
+  it("signs in without a browser in a dialog that says the engine can't open one (Cust-MCP-Signin #2)", async () => {
+    fixture.doc = { mcp: { servers: [{ name: "figma", transport: "http", url: "https://figma.example/mcp", auth: "oauth" }] } };
+    fixture.authorize.mockRejectedValueOnce(Object.assign(new Error("Not allowed"), { code: "REMOTE_OP_NOT_ALLOWED" }));
+    fixture.beginAuth.mockResolvedValueOnce("https://figma.example/authorize?x=1");
+    await render();
+    await act(async () => rowButton("figma")!.click());
+    await act(async () => [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!.click());
+    await flush();
+    const modal = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((node) => node.textContent?.includes("Sign in to figma"))!;
+    expect(modal.textContent).toContain("This engine can’t open a browser. Open this link on any device, then paste the code or the page’s address.");
+    expect(dialog()!.textContent).toContain("Waiting for the code…");
+    expect(dialog()!.querySelector("[data-mcp-no-browser]")).toBeNull();
+  });
+
   it("shows a failed inherited read instead of swallowing it", async () => {
     fixture.composed.set("local:sidecar", new Error("offline"));
     await render();
@@ -316,14 +346,16 @@ describe("the Customize redesign", () => {
       ? { status: "connected", toolCount: 2, tools: ["read_file", "write_file"], stages: [] } : {});
     await render();
     await act(async () => rowButton("files")!.click());
-    const check = [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Check connection")!;
+    // A command server loads its tools from the Tools card (Cust-MCP-Repos #2).
+    const check = drawerSection(dialog()!, "Tools")!.querySelector("button")!;
+    expect(check.textContent).toBe("Refresh");
     await act(async () => check.click());
     await flush();
     const probe = fixture.workspaceOp.mock.calls.find(([, op]) => op === "mcp.probe")!;
     // No workspace, cwd or cloud key: the runtime sends it to the Mac engine.
     expect(probe[0]).toBe(fixture.bridge);
     expect(Object.keys(probe[2] as object).sort()).toEqual(["requestId", "secrets", "server"]);
-    expect(dialog()!.textContent).toContain("2 tools");
+    expect(drawerSection(dialog()!, "Tools")!.textContent).toContain("Updated just now");
     expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["Read file", "Write fil"]);
   });
 
@@ -333,7 +365,7 @@ describe("the Customize redesign", () => {
     fixture.workspaceOp.mockImplementation((_bridge: unknown, op: string) => op === "mcp.probe" ? new Promise((resolve) => { reply = resolve; }) : Promise.resolve({}));
     await render();
     await act(async () => rowButton("files")!.click());
-    await act(async () => [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Check connection")!.click());
+    await act(async () => drawerSection(dialog()!, "Tools")!.querySelector("button")!.click());
     await switchOwner(CLOUD_B);
     await act(async () => reply({ status: "connected", toolCount: 1, tools: ["stale"], stages: [] }));
     await switchOwner({ kind: "local" });

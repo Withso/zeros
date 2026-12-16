@@ -86,6 +86,30 @@ describe("row builders", () => {
   });
 });
 
+describe("managed servers and lost repositories", () => {
+  it("say who sets a managed server instead of a connection state (Cust-MCP-Repos #3)", () => {
+    const rows = inheritedRows([
+      { name: "sentry", transport: "http", url: "https://sentry.example/mcp", source: "managed", auth: "oauth" },
+      { name: "fs", transport: "stdio", command: "npx", source: "team" },
+    ], new Set());
+    expect(rows.map((row) => [row.status.label, row.tone, row.needsAttention])).toEqual([
+      ["Set by this computer’s admin profile", "neutral", false],
+      ["Set by your team’s settings", "neutral", false],
+    ]);
+  });
+
+  it("mark a lost repository's own servers not running, and leave the rest (Cust-MCP-Repo-view #5)", () => {
+    const cloud = cloudRows([
+      extension("own", "user", "internal-docs", { repository: "acme/app", oauth: { status: "needs-auth" } }),
+      extension("mine", "user", "linear"),
+    ], { editable: true });
+    const lost = repositoryViewRows("acme/app", cloud, [], undefined, true);
+    expect(lost.own.map((row) => [row.key, row.notRunning, row.tone, row.needsAttention])).toEqual([["cloud:own", true, "neutral", false]]);
+    expect(lost.also.map((row) => row.notRunning)).toEqual([undefined]);
+    expect(repositoryViewRows("acme/app", cloud, []).own[0]!.notRunning).toBeUndefined();
+  });
+});
+
 describe("member choices", () => {
   it("show a shared server turned off for yourself as off, needing nothing", () => {
     const [off, disabled, mine] = cloudRows([
