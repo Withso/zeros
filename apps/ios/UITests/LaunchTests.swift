@@ -512,16 +512,19 @@ final class LaunchTests: XCTestCase {
     /// The full audit. Each issue is named in the test log with its element; it still fails the test.
     /// The system navigation bar keeps its own fixed size (its title shows large in the Large Content Viewer instead),
     /// so Dynamic Type findings inside it are always skipped. Its Liquid Glass and the scroll edge effect under it
-    /// deliberately fade whatever has scrolled beneath the bar, so Contrast there is the system's, and skipped too.
+    /// deliberately fade whatever has scrolled beneath and just below the bar, so Contrast there is the system's, and
+    /// skipped too.
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null) throws {
         let bar = app.navigationBars.firstMatch
         let underBar = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY) : .null
+        // The bar's scroll edge effect fades a little further down than the bar itself.
+        let faded = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY + 32) : .null
         let skipped = other.union(underBar)
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
             guard let element = issue.element else { return false }
             switch issue.auditType {
             case .dynamicType: return skipped.intersects(element.frame)
-            case .contrast: return underBar.intersects(element.frame)
+            case .contrast: return faded.intersects(element.frame)
             default: return false
             }
         }

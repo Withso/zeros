@@ -294,9 +294,13 @@ struct ApprovalCard: View {
             // a host), so it keeps that name here and in the question before it is sent.
             VStack(spacing: 0) {
                 ForEach(approval.lasting) { option in
-                    Button(option.name) { confirming = option }
-                        .buttonStyle(.borderless).font(.footnote).foregroundStyle(ZerosColor.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                    // The label carries the 44 pt height, so the whole row height is what you can tap.
+                    Button { confirming = option } label: {
+                        Text(verbatim: option.name).multilineTextAlignment(.trailing)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(.rect)
+                    }
+                    .buttonStyle(.borderless).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             .confirmationDialog(confirming?.name ?? "", isPresented: Binding(get: { confirming != nil },
