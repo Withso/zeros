@@ -60,6 +60,7 @@ import {
 import { sidebarChatIdsByWorkspace } from "./use-sidebar-workspace-signals";
 import { workspaceLabel } from "./workspace-tabs";
 import { useRunFailureShown } from "./terminal/run-failure-store";
+import { tabSlideOffsets } from "./shell-tab-motion";
 
 const TAB_MAX_PX = 184;
 const TAB_MIN_PX = 120;
@@ -122,8 +123,9 @@ function useTabStripMotion(
   useLayoutEffect(() => {
     const node = list.current;
     if (!node) return;
-    // Settle motion still running, so every position is a resting one rather
-    // than a point partway through a transform.
+    // Settle motion still running, so the baseline is a resting position; what
+    // was still in flight carries into the next slide.
+    const painted = measureTabs(node);
     for (const animation of tabMotions(node)) animation.finish();
     const next = measureTabs(node);
     const before = positions.current;
@@ -137,6 +139,7 @@ function useTabStripMotion(
     const reordered = tabIds.length === known.size && tabIds.every((id) => known.has(id));
     const duration = reordered ? TAB_REORDER_MS : TAB_MOVE_MS;
     const options = { duration, easing: TAB_EASE_MOVE, id: TAB_MOTION_ID };
+    const offsets = tabSlideOffsets(before, painted, next);
     for (const element of node.querySelectorAll<HTMLElement>("[data-shell-tab-id]")) {
       const id = element.dataset.shellTabId!;
       if (id === dragging) continue;
@@ -152,7 +155,7 @@ function useTabStripMotion(
         );
         continue;
       }
-      const delta = was - next.get(id)!;
+      const delta = offsets.get(id) ?? 0;
       if (Math.abs(delta) < 0.5) continue;
       element.animate([{ transform: `translateX(${delta}px)` }, { transform: "translateX(0)" }], options);
     }
