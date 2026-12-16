@@ -33,6 +33,19 @@ describe("MCP server logs on this computer", () => {
     expect(path.dirname(entry!.log!.path!)).toBe(path.join(dir, "mcp"));
   });
 
+  it("masks encoded forms of a saved value and Basic credentials too", async () => {
+    const logs = new McpServerLogs(null);
+    const out = new PassThrough();
+    logs.capture("api", [out], ["fixture-token-1234"]);
+    out.write(`token ${Buffer.from("fixture-token-1234").toString("base64")}\n`);
+    out.write(`body ${Buffer.from('{"token":"fixture-token-1234"}').toString("base64url")}\n`);
+    out.write("Authorization: Basic YWRhOmNvcnJlY3QtaG9yc2U=\n");
+    await flush();
+    const lines = logs.list()[0]!.log!.lines;
+    expect(lines).toEqual(["token ••••", expect.stringMatching(/^body \S*••••\S*$/), "Authorization: Basic ••••"]);
+    expect(lines.join("\n")).not.toContain(Buffer.from("fixture-token-1234").toString("base64url").slice(2, -2));
+  });
+
   it("records the latest start failure with the lines before it, and forgets it once the server starts", async () => {
     const logs = new McpServerLogs(path.join(dir, "mcp"));
     const err = new PassThrough();
