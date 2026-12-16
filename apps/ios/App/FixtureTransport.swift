@@ -194,7 +194,7 @@ actor FixtureTransport: ShellTransport {
         }
         if Self.newActivity, let index = chats.firstIndex(where: { $0["id"] as? String == Self.newActivityChat }) {
             let landed = answerReadAt.map { Date().timeIntervalSince($0) >= 5 } ?? false
-            chats[index]["historyCache"] = ["revision": landed ? 2 : 1, "messageCount": landed ? 10 : 9]
+            chats[index]["historyCache"] = ["revision": landed ? 2 : 1, "messageCount": 9]
         }
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
@@ -203,8 +203,8 @@ actor FixtureTransport: ShellTransport {
         return try decode(["result": ["chats": started.map { ["id": $0, "title": ""] } + chats, "chatDeletions": []]])
     }
 
-    /// `-fixture-new-activity`: the MCP chat gets one more answer five seconds after it is first read, as when the
-    /// agent writes on the Mac while you read.
+    /// `-fixture-new-activity`: five seconds after the MCP chat is first read, its last answer grows by one paragraph
+    /// in place (same row, newer revision), as when the agent keeps writing on the Mac while you read.
     static let newActivity = ProcessInfo.processInfo.arguments.contains("-fixture-new-activity")
     private static let newActivityChat = "chat-5"
     private var answerReadAt: Date?
@@ -232,10 +232,15 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if Self.newActivity, key.chatID == Self.newActivityChat, index == sample.count {
-                let payload = try JSONEncoder().encode(["role": "agent", "text": "One more: the Mac's own settings list a second server."])
-                return ["index": index, "msgId": "run-late", "kind": "text", "payload": String(decoding: payload, as: UTF8.self),
-                        "createdAt": (sample.last?.createdAt ?? 0) + 60_000]
+            if Self.newActivity, key.chatID == Self.newActivityChat, history.revision == 2, index == sample.count - 1,
+               let item = sample.last,
+               let fields = try JSONSerialization.jsonObject(with: Data(item.payload.utf8)) as? [String: Any],
+               let text = fields["text"] as? String {
+                var grown = fields
+                grown["text"] = text + "\n\nOne more: the Mac's own settings list a second server."
+                let payload = try JSONSerialization.data(withJSONObject: grown)
+                return ["index": index, "msgId": item.msgId, "kind": item.kind,
+                        "payload": String(decoding: payload, as: UTF8.self), "createdAt": item.createdAt]
             }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }

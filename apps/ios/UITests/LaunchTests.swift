@@ -340,7 +340,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(start.label.hasPrefix("Session started"), start.label)
         XCTAssertTrue(start.label.contains("In the cloud"), start.label)
         waitUntilStill(start)
-        // The fixture's late answer lands five seconds after the chat is first read; only a refresh brings it here.
+        // Five seconds after the chat is first read, the fixture's last answer grows in place (same row, newer
+        // revision), as a tool finishing does; only a refresh brings it here.
         // The timeline's identifier covers its overlay, so the pill is found by its words, like "Latest messages".
         let pill = app.buttons["New activity"]
         let deadline = Date().addingTimeInterval(30)
@@ -348,9 +349,9 @@ final class LaunchTests: XCTestCase {
             pullToRefresh(timeline)
             _ = pill.waitForExistence(timeout: 2)
         }
-        XCTAssertTrue(pill.exists, "The late answer never brought the New activity pill")
+        XCTAssertTrue(pill.exists, "The answer growing in place never brought the New activity pill")
         waitUntilStill(start)
-        XCTAssertGreaterThan(start.frame.minY, bar.frame.maxY, "Your place moved when the answer landed")
+        XCTAssertGreaterThan(start.frame.minY, bar.frame.maxY, "Your place moved when the answer grew")
         // No full-screen audit up here: the chat's top holds one-line rows that truncate by design and text under the
         // bottom bar's scroll edge. The pill is a standard glass button; its target is checked instead.
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
