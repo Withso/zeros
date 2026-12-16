@@ -392,6 +392,8 @@ describe("engine startup readiness", () => {
     const engine = Object.assign(fixture(), {
       startGateway: ZerosEngine.prototype["startGateway" as keyof ZerosEngine],
       ensureMcpCallback: vi.fn(() => ({})), ensureMcpVault: vi.fn(() => ({})), mcpClientOrigin: vi.fn(() => undefined),
+      // An instance field the prototype-built fixture doesn't run: the Ask approver and Always allow.
+      mcpGatewayOptions: () => ({}),
       agents: { revokeSessionTools: vi.fn(), dispose: vi.fn(), setGatewayServer: vi.fn() },
     });
     try {
