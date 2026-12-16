@@ -19,4 +19,9 @@ describe("setupStatusAction", () => {
   it("shows nothing before there is a log", () => {
     expect(setupStatusAction({ state: null, hasLog: false, hasCommand: true })).toBeNull();
   });
+
+  it("offers neither Stop nor Rerun where setup cannot run again (cloud shows its saved output only)", () => {
+    expect(setupStatusAction({ state: "running", hasLog: true, hasCommand: true, canRun: false })).toBeNull();
+    expect(setupStatusAction({ state: "failed", hasLog: true, hasCommand: true, canRun: false })).toBeNull();
+  });
 });

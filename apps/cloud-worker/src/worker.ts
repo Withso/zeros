@@ -1357,6 +1357,11 @@ export class CloudWorker {
   }
 
   private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
+    if (op === "workspace.setupInfo") {
+      service.scope.assertId(params.workspaceId);
+      return setup ? setup.info({ statusOnly: params.statusOnly === true, omitLog: params.omitLog === true })
+        : { hasCommand: false, command: null, state: null, log: "", truncated: false };
+    }
     if (op === "workspace.startRun" && typeof params.actionId === "string") {
       service.scope.assertId(params.workspaceId);
       return this.startRepositoryRun(service, params.actionId);
