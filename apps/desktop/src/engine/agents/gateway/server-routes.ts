@@ -24,6 +24,7 @@
 
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Readable } from "node:stream";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -46,6 +47,7 @@ import type { McpSchemaDialect } from "./capability";
 import { re2CompatibleTools } from "./re2-schema";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
 import { childProcessLauncher, McpProcessTransport, type McpProcessLauncher, type McpProcessSpec } from "./process-transport";
+import { mcpSecretForms } from "./secret-forms";
 
 /** The session env variable that carries an execution's route capability. */
 export const MCP_ROUTE_CAPABILITY_ENV = "ZEROS_MCP_ROUTE_CAPABILITY";
@@ -101,8 +103,18 @@ interface Session {
   closed?: Promise<void>;
 }
 
+/** Where a command server's output and start failures go (McpServerLogs):
+ * Customize's "Couldn't start" and Open logs for This computer servers. */
+export interface McpRouteLogs {
+  capture(name: string, streams: readonly (Readable | null | undefined)[], secrets: readonly string[]): void;
+  recordFailure(name: string, detail: string): void;
+  started(names: Iterable<string>): void;
+}
+
 export interface McpServerRoutesOptions {
   fetch?: FetchLike;
+  /** Keeps command servers' stderr, masked, and why one could not start. */
+  logs?: McpRouteLogs;
   /** Starts command servers; the engine passes its execution boundary. */
   launchProcess?: McpProcessLauncher;
   toolListTimeoutMs?: number;
@@ -250,11 +262,15 @@ export class McpServerRoutes implements McpServerRouter {
       });
       try {
         await Promise.race([session.client.connect(this.upstream(session), { signal, timeout: deadline }), aborted]);
+      } catch (error) {
+        await this.recordStartFailure(session);
+        throw error;
       } finally {
         stop();
         aborted.catch(() => {});
       }
       signal.throwIfAborted();
+      if (session.process) this.options.logs?.started([route.spec.name]);
       const server = this.mirror(session, dialect);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: randomUUID,
@@ -284,7 +300,9 @@ export class McpServerRoutes implements McpServerRouter {
     if (upstream.transport === "stdio") {
       const launch = this.options.launchProcess ?? childProcessLauncher;
       const signal = AbortSignal.any([session.route.controller.signal, session.controller.signal]);
-      return session.process = new McpProcessTransport(() => launch(upstream, signal));
+      const logs = this.options.logs, { name, redact } = session.route.spec;
+      return session.process = new McpProcessTransport(() => launch(upstream, signal),
+        logs ? (stderr) => logs.capture(name, [stderr], redact ?? []) : undefined);
     }
     const fetch = this.fetch(session);
     return upstream.transport === "sse"
@@ -366,6 +384,15 @@ export class McpServerRoutes implements McpServerRouter {
     };
   }
 
+  /** A command server that did not answer initialize: why, with its last
+   * output, unless the agent or the chat went away first. */
+  private async recordStartFailure(session: Session): Promise<void> {
+    const logs = this.options.logs, process = session.process;
+    if (!logs || !process || session.route.controller.signal.aborted || session.controller.signal.aborted) return;
+    await process.drained(500);
+    logs.recordFailure(session.route.spec.name, process.failure ?? "The server did not answer in time.");
+  }
+
   /** An upstream JSON-RPC error keeps its code and type; its text and data are redacted. */
   private redactError(route: Route, error: McpError): McpError {
     // Error data is never image or schema payload: every string in it is redacted.
@@ -379,9 +406,8 @@ export class McpServerRoutes implements McpServerRouter {
   private redact<T>(route: Route, value: T, exempt = true): T {
     if (route.redactor === undefined) {
       const upstream = route.spec.upstream;
-      const secrets = [...new Set([...Object.values(upstream.transport === "stdio" ? {} : upstream.headers ?? {}), ...route.spec.redact ?? []]
-        .flatMap((secret) => /^Bearer /i.test(secret) ? [secret, secret.slice(7)] : [secret])
-        .filter((secret) => secret.length >= 8))].sort((a, b) => b.length - a.length);
+      // Each value, its credential without the auth scheme, and their encoded forms (Basic, base64).
+      const secrets = mcpSecretForms([...Object.values(upstream.transport === "stdio" ? {} : upstream.headers ?? {}), ...route.spec.redact ?? []]);
       route.redactor = secrets.length ? new RegExp(secrets.map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
     }
     const pattern = route.redactor;

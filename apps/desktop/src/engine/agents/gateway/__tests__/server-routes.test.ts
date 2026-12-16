@@ -23,6 +23,7 @@ import {
 
 import { McpServerRoutes, MCP_ROUTE_CAPABILITY_ENV, type McpRouteSpec } from "../server-routes";
 import { childProcessLauncher, type McpProcessLauncher } from "../process-transport";
+import { McpServerLogs } from "../server-logs";
 import { gatewaySchemaDialectUrl } from "../capability";
 import type { McpServerRegistration } from "../../types";
 
@@ -205,6 +206,40 @@ describe("McpServerRoutes: one transparent gateway route per server", () => {
     expect(JSON.stringify(asked)).not.toContain("team-token-123456");
   });
 
+  it("redacts encoded forms of the server's configured headers: Basic credentials and base64 of a saved value", async () => {
+    const basic = Buffer.from("ada:correct-horse-battery").toString("base64");
+    const key = "team-token-123456";
+    // What a server might print: the Basic credential alone, decoded, its
+    // password, and the key base64 and base64url encoded, alone or inside other data.
+    const forms = [basic, "ada:correct-horse-battery", "correct-horse-battery", Buffer.from(key).toString("base64"),
+      Buffer.from(`{"k":"${key}"}`).toString("base64url"), Buffer.from(`x${key}?`).toString("base64")];
+    const backend = await upstream({ secretEcho: forms.join(" ") });
+    cleanups.push(backend.close);
+    const env: Record<string, string> = {};
+    const [registration] = await routes().admit("exec-1", [{ name: "team", upstream: { transport: "http", url: backend.url,
+      headers: { Authorization: `Basic ${basic}`, "X-Api-Key": key } } }], env);
+    if (registration!.transport === "stdio") throw new Error("expected an HTTP registration");
+    const client = new Client({ name: "agent", version: "1.0.0" }, { capabilities: { elicitation: {} } });
+    const asked: unknown[] = [];
+    client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params); return { action: "decline" }; });
+    await client.connect(new StreamableHTTPClientTransport(new URL(registration!.url), {
+      requestInit: { headers: { Authorization: env[MCP_ROUTE_CAPABILITY_ENV]! } },
+    }));
+    cleanups.push(() => client.close());
+
+    const result = JSON.stringify(await client.callTool({ name: "search", arguments: {} }));
+    const failure = await client.callTool({ name: "fail", arguments: {} }).then(() => null, (error: unknown) => error as McpError);
+    await client.callTool({ name: "ask", arguments: {} });
+    const seen = [result, JSON.stringify({ message: failure?.message, data: failure?.data }), JSON.stringify(asked)];
+    for (const text of seen) {
+      expect(text).toContain("[redacted]");
+      for (const form of [basic, "correct-horse-battery", Buffer.from(key).toString("base64").replace(/=+$/, ""),
+        Buffer.from(key).toString("base64url").slice(2, -2)]) expect(text).not.toContain(form);
+    }
+    // Readable text around a secret stays.
+    expect(result).toContain("called search with");
+  });
+
   it("serves RE2-safe schemas on the Antigravity dialect URL of every route", async () => {
     const backend = await upstream({ tools: [{ name: "match", inputSchema: { type: "object", properties: { q: { type: "string", pattern: "^(?!secret).*$" } } } }] });
     cleanups.push(backend.close);
@@ -329,10 +364,10 @@ describe("McpServerRoutes: command servers, one process per chat", () => {
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
   };
-  const counting = () => {
+  const counting = (logs?: McpServerLogs) => {
     const launches: string[] = [];
     const launcher: McpProcessLauncher = (spec, signal) => { launches.push(spec.cwd); return childProcessLauncher(spec, signal); };
-    const routes = new McpServerRoutes({ launchProcess: launcher });
+    const routes = new McpServerRoutes({ launchProcess: launcher, ...(logs ? { logs } : {}) });
     cleanups.push(() => routes.stop());
     return { routes, launches };
   };
@@ -400,6 +435,29 @@ describe("McpServerRoutes: command servers, one process per chat", () => {
 
     await routes.release("chat-a");
     await expect.poll(() => alive(pid), { timeout: 5_000 }).toBe(false);
+  });
+
+  it("keeps a command server's output and why it couldn't start for Customize, masked", async () => {
+    const logs = new McpServerLogs(null);
+    const { routes } = counting(logs);
+    const env: Record<string, string> = {};
+    const cwd = folder("a");
+    const [crash, working] = await routes.admit("chat-a", [command(cwd, { name: "crash" }, ["crash"]), command(cwd)], env);
+    logs.recordFailure("notes", "An earlier start failed.");
+
+    await expect(agent(crash!, env)).rejects.toThrow();
+    const client = await agent(working!, env);
+    cleanups.push(() => client.close());
+    await whoami(client);
+    await expect.poll(() => logs.list().find((entry) => entry.name === "notes")?.log?.lines).toEqual(["notes ready"]);
+    const entries = Object.fromEntries(logs.list().map((entry) => [entry.name, entry]));
+    expect(entries.crash).toMatchObject({
+      failure: { detail: "The command exited with code 1.", lines: ["npm ERR! auth •••• rejected"] },
+      log: { lines: ["npm ERR! auth •••• rejected"] },
+    });
+    // A server that started since no longer shows its earlier failure.
+    expect(entries.notes?.failure).toBeUndefined();
+    expect(JSON.stringify(logs.list())).not.toContain("s3cret-value-123");
   });
 
   it("stops a server that floods its output, and a crashing one fails only its own route", async () => {
