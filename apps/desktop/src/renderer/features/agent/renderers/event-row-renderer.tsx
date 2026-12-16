@@ -4,7 +4,7 @@ import { localCommandCall, localCommandReason, workspaceToolMeta } from "./works
 import { useLocalCommandApprovals } from "../../../platform/local-commands";
 import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { CLAUDE_AUTO_UNCHECKED_CODE } from "@zeros/protocol/claude-auto-mode";
-import { CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { generatedImageInputPaths, generatedImagePath, isCodexImageGenerationTool, isImageGenerationTool, structuredToolOutput } from "./tool-artifacts";
@@ -129,7 +129,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
     if (message.kind === "error_notice" && message.code === "claude-background-recovered") return null;
     // A failed MCP call of the agent's own shows once as the chat's toast
     // above the composer (mcp-chat-toasts.tsx), not again in the transcript.
-    if (message.kind === "error_notice" && message.code === CLOUD_MCP_TOOL_CALL_CODE) return null;
+    if (message.kind === "error_notice" && (message.code === CLOUD_MCP_TOOL_CALL_CODE || message.code === CLOUD_MCP_REMOVED_CODE)) return null;
     if (message.kind === "tool" && !toolPresentationReady(message)) return null;
     // A streaming thought appears as one unit, name and description together,
     // once its opening line has settled (or when it finishes).

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
-import { CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema, cloudFailureMessage, type CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema, cloudFailureMessage, type CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
 import type { McpFailureDuring } from "./gateway";
 
 export function mcpFailure(serverId: string, error: unknown): CloudMcpFailure {
@@ -25,6 +25,7 @@ export function mcpFailureNotice(sessionId: string, cloud: CloudMcpFailure, serv
   return {
     key: `${cloud.serverId}:${cloud.reason}${during ? `:${during}` : ""}`,
     notification: { sessionId, update: { sessionUpdate: "error_notice", noticeId: `mcp:${randomUUID()}`, severity: "warning", recoverable: true,
-      message: cloudFailureMessage(cloud, serverName), cloud, ...(during === "tool-call" ? { code: CLOUD_MCP_TOOL_CALL_CODE } : {}), at } },
+      message: cloudFailureMessage(cloud, serverName), cloud,
+      ...(cloud.reason === "removed" ? { code: CLOUD_MCP_REMOVED_CODE } : during === "tool-call" ? { code: CLOUD_MCP_TOOL_CALL_CODE } : {}), at } },
   };
 }

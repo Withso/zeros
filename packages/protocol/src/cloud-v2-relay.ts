@@ -16,7 +16,7 @@ import { MAX_BRIDGE_FRAME_BYTES } from "./schemas";
 import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./cloud-v2-prompts";
 import { RepositorySetupPathSchema } from "./repository-setup";
 export { RepositorySetupPathSchema, REPOSITORY_SETUP_MAX_BYTES } from "./repository-setup";
-export { CLOUD_MCP_TOOL_CALL_CODE, CloudFailureSchema, CloudProviderFailureSchema, CloudMcpFailureSchema, cloudFailureMessage, mcpServerLabel, mcpServerNameFromNote } from "./cloud-failure";
+export { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudFailureSchema, CloudProviderFailureSchema, CloudMcpFailureSchema, cloudFailureMessage, mcpServerLabel, mcpServerNameFromNote } from "./cloud-failure";
 export type { CloudFailure, CloudProviderFailure, CloudMcpFailure } from "./cloud-failure";
 
 /** One run action as the Run actions editor saves it (a `[[scripts.run_actions]]` table). */
