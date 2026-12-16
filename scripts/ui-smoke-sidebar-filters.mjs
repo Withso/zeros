@@ -182,7 +182,7 @@ export async function runSidebarWorkspaceFilters({ page, check, harnessBase }) {
   ).not.toHaveAttribute("data-filtered");
   await page.evaluate(() => window.appSidebarNavigate("settings"));
   await expect(page.getByRole("menu", { includeHidden: true })).toHaveCount(0);
-  await page.evaluate(() => window.appSidebarNavigate("dashboard"));
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   await expect(page.getByRole("menu", { includeHidden: true })).toHaveCount(0);
   await trigger.focus();
   await trigger.press("Enter");

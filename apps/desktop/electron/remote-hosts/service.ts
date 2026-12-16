@@ -1,3 +1,4 @@
+import { selectedSsh } from "./paired-hosts";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "./connection-state";
 import { createHash, randomUUID } from "node:crypto";
@@ -267,8 +268,8 @@ function minimalOutcome(result: RemoteCallResult & { operationId?: string }): Re
 }
 
 /** An opaque name for one pairing of a host: a Forget and a new pairing of the same host give another one. */
-function pairingRevision(host: { hostId: string; controllerId: string; ssh: { hostKeyAlias: string } }): string {
-  return createHash("sha256").update(`zeros-remote-pairing:${host.hostId}:${host.ssh.hostKeyAlias}:${host.controllerId}`).digest("hex").slice(0, 32);
+function pairingRevision(host: { hostId: string; controllerId: string; pairingAlias: string }): string {
+  return createHash("sha256").update(`zeros-remote-pairing:${host.hostId}:${host.pairingAlias}:${host.controllerId}`).digest("hex").slice(0, 32);
 }
 
 export class RemoteHostsService {
@@ -541,14 +542,14 @@ export class RemoteHostsService {
   private views(): RemoteHostView[] {
     const controller = this.current();
     if (!controller) return [];
-    return controller.paired().map(host => {
+    return controller.paired().filter(host => host.carrier === "ssh").map(host => {
       const status = controller.status(host.hostId);
       const connected = status.connected && this.sessions.has(host.hostId);
       return {
         hostId: host.hostId,
-        name: host.ssh.host,
+        name: host.label,
         hostKeyFingerprint: deviceKeyFingerprint(host.hostKey),
-        sshKeyFingerprint: sshKeyFingerprint(host.sshPin.key),
+        sshKeyFingerprint: sshKeyFingerprint(selectedSsh(host).expectedPin.key),
         lastSeen: host.lastSeen,
         repositoryLabels: controller.repositoryLabels(host.hostId),
         connected,
@@ -767,7 +768,7 @@ export class RemoteHostsService {
     }
     const session = this.sessions.get(hostId);
     if (!session || session.closed) return refuse("not-connected");
-    const pairing = controller.paired().find(entry => entry.hostId === hostId)?.ssh.hostKeyAlias;
+    const pairing = controller.paired().find(entry => entry.hostId === hostId)?.pairingAlias;
     this.sessions.delete(hostId);
     controller.requireSnapshot(hostId);
     await session.ended;
@@ -778,7 +779,7 @@ export class RemoteHostsService {
     if (changed) return changed;
     if (this.suspensions !== suspensions) return refuse("revalidating");
     const now = controller.paired().find(entry => entry.hostId === hostId);
-    if (pairing === undefined || now?.ssh.hostKeyAlias !== pairing) return refuse("not-paired");
+    if (pairing === undefined || now?.pairingAlias !== pairing) return refuse("not-paired");
     // A grant that lapsed while the old connection ended needs the owner's explicit Connect, which can find a renewed one.
     if (now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now()) return refuse("expired");
     return this.connect(caller, hostId);

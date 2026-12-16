@@ -106,9 +106,21 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await expect(composer()).toHaveText("Keep this workspace draft");
   // Sidebar arrows replace the tab on screen; they never add one.
   await expect(tabs).toHaveCount(1);
+  // Shell-Anatomy motion: a new tab grows in over 200ms (--ease-move).
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate;
+    window.__tabMotion = [];
+    Element.prototype.animate = function (keyframes, options) {
+      if (this instanceof HTMLElement && this.dataset.shellTabId) {
+        window.__tabMotion.push({ grow: JSON.stringify(keyframes).includes("maxWidth"), duration: options?.duration });
+      }
+      return animate.call(this, keyframes, options);
+    };
+  });
   await row(ids[8]).click({ modifiers: ["Meta"] });
   await expect(row(ids[8])).toHaveAttribute("data-active", "true");
   await expect(tabs).toHaveCount(2);
+  expect(await page.evaluate(() => window.__tabMotion)).toEqual([{ grow: true, duration: 200 }]);
   await composer().focus();
   await page.keyboard.press("Meta+Digit1");
   await expect(row(ids[4])).toHaveAttribute("data-active", "true");
@@ -131,6 +143,7 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await expect.poll(activeTab).toBe(0);
   await expect(tabs).toHaveCount(2);
   // With room to spare, tabs rest at the Shell frame's 184px in 12/500 type.
+  await page.waitForFunction(() => [...document.querySelectorAll("[data-shell-tab-id]")].every(node => node.getAnimations().length === 0));
   const resting = await tabs.evaluateAll(nodes => nodes.map(node => {
     const style = getComputedStyle(node);
     return [Math.round(node.getBoundingClientRect().width), style.fontSize, style.fontWeight];
@@ -155,6 +168,8 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   for (const id of ids.slice(10, 18)) await row(id).click({ modifiers: ["Meta"] });
   await expect(row(ids[17])).toHaveAttribute("data-active", "true");
   await expect(page.locator("[data-shell-tab-overflow]")).toBeVisible();
+  // Let the grow-in settle before measuring.
+  await page.waitForFunction(() => [...document.querySelectorAll("[data-shell-tab-id]")].every(node => node.getAnimations().length === 0));
   const strip = await tabs.evaluateAll(nodes => nodes.map(node => {
     const box = node.getBoundingClientRect();
     return { width: box.width, height: box.height, selected: node.getAttribute("aria-selected") === "true" };
@@ -162,13 +177,15 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   expect(strip.some(tab => tab.selected)).toBe(true);
   expect(strip.every(tab => tab.height === 26 && tab.width >= 119.5 && tab.width <= 184.5)).toBe(true);
   if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/tabs-overflow.png` });
-  // New tabs open right after the one on screen, so the closed tab's right
-  // neighbour is the tab that was second before the run.
+  // New tabs open at the end of the strip, so closing the last one shows its
+  // left neighbour, the tab opened just before it.
   await page.keyboard.press("Meta+KeyW");
-  await expect(row(ids[9])).toHaveAttribute("data-active", "true");
+  await expect(row(ids[16])).toHaveAttribute("data-active", "true");
   // The count reads "N ⌄", the strip fades into it, and its list holds every
   // tab with its mark.
-  await expect(page.locator("[data-shell-tab-overflow]")).toHaveText("3");
+  // The 48px icon rail widens the title bar's leading segment, so one more
+  // tab sits behind the count at this width.
+  await expect(page.locator("[data-shell-tab-overflow]")).toHaveText("4");
   // The tab on screen sits in the last slot here, so nothing fades over it.
   const tablist = page.getByRole("tablist", { name: "Workspace tabs", exact: true });
   await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
@@ -216,12 +233,16 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
   await composer().fill("Keep this chat draft");
   const tabsBeforeNew = await tabs.count();
+  const originTab = await activeTab();
   await page.keyboard.press("Meta+KeyN");
   await expect.poll(async () => (await state()).page).toBe("create");
   await expect.poll(async () => (await state()).createProjectId).toBe("project-zeros");
   await expect(tabs).toHaveCount(tabsBeforeNew + 1);
+  // The new tab opens at the end of the strip.
+  await expect.poll(activeTab).toBe(tabsBeforeNew);
   await page.locator('[data-harness-page="create"] .composer-pm:visible').focus();
-  await page.keyboard.press("Control+Shift+Tab");
+  expect(originTab).toBeLessThan(8);
+  await page.keyboard.press(`Meta+Digit${originTab + 1}`);
   await expect(composer()).toHaveText("Keep this chat draft");
   check("Command+N opens a new tab on Create for the current repository; tab keys also work on Create and with a hidden sidebar", true);
 

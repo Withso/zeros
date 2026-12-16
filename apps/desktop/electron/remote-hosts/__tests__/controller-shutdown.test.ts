@@ -84,7 +84,7 @@ async function paired(script: CarrierScript = {}) {
   const record = c.store.get(HOST)!;
   const kept = () => ({
     record: c.store.get(HOST),
-    pin: readSshHostPin(c.profile.pins, record.ssh.hostKeyAlias).kind,
+    pin: readSshHostPin(c.profile.pins, record.pairingAlias).kind,
   });
   return { h, c, carrier, record, kept };
 }

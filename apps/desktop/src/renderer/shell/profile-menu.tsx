@@ -1,8 +1,9 @@
-// The sidebar footer's Help button: the shortcuts list, feedback, the
-// changelog and the app's version. The menu bar's Help menu mirrors it
-// (electron/menu.ts); both open the app shell's own dialogs.
+// The rail's profile menu (Shell-Icon-Rail, 16 Dec): who is signed in, the
+// shortcuts list, feedback, the changelog, Log out and the app's version. The
+// menu bar's Help menu mirrors its help items (electron/menu.ts); both open
+// the app shell's own dialogs.
 import { useRef, useState } from "react";
-import { CircleHelp, Keyboard, MessageSquare, Sparkles } from "lucide-react";
+import { Keyboard, LogIn, LogOut, MessageSquare, Sparkles } from "lucide-react";
 
 import { isFeedbackConfigured } from "../features/feedback/submit-feedback";
 import { openChangelog } from "../features/update/changelog";
@@ -16,8 +17,10 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../shared/ui/primitives/dropdown-menu";
-import { IconButton } from "../shared/ui/primitives/icon-button";
+import { initialsOf } from "../shared/lib/initials";
+import { Avatar, AvatarFallback } from "../shared/ui/primitives/avatar";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { IconButton } from "../shared/ui/primitives/icon-button";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { requestAppPalette } from "./palette-requests";
 
@@ -34,7 +37,25 @@ function readAppVersion(): Promise<string | null> {
     });
 }
 
-export function SidebarHelpMenu({ className }: { className?: string }) {
+export interface ProfileSession {
+  action: "log-out" | "sign-in";
+  run: () => void;
+}
+
+/** The avatar at the rail's foot and its menu, opening to the right and
+ * bottom-aligned with the island. */
+export function ProfileMenu({
+  className,
+  name,
+  email,
+  session,
+}: {
+  className?: string;
+  name: string | null;
+  email: string | null;
+  session: ProfileSession | null;
+}) {
+  const label = name ?? email ?? "Not signed in";
   const [open, setOpen] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
   // A dialog opens once the menu has closed, so the menu's focus return
@@ -46,16 +67,19 @@ export function SidebarHelpMenu({ className }: { className?: string }) {
       setOpen(next);
       if (next) void readAppVersion().then(setVersion);
     }}>
-      <Tooltip label="Help" disabled={open}>
+      <Tooltip label={label} side="right" sideOffset={8} disabled={open}>
         <DropdownMenuTrigger asChild>
-          <IconButton type="button" size="standard" label="Help" className={className}>
-            <CircleHelp size={16} strokeWidth={1.5} />
+          <IconButton label="Profile and help" size="standard" className={className} data-rail-profile="">
+            <Avatar size="sm" aria-hidden="true">
+              <AvatarFallback>{initialsOf(name?.trim() || email)}</AvatarFallback>
+            </Avatar>
           </IconButton>
         </DropdownMenuTrigger>
       </Tooltip>
       <DropdownMenuContent
-        side="top"
+        side="right"
         align="end"
+        sideOffset={8}
         className="w-60"
         onCloseAutoFocus={(event) => {
           const run = afterClose.current;
@@ -65,6 +89,11 @@ export function SidebarHelpMenu({ className }: { className?: string }) {
           run();
         }}
       >
+        <DropdownMenuLabel data-profile-identity="" className="flex min-w-0 flex-col font-normal">
+          <span className="text-fg1 truncate">{label}</span>
+          {name && email && <span className="text-fg3 truncate">{email}</span>}
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => { afterClose.current = () => requestAppPalette("shortcuts"); }}>
           <Keyboard />
           <span>Keyboard shortcuts</span>
@@ -81,6 +110,15 @@ export function SidebarHelpMenu({ className }: { className?: string }) {
           <Sparkles />
           <span>What's new</span>
         </DropdownMenuItem>
+        {session && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={session.run}>
+              {session.action === "log-out" ? <LogOut /> : <LogIn />}
+              <span>{session.action === "log-out" ? "Log out" : "Sign in"}</span>
+            </DropdownMenuItem>
+          </>
+        )}
         {version && (
           <>
             <DropdownMenuSeparator />

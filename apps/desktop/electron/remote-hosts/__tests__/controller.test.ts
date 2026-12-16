@@ -277,17 +277,17 @@ describe("the controller client: states that need the owner", () => {
     const c = await testController(carrier);
     const host = await pairWithHarness(h, c, { web: FULL });
     // The pin file is replaced behind the controller's back by a complete, valid Ed25519 host key.
-    fs.rmSync(`${c.profile.pins}/${host.ssh.hostKeyAlias}.pin`);
+    fs.rmSync(`${c.profile.pins}/${host.pairingAlias}.pin`);
     const replacement = testHostKey();
     expect(replacement.algorithm).toBe("ssh-ed25519");
-    expect(recordSshHostPin(c.profile.pins, host.ssh.hostKeyAlias, replacement)).toBe("recorded");
+    expect(recordSshHostPin(c.profile.pins, host.pairingAlias, replacement)).toBe("recorded");
     const signatures = c.keys.signatures;
     const launched = carrier.launched;
     expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "verify-ssh-key", cause: "ssh-host-key-pin-mismatch" } });
     expect(c.keys.signatures).toBe(signatures);
     expect(carrier.launched).toBe(launched);
 
-    fs.rmSync(`${c.profile.pins}/${host.ssh.hostKeyAlias}.pin`);
+    fs.rmSync(`${c.profile.pins}/${host.pairingAlias}.pin`);
     expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "verify-ssh-key", cause: "ssh-host-key-missing" } });
     // Connecting never records a pin.
     expect(fs.readdirSync(c.profile.pins)).toEqual([]);
@@ -338,7 +338,8 @@ describe("the controller client: states that need the owner", () => {
       const key = await c.keys.create(alias);
       c.store.add({
         hostId: HOST, profileId: "00000000-0000-4000-8000-000000000002", hostKey: generateDeviceKey().signer.publicKey,
-        controllerId: randomUUID(), controllerKey: key.publicKey, ssh: { ...SSH, hostKeyAlias: alias }, sshPin: SSH_PIN,
+        controllerId: randomUUID(), controllerKey: key.publicKey, pairingAlias: alias, label: SSH.host,
+        carrier: "ssh", carriers: { ssh: { ...SSH, sshPin: SSH_PIN } },
         grant: { grantEpoch: 1, repositories: { web: ["read"] } }, pairedAt: 1, lastSeen: null,
       });
       recordSshHostPin(c.profile.pins, alias, SSH_PIN);

@@ -1,3 +1,6 @@
+import { Directory, routeRequest } from "./access";
+import { Room } from "./room";
+export { Room, Directory };
 import type { ReservationResult } from "./issuer";
 import { DurableObject } from "cloudflare:workers";
 import {
@@ -10,7 +13,10 @@ import {
   type Environment,
 } from "./ticket";
 
-interface Bindings {
+export interface Bindings {
+  DIRECTORY: DurableObjectNamespace<Directory>;
+  ROOM_LIMIT: RateLimit;
+  PASS_LIMIT: RateLimit;
   OWNERS: DurableObjectNamespace<OwnerRooms>;
   ROOMS: DurableObjectNamespace<Room>;
   ENVIRONMENT: Environment;
@@ -150,34 +156,21 @@ export class OwnerRooms extends DurableObject<Bindings> {
   }
 }
 
-export class Room extends DurableObject<Bindings> {
-  async bindRoom(r: Reservation) {
-    if (!this.ctx.id.equals(this.env.ROOMS.idFromName(r.roomId)))
-      return "conflict";
-    const existing = await this.ctx.storage.get<Reservation>("binding");
-    if (existing)
-      return existing.owner === r.owner &&
-        existing.slot === r.slot &&
-        existing.roomKey === r.roomKey
-        ? "bound"
-        : "conflict";
-    await this.ctx.storage.put("binding", r);
-    return "bound";
-  }
-
-  async removeIfOwned(owner: string, slot: string) {
-    const r = await this.ctx.storage.get<Reservation>("binding");
-    // If the removal succeeded but its reply was lost, the room can already
-    // have a different owner. Only confirm the old binding is absent.
-    if (!r || r.owner !== owner || r.slot !== slot) return "absent";
-    await this.ctx.storage.deleteAll();
-    return "removed";
-  }
-}
-
 export default {
   async fetch(request: Request, env: Bindings) {
     const { pathname, search } = new URL(request.url);
+    if (
+      !search &&
+      request.method === "GET" &&
+      ["/host", "/stream", "/certificate"].includes(pathname)
+    ) {
+      if (env.ENABLED !== "1") return new Response(null, { status: 503 });
+      try {
+        return await routeRequest(request, env, pathname);
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
     if (pathname !== "/register" || search || request.method !== "POST")
       return new Response(null, { status: 404 });
     if (env.ENABLED !== "1") return new Response(null, { status: 503 });

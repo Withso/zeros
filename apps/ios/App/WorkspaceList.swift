@@ -6,10 +6,14 @@ struct WorkspaceList: View {
     let scope: OrganizationStores
     let list: HomeList
 
+    /// The repository chip picked, if any; "All" is nil.
+    @State private var chosen: String?
+
     private var store: WorkspaceStore { scope.workspaces }
     private var filter: ListFilter { list == .archived ? store.archivedFilter : store.activeFilter }
 
-    private var rows: [CloudWorkspaceDocument] {
+    /// The list's own rows, before a chip narrows them.
+    private var listRows: [CloudWorkspaceDocument] {
         let rows = store.documents(filter)
         switch list {
         case .status(let status): return rows.filter { status.includes(store.status(of: $0)) }
@@ -18,15 +22,45 @@ struct WorkspaceList: View {
         }
     }
 
+    /// Under Working, the workspaces whose agent stopped within the last day, as on the board.
+    private var finishedRows: [CloudWorkspaceDocument] {
+        guard list == .status(.working) else { return [] }
+        return ListExtras.recentlyFinished(store.documents(filter), working: { store.status(of: $0) == .working },
+                                           activity: \.activityDate, now: .now)
+    }
+
+    /// One chip per repository the list shows; a repository's own list has none.
+    private func repositories(_ rows: [CloudWorkspaceDocument]) -> [String] {
+        if case .repository = list { return [] }
+        return ListExtras.repositories(rows.map(\.repository))
+    }
+
     private var grouping: WorkspaceGrouping {
         if case .repository = list, store.grouping == .repository { return .none }
         return store.grouping
     }
 
     var body: some View {
-        let rows = rows
+        let all = listRows
+        let finishedAll = finishedRows
+        let chips = repositories(all + finishedAll)
+        // A chip whose repository left the list stops narrowing it.
+        let repository = chosen.flatMap { chips.contains($0) ? $0 : nil }
+        let rows = repository.map { picked in all.filter { $0.repository == picked } } ?? all
+        let finished = repository.map { picked in finishedAll.filter { $0.repository == picked } } ?? finishedAll
         let page = store.page(filter)
         List {
+            if !chips.isEmpty {
+                RepositoryChips(repositories: chips, chosen: repository) { chosen = $0 }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 4, trailing: 12))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(ZerosColor.canvas)
+            }
+            if rows.isEmpty && !finished.isEmpty {
+                Text(emptyTitle).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    .listRowBackground(ZerosColor.canvas)
+                    .listRowSeparator(.hidden)
+            }
             ForEach(sections(rows), id: \.title) { section in
                 Section {
                     ForEach(section.rows, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
@@ -38,9 +72,18 @@ struct WorkspaceList: View {
                 .listRowBackground(ZerosColor.canvas)
                 .listRowSeparatorTint(Color("border2"))
             }
+            if !finished.isEmpty {
+                Section {
+                    ForEach(finished, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
+                } header: {
+                    Text("Recently finished").font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
+                }
+                .listRowBackground(ZerosColor.canvas)
+                .listRowSeparatorTint(Color("border2"))
+            }
         }
         .overlay {
-            if rows.isEmpty {
+            if rows.isEmpty && finished.isEmpty {
                 if page?.failed == true {
                     WorkspacesUnavailable(online: scope.chats.online) { await store.load(filter: filter) }
                 } else if page?.value == nil {
@@ -105,6 +148,44 @@ struct WorkspaceList: View {
                 let matching = rows.filter { store.status(of: $0) == status }
                 return matching.isEmpty ? nil : RowSection(title: status.title, rows: matching)
             }
+        }
+    }
+}
+
+/// The board's repository chips under a list's title: All, then each repository the list shows.
+struct RepositoryChips: View {
+    let repositories: [String]
+    let chosen: String?
+    let pick: (String?) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            GlassEffectContainer {
+                HStack(spacing: 4) {
+                    chip(String(localized: "All"), repository: nil, id: "chip-all")
+                    ForEach(repositories, id: \.self) { repository in
+                        chip(repository.repositoryName, repository: repository, id: "chip-" + repository)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .scrollClipDisabled()
+    }
+
+    @ViewBuilder private func chip(_ title: String, repository: String?, id: String) -> some View {
+        let selected = repository == chosen
+        let button = Button { pick(repository) } label: {
+            Text(verbatim: title).font(.subheadline).lineLimit(1).fixedSize()
+                .frame(minHeight: 28)
+        }
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        if selected {
+            button.buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
+        } else {
+            button.buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary)
+                .padding(.horizontal, 12).frame(minHeight: 44).contentShape(.rect)
         }
     }
 }
