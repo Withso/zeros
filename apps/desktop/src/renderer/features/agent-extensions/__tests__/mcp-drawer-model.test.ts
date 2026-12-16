@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  NEW_SERVER_TOOL_RULES,
+  askEnforced,
+  editableToolRules,
+  toolAccessEnforced,
+  toolModeOf,
+  toolRulesOf,
+  withGroupMode,
+  withToolMode,
   cloudSecretChanges,
   cloudSecretFieldId,
   cloudSecretFields,
@@ -189,5 +197,55 @@ describe("the tools' read time (Cust-MCP-States #1)", () => {
     expect(toolsUpdatedText(0, now)).toBeNull();
     expect(toolsUpdatedText(undefined, now)).toBeNull();
     expect(toolsUpdatedText(null, now)).toBeNull();
+  });
+});
+
+describe("tool rules: Off, Ask and Allow by group and by tool (B16)", () => {
+  const remote = { name: "linear", transport: "http", url: "https://linear.example/mcp", auth: "oauth" };
+  const rules = { v: 1 as const, defaults: { changes: "ask" as const }, tools: { delete_issue: "off" as const, create_comment: "allow" as const } };
+
+  it("reads a tool's own rule, then its group's default, then Allow", () => {
+    const server = { ...remote, tool_permissions: rules };
+    expect(toolModeOf(server, "delete_issue", false)).toBe("off");
+    expect(toolModeOf(server, "create_comment", false)).toBe("allow");
+    expect(toolModeOf(server, "create_issue", false)).toBe("ask");
+    expect(toolModeOf(server, "list_issues", true)).toBe("allow");
+    // Older entries carry only disabled_tools.
+    expect(toolModeOf({ ...remote, disabled_tools: ["drop"] }, "drop", false)).toBe("off");
+    expect(toolRulesOf({ ...remote, disabled_tools: ["drop"] })).toBeNull();
+  });
+
+  it("sets one tool or one group and keeps every other rule", () => {
+    expect(withToolMode(rules, "create_issue", "allow")).toEqual({ ...rules, tools: { ...rules.tools, create_issue: "allow" } });
+    expect(withGroupMode(rules, "read_only", "off")).toEqual({ ...rules, defaults: { changes: "ask", read_only: "off" } });
+    expect(withGroupMode(rules, "changes", "allow")).toEqual({ v: 1, tools: rules.tools });
+    expect(withToolMode({ v: 1 }, "drop", "off")).toEqual({ v: 1, tools: { drop: "off" } });
+  });
+
+  it("offers Ask only where something asks: the gateway here, the gateway or the cloud worker for Zeros servers", () => {
+    const local = (server: Record<string, unknown>) => ({ storage: "local" as const, server });
+    expect(askEnforced(local({ ...remote, tool_permissions: { v: 1 } }))).toBe(true);
+    // A settings file without Zeros' MCP store can't keep Ask.
+    expect(askEnforced(local(remote))).toBe(false);
+    expect(askEnforced(local({ ...remote, auth: "none", tool_permissions: { v: 1 } }))).toBe(false);
+    expect(askEnforced(local({ name: "files", transport: "stdio", command: "npx", tool_permissions: { v: 1 } }))).toBe(false);
+    expect(askEnforced({ storage: "cloud", server: { ...remote, auth: "none" } })).toBe(true);
+    // A Zeros command server with rules would stop running in this Mac's chats until the gateway starts it.
+    expect(askEnforced({ storage: "cloud", server: { name: "files", transport: "stdio", command: "npx" } })).toBe(false);
+    expect(toolAccessEnforced({ storage: "cloud", server: { name: "files", transport: "stdio", command: "npx" } })).toBe(false);
+  });
+
+  it("edits a Zeros server that keeps only Off tools as rules, so Ask doesn't save as Allow", () => {
+    const cloud = { ...remote, disabled_tools: ["drop"] };
+    expect(editableToolRules({ storage: "cloud", server: cloud })).toEqual({ v: 1, tools: { drop: "off" } });
+    expect(editableToolRules({ storage: "cloud", server: remote })).toEqual({ v: 1 });
+    expect(editableToolRules({ storage: "cloud", server: { ...remote, tool_permissions: rules } })).toEqual(rules);
+    // This computer entries without the store, and command servers, keep the Off list.
+    expect(editableToolRules({ storage: "local", server: cloud })).toBeNull();
+    expect(editableToolRules({ storage: "cloud", server: { name: "files", transport: "stdio", command: "npx" } })).toBeNull();
+  });
+
+  it("starts new servers with changing tools on Ask (D4)", () => {
+    expect(NEW_SERVER_TOOL_RULES).toEqual({ v: 1, defaults: { changes: "ask" } });
   });
 });

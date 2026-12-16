@@ -36,7 +36,7 @@ async function remote(options: { tools?: boolean; page?: (cursor?: string) => { 
       cursors.push(request.params?.cursor);
       const page = options.page?.(request.params?.cursor) ?? { names: [request.params?.cursor ? "second" : "first"],
         ...(request.params?.cursor ? {} : { nextCursor: "next" }) };
-      return { tools: page.names.map(name => ({ name, inputSchema: { type: "object" as const } })),
+      return { tools: page.names.map(name => ({ name, inputSchema: { type: "object" as const }, ...(name === "first" ? { annotations: { readOnlyHint: true } } : {}) })),
         ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) };
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
@@ -58,7 +58,7 @@ async function remote(options: { tools?: boolean; page?: (cursor?: string) => { 
 describe("unsaved MCP verification", () => {
   it("performs real initialization and paged tool discovery, then terminates the probe session without saving", async () => {
     const f = fixture(), server = await remote();
-    expect(await f.probe({ config }, server.fetcher)).toEqual({ status: "connected", toolCount: 2, tools: ["first", "second"],
+    expect(await f.probe({ config }, server.fetcher)).toEqual({ status: "connected", toolCount: 2, tools: ["first", "second"], readOnlyTools: ["first"],
       stages: ["validation", "transport", "initialize", "tools"].map(stage => ({ stage, status: "passed" })) });
     expect(server.requests.some(request => request.method === "DELETE")).toBe(true);
     expect(f.store.put).not.toHaveBeenCalled();

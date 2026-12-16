@@ -18,6 +18,7 @@ import {
   allowStoredMcpTool,
   deleteMcpServer,
   MCP_RESTORE_WINDOW_MS,
+  mcpCloudMaterial,
   moveStoredMcpServerToCloud,
   purgeExpiredMcpServers,
   restoreStoredMcpServer,
@@ -142,8 +143,8 @@ describe("This computer MCP saves with the local store active", () => {
 
     // Same result shape as a settings-file save, read back exactly as the editor will send it as `previous`.
     const saved = (result.doc.mcp as { servers: Array<Record<string, unknown>> }).servers.find((s) => s.name === "notes");
-    expect(saved).toEqual(server);
-    expect(entry("notes")).toEqual(server);
+    expect(saved).toEqual({ ...server, tool_permissions: { v: 1 } });
+    expect(entry("notes")).toEqual({ ...server, tool_permissions: { v: 1 } });
     expect(result.path).toBe(opSettingsRead("user").path);
     expect(result.path).toMatch(/zeros\.db#user$/);
 
@@ -161,7 +162,7 @@ describe("This computer MCP saves with the local store active", () => {
     expect(vault.readEntry(mcpAccountKey(account!.id))?.headers).toEqual({ "X-Fake": NEW_VALUE });
     expect(rawRow(row.id)).not.toContain(NEW_VALUE);
     expect(resolveMcpServers().gatewayBackends.find((b) => b.name === "search")?.credentialKey).toBe(mcpAccountKey(account!.id));
-    expect(entry("search")).toEqual({ ...server, credential_id: row.id });
+    expect(entry("search")).toEqual({ ...server, credential_id: row.id, tool_permissions: { v: 1 } });
     expect(userToml()).toBe(USER_TOML);
   });
 
@@ -194,9 +195,9 @@ describe("This computer MCP saves with the local store active", () => {
     const row = listMcpServers().find((r) => r.repoId !== null)!;
     expect(row).toMatchObject({ name: "tracker", repoId: projectIdForRoot(app), source: "added" });
     // Every stored server reads back with its row id, so the editor saves it again by that id.
-    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([{ ...server, credential_id: row.id }]);
+    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([{ ...server, credential_id: row.id, tool_permissions: { v: 1 } }]);
     expect(result.savedId).toBe(row.id);
-    expect(withStoredMcpServers(opSettingsRead("repo-local", app), app).doc.mcp).toEqual({ servers: [{ ...server, credential_id: row.id }] });
+    expect(withStoredMcpServers(opSettingsRead("repo-local", app), app).doc.mcp).toEqual({ servers: [{ ...server, credential_id: row.id, tool_permissions: { v: 1 } }] });
     // The repository's row wins there; every other repository keeps the user server.
     expect((await resolveMcpServersForRepo(app)).servers.filter((s) => s.name === "tracker")).toEqual([
       expect.objectContaining({ url: "https://repo.example.test/tracker" }),
@@ -213,9 +214,9 @@ describe("This computer MCP saves with the local store active", () => {
     const result = await saveMcpServer({ layer: "repo-local", repoRoot: worktree, previous: null, server }, writers());
     const row = listMcpServers().find((r) => r.repoId !== null)!;
     expect(row).toMatchObject({ name: "search", repoId: projectIdForRoot(app) });
-    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([{ ...server, credential_id: row.id }]);
+    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([{ ...server, credential_id: row.id, tool_permissions: { v: 1 } }]);
     expect(withStoredMcpServers(opSettingsRead("repo-local", worktree), worktree).doc.mcp).toEqual({
-      servers: [{ ...server, credential_id: row.id }],
+      servers: [{ ...server, credential_id: row.id, tool_permissions: { v: 1 } }],
     });
     for (const folder of [app, worktree])
       expect((await resolveMcpServersForRepo(folder)).servers.filter((s) => s.name === "search")).toEqual([
@@ -282,6 +283,27 @@ describe("tools set to Ask on a This computer server (B16)", () => {
     const backend = resolveMcpServers().gatewayBackends.find((server) => server.name === "linear")!;
     expect(backend).toMatchObject({ storeId: row.id, disabledTools: ["delete_issue"],
       toolPermissions: { defaults: { write: "ask" }, tools: { list_issues: "ask" } } });
+  });
+
+  it("shows Customize its Ask and group rules in the control plane's form, and takes them back the same way", async () => {
+    const row = linear();
+    expect(entry("linear")).toMatchObject({ disabled_tools: ["delete_issue"],
+      tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { delete_issue: "off", list_issues: "ask" } } });
+    const previous = entry("linear");
+    await saveMcpServer({ layer: "user", previous, server: previous,
+      toolPermissions: { v: 1, defaults: { read_only: "allow", changes: "off" }, tools: { list_issues: "allow", create_issue: "ask" } } }, writers());
+    expect(getMcpServer(row.id)!.toolPermissions).toEqual({ defaults: { read: "allow", write: "off" }, tools: { list_issues: "allow", create_issue: "ask" } });
+    expect(entry("linear")).toMatchObject({ tool_permissions: { v: 1, defaults: { read_only: "allow", changes: "off" }, tools: { list_issues: "allow", create_issue: "ask" } } });
+    // An edit that doesn't send them keeps them.
+    const edited = entry("linear");
+    await saveMcpServer({ layer: "user", previous: edited, server: { ...edited, url: "https://linear.example.test/v2" } }, writers());
+    expect(getMcpServer(row.id)!.toolPermissions).toEqual({ defaults: { read: "allow", write: "off" }, tools: { list_issues: "allow", create_issue: "ask" } });
+  });
+
+  it("keeps Off in disabled_tools beside the full rules, for editors that read only that", () => {
+    insertMcpServer({ name: "plain", transport: "http", url: "https://plain.example.test/mcp", auth: "header", headerName: "Authorization",
+      source: "added", toolPermissions: { tools: { drop: "off" } } });
+    expect(entry("plain")).toMatchObject({ disabled_tools: ["drop"], tool_permissions: { v: 1, tools: { drop: "off" } } });
   });
 
   it("Always allow makes that one tool Allow and keeps every other rule", () => {
@@ -405,7 +427,7 @@ describe("the editor's credential id with the local store active", () => {
     const first = await saveMcpServer({ layer: "user", previous: null, server }, writers());
     expect(first.savedId).not.toBe(FILES_ID);
     const saved = savedEntry(first);
-    expect(saved).toEqual({ ...server, credential_id: first.savedId });
+    expect(saved).toEqual({ ...server, credential_id: first.savedId, tool_permissions: { v: 1 } });
     await saveMcpServer({ layer: "user", previous: saved, server: { ...saved, enabled: false } }, writers());
     expect(getMcpServer(first.savedId!)?.enabled).toBe(false);
     // The removed server is still restorable.
@@ -477,6 +499,15 @@ describe("This computer MCP saves with the switch off", () => {
     expect(listMcpServers({ includeDeleted: true })).toEqual(rowsBefore);
     expect(reloads).toEqual([]);
     expect(persisted).toEqual([]);
+  });
+
+  it("adds a new server without Ask rules instead of failing, since only the store can keep them", async () => {
+    openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+    setFlag(MCP_LOCAL_STORE_FLAG, "0");
+    const server = { name: "fresh", transport: "http", url: "https://fresh.example.test/mcp" };
+    await saveMcpServer({ layer: "user", previous: null, server, toolPermissions: { v: 1, defaults: { changes: "ask" } } }, writers());
+    expect(userToml()).toContain("fresh.example.test");
+    expect(userToml()).not.toContain("tool_permissions");
   });
 });
 
@@ -582,7 +613,14 @@ describe("moving a This computer server to Zeros with the local store active", (
       .rejects.toThrow("now in Zeros and still on this computer");
   });
 
-  it("refuses tool permissions Zeros can’t hold, and a missing secret value, before uploading", async () => {
+  it("moves group defaults to Zeros now that it enforces them", () => {
+    const row = insertMcpServer({ name: "rules-tracker", transport: "http", url: "https://tracker.example.test/mcp", auth: "none", source: "added",
+      toolPermissions: { defaults: { write: "ask" }, tools: { drop: "off", list: "allow" } } });
+    expect(mcpCloudMaterial(row, undefined).config).toMatchObject({ disabled_tools: ["drop"],
+      tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { drop: "off", list: "allow" } } });
+  });
+
+  it("refuses tool rules on a command server, which would stop it running here, and a missing secret value, before uploading", async () => {
     const row = getMcpServer(FILES_ID)!;
     updateMcpServer(row.id, row.version, { toolPermissions: { tools: { write_file: "off" } } });
     const { calls, upload } = cloud();

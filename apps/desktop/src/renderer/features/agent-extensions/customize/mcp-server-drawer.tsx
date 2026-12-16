@@ -1,7 +1,8 @@
 // The server drawer (Cust-MCP-Drawer, Cust-MCP-Roles): a header with the
 // status and a ··· menu (Edit, Remove), then cards: Use and "This computer
 // only", the account, Used in for servers in every repository, Tools (Off /
-// Allow where the runtime enforces it, otherwise a list), and Metadata last.
+// Ask / Allow by group and by tool where the runtime enforces it, Ask only
+// where something asks; otherwise a list), and Metadata last.
 // Changes save as you go; Edit is its own step with Cancel and Save. A server
 // an admin removed keeps only its notice and Metadata (Cust-MCP-Roles #3).
 
@@ -25,7 +26,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
 import { SETTINGS_CARD_LIST_CLS, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
-import { disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
+import { isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
   cloudSecretChanges,
@@ -37,7 +38,12 @@ import {
   moveConfirmText,
   repositoryAccountChoice,
   statusPill,
+  askEnforced,
+  editableToolRules,
   toolAccessEnforced,
+  toolModeOf,
+  type McpToolGroup,
+  type McpToolMode,
   toolLabel,
   toolText,
   toolsUpdatedText,
@@ -70,10 +76,19 @@ const TOOL_SEARCH_FROM = 12;
 export const TOOL_FIRST = 6;
 /** Long catalogs show this many more at a time. */
 export const TOOL_PAGE = 50;
-const TOOL_OPTIONS = [
+const OFF_ALLOW = [
   { value: "off", label: "Off" },
   { value: "allow", label: "Allow" },
 ] as const;
+const OFF_ASK_ALLOW = [
+  { value: "off", label: "Off" },
+  { value: "ask", label: "Ask" },
+  { value: "allow", label: "Allow" },
+] as const;
+const TOOL_GROUPS: readonly { group: McpToolGroup; label: string; hint: string }[] = [
+  { group: "read_only", label: "Read-only", hint: "Tools the server marks as only reading" },
+  { group: "changes", label: "Can make changes", hint: "Every other tool, unless set below" },
+];
 
 export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere">): string {
   if (row.notUsedHere) return "Not used in this repository";
@@ -115,7 +130,9 @@ const TOOLS_LIST_CLS = "divide-border1 m-0 flex list-none flex-col divide-y p-0 
 
 export interface McpServerDrawerActions {
   onToggle: (enabled: boolean) => void;
-  onToolChange: (tool: string, allow: boolean) => void;
+  onToolChange: (tool: string, mode: McpToolMode) => void;
+  /** The default for a group's tools without their own rule. */
+  onToolGroupChange?: (group: McpToolGroup, mode: McpToolMode) => void;
   onSaveConnection: (draft: Draft) => Promise<boolean>;
   onRemove: () => void;
   onSignIn: () => void;
@@ -148,7 +165,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -161,6 +178,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** A connection check for this server is running. */
   checking?: boolean;
   tools?: readonly string[];
+  /** The names in `tools` the server marks read-only; the rest can make changes. */
+  readOnlyTools?: readonly string[];
   /** When `tools` was read (ms since the epoch), if known (Cust-MCP-States #1). */
   toolsUpdatedAt?: number;
   /** An admin removed this organization server while it was open
@@ -189,8 +208,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   useEffect(() => { setConnection(initial); setFormError(null); }, [initial]);
   const dirty = draftSignature(connection) !== draftSignature(initial);
   const [toolQuery, setToolQuery] = useState("");
-  const disabled = new Set(disabledToolsOf(row.server));
   const toolControls = toolAccessEnforced(row);
+  // Q9: Ask shows wherever something asks before the tool runs.
+  const toolOptions = askEnforced(row) ? OFF_ASK_ALLOW : OFF_ALLOW;
+  const toolRules = editableToolRules(row);
+  const readOnlySet = new Set(readOnlyTools ?? []);
   const toolList = tools ?? [];
   const [toolLimit, setToolLimit] = useState(TOOL_FIRST);
   const toolNeedle = toolQuery.trim().toLowerCase();
@@ -580,6 +602,21 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           <Section title="Tools"
             meta={!toolsShown ? undefined : toolNote && !member ? toolNote : toolsUpdated ?? toolText(toolList.length)}
             hint={toolsShown && toolNote && member ? toolNote : undefined}>
+            {toolsShown && toolControls && toolRules && actions.onToolGroupChange ? (
+              <SettingsList aria-label="Tool groups">
+                {TOOL_GROUPS.map(({ group, label, hint }) => (
+                  <SettingsRow key={group} label={label} hint={hint}>
+                    <SegmentedControl
+                      aria-label={label}
+                      value={toolRules.defaults?.[group] ?? "allow"}
+                      options={toolOptions}
+                      disabled={!editable || busy}
+                      onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
+                    />
+                  </SettingsRow>
+                ))}
+              </SettingsList>
+            ) : null}
             {!toolsShown ? (
               <SettingsList>
                 <SettingsRow label={<span className="text-fg3">{enabled ? "Tools appear after it connects." : "Tools appear when it’s on and connected."}</span>} />
@@ -612,10 +649,10 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                         {toolControls ? (
                           <SegmentedControl
                             aria-label={toolLabel(tool)}
-                            value={disabled.has(tool) ? "off" : "allow"}
-                            options={TOOL_OPTIONS}
+                            value={toolModeOf(row.server, tool, readOnlySet.has(tool))}
+                            options={toolOptions}
                             disabled={!editable || busy}
-                            onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
+                            onValueChange={(value) => actions.onToolChange(tool, value)}
                           />
                         ) : null}
                       </li>

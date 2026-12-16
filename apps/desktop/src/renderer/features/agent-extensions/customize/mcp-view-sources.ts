@@ -52,7 +52,7 @@ import {
   setCloudMcpUsedIn,
   type CloudMcpExtension,
 } from "../mcp-cloud-api";
-import { cloudSecretFields, mcpRowIds } from "./mcp-drawer-model";
+import { cloudSecretFields, mcpRowIds, type McpToolRules } from "./mcp-drawer-model";
 import { rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
@@ -69,6 +69,8 @@ export interface McpRow extends McpAvailability {
   detail?: string;
   toolCount?: number;
   tools?: string[];
+  /** The names in `tools` the server marks read-only. */
+  readOnlyTools?: string[];
   /** Icons the server reported when it connected (gateway servers). */
   icons?: McpServerIconWire[];
   needsAttention: boolean;
@@ -128,7 +130,8 @@ export function localRows(input: {
       canEdit: input.canEdit,
       status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, status?.state),
       detail: (down ? input.gateway?.error : status?.detail) ?? undefined,
-      ...(status?.state === "connected" ? { toolCount: status.tools?.length ?? status.toolCount, ...(status.tools ? { tools: status.tools } : {}) } : {}),
+      ...(status?.state === "connected" ? { toolCount: status.tools?.length ?? status.toolCount, ...(status.tools ? { tools: status.tools } : {}),
+        ...(status.readOnlyTools ? { readOnlyTools: status.readOnlyTools } : {}) } : {}),
       ...(status?.icons?.length ? { icons: status.icons } : {}),
     });
   });
@@ -327,13 +330,14 @@ function nativeScanOwner(bridge: object, execution: string): string {
 
 /** The request a This computer write sends. It never names a workspace, so
  * the runtime client sends it to the Mac engine. */
-export function localWriteParams(input: { repoRoot?: string; previous: RawServer | null; server: RawServer | null; secrets?: McpSecretChanges }) {
+export function localWriteParams(input: { repoRoot?: string; previous: RawServer | null; server: RawServer | null; secrets?: McpSecretChanges; toolPermissions?: McpToolRules | undefined }) {
   return {
     layer: input.repoRoot ? "repo-local" as const : "user" as const,
     ...(input.repoRoot ? { repoRoot: input.repoRoot } : {}),
     previous: input.previous,
     ...(input.server ? { server: input.server } : {}),
     ...(input.secrets ? { secrets: input.secrets } : {}),
+    ...(input.server && input.toolPermissions ? { toolPermissions: input.toolPermissions } : {}),
   };
 }
 

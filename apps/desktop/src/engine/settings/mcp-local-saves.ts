@@ -21,6 +21,7 @@ import {
 import { mcpAccountKey } from "../agents/gateway/credential-key";
 import type { BackendCredentials, OAuthVault } from "../agents/gateway/oauth-provider";
 import type { VaultSnapshot } from "../agents/gateway/vault-persist";
+import { gatewayToolPermissionsFromCloud, needsToolPermissions } from "../agents/gateway/tool-permissions";
 import { MCP_SECRET_SENTINEL, mcpStoredServerSettings } from "../agents/mcp-registry";
 import { GitError } from "../git/errors";
 import {
@@ -155,16 +156,21 @@ function storeError(error: unknown): unknown {
 function matchPrevious(rows: readonly McpServerRecord[], previous: Record<string, unknown>): McpServerRecord {
   const id = typeof previous.credential_id === "string" ? previous.credential_id : undefined;
   const row = id ? rows.find((entry) => entry.id === id) : rows.find((entry) => entry.name === previous.name);
-  if (!row || !sameSavedValue(settingsEntry(row), previous)) throw changed();
+  if (!row) throw changed();
+  // A caller that never read `tool_permissions` (an import, an older editor) compares the rest.
+  const saved = settingsEntry(row);
+  if (!("tool_permissions" in previous)) delete saved.tool_permissions;
+  if (!sameSavedValue(saved, previous)) throw changed();
   return row;
 }
 
 /** The editable columns a settings entry maps to. Tool choices other than Off, the logo and the
  *  repository survive an edit; a command server keeps its tool choices as they were. */
-function rowFields(server: McpSettingsServer, existing: McpServerRecord | null): McpServerPatch {
+function rowFields(server: McpSettingsServer, existing: McpServerRecord | null, edited?: McpSaveInput["toolPermissions"]): McpServerPatch {
   const remote = server.transport !== "stdio" ? server : null;
   let toolPermissions: McpToolPermissions = existing?.toolPermissions ?? {};
-  if (remote) {
+  if (edited) toolPermissions = gatewayToolPermissionsFromCloud(edited) ?? {};
+  else if (remote) {
     const tools = Object.fromEntries(Object.entries(toolPermissions.tools ?? {}).filter(([, value]) => value !== "off"));
     for (const tool of remote.disabled_tools ?? []) tools[tool] = "off";
     toolPermissions = {
@@ -288,7 +294,7 @@ async function saveStored(input: McpSaveInput, server: McpSettingsServer, store:
   // A new server keeps the id the editor minted, so the saved entry is found again by credential_id.
   const id = current?.id ?? (server.credential_id && !getMcpServer(server.credential_id, { includeDeleted: true }) ? server.credential_id : randomUUID());
   const accountId = account?.id ?? (vaultBacked ? randomUUID() : undefined);
-  const fields = rowFields(server, current);
+  const fields = rowFields(server, current, input.toolPermissions);
   const db = openZerosDb();
   const write = () => {
     try {
@@ -344,7 +350,11 @@ async function routeWrite<T>(
 }
 
 export function saveMcpServer(input: McpSaveInput, writers: McpSettingsWriters): Promise<McpStoredSaveResult> {
-  return routeWrite<McpStoredSaveResult>(writers, (commit, serialize) => opMcpSaveServer(input, commit, serialize), (store) => {
+  return routeWrite<McpStoredSaveResult>(writers, (commit, serialize) => {
+    // The settings file has no Ask or group rules. Customize only edits them on store rows, so the one
+    // caller here is a new server's default (D4): it starts with Allow and Off like before.
+    return opMcpSaveServer(input, commit, serialize);
+  }, (store) => {
     const validated = mcpServerSchema.safeParse(input.server);
     if (!validated.success) throw new Error("Invalid MCP configuration. Review the server details.");
     return saveStored(input, validated.data, store);
@@ -440,7 +450,7 @@ export async function purgeExpiredMcpServers(store: McpLocalStoreDeps, now: () =
   });
 }
 
-const MOVE_TOOLS_UNSUPPORTED = "This server’s tool permissions can’t move to Zeros yet.";
+const MOVE_TOOLS_UNSUPPORTED = "This command server’s tool permissions can’t move to Zeros yet.";
 /** The renderer locks these moves too; this refuses one from a stale view (D77). */
 export const MCP_MAC_ONLY_MOVE_ERROR: Record<McpMacOnlyCommand, string> = {
   command: "This server’s command is a file on this Mac, so it stays on this computer.",
@@ -461,12 +471,12 @@ function requiredSecret(value: string | undefined, name: string): string {
 /** A stored server in the control plane's shape, with the values of its secrets from its account's vault entry.
  *  Published-identity sign-in leaves the client id to the host, which names its own Zeros document. */
 export function mcpCloudMaterial(row: McpServerRecord, saved: BackendCredentials | undefined): { config: Record<string, unknown>; secrets: McpCloudSecrets } {
-  const tools = Object.entries(row.toolPermissions.tools ?? {});
-  // The control plane accepts only allowed defaults, and no limits on a command server.
-  if (Object.values(row.toolPermissions.defaults ?? {}).some((mode) => mode !== "allow")
-    || (row.transport === "stdio" && tools.some(([, mode]) => mode !== "allow"))) throw new Error(MOVE_TOOLS_UNSUPPORTED);
+  // A command server with tool rules would stop running in this Mac's chats
+  // (organization-runtime), which can't enforce them until the gateway starts it.
+  if (row.transport === "stdio" && needsToolPermissions(row.transport, row.toolPermissions)) throw new Error(MOVE_TOOLS_UNSUPPORTED);
+  // Carries `tool_permissions` in the control plane's form when it says more than `disabled_tools`.
   const config: Record<string, unknown> = mcpStoredServerSettings(row, false);
-  if (tools.some(([, mode]) => mode === "ask")) config.tool_permissions = { v: 1, tools: Object.fromEntries(tools) };
+  if (!needsToolPermissions(row.transport, row.toolPermissions)) delete config.tool_permissions;
   if (row.oauthClientMode === "metadata") delete config.oauth_client_id;
   const secrets: McpCloudSecrets = {};
   const env = Object.keys(row.env ?? {}).filter((name) => row.env![name] === MCP_SECRET_SENTINEL);

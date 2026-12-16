@@ -116,7 +116,7 @@ export const setCloudMcpUsedIn = (key: string, id: string, repository: string, u
 /** The caller's account for one repository; null returns it to the Default. */
 export const setCloudMcpAccountRepository = (key: string, id: string, repository: string, accountId: string | null) =>
   saveCloudMcpChoice(key, id, "account-repositories", { repository, accountId });
-const probeSchema = z.object({ status: z.enum(["connected", "needs-auth", "failed"]), stages: z.array(z.object({ stage: z.enum(["validation", "transport", "initialize", "tools"]), status: z.enum(["passed", "failed", "needs-auth"]) })), toolCount: z.number().optional(), tools: z.array(z.string()).max(1024).optional(), message: z.string().optional() });
+const probeSchema = z.object({ status: z.enum(["connected", "needs-auth", "failed"]), stages: z.array(z.object({ stage: z.enum(["validation", "transport", "initialize", "tools"]), status: z.enum(["passed", "failed", "needs-auth"]) })), toolCount: z.number().optional(), tools: z.array(z.string()).max(1024).optional(), readOnlyTools: z.array(z.string()).max(1024).optional(), message: z.string().optional() });
 export async function probeCloudMcp(key: string, config: RawServer, secrets: McpSecretChanges, initial: CloudMcpExtension | null, signal: AbortSignal) {
   const organizationId = assertMcpOwnerKey(key);
   const result = await cloudAccountRequest(`${base(organizationId)}/mcp/probe`, probeSchema, { body: {

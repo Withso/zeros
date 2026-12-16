@@ -59,9 +59,9 @@ describe("row builders", () => {
       { name: "fs", command: "npx" },
     ];
     const rows = localRows({ servers, gateway: { running: true, error: null, servers: [
-      { name: "docs", url: "https://docs.example/mcp", state: "connected", toolCount: 2, tools: ["a", "b"], icons: [{ src: "https://docs.example/icon.png" }] },
+      { name: "docs", url: "https://docs.example/mcp", state: "connected", toolCount: 2, tools: ["a", "b"], readOnlyTools: ["a"], icons: [{ src: "https://docs.example/icon.png" }] },
     ] }, view: "local", storage: "local", canEdit: true });
-    expect(rows[0]).toMatchObject({ key: "local:docs", toolCount: 2, tools: ["a", "b"], needsAttention: false, icons: [{ src: "https://docs.example/icon.png" }] });
+    expect(rows[0]).toMatchObject({ key: "local:docs", toolCount: 2, tools: ["a", "b"], readOnlyTools: ["a"], needsAttention: false, icons: [{ src: "https://docs.example/icon.png" }] });
     expect(rows[1]!.icons).toBeUndefined();
     expect(rows[1]!.status.label).toBe("Starts with agent");
     // A status for another URL under the same name is not this server's.
@@ -196,6 +196,10 @@ describe("This computer writes", () => {
     const repo = localWriteParams({ repoRoot: "/Users/me/app", previous: { name: "a" }, server: null });
     expect(repo).toEqual({ layer: "repo-local", repoRoot: "/Users/me/app", previous: { name: "a" } });
     expect(cloudRequestTarget({ type: "WORKSPACE_REQUEST", op: "mcp.deleteServer", params: repo })).toBeNull();
+    // Tool rules (B16) go with a saved server, never with a removal.
+    const rules = { v: 1 as const, defaults: { changes: "ask" as const } };
+    expect(localWriteParams({ previous: null, server: { name: "docs" }, toolPermissions: rules })).toEqual({ layer: "user", previous: null, server: { name: "docs" }, toolPermissions: rules });
+    expect(localWriteParams({ previous: { name: "a" }, server: null, toolPermissions: rules })).toEqual({ layer: "user", previous: { name: "a" } });
   });
 });
 

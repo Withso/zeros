@@ -25,7 +25,8 @@ async function remote(holdDelete = false, pages = [["fixture"]], icons?: { src: 
     const server = new Server({ name: "probe-fixture", version: "1", ...(icons ? { icons } : {}) }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async request => {
       const page = Number(request.params?.cursor ?? 0);
-      return { tools: (pages[page] ?? []).map(name => ({ name, inputSchema: { type: "object" as const } })),
+      return { tools: (pages[page] ?? []).map(name => ({ name, inputSchema: { type: "object" as const },
+        ...(name.startsWith("read_") ? { annotations: { readOnlyHint: true } } : {}) })),
         ...(page + 1 < pages.length ? { nextCursor: String(page + 1) } : {}) };
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
@@ -54,7 +55,7 @@ describe("native MCP connection checks", () => {
   it("reports every discovered name, including disabled tools and later pages", async () => {
     const server = await remote(false, [["read_file"], ["delete_file"]]);
     expect(await probeMcpServer({ ...server.config, disabled_tools: ["delete_file"] }, {}, new OAuthVault()))
-      .toMatchObject({ status: "connected", toolCount: 2, tools: ["read_file", "delete_file"] });
+      .toMatchObject({ status: "connected", toolCount: 2, tools: ["read_file", "delete_file"], readOnlyTools: ["read_file"] });
   });
 
   it("distinguishes an authoritative empty catalog from tools not yet listed", async () => {

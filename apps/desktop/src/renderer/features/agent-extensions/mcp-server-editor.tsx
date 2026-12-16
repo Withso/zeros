@@ -43,6 +43,8 @@ export interface McpProbeResult {
   stages: { stage: "validation" | "transport" | "initialize" | "tools"; status: "passed" | "failed" | "needs-auth" }[];
   toolCount?: number;
   tools?: string[];
+  /** Tools the server marks read-only (`readOnlyHint`); they follow the Read-only group. */
+  readOnlyTools?: string[];
   protocolVersion?: string;
   message?: string;
   /** Icons the server reported when it connected (`serverInfo.icons`). */

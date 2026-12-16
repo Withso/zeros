@@ -75,7 +75,7 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
-import { attentionText, thisComputerOnly, toolText } from "./mcp-drawer-model";
+import { attentionText, NEW_SERVER_TOOL_RULES, thisComputerOnly, editableToolRules, toolAccessEnforced, toolText, withGroupMode, withToolMode, type McpToolGroup, type McpToolMode, type McpToolRules } from "./mcp-drawer-model";
 import {
   canSwitchUsedIn,
   deleteCloudServer,
@@ -471,7 +471,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       if (mounted.current) setBusy(false);
     }
   };
-  const writeRow = (row: McpRow, server: RawServer | null, secrets?: Parameters<typeof writeLocalServer>[2]["secrets"]) => async () => {
+  const writeRow = (row: McpRow, server: RawServer | null, secrets?: Parameters<typeof writeLocalServer>[2]["secrets"], toolPermissions?: McpToolRules) => async () => {
     if (row.storage === "cloud") {
       if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to change this server.");
       // A repository server is admitted against the chosen GitHub placement.
@@ -482,12 +482,25 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     }
     const source = row.repoRoot ? repoLocal : local;
     if (!source.bridge) throw new Error("Connect to the local engine to change this server.");
-    await writeLocalServer(source.bridge, source.execution, { repoRoot: row.repoRoot, previous: row.server, server, secrets });
+    await writeLocalServer(source.bridge, source.execution, { repoRoot: row.repoRoot, previous: row.server, server, secrets, toolPermissions });
     source.refreshGateway();
   };
   const toggle = (row: McpRow, enabled: boolean) => void run(writeRow(row, row.storage === "cloud"
     ? { ...row.server, enabled } : withToggled([row.server], 0, enabled)[0]!), "Couldn’t update this MCP server.");
-  const setTool = (row: McpRow, tool: string, allow: boolean) => void run(writeRow(row, withToolDisabled([row.server], 0, tool, !allow)[0]!), "Couldn’t update this MCP server.");
+  // Zeros servers and This computer servers in Zeros' MCP store save Off,
+  // Ask and Allow as rules; settings-file entries list Off tools.
+  const setToolRules = (row: McpRow, rules: McpToolRules) => void run(row.storage === "cloud"
+    ? writeRow(row, { ...row.server, tool_permissions: rules })
+    : writeRow(row, row.server, undefined, rules), "Couldn’t update this MCP server.");
+  const setTool = (row: McpRow, tool: string, mode: McpToolMode) => {
+    const rules = editableToolRules(row);
+    if (rules) setToolRules(row, withToolMode(rules, tool, mode));
+    else void run(writeRow(row, withToolDisabled([row.server], 0, tool, mode === "off")[0]!), "Couldn’t update this MCP server.");
+  };
+  const setToolGroup = (row: McpRow, group: McpToolGroup, mode: McpToolMode) => {
+    const rules = editableToolRules(row);
+    if (rules) setToolRules(row, withGroupMode(rules, group, mode));
+  };
   // Removing takes effect at once (D3). This computer servers in the local
   // store, and Zeros servers on a control plane that keeps them (D75), are
   // kept, so Undo brings back their secrets and sign-ins (D50). An older
@@ -666,7 +679,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(toCloud ? addTargetRows : localRows), persist: async (server, secrets) => {
       if (toCloud) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
-        const saved = await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config: server, secrets });
+        // D4: a new server's changing tools ask first, where something asks.
+        const config = toolAccessEnforced({ storage: "cloud", server }) ? { ...server, tool_permissions: NEW_SERVER_TOOL_RULES } : server;
+        const saved = await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config, secrets });
         // Share: "Members can turn it off" unticked requires it (Cust-MCP-Edit-flows #2).
         // The server is saved either way: a failed flag says so and moves on to
         // its drawer, where the switch can be set again, rather than Share twice.
@@ -683,6 +698,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       if (draft.transport === "stdio" && draft.cwd.trim()) await bridgeMcpValidateWorkingDirectory(source.bridge, draft.cwd.trim(), repoProject?.repoRoot);
       await writeLocalServer(source.bridge, source.execution, {
         repoRoot: targetView === "local" ? undefined : repoProject?.repoRoot, previous: null, server: { ...server, credential_id: crypto.randomUUID() }, secrets,
+        ...(toolAccessEnforced({ storage: "local", server }) ? { toolPermissions: NEW_SERVER_TOOL_RULES } : {}),
       });
       source.refreshGateway();
     } });
@@ -1196,6 +1212,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             signingIn={signIn.signingIn === openRow.key}
             signInWaiting={signIn.busy && signIn.signingIn !== openRow.key}
             tools={openRow.tools ?? lastCheck?.tools}
+            readOnlyTools={openRow.tools ? openRow.readOnlyTools : lastCheck?.readOnlyTools}
             toolsUpdatedAt={openRow.tools ? openLocalSource?.gatewayUpdatedAt : checkKey ? mcpConnectionCache.getSnapshot(checkKey).updatedAt : undefined}
             checking={checking === openRow.key}
             placement={thisComputerOnly(openRow, placementContext)}
@@ -1204,7 +1221,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             noBrowser={noBrowserHere ? { url: signIn.headless!.url, busy: signIn.headlessBusy, onComplete: (code) => void signIn.completeHeadless(code) } : null}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),
-              onToolChange: (tool, allow) => setTool(openRow, tool, allow),
+              onToolChange: (tool, mode) => setTool(openRow, tool, mode),
+              onToolGroupChange: (group, mode) => setToolGroup(openRow, group, mode),
               onSaveConnection: (draft) => saveConnection(openRow, draft),
               onRemove: () => remove(openRow),
               onSignIn: () => {

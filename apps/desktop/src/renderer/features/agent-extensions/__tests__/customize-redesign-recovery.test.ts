@@ -494,6 +494,8 @@ describe("member choices and repository views in the redesign", () => {
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Add and sign in")!.click());
     await flush();
     expect(fixture.saved).toEqual([expect.objectContaining({ owner: offered ? "organization" : "user", repository: "acme/app" })]);
+    // D4: a new server's changing tools ask first.
+    expect(fixture.saved[0]).toMatchObject({ config: { tool_permissions: { v: 1, defaults: { changes: "ask" } } } });
   });
 });
 

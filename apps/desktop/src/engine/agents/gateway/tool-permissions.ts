@@ -46,3 +46,27 @@ export function gatewayToolPermissionsFromCloud(permissions: {
   if (!Object.keys(defaults).length && !tools) return undefined;
   return { ...(Object.keys(defaults).length ? { defaults } : {}), ...(tools ? { tools } : {}) };
 }
+
+/** The control plane's form, which Customize edits for every placement. */
+export interface CloudToolPermissions {
+  v: 1;
+  defaults?: { read_only?: McpToolMode; changes?: McpToolMode };
+  tools?: Record<string, McpToolMode>;
+}
+
+export function cloudToolPermissions(permissions: GatewayToolPermissions): CloudToolPermissions {
+  const defaults = {
+    ...(permissions.defaults?.read ? { read_only: permissions.defaults.read } : {}),
+    ...(permissions.defaults?.write ? { changes: permissions.defaults.write } : {}),
+  };
+  const tools = permissions.tools && Object.keys(permissions.tools).length ? { ...permissions.tools } : undefined;
+  return { v: 1, ...(Object.keys(defaults).length ? { defaults } : {}), ...(tools ? { tools } : {}) };
+}
+
+/** Rules `disabled_tools` can't show: a default other than Allow, Ask, an
+ * Allow that overrides a default, or any rule on a command server. */
+export function needsToolPermissions(transport: string, permissions: GatewayToolPermissions): boolean {
+  if (Object.values(permissions.defaults ?? {}).some((mode) => mode !== undefined && mode !== "allow")) return true;
+  const modes = Object.values(permissions.tools ?? {});
+  return transport === "stdio" ? modes.some((mode) => mode !== "allow") : modes.some((mode) => mode !== "off");
+}
