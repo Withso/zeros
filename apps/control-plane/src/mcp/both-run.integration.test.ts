@@ -78,6 +78,15 @@ d("organization MCP both run", () => {
       disabled_tools: ["delete"], tool_permissions: { v: 1, tools: { delete: "off", create: "ask" } } }] });
   });
 
+  it("leaves out a server with defaults or stdio tool rules for a desktop that cannot enforce them (B16)", async () => {
+    const defaults = await put(admin, "organization", { ...own, name: "defaults", tool_permissions: { v: 1, defaults: { changes: "ask" } } });
+    const process = await put(admin, "organization", { name: "process", transport: "stdio", command: "server", tool_permissions: { v: 1, tools: { drop: "off" } } });
+    expect((await resolve(member)).body).toEqual({ servers: [] });
+    const ids = ((await resolve(member, "tool-permissions-v1")).body as { servers: { id: string; tool_permissions?: unknown }[] }).servers;
+    expect(ids).toEqual(expect.arrayContaining([expect.objectContaining({ id: defaults, tool_permissions: { v: 1, defaults: { changes: "ask" } } }),
+      expect.objectContaining({ id: process, tool_permissions: { v: 1, tools: { drop: "off" } } })]));
+  });
+
   it("runs both with both-run-v1, the organization's named by its owner with its own tool rules and account", async () => {
     store.bothRun = true;
     const sharedId = await put(admin, "organization", shared), ownId = await put(member, "user", own);

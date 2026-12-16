@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { McpUuidSchema } from "../cloud/contract.js";
 import { rateLimit } from "../ratelimit.js";
-import { McpRepositorySchema } from "./model.js";
+import { legacyRuntimeMcpServers, McpRepositorySchema } from "./model.js";
 import { McpOAuth } from "./oauth.js";
 import { MCP_CALLBACK_PATH, MCP_CLIENT_PATH, clientMetadataDocument } from "./oauth-provider.js";
 import { probeMcp } from "./probe.js";
@@ -26,7 +26,8 @@ const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 /** `tool-permissions-v1`, on resolve: the desktop asks before a tool set to
  * Ask runs, so it gets `tool_permissions` and Ask is left out of
- * `disabled_tools`. Without it Ask arrives as Off. */
+ * `disabled_tools`. Without it Ask arrives as Off, and a server with a
+ * default other than Allow or stdio tool rules is left out. */
 export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
 const resolveFeatures = (c: Context) => new Set((c.req.header(MCP_RESOLVE_FEATURES_HEADER) ?? "").split(",").map(value => value.trim()).filter(Boolean));
 const githubPlacement = (c: Context) => {
@@ -54,9 +55,11 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
   app.post(`${base}/mcp/resolve`, async c => {
     const input = await body(c, z.object({ repository: McpRepositorySchema, runtime }).strict());
     const features = resolveFeatures(c);
+    const toolPermissions = features.has(MCP_TOOL_PERMISSIONS_FEATURE);
     const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository, undefined, undefined,
-      { bothRun: features.has("both-run-v1"), toolPermissions: features.has(MCP_TOOL_PERMISSIONS_FEATURE) });
-    return c.json({ servers: resolution.servers, ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}),
+      { bothRun: features.has("both-run-v1"), toolPermissions });
+    return c.json({ servers: toolPermissions ? resolution.servers : legacyRuntimeMcpServers(resolution.servers),
+      ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}),
       ...(features.has("both-run-local-v1") && store.bothRun && features.has("both-run-v1") ? { bothRun: true } : {}) });
   });
   app.post(`${base}/mcp/probe`, rateLimit("mcp-probe", 10, 60_000), async c =>

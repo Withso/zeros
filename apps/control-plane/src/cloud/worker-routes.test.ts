@@ -750,6 +750,20 @@ it("delivers MCP only to feature-advertising workers over both HTTP config carri
   }
 });
 
+it("delivers tool rules only to workers that enforce them, over both HTTP config carriers (B16)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const ask = { id: randomUUID(), name: "ask", transport: "http" as const, url: "https://ask.example.test", disabled_tools: ["write"], tool_permissions: { v: 1 as const, tools: { write: "ask" as const } } };
+  const defaults = { id: randomUUID(), name: "defaults", transport: "http" as const, url: "https://defaults.example.test", tool_permissions: { v: 1 as const, defaults: { changes: "ask" as const } } };
+  const process = { id: randomUUID(), name: "process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const, tools: { drop: "off" as const } } };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers: [ask, defaults, process] });
+  const { tool_permissions: _permissions, ...legacy } = ask;
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1" })).json()).config.mcpServers).toEqual([legacy]);
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1,mcp-tool-permissions-v1" })).json()).config.mcpServers)
+      .toEqual([ask, defaults, process]);
+  }
+});
+
 it("delivers the servers a running turn may keep only to workers that support it, over both HTTP config carriers (D87)", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   const mcpServers = [{ id: randomUUID(), name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpKeepRunning = [randomUUID()];

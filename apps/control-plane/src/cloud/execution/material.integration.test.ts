@@ -142,6 +142,22 @@ database("execution material ownership and pins", () => {
       .toBe(lease.environment.versionId);
   });
 
+  it("leases tool rules only to a worker that enforces them, leaving out what an older one cannot (B16)", async () => {
+    const mcp = new McpStore(pool, f.keys, async () => []);
+    const put = (config: Record<string, unknown>) => mcp.put(f.organizationId, f.viewer.id, randomUUID(), {
+      kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: config as never });
+    const process = await put({ name: "process", transport: "stdio", command: "fixture-server", tool_permissions: { v: 1, tools: { drop: "off" } } });
+    const remote = await put({ name: "remote", transport: "http", url: "https://tools.example.test/mcp", tool_permissions: { v: 1, tools: { write: "ask" } } });
+    await ready(); const active = await turn();
+    const leased = async (features?: string) => ((await (await f.worker("turn-lease", active.lease, features ? { features } : {})).json()).mcpServers as { id: string }[])
+      .sort((a, b) => a.id.localeCompare(b.id));
+    expect(await leased()).toEqual([{ id: remote.id, name: "remote", transport: "http", url: "https://tools.example.test/mcp", auth: "none", disabled_tools: ["write"] }]);
+    expect(await leased(`${f.features},mcp-tool-permissions-v1`)).toEqual([
+      { id: process.id, name: "process", transport: "stdio", command: "fixture-server", tool_permissions: { v: 1, tools: { drop: "off" } } },
+      { id: remote.id, name: "remote", transport: "http", url: "https://tools.example.test/mcp", auth: "none", disabled_tools: ["write"], tool_permissions: { v: 1, tools: { write: "ask" } } },
+    ].sort((a, b) => a.id.localeCompare(b.id)));
+  });
+
   it("selects only this sender's MCP servers and revokes on their definition change", async () => {
     const mcp = new McpStore(pool, f.keys, async () => []);
     const put = (user = f.creator, owner: "organization" | "user" = "user") => mcp.put(f.organizationId, user.id, randomUUID(), {

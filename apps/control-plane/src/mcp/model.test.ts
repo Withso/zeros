@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { McpConfigSchema, mcpBothRunNames, mcpOrganizationNameSuffix, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
+import { McpConfigSchema, legacyRuntimeMcpServers, mcpBothRunNames, mcpOrganizationNameSuffix, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
   reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS, assertMcpCommandRunsInCloud } from "./model.js";
 
 describe("organization MCP configuration", () => {
@@ -219,12 +219,44 @@ describe("organization MCP configuration", () => {
       expect(reconcileToolPermissions(parse(cleared), stored)).toEqual(remote);
     });
 
-    it("rejects tool rules no consumer enforces yet", () => {
+    it("stores group defaults and stdio tool rules now that runtimes enforce them (B16)", () => {
       const stdio = { name: "s", transport: "stdio" as const, command: "server" };
-      for (const config of [{ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" } } }, { ...remote, tool_permissions: { v: 1, defaults: { read_only: "off" } } },
-        { ...stdio, tool_permissions: { v: 1, tools: { drop: "ask" } } }, { ...stdio, tool_permissions: { v: 1, tools: { drop: "off" } } }])
-        expect(() => reconcileToolPermissions(parse(config))).toThrow(expect.objectContaining({ status: 422, code: "mcp_tool_permission_unsupported" }));
+      expect(reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, defaults: { read_only: "allow", changes: "ask" } } })))
+        .toEqual({ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" } } });
+      // Under a default other than Allow, an Allow rule is an exception and is kept.
+      expect(reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, defaults: { read_only: "off" }, tools: { a: "allow", drop: "off" } } })))
+        .toEqual({ ...remote, tool_permissions: { v: 1, defaults: { read_only: "off" }, tools: { a: "allow", drop: "off" } }, disabled_tools: ["drop"] });
+      for (const mode of ["ask", "off"] as const)
+        expect(reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, tools: { drop: mode, keep: "allow" } } })))
+          .toEqual({ ...stdio, tool_permissions: { v: 1, tools: { drop: mode } } });
+      expect(reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, defaults: { changes: "ask" } } })))
+        .toEqual({ ...stdio, tool_permissions: { v: 1, defaults: { changes: "ask" } } });
       expect(reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, defaults: { changes: "allow" }, tools: { a: "allow" } } }))).toEqual(stdio);
+    });
+
+    it("keeps defaults and stdio rules through an older editor's save", () => {
+      const stdio = { name: "s", transport: "stdio" as const, command: "server" };
+      const stored = reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { drop: "off" } } }));
+      expect(reconcileToolPermissions(parse({ ...remote, disabled_tools: ["drop", "new"] }), stored))
+        .toEqual({ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { drop: "off", new: "off" } }, disabled_tools: ["drop", "new"] });
+      const process = reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, tools: { drop: "off" } } }));
+      expect(reconcileToolPermissions(parse({ ...stdio, args: ["--fast"] }), process)).toEqual({ ...stdio, args: ["--fast"], tool_permissions: { v: 1, tools: { drop: "off" } } });
+    });
+
+    it("leaves out, for a consumer that cannot read tool permissions, every server whose rules disabled_tools cannot carry", () => {
+      const id = "11111111-1111-4111-8111-111111111111";
+      const servers = [
+        { id, name: "plain", transport: "http" as const, url: "https://a.test/mcp", disabled_tools: ["write", "drop"], tool_permissions: { v: 1 as const, tools: { write: "ask" as const, drop: "off" as const } } },
+        { id, name: "defaults", transport: "http" as const, url: "https://b.test/mcp", tool_permissions: { v: 1 as const, defaults: { changes: "ask" as const } } },
+        { id, name: "process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const, tools: { drop: "off" as const } } },
+        { id, name: "open-process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const } },
+        { id, name: "legacy", transport: "sse" as const, url: "https://c.test/mcp" },
+      ];
+      expect(legacyRuntimeMcpServers(servers)).toEqual([
+        { id, name: "plain", transport: "http", url: "https://a.test/mcp", disabled_tools: ["write", "drop"] },
+        { id, name: "open-process", transport: "stdio", command: "server" },
+        { id, name: "legacy", transport: "sse", url: "https://c.test/mcp" },
+      ]);
     });
 
     it("drops a legacy __proto__ entry and names the tool limit", () => {
