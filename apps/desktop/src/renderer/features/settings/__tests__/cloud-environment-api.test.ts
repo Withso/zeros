@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({ user: "user-a", epoch: 1, organization: "11111111-1111-4111-8111-111111111111",
-  member: true, listeners: new Set<() => void>(), request: vi.fn() }));
+  member: true, listeners: new Set<() => void>(), request: vi.fn(), native: vi.fn() }));
 vi.mock("../../team/control-plane", () => ({ CONTROL_PLANE_URL: "https://control.example.test" }));
 vi.mock("../../team/active-team", () => ({ getActiveTeamId: () => f.organization,
   subscribeActiveTeam: (callback: () => void) => { f.listeners.add(callback); return () => f.listeners.delete(callback); } }));
@@ -12,9 +12,10 @@ vi.mock("../../team/team-store", () => ({
   subscribeOrganizationSnapshots: (callback: () => void) => { f.listeners.add(callback); return () => f.listeners.delete(callback); },
 }));
 vi.mock("../../../platform/cloud-workspaces", () => ({ cloudAccountRequest: f.request }));
+vi.mock("../../../platform/runtime", () => ({ nativeInvoke: f.native }));
 
-import { cloudEnvironmentCache, cloudEnvironmentKey, cloudEnvironmentError, readCloudEnvironment,
-  saveCloudEnvironment, saveCloudEnvironmentFile } from "../cloud-environment-api";
+import { cloudEnvironmentCache, cloudEnvironmentKey, cloudEnvironmentError, copyLocalVariables, listLocalVariables,
+  readCloudEnvironment, saveCloudEnvironment, saveCloudEnvironmentFile } from "../cloud-environment-api";
 
 const repository = { id: "123", owner: "team", name: "project" };
 const metadata = (revision = 1) => ({ repositoryId: "123", revision, versionId: "22222222-2222-4222-8222-222222222222",
@@ -23,7 +24,7 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 const notify = () => { for (const callback of f.listeners) callback(); };
 
 beforeEach(() => { f.user = "user-a"; f.epoch++; f.organization = "11111111-1111-4111-8111-111111111111"; f.member = true;
-  f.request.mockReset(); f.request.mockImplementation(async (_path, schema) => schema.parse({ environment: metadata() })); });
+  f.native.mockReset(); f.request.mockReset(); f.request.mockImplementation(async (_path, schema) => schema.parse({ environment: metadata() })); });
 
 describe("creator-private cloud environment settings", () => {
   it("sends values only in the explicit PATCH and caches metadata only", async () => {
@@ -88,5 +89,23 @@ describe("creator-private cloud environment settings", () => {
     const canary = "synthetic-app-canary";
     expect(cloudEnvironmentError(Object.assign(new Error(canary), { code: "cloud_environment_changed" }))).toContain("changed elsewhere");
     expect(cloudEnvironmentError(new Error(canary)).includes(canary)).toBe(false);
+  });
+  it("copies Local variables by name through main and caches only metadata", async () => {
+    const key = cloudEnvironmentKey(f.organization, repository);
+    f.native.mockResolvedValueOnce({ ok: true, variables: [{ name: "APP_KEY", tooLarge: false, pointsToThisMac: false }] });
+    expect(await listLocalVariables()).toEqual([{ name: "APP_KEY", tooLarge: false, pointsToThisMac: false }]);
+    f.native.mockResolvedValueOnce({ ok: true, variables: [{ name: "APP_KEY", tooLarge: false, pointsToThisMac: false, value: "synthetic" }] });
+    await expect(listLocalVariables()).rejects.toThrow();
+    f.native.mockResolvedValueOnce({ ok: true, environment: metadata(2) });
+    expect((await copyLocalVariables(key, 1, ["APP_KEY"])).revision).toBe(2);
+    const [command, args] = f.native.mock.calls.at(-1) as [string, Record<string, unknown>];
+    expect(command).toBe("cloud_environment_local");
+    expect(args).toEqual({ action: "copy", organizationId: f.organization, repositoryId: "123", repository: "team/project",
+      expectedRevision: 1, operationId: expect.any(String), names: ["APP_KEY"] });
+    expect(cloudEnvironmentCache.getSnapshot(key).data?.revision).toBe(2);
+    expect(f.request).not.toHaveBeenCalled();
+    f.native.mockResolvedValueOnce({ ok: false, code: "local_environment_changed" });
+    const failure = await copyLocalVariables(key, 2, ["APP_KEY"]).catch((error: unknown) => error);
+    expect(cloudEnvironmentError(failure)).toBe("Your Local variables changed. Reopen the list and try again.");
   });
 });
