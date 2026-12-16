@@ -55,6 +55,10 @@ import {
   customizeViewKey,
   customizeViewOwner,
   CUSTOMIZE_VIEW_OWNERS_KEY,
+  decodeMovedToMyself,
+  MOVED_TO_MYSELF_KEY,
+  rememberMovedToMyself,
+  settledMovedToMyself,
   decodeGithubPlacement,
   findDuplicateAddress,
   githubRepoOfView,
@@ -79,7 +83,8 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
-import { changeLocalMcpAccount, localAccountServerId, refreshLocalMcpAccounts, useLocalMcpAccounts, type LocalMcpAccountChange } from "./mcp-local-accounts";
+import { changeLocalMcpAccount, localAccountServerId, localMcpAccountsSnapshot, refreshLocalMcpAccounts, useLocalMcpAccounts, type LocalMcpAccountChange } from "./mcp-local-accounts";
+import { signInAccount as accountOfSignIn } from "./mcp-accounts-model";
 import { attentionText, cloudMcpCallbackUrl, localUsedInChoices, mcpSourceText, moveNameClash, NEW_SERVER_TOOL_RULES, thisComputerOnly, editableToolRules, toolAccessEnforced, toolText, withGroupMode, withToolMode, type McpToolGroup, type McpToolMode, type McpToolRules } from "./mcp-drawer-model";
 import {
   canSwitchLocalUsedIn,
@@ -232,6 +237,14 @@ export function moveRowFocus(container: HTMLElement | null, from: Element, key: 
 
 type Opened = { kind: "server"; owner: string; key: string } | { kind: "add"; owner: string; view: CustomizeViewId; step?: "import" };
 
+/** The open pages' moved-key states: a save reaches every page, not only the one that saved. */
+const movedToCloudListeners = new Set<(keys: readonly string[]) => void>();
+function saveMovedToMyself(change: (keys: readonly string[]) => readonly string[]): void {
+  const next = change(decodeMovedToMyself(getSetting<unknown>(MOVED_TO_MYSELF_KEY, [])));
+  setSetting(MOVED_TO_MYSELF_KEY, next);
+  for (const listener of movedToCloudListeners) listener(next);
+}
+
 /** The redesigned Customize page (dev channel). */
 export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -278,8 +291,20 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const [moving, setMoving] = useState<{ owner: string; key: string; row: McpRow } | null>(null);
   // Servers moved to Myself from This computer while this page is open: their
   // sign-ins here weren't uploaded, so they ask once for cloud chats (Cust-MCP-RunsIn #4).
-  const [movedToCloud, setMovedToCloud] = useState<ReadonlySet<string>>(() => new Set());
+  // Kept on this device until the sign-in lands, as it waits in Needs attention.
+  const [movedToCloud, setMovedToCloud] = useState<readonly string[]>(() => decodeMovedToMyself(getSetting<unknown>(MOVED_TO_MYSELF_KEY, [])));
+  // Read and written through the setting, so a move that lands after the page closed is kept too,
+  // and shown by the page open when it lands (another owner's page may have started it).
+  useEffect(() => {
+    movedToCloudListeners.add(setMovedToCloud);
+    return () => { movedToCloudListeners.delete(setMovedToCloud); };
+  }, []);
   const cloud = useCloudMcpSource({ organizationId: signedIn ? cloudOrganization?.id ?? null : null, githubPlacement, active: mcpActive, editable: online });
+  useEffect(() => {
+    if (!cloud.data) return;
+    const settled = new Set(settledMovedToMyself(movedToCloud, cloud.rows));
+    if (settled.size) saveMovedToMyself((keys) => keys.filter((key) => !settled.has(key)));
+  }, [cloud.data, cloud.rows, movedToCloud]);
   const offline = !online || (!!cloud.error && !!cloud.data);
   const [warmRepos, setWarmRepos] = useState(false);
   const rawGithub = typeof raw === "string" && raw.startsWith("gh:");
@@ -353,7 +378,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // ── Rows per view ──
   const githubRepo = githubRepoOfView(view);
   const cloudRows = useMemo(() => !signedIn ? []
-    : movedToCloud.size ? cloud.rows.map((row) => movedToCloud.has(row.key) ? { ...row, movedToCloud: true } : row) : cloud.rows,
+    : movedToCloud.length ? cloud.rows.map((row) => movedToCloud.includes(row.key) ? { ...row, movedToCloud: true } : row) : cloud.rows,
   [signedIn, cloud.rows, movedToCloud]);
   // A checkout on this Mac lists what its organization repository gets too
   // (D84), once the organization knows the repository its origin names: in
@@ -634,7 +659,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           ? await moveCloudServerToLocal(bridge, local.execution, { key: cloudKey, row, secrets, ...(rename !== undefined ? { name: rename } : {}) })
           : await moveLocalServerToCloud(bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloudKey, ...(rename !== undefined ? { name: rename } : {}) });
         local.refreshGateway();
-        if (!toThisComputer && mounted.current) setMovedToCloud((keys) => new Set(keys).add(key));
+        if (!toThisComputer) saveMovedToMyself((keys) => rememberMovedToMyself(keys, key));
         toast.success(toThisComputer ? `${name} moved to This computer` : `${name} moved to Myself`);
         // This computer's list is primed by the write; Myself lists the server once Zeros is read again.
         let arrived = true;
@@ -701,14 +726,14 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (row.storage === "local" || row.storage === "repo-local") return localAccountActions(row);
     const ownerKey = cloud.key, extension = row.cloud;
     if (row.storage !== "cloud" || !ownerKey || !extension) return undefined;
-    const signInAccount = (accountId: string) => {
+    const signInAccount = (accountId: string, added = false) => {
       const target = signInTarget(row);
-      if (target?.kind === "cloud") void signIn.signIn({ ...target, extension, accountId });
+      if (target?.kind === "cloud") void signIn.signIn({ ...target, extension, accountId, account: accountOfSignIn(extension.accounts, accountId, added) });
     };
     const repositoryKey = cloud.repositoryKey;
     return {
-      onSignIn: signInAccount,
-      onAdd: () => void run(async () => { signInAccount((await addCloudMcpAccount(ownerKey, extension.id)).id); }, "Couldn’t add an account."),
+      onSignIn: (accountId) => signInAccount(accountId),
+      onAdd: () => void run(async () => { signInAccount((await addCloudMcpAccount(ownerKey, extension.id)).id, true); }, "Couldn’t add an account."),
       onMakeDefault: (accountId) => void run(async () => { await updateCloudMcpAccount(ownerKey, extension.id, accountId, { isDefault: true }); },
         "Couldn’t change the default account."),
       onRename: (accountId, label) => void run(async () => { await updateCloudMcpAccount(ownerKey, extension.id, accountId, { label }); }, "Couldn’t rename this account."),
@@ -735,13 +760,14 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       source.refreshGateway();
       return added;
     };
-    const signInAccount = (accountId: string) => {
+    const signInAccount = (accountId: string, added = false) => {
       const target = signInTarget(row);
-      if (target?.kind === "local") void signIn.signIn({ ...target, accountId, onSignedIn: () => refreshLocalMcpAccounts(execution, id) });
+      if (target?.kind === "local") void signIn.signIn({ ...target, accountId,
+        account: accountOfSignIn(localMcpAccountsSnapshot(execution, id)?.accounts, accountId, added), onSignedIn: () => refreshLocalMcpAccounts(execution, id) });
     };
     return {
-      onSignIn: signInAccount,
-      onAdd: () => void run(async () => { const added = await change({ action: "add" }); if (added) signInAccount(added); }, "Couldn’t add an account."),
+      onSignIn: (accountId) => signInAccount(accountId),
+      onAdd: () => void run(async () => { const added = await change({ action: "add" }); if (added) signInAccount(added, true); }, "Couldn’t add an account."),
       onMakeDefault: (accountId) => void run(async () => { await change({ action: "makeDefault", accountId }); }, "Couldn’t change the default account."),
       onRename: (accountId, label) => void run(async () => { await change({ action: "rename", accountId, label }); }, "Couldn’t rename this account."),
       onRemove: (accountId) => void run(async () => { await change({ action: "remove", accountId }); }, "Couldn’t remove this account."),
