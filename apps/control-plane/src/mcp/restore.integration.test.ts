@@ -251,6 +251,7 @@ d("removing and restoring a Zeros MCP server", () => {
     const dropped = [
       "organization_mcp_oauth_attempts", // a sign-in under way; it expires within minutes anyway
       "organization_mcp_checks", // a check is of one revision; restore brings the server back at the next one
+      "organization_mcp_sign_in_problems", // why a sign-in can't be used; the next sign-in says again
     ];
     const children = (await pool.query<{ name: string }>(`WITH RECURSIVE below(name) AS (
         SELECT 'organization_extensions'::text

@@ -23,6 +23,8 @@ export interface McpRow {
   created_by_name?: string | null;
   /** Read with the row: the caller's last check of this revision (organization_mcp_checks). */
   last_check?: { status: McpLastCheck["status"]; tool_count: number | null; failed_stage: McpLastCheck["failedStage"] | null; checked_at: string } | null;
+  /** List and present only: why the caller's sign-in can't be used (MCP_SIGN_IN_REASON). */
+  sign_in_reason?: McpSignInReason | null;
   /** Resolve only: the caller's choices for the repository resolved. */
   turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null; default_account_id?: string | null; required?: boolean;
 }
@@ -39,7 +41,11 @@ export interface McpLastCheck {
 }
 export interface McpExtension {
   id: string; kind: "mcp"; owner: "organization" | "user"; repository: string | null; revision: number; config: McpConfig;
-  secrets: McpRow["secret_names"]; canEdit: boolean; updatedAt: string; oauth: { status: "connected" | "needs-auth" };
+  secrets: McpRow["secret_names"]; canEdit: boolean; updatedAt: string;
+  /** `status` is the Default account's. `reason`, while it needs sign-in: the
+   * Default's sign-in expired, or no sign-in can work as configured (D33
+   * "client", D34 "redirect"). Clients in the field parse `oauth` loosely and ignore it. */
+  oauth: { status: "connected" | "needs-auth"; reason?: McpSignInReason };
   /** The drawer's Source line. Clients in the field parse this response
    * loosely and ignore both. `createdBy` is null when nobody is recorded: a
    * shared server saved before authors were (migration 0322). */
@@ -135,13 +141,26 @@ const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts
     id: row.id, kind: row.kind, owner: row.owner_user_id ? "user" : "organization", repository: row.repository,
     revision: row.revision, config: withToolPermissions(McpConfigSchema.parse(row.config)), secrets: row.secret_names,
     canEdit: row.owner_user_id === userId || (row.owner_user_id === null && roleAtLeast(role, "admin")),
-    updatedAt: row.updated_at.toISOString(), oauth: { status: (fallback ? fallback.status === "connected" : row.connected) ? "connected" : "needs-auth" },
+    updatedAt: row.updated_at.toISOString(),
+    oauth: (fallback ? fallback.status === "connected" : row.connected) ? { status: "connected" }
+      : { status: "needs-auth", ...(row.sign_in_reason ? { reason: row.sign_in_reason } : {}) },
     accounts, ...choices,
     createdAt: row.created_at.toISOString(),
     createdBy: authorOf(row) ? { you: authorOf(row) === userId, name: row.created_by_name ?? null } : null,
     lastCheck: lastCheckOf(row),
   };
 };
+export type McpSignInReason = "expired" | "client" | "redirect";
+/** Why the caller ($2) can't use their Default sign-in to server `e`: a
+ * recorded problem for its current definition, else a Default grant that ran
+ * out (an access-only token past expiry, or a renewal that never finished). */
+const MCP_SIGN_IN_REASON = `coalesce((SELECT p.problem FROM organization_mcp_sign_in_problems p
+    WHERE p.extension_id=e.id AND p.owner_user_id=$2 AND p.binding=e.oauth_binding),
+  CASE WHEN EXISTS(SELECT 1 FROM organization_mcp_oauth g LEFT JOIN organization_mcp_accounts a ON a.id=g.account_id
+      WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.binding=e.oauth_binding AND (g.account_id IS NULL OR a.is_default))
+    OR EXISTS(SELECT 1 FROM organization_mcp_account_grants n JOIN organization_mcp_accounts a ON a.id=n.account_id
+      WHERE n.extension_id=e.id AND n.owner_user_id=$2 AND n.binding=e.oauth_binding AND a.is_default)
+    THEN 'expired' END)`;
 const connected = MCP_GRANT_CONNECTED;
 /** How long a removed server can be restored (migration 0316). */
 export const MCP_RESTORE_DAYS = 30;
@@ -302,7 +321,7 @@ export class McpStore {
       const result = await tx.query<McpRow>(`SELECT e.*, EXISTS(SELECT 1 FROM organization_mcp_oauth g
         WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.binding=e.oauth_binding AND ${connected}) AS connected,
         EXISTS(SELECT 1 FROM organization_mcp_oauth g WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.account_id IS NULL) AS legacy_grant,
-        ${AUTHOR_NAME}, ${lastCheckSql("$2")}
+        ${AUTHOR_NAME}, ${lastCheckSql("$2")}, ${MCP_SIGN_IN_REASON} AS sign_in_reason
         FROM organization_extensions e WHERE e.org_id=$1 AND (e.owner_user_id IS NULL OR e.owner_user_id=$2)
         ORDER BY e.created_at,e.id LIMIT 129`, [organizationId, userId]);
       if (result.rows.length > 128) throw new HttpError(409, "mcp_limit", "Too many MCP configurations");
@@ -756,6 +775,8 @@ export class McpStore {
     row.last_check = extra?.last_check ?? null;
     row.connected = (await tx.query<{ connected: boolean }>(`SELECT EXISTS(SELECT 1 FROM organization_mcp_oauth g
       WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.binding=$3 AND ${connected}) AS connected`, [id, userId, row.oauth_binding])).rows[0]!.connected;
+    row.sign_in_reason = (await tx.query<{ sign_in_reason: McpSignInReason | null }>(`SELECT ${MCP_SIGN_IN_REASON} AS sign_in_reason
+      FROM (SELECT $1::uuid AS id, $3::text AS oauth_binding) e`, [id, userId, row.oauth_binding])).rows[0]!.sign_in_reason;
     // As in list: a sign-in an older replica saved has no account yet.
     if ((await tx.query("SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id IS NULL", [id, userId])).rowCount)
       await defaultMcpAccount(tx, id, row.org_id, userId);

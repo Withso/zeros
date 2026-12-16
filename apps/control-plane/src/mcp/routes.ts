@@ -9,6 +9,7 @@ import { McpRepositorySchema } from "./model.js";
 import { McpOAuth } from "./oauth.js";
 import { MCP_CALLBACK_PATH, MCP_CLIENT_PATH, clientMetadataDocument } from "./oauth-provider.js";
 import { probeMcp } from "./probe.js";
+import { MCP_SIGN_IN_PAGE_CSP, mcpSignInPage } from "./sign-in-page.js";
 import { McpStore } from "./store.js";
 
 const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted: z.literal(true) }).strict();
@@ -124,11 +125,16 @@ export function createMcpPublicRoutes(oauth: McpOAuth): Hono {
     const ip = c.req.header("x-real-ip"); return ip && isIP(ip) ? ip : "unknown";
   }), async c => {
     c.header("Cache-Control", "no-store"); c.header("Referrer-Policy", "no-referrer");
-    c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    c.header("Content-Security-Policy", MCP_SIGN_IN_PAGE_CSP); c.header("X-Content-Type-Options", "nosniff");
+    c.header("Content-Type", "text/html; charset=utf-8");
+    // A static page naming the server; Zeros updates by itself (D35).
     try {
-      await oauth.callback(c.req.query("state") ?? "", c.req.query("code") ?? "", c.req.query("iss"), c.req.query("error"));
-      return c.text("MCP sign-in completed. You can close this window and return to Zeros.");
-    } catch { return c.text("MCP sign-in could not complete or was cancelled. Return to Zeros and start sign-in again.", 400); }
+      const { name } = await oauth.callback(c.req.query("state") ?? "", c.req.query("code") ?? "", c.req.query("iss"), c.req.query("error"));
+      return c.body(mcpSignInPage({ ok: true, name }));
+    } catch (error) {
+      const name = error && typeof error === "object" && "serverName" in error && typeof error.serverName === "string" ? error.serverName : undefined;
+      return c.body(mcpSignInPage({ ok: false, ...(name ? { name } : {}) }), 400);
+    }
   });
   return app;
 }
