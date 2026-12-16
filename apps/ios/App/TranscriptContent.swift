@@ -233,9 +233,13 @@ nonisolated struct TranscriptPage: Sendable {
             if let key = entry.tool?.mergeKey { latest[.init(parent: entry.parent, key: key)] = entry.id }
         }
         var previousTool: Int?
+        // Every row outside a subagent, in order, before repeated edits fold into one card: a turn's footer counts
+        // each edit it made, even when a later edit to the same file shows as the card.
+        var unfolded: [TranscriptEntry] = []
         for (index, entry) in entries {
             guard entry.content != .hidden else { continue }
             presented.append(entry)
+            if entry.parent == nil { unfolded.append(entry) }
             if let key = entry.tool?.mergeKey, let winner = latest[.init(parent: entry.parent, key: key)], winner != entry.id {
                 predecessors[winner, default: []].append(entry)
             } else if let parent = entry.parent {
@@ -249,7 +253,7 @@ nonisolated struct TranscriptPage: Sendable {
                 previousTool = entry.tool != nil ? index : nil
             }
         }
-        footers = Self.footers(groups.flatMap(\.entries))
+        footers = Self.footers(unfolded)
         parkedPlan = Self.parkedPlan(groups.flatMap(\.entries))
         asksQuestion = Self.asksQuestion(groups.flatMap(\.entries))
     }
