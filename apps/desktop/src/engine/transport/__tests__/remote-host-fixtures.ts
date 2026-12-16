@@ -303,7 +303,10 @@ export async function startHarness(
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
-    device?: { signer?: RemoteDeviceSigner; pairingTtlMs?: number };
+    device?: {
+      signer?: RemoteDeviceSigner; pairingTtlMs?: number;
+      relay?: (db: Database.Database, controllers: HostControllers) => import("../relay-ingress").RelayIngress;
+    };
     /** Another host than HOST, for a controller paired with several. */
     hostId?: string;
   } = {},
@@ -341,7 +344,7 @@ export async function startHarness(
     ...(options.replayLimit === undefined ? {} : { replayLimit: options.replayLimit }),
     ...(options.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: options.handshakeTimeoutMs }),
     ...(options.closeFlushMs === undefined ? {} : { closeFlushMs: options.closeFlushMs }),
-    ...(hostSigner && pairings ? { admission: { kind: "device" as const, signer: hostSigner, pairings } } : {}),
+    ...(hostSigner && pairings ? { admission: { kind: "device" as const, signer: hostSigner, pairings, relay: options.device?.relay?.(db, controllers) } } : {}),
   });
   await transport.start();
   return {

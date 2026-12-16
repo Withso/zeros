@@ -82,6 +82,17 @@ export class RelayStream {
     return length <= (lane === "bulk" ? MAX_FRAME : BODY.control);
   }
 
+  /** On local termination abandon unencrypted results, even if the peer
+   * cannot currently accept the terminal control message. Never discard
+   * sealed records or roll back a sequence number. */
+  discardOutgoing() {
+    this.channels.control.outgoing = this.channels.bulk.outgoing = undefined;
+  }
+
+  queuedBytes(lane: Lane): number {
+    return this.channels[lane].outgoing?.frame.length ?? 0;
+  }
+
   queue(lane: Lane, frame: Uint8Array) {
     const c = this.channels[lane];
     check(

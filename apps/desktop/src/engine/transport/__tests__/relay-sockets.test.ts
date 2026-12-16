@@ -20,13 +20,14 @@ async function fixture() {
   const token = randomToken(32);
   const roomId = randomToken(16);
   const signer = generateDeviceKey().signer;
+  let drains = 0;
   const peers: EngineStream[] = [];
   const received: Buffer[] = [];
   const server = await HostRelaySockets.start({
     enabled: true, runtimeDir: dir, token, roomId, roomKey: signer.publicKey,
     accept(peer) {
       peers.push(peer);
-      return { packet(data) { received.push(Buffer.from(data)); }, closed() {} };
+      return { drain() { drains++; }, packet(data) { received.push(Buffer.from(data)); }, closed() {} };
     },
   });
   cleanup.push(() => server.stop());
@@ -42,7 +43,7 @@ async function fixture() {
     const response = await control.waitFor(f => f.kind === "connected");
     return { control, dataToken: response.token as string };
   };
-  return { peers, server, received, hello, open, connect, signer };
+  return { drained: () => drains, peers, server, received, hello, open, connect, signer };
 }
 
 it("binds data sockets to one authenticated connector and rejects stale local tokens before delivering bytes", async () => {
@@ -72,7 +73,7 @@ it("binds data sockets to one authenticated connector and rejects stale local to
 });
 
 it("reassembles fragmented and coalesced records, dropping a stream on the wrong generation or a bogus length", async () => {
-  const { server, received, peers, connect, open } = await fixture();
+  const { server, received, peers, connect, open, drained } = await fixture();
   const { dataToken } = await connect();
   const client = await open("relay.sock");
   const start = { kind: "attach", token: dataToken, scope: "session", stream: randomBytes(8).toString("base64url"), generation: 5, passId: randomToken(16) };
@@ -88,6 +89,13 @@ it("reassembles fragmented and coalesced records, dropping a stream on the wrong
   await expect.poll(() => received.length).toBe(2);
   expect(received[0]).toEqual(frame.subarray(4));
   expect(received[1]).toEqual(received[0]);
+  // Several small writes can together reach the connector budget before
+  // any one socket reaches its Node high-water mark.
+  const output: Buffer[] = [];
+  client.socket.removeAllListeners("data").on("data", bytes => output.push(bytes));
+  peers[0].send(received[0]);
+  await expect.poll(drained, { timeout: 600 }).toBeGreaterThan(0);
+  await expect.poll(() => Buffer.concat(output)).toEqual(frame);
   const duplicate = await open("relay.sock");
   duplicate.send(start);
   await duplicate.done;

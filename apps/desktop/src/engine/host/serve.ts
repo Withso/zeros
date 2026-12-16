@@ -198,6 +198,10 @@ export interface ComposedHostServices extends HostServices {
  */
 export interface HostDeviceAdmissionOptions {
   store: HostKeyStore;
+  /** Injected by the source harness only. The SSH host never installs it. */
+  relay?: (
+    controllers: HostControllers, signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner,
+  ) => import("../transport/relay-ingress").RelayIngress;
   nonce?: () => string;
 }
 
@@ -278,6 +282,7 @@ export function composeHostServices(
     ...(signer && pairings ? {
       admission: {
         kind: "device" as const, signer, pairings,
+        relay: options.deviceAdmission?.relay?.(controllers, signer),
         ...(options.deviceAdmission?.nonce ? { nonce: options.deviceAdmission.nonce } : {}),
       },
     } : {}),

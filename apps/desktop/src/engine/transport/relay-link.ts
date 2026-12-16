@@ -98,13 +98,13 @@ export function records(socket: Socket, receive: (bytes: Buffer) => void) {
   };
 }
 
-export function sendPacket(socket: Socket, info: Route, packet: Uint8Array) {
+export function sendPacket(socket: Socket, info: Route, packet: Uint8Array, flushed?: () => void) {
   const bytes = Buffer.from(packet.buffer, packet.byteOffset, packet.byteLength);
   if (keyOf(packetRoute(bytes)) !== keyOf(info) || !socket.writable || socket.writableLength > MAX_QUEUED)
     throw new Error("Relay stream unavailable");
   const header = Buffer.alloc(4);
   header.writeUInt32BE(bytes.length);
-  socket.write(Buffer.concat([header, bytes]));
+  socket.write(Buffer.concat([header, bytes]), flushed);
 }
 
 // A local connector sends the launch token only to its checked host socket.
