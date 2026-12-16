@@ -377,7 +377,7 @@ describe("what the window learns about hosts (review 19)", () => {
       repositoryLabels: {},
     });
     const everything = JSON.stringify([s.emitted, s.service.hosts(OWNER), s.service.pairingState(OWNER)]);
-    for (const secret of [SSH.identityFile, stored.ssh.hostKeyAlias, stored.hostKey, stored.controllerKey, SSH_PIN.key, stored.controllerId]) {
+    for (const secret of [SSH.identityFile, stored.pairingAlias, stored.hostKey, stored.controllerKey, SSH_PIN.key, stored.controllerId]) {
       expect(everything).not.toContain(secret);
     }
     expect(everything).not.toContain('"user"');

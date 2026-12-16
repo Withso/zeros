@@ -24,7 +24,7 @@ import {
   RemoteAnswerResponseSchema, RemoteAnswerSchema, RemoteHostController,
   type CarrierConnection, type RemoteHostPrompt, type RemoteHostSession,
 } from "../controller";
-import { PairedHostStore, type PairedHost } from "../paired-hosts";
+import { selectedSsh, PairedHostStore, type PairedHost } from "../paired-hosts";
 import { openSshCarrier, sshHostKeyValid, SSH_PIN_ALGORITHMS, type SshHostPin, type SshPinAlgorithm } from "../ssh-carrier";
 import { readSshIdentity, sshKeyFingerprint, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner } from "../ssh-enrollment";
 import { UncertainSendStore } from "../uncertain-sends";
@@ -160,13 +160,14 @@ function hostKey(value: string): SshHostPin {
 }
 
 function hostView(controller: RemoteHostController, host: PairedHost) {
+  const route = selectedSsh(host);
   return {
     hostId: host.hostId,
-    name: host.ssh.host,
-    user: host.ssh.user,
-    port: host.ssh.port,
+    name: host.label,
+    user: route.user,
+    port: route.port,
     hostKeyFingerprint: deviceKeyFingerprint(host.hostKey),
-    sshKeyFingerprint: sshKeyFingerprint(host.sshPin.key),
+    sshKeyFingerprint: sshKeyFingerprint(route.expectedPin.key),
     lastSeen: host.lastSeen,
     grant: host.grant,
     repositories: controller.repositoryLabels(host.hostId),
@@ -554,7 +555,7 @@ async function connect(opened: Opened, hostId: string, deps: DriverDeps, env: Re
     // The destination is checked again where the SSH run opens (see open()); this is the early refusal.
     const host = controller.paired().find(entry => entry.hostId === hostId);
     if (!host) throw new RefusedError("not-paired", "No paired host has that id.");
-    assertLive(env, opened.marker, host.ssh.host, deps.signal);
+    assertLive(env, opened.marker, selectedSsh(host).host, deps.signal);
     deps.beforeConnect?.();
     const outcome = await controller.connect(hostId, {
       onEvent: (event, cursor) => {
