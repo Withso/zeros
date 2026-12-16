@@ -33,15 +33,17 @@ export interface McpAccountRow {
 
 const repositoryName = (repository: string) => repository.split("/").pop() || repository;
 
-/** The rows, Default first, as the list shows them. `labels` names repositories chosen by id (This computer). */
+/** The rows, Default first, as the list shows them. `labels` names repositories chosen by id (This computer).
+ * `ownSignIn`: a member's accounts on a shared server, each their own sign-in (Cust-MCP-Roles #2). */
 export function mcpAccountRows(accounts: readonly McpAccountInput[], chosen: readonly McpAccountRepositoryInput[] = [],
-  labels?: ReadonlyMap<string, string>): McpAccountRow[] {
+  labels?: ReadonlyMap<string, string>, options: { ownSignIn?: boolean } = {}): McpAccountRow[] {
   const ordered = [...accounts].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
   return ordered.map((account, index) => {
     const name = account.label ?? account.identity ?? (account.isDefault ? "Default account" : `Account ${index + 1}`);
     const repositories = chosen.filter((row) => row.accountId === account.id).map((row) => labels?.get(row.repository) ?? row.repository).sort();
     const parts = [
       account.label && account.identity ? account.identity : null,
+      options.ownSignIn ? "your own sign-in" : null,
       account.status === "connected" ? null : "Not signed in",
       repositories.length ? `used in ${repositories.map(repositoryName).join(", ")}` : null,
     ].filter((part): part is string => !!part);

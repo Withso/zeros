@@ -261,7 +261,7 @@ function ClientIdentityFix({ row, name, organizationName, callbackUrl, disabled,
   );
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, signInWaitingFor = null, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -271,6 +271,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   signingIn: boolean;
   /** Another server's sign-in is in progress (one at a time). */
   signInWaiting: boolean;
+  /** That server's name, where it is signing in (Cust-MCP-Signin #1). */
+  signInWaitingFor?: string | null;
   /** A connection check for this server is running. */
   checking?: boolean;
   tools?: readonly string[];
@@ -787,8 +789,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           // An organization server: each member signs in with their own
           // account. Admins read that (Cust-MCP-Roles #1) and sign in only
           // while they aren't; members manage theirs (Cust-MCP-Roles #2).
-          <Section title={ownAccounts ? (member ? "Your accounts" : "Accounts") : !shared ? "Account" : member ? "Your account" : "Accounts"}
-            meta={ownAccounts ? String(ownAccounts.length) : undefined}
+          <Section title={ownAccounts ? (member ? (ownAccounts.length > 1 ? "Your accounts" : "Your account") : "Accounts") : !shared ? "Account" : member ? "Your account" : "Accounts"}
+            meta={ownAccounts && !member ? String(ownAccounts.length) : undefined}
             hint={member ? "Each member signs in with their own account." : undefined}>
             <SettingsList>
               {shared && !member ? (
@@ -807,7 +809,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               {ownAccounts && actions.accounts ? (
                 <McpAccountsList name={name} accounts={ownAccounts} chosen={accountChoices}
                   {...(accountRepositories ? { repositories: accountRepositories } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
-                  actions={actions.accounts} />
+                  waitingFor={signInWaiting ? signInWaitingFor : null} ownSignIn={member} actions={actions.accounts} />
               ) : confirmSignOut && actions.onSignOut && row.status.label === "Connected" && !signingIn ? (
                 <div role="group" aria-label={`Sign out of ${name}?`} className="flex flex-col gap-2 py-3">
                   <p className="text-fg2 m-0 text-xs leading-4.5">
@@ -815,7 +817,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   </p>
                   <div className="flex items-center justify-end gap-2">
                     <Button variant="ghost" size="compact" onClick={() => setConfirmSignOut(false)}>Cancel</Button>
-                    <Button variant="primary" size="compact" disabled={signInWaiting || busy}
+                    <Button variant="destructive" size="compact" disabled={signInWaiting || busy}
                       onClick={() => { setConfirmSignOut(false); actions.onSignOut?.(); }}>Sign out</Button>
                   </div>
                 </div>
