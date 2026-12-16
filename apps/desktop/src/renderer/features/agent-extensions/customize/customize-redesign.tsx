@@ -75,7 +75,7 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
-import { attentionText, thisComputerOnly, toolText } from "./mcp-drawer-model";
+import { attentionText, moveNameClash, thisComputerOnly, toolText } from "./mcp-drawer-model";
 import {
   canSwitchUsedIn,
   deleteCloudServer,
@@ -535,19 +535,31 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // drawer moved on; then the drawer closes as the server leaves, as before.
   const latest = useRef({ opened, cloudKey: cloud.key, localOwner, viewOwner, signedIn });
   latest.current = { opened, cloudKey: cloud.key, localOwner, viewOwner, signedIn };
-  const move = (row: McpRow, toThisComputer: boolean, secrets?: McpSecretChanges) => {
+  // Where a move puts the open server, and what is there already (D29).
+  const myselfServers = useMemo(() => cloudRows.filter((row) => row.owner === "user" && !row.repository).map((row) => row.server), [cloudRows]);
+  const moveDestination = (row: McpRow) => row.storage === "cloud"
+    ? { place: "This computer", servers: local.rows.map((other) => other.server) }
+    : { place: "Myself", servers: myselfServers };
+  const move = (row: McpRow, toThisComputer: boolean, secrets?: McpSecretChanges, rename?: string) => {
     const from = ownerOf(row);
     const held = from && opened?.kind === "server" && opened.owner === from && opened.key === row.key ? { owner: from, key: row.key, row } : null;
     return run(async () => {
-      const name = asString(row.server.name) || "MCP server";
+      const name = rename ?? (asString(row.server.name) || "MCP server");
       const bridge = local.bridge, cloudKey = cloud.key;
       if (!bridge || !localOwner) throw new Error("Connect to the local engine to move this server.");
       if (!cloudKey || !cloudOrganization) throw new Error("Sign in to move this server.");
+      // Myself may not have been read when the confirm opened: a name it has stops the move (D29).
+      if (!toThisComputer) {
+        const read = cloudMcpCache.getSnapshot(cloudKey).data ?? await cloudMcpCache.load(cloudKey, () => readCloudMcp(cloudKey)).catch(() => []);
+        const mine = read.filter((extension) => extension.owner === "user" && !extension.repository);
+        const clash = moveNameClash(rename === undefined ? row.server : { ...row.server, name: rename }, mine.map((extension) => extension.config));
+        if (clash) throw new Error(`Myself already has a server named ${clash}. Untick This computer only again to give this one a new name.`);
+      }
       setMoving(held);
       try {
         const { key } = toThisComputer
-          ? await moveCloudServerToLocal(bridge, local.execution, { key: cloudKey, row, secrets })
-          : await moveLocalServerToCloud(bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloudKey });
+          ? await moveCloudServerToLocal(bridge, local.execution, { key: cloudKey, row, secrets, ...(rename !== undefined ? { name: rename } : {}) })
+          : await moveLocalServerToCloud(bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloudKey, ...(rename !== undefined ? { name: rename } : {}) });
         local.refreshGateway();
         toast.success(toThisComputer ? `${name} moved to This computer` : `${name} moved to Myself`);
         // This computer's list is primed by the write; Myself lists the server once Zeros is read again.
@@ -576,7 +588,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     const siblings = row.storage === "cloud"
       ? cloudRows.filter((other) => other.owner === row.owner && (other.repository ?? null) === (row.repository ?? null))
       : (row.repoRoot ? repoLocal : local).rows;
-    await saveMcpDraft({ draft, initial: row.server, takenNames: takenNamesFor(siblings, row), persist: async (server, secrets) => {
+    await saveMcpDraft({ draft, initial: row.server, takenNames: takenNamesFor(siblings, row), cloud: row.storage === "cloud", persist: async (server, secrets) => {
       if (row.storage === "cloud") return writeRow(row, server, secrets)();
       const source = row.repoRoot ? repoLocal : local;
       if (source.bridge && draft.transport === "stdio" && draft.cwd.trim()) await bridgeMcpValidateWorkingDirectory(source.bridge, draft.cwd.trim(), row.repoRoot);
@@ -663,7 +675,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
     const targetView: CustomizeViewId = where.thisComputer && view === "user" ? "local" : view;
     const localRows = targetView === "local" ? local.rows : repoLocal.rows;
-    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(toCloud ? addTargetRows : localRows), persist: async (server, secrets) => {
+    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(toCloud ? addTargetRows : localRows), cloud: toCloud, persist: async (server, secrets) => {
       if (toCloud) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
         const saved = await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config: server, secrets });
@@ -1199,6 +1211,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             toolsUpdatedAt={openRow.tools ? openLocalSource?.gatewayUpdatedAt : checkKey ? mcpConnectionCache.getSnapshot(checkKey).updatedAt : undefined}
             checking={checking === openRow.key}
             placement={thisComputerOnly(openRow, placementContext)}
+            moveDestination={moveDestination(openRow)}
             repository={viewRepository}
             repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
             noBrowser={noBrowserHere ? { url: signIn.headless!.url, busy: signIn.headlessBusy, onComplete: (code) => void signIn.completeHeadless(code) } : null}
@@ -1226,7 +1239,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                     onRefreshTools: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.reconnect(target); },
                   } : {}),
               ...(openRow.storage === "found" || openRow.storage === "inherited" ? { onAddToMine: () => addToMine(openRow) } : {}),
-              onMove: (toThisComputer, secrets) => move(openRow, toThisComputer, secrets),
+              onMove: (toThisComputer, secrets, name) => move(openRow, toThisComputer, secrets, name),
               ...(openRow.storage === "cloud" && openRow.owner === "organization" ? {
                 onUse: (use: boolean) => changeUse(openRow, use),
                 onRequired: (required: boolean) => changeRequired(openRow, required),
@@ -1252,6 +1265,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             {...(view === "org" && canAdmin && organizationName ? { shareWith: organizationName } : {})}
             canImport={view === "local"}
             thisComputerOption={view === "user" || checkoutAdd}
+            inCloud={cloudView || checkoutAdd}
             {...(checkoutAdd && repoProject ? { thisComputerNote: `Adds to ${repoProject.name} on this computer only.` } : {})}
             {...(opened?.kind === "add" && opened.step ? { initialStep: opened.step } : {})}
             findDuplicate={(server) => findDuplicateAddress(server, addressEntries, view)}

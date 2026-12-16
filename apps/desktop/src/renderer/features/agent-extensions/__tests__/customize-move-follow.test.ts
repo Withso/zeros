@@ -196,6 +196,37 @@ describe("moving a server between This computer and Myself", () => {
     expect(dialog()).toBeNull();
   });
 
+  it("asks for a new name when Myself already has one by that name, then moves it as that name (D29)", async () => {
+    setSetting(`customize:view:${ORG}`, "local");
+    fixture.rows = [myself(MINE, { name: "GitHub", transport: "http", url: "https://api.githubcopilot.com/mcp/" })];
+    fixture.doc = { mcp: { servers: [{ credential_id: LOCAL_ID, name: "github", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] }] } };
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string, params: { name?: string }) => {
+      if (op !== "mcp.moveToCloud") return {};
+      fixture.rows = [...fixture.rows, myself(MOVED, { name: params.name ?? "github", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] })];
+      return { path: "/zeros.db", doc: { mcp: { servers: [] } }, removedId: LOCAL_ID, extension: { id: MOVED, revision: 1 }, mcpServersInLocalStore: true };
+    });
+    await render();
+    await act(async () => rowButton("GitHub")!.click());
+    await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+
+    // Not moved as it is: Myself would then have two GitHubs.
+    expect(button("Move to Myself")).toBeUndefined();
+    expect(storage().textContent).toContain("Myself already has a server named GitHub. Give this one a new name to move it.");
+    const field = storage().querySelector<HTMLInputElement>("input[aria-label='New name']")!;
+    expect(field.value).toBe("github-local");
+    // A name Myself has is refused until it changes.
+    await type(field, "github");
+    expect(button("Rename and move")!.disabled).toBe(true);
+    await type(field, "github-mac");
+    await act(async () => button("Rename and move")!.click());
+    await flush();
+
+    const moves = fixture.workspaceOp.mock.calls.filter(([, op]) => op === "mcp.moveToCloud");
+    expect(moves).toHaveLength(1);
+    expect(moves[0]![2]).toMatchObject({ name: "github-mac", previous: { name: "github" } });
+    expect(fixture.toast.success).toHaveBeenCalledWith("github-mac moved to Myself");
+  });
+
   it("keeps a command server that runs a file on this Mac here, ticked, with the reason (D77)", async () => {
     setSetting(`customize:view:${ORG}`, "local");
     fixture.doc = { mcp: { servers: [

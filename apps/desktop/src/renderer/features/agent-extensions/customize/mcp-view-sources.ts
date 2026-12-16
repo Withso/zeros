@@ -371,13 +371,13 @@ export async function restoreLocalServer(bridge: RuntimeClient, input: { id: str
 
 /** This computer → Myself in one engine step (`mcp.moveToCloud`): the engine
  * uploads the server with its vault values over the private host pipe, so they
- * never reach the renderer, then soft-deletes it here. Answers the Myself
- * row's key. */
-export async function moveLocalServerToCloud(bridge: RuntimeClient, execution: string, input: { previous: RawServer; organizationId: string; key: string }): Promise<{ key: string }> {
+ * never reach the renderer, then soft-deletes it here. `name` uploads it under
+ * a new name when Myself has one by its own (D29). Answers the Myself row's key. */
+export async function moveLocalServerToCloud(bridge: RuntimeClient, execution: string, input: { previous: RawServer; organizationId: string; key: string; name?: string }): Promise<{ key: string }> {
   if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before moving it.");
   const serverId = crypto.randomUUID();
   const result = await workspaceOp(bridge, "mcp.moveToCloud", {
-    previous: input.previous, organizationId: input.organizationId, serverId,
+    previous: input.previous, organizationId: input.organizationId, serverId, ...(input.name !== undefined ? { name: input.name } : {}),
   }, 60_000) as Pick<SettingsReadWire, "path" | "doc"> & { extension?: { id?: unknown } };
   primeSettingsLayer("user", undefined, result);
   cloudMcpCache.invalidate(input.key);
@@ -418,10 +418,13 @@ export function localServerFromCloud(row: McpRow, typed: McpSecretChanges = {}):
 }
 
 /** Myself → This computer: write the copy here first, with any secrets typed
- * again into this Mac's vault, then remove it from Zeros; if that fails, take
- * the copy here back out so one remains. Answers the This computer row's key. */
-export async function moveCloudServerToLocal(bridge: RuntimeClient, execution: string, input: { key: string; row: McpRow; secrets?: McpSecretChanges }): Promise<{ key: string }> {
-  const { server, secrets } = localServerFromCloud(input.row, input.secrets);
+ * again into this Mac's vault, under `name` when this computer has one by its
+ * own (D29), then remove it from Zeros; if that fails, take the copy here back
+ * out so one remains. Answers the This computer row's key. */
+export async function moveCloudServerToLocal(bridge: RuntimeClient, execution: string, input: { key: string; row: McpRow; secrets?: McpSecretChanges; name?: string }): Promise<{ key: string }> {
+  const local = localServerFromCloud(input.row, input.secrets);
+  const server = input.name !== undefined ? { ...local.server, name: input.name } : local.server;
+  const secrets = local.secrets;
   const saved = await writeLocalServer(bridge, execution, { previous: null, server, ...(secrets ? { secrets } : {}) });
   const id = saved.savedId ?? server.credential_id;
   const index = saved.servers.findIndex((candidate) => candidate.credential_id === id);
