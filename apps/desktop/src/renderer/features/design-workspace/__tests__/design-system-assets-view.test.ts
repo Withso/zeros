@@ -37,4 +37,10 @@ describe("designSystemSvgSize", () => {
     expect(designSystemSvgSize('<svg width="1em" height="1em"></svg>')).toBeNull();
     expect(designSystemSvgSize("not an svg")).toBeNull();
   });
+
+  it("stays linear on a root that never closes", () => {
+    const started = performance.now();
+    expect(designSystemSvgSize("<svg ".repeat(16_000))).toBeNull();
+    expect(performance.now() - started).toBeLessThan(50);
+  });
 });

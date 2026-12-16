@@ -45,8 +45,11 @@ interface AssetRead {
 /** "64 × 64" from the root svg's width and height, else its viewBox; an img
  * would report the 150 × 150 default for a viewBox-only SVG. */
 export function designSystemSvgSize(source: string): string | null {
-  const root = /<svg\b[^>]*>/i.exec(source)?.[0];
-  if (!root) return null;
+  // indexOf, not a regex: a file of repeated "<svg " would make one backtrack.
+  const start = source.search(/<svg[\s>/]/i);
+  const end = start < 0 ? -1 : source.indexOf(">", start);
+  if (end < 0) return null;
+  const root = source.slice(start, Math.min(end + 1, start + 4096));
   const attribute = (name: string) => new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(root)?.[1];
   const length = (value: string | undefined) => (value && /^\s*\d+(\.\d+)?(px)?\s*$/.test(value) ? Math.round(Number.parseFloat(value)) : null);
   const width = length(attribute("width"));
@@ -103,8 +106,17 @@ function useDesignSystemAsset(folder: string | null, path: string, revision: unk
       ? readWorkspaceFile(folder, path)
       : readWorkspaceImageThumbnail(folder, path, 256).then((thumbnail) => thumbnail ?? readWorkspaceFile(folder, path));
     load.then(
-      (result) => { if (current) setRead(assetRead(path, result)); },
-      (error: unknown) => { if (current) setRead({ src: null, bytes: null, error: error instanceof Error ? error.message : String(error) }); },
+      (result) => {
+        if (!current) return;
+        const next = assetRead(path, result);
+        // A failed re-read keeps the picture it last read; only a first read shows the error.
+        setRead((last) => (next.error && last && !last.error ? last : next));
+      },
+      (error: unknown) => {
+        if (!current) return;
+        const next = { src: null, bytes: null, error: error instanceof Error ? error.message : String(error) };
+        setRead((last) => (last && !last.error ? last : next));
+      },
     );
     return () => { current = false; };
   }, [folder, path, revision, wanted, whole]);
@@ -239,6 +251,8 @@ function DesignSystemAssetPane({
 
 export function DesignSystemAssetsView({
   assets,
+  picked,
+  onPick,
   root,
   folder,
   revision,
@@ -248,6 +262,9 @@ export function DesignSystemAssetsView({
 }: {
   /** null while the folder listing is still loading. */
   assets: readonly string[] | null;
+  /** The open asset; the view's Escape closes it before leaving. */
+  picked: string | null;
+  onPick: (path: string | null) => void;
   root: string;
   folder: string | null;
   revision: unknown;
@@ -255,7 +272,6 @@ export function DesignSystemAssetsView({
   onOpenFile?: (path: string) => void;
   onAdd: () => void;
 }) {
-  const [picked, setPicked] = useState<string | null>(null);
   const open = picked && assets?.includes(picked) ? picked : null;
   const header = (
     <header className="flex h-10 items-center gap-2 px-1">
@@ -294,17 +310,7 @@ export function DesignSystemAssetsView({
       </section>
     );
   return (
-    <section
-      aria-label="Assets"
-      className="flex h-full min-h-0"
-      data-design-system-assets=""
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !open) return;
-        // The view's own Escape leaves the design system; with a pick open it closes the pick first.
-        event.preventDefault();
-        setPicked(null);
-      }}
-    >
+    <section aria-label="Assets" className="flex h-full min-h-0" data-design-system-assets="">
       <div className="min-w-0 flex-1 overflow-y-auto p-4 pb-12">
         <div className="max-w-5xl">
         {header}
@@ -316,7 +322,7 @@ export function DesignSystemAssetsView({
               folder={folder}
               revision={revision}
               selected={open === path}
-              onSelect={() => setPicked(open === path ? null : path)}
+              onSelect={() => onPick(open === path ? null : path)}
             />
           ))}
         </div>

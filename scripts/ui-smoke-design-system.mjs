@@ -469,7 +469,11 @@ export async function runDesignSystemSmoke({ page, check }) {
   await expect(assetPane).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(assetPane).toHaveCount(0);
-  check("Escape closes the picked asset first and keeps the design system open", (await view.count()) === 1);
+  await assetsView.locator('[data-design-system-asset$="app-icon.png"]').click();
+  await view.locator('[data-design-system-section="assets"]').click();
+  await page.keyboard.press("Escape");
+  await expect(assetPane).toHaveCount(0);
+  check("Escape closes the picked asset first, from a tile or the section list, and keeps the design system open", (await view.count()) === 1);
 
   await page.getByRole("button", { name: "Toggle properties panel" }).click();
   await expect(view).toHaveCount(0);
@@ -483,9 +487,12 @@ export async function runDesignSystemSmoke({ page, check }) {
   await trigger.click();
   await expect(view).toHaveAttribute("data-design-system-status", "ready");
   const assetsRow = view.locator('[data-design-system-section="assets"]');
-  check("with nothing in assets/ the Assets row is marked empty", (await assetsRow.getAttribute("data-design-system-section-empty")) !== null);
+  // The row is marked once the folder listing lands, after the token read.
+  await expect(assetsRow).toHaveAttribute("data-design-system-section-empty", "");
+  check("with nothing in assets/ the Assets row is marked empty", true);
   await assetsRow.click();
   const noAssets = view.locator("[data-design-system-assets]");
+  await expect(noAssets.getByText("No assets yet")).toBeVisible();
   check(
     "an empty Assets section keeps its header and Add, says what shows there, and offers to ask the agent",
     (await noAssets.locator("[data-design-system-count]").innerText()) === "0" &&

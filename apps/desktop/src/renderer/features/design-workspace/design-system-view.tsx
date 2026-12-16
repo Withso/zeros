@@ -192,6 +192,7 @@ export function DesignSystemView({
   }, [edits.deleted]);
   const [sectionId, setSectionId] = useState("overview");
   const [componentName, setComponentName] = useState<string | null>(null);
+  const [assetPicked, setAssetPicked] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const read = system.read;
@@ -395,6 +396,8 @@ export function DesignSystemView({
           onAddComponent={() => ask(designSystemAddBrief({ directory, section: "Components" }))}
           onAddAsset={() => ask(designSystemAddBrief({ directory, section: "Assets" }))}
           assets={assetPaths}
+          assetPicked={assetPicked}
+          onAssetPick={setAssetPicked}
           onGoTo={goTo}
         />
       </>
@@ -417,7 +420,8 @@ export function DesignSystemView({
         if (query) {
           setQuery("");
           setSearchOpen(false);
-        } else if (componentName) setComponentName(null);
+        } else if (shownSection === "assets" && assetPicked && assetPaths?.includes(assetPicked)) setAssetPicked(null);
+        else if (componentName) setComponentName(null);
         else onClose();
       }}
     >
@@ -673,6 +677,8 @@ function DesignSystemSectionBody({
   onAddComponent,
   onAddAsset,
   assets,
+  assetPicked,
+  onAssetPick,
   onGoTo,
 }: {
   sectionId: string;
@@ -691,6 +697,8 @@ function DesignSystemSectionBody({
   onAddAsset: () => void;
   /** null until the folder's listing lands. */
   assets: readonly string[] | null;
+  assetPicked: string | null;
+  onAssetPick: (path: string | null) => void;
   onGoTo: (section: string) => void;
 }) {
   if (sectionId === "overview")
@@ -731,7 +739,7 @@ function DesignSystemSectionBody({
     );
   }
   if (sectionId === "assets")
-    return <DesignSystemAssetsView assets={assets} folder={folder} root={designSystemPaths(directory).root} revision={revision} editable={editable} onOpenFile={onOpenFile} onAdd={onAddAsset} />;
+    return <DesignSystemAssetsView assets={assets} picked={assetPicked} onPick={onAssetPick} folder={folder} root={designSystemPaths(directory).root} revision={revision} editable={editable} onOpenFile={onOpenFile} onAdd={onAddAsset} />;
   if (sectionId === "files")
     return <DesignSystemFilesView files={files} root={designSystemPaths(directory).root} folder={folder} revision={revision} onOpenFile={onOpenFile} onGoTo={onGoTo} />;
   const section = tokens.sections.find((candidate) => candidate.id === sectionId);
