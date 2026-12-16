@@ -64,6 +64,7 @@ describe("worker bridge routing through a fake relay", () => {
     expect(scoped).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { groups: [{ entries: [{ id: "slow", environmentId: "staging" }, { id: "linear" }] }] } });
     expect(JSON.stringify(scoped)).not.toContain("toolCount");
     expect(await op("tools.session.countedInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
+    expect(await op("tools.session.labeledInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
     expect(await op("tools.session.inventory", { ...query, sessionId: "other" })).toMatchObject({ type: "WORKSPACE_ERROR" });
     expect(await op("tools.session.authenticate", { ...query, toolId: "slow" })).toMatchObject({ type: "WORKSPACE_ERROR" });
   });

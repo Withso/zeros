@@ -22,7 +22,9 @@ const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted
  * run (McpRuntimeDelivery.bothRun); without it the own server hides the
  * organization's, as released desktops expect. `both-run-local-v1`: the
  * answer says `bothRun: true` when both run applied, so the Mac also runs
- * its This computer server beside a Zeros server of the same name (D49). */
+ * its This computer server beside a Zeros server of the same name (D49).
+ * `mcp-labels-v1`: `labels` names, by ID, each server delivered under a
+ * generated name, "Linear · Acme", for the chat's Tools list (D21). */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 /** `tool-permissions-v1`, on resolve: the desktop asks before a tool set to
  * Ask runs, so it gets `tool_permissions` and Ask is left out of
@@ -60,7 +62,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
       { bothRun: features.has("both-run-v1"), toolPermissions });
     return c.json({ servers: toolPermissions ? resolution.servers : legacyRuntimeMcpServers(resolution.servers),
       ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}),
-      ...(features.has("both-run-local-v1") && store.bothRun && features.has("both-run-v1") ? { bothRun: true } : {}) });
+      ...(features.has("both-run-local-v1") && store.bothRun && features.has("both-run-v1") ? { bothRun: true } : {}),
+      ...(features.has("mcp-labels-v1") && resolution.labels.size ? { labels: Object.fromEntries(resolution.labels) } : {}) });
   });
   app.post(`${base}/mcp/probe`, rateLimit("mcp-probe", 10, 60_000), async c =>
     c.json(await probeMcp(store, oauth, c.req.param("organization"), c.get("user").id, await c.req.json().catch(() => null), c.req.raw.signal)));
