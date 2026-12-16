@@ -340,6 +340,7 @@ import {
   deleteTurnsForChat,
   type TurnFile,
 } from "./db/turns";
+import { cleanTurnRun, type TurnRunInfo } from "@zeros/protocol/turns";
 import {
   attachChatProviderIdentityIfUnbound,
   clearChatProviderIdentity,
@@ -5551,6 +5552,7 @@ export class ZerosEngine {
                 response.stopReason === "cancelled" ? "cancelled" : "completed",
                 response.stopReason ?? null,
                 response.usage ?? null,
+                response,
               );
             }
             if (turnCtx) {
@@ -7975,10 +7977,25 @@ export class ZerosEngine {
     // The turn's token/cost usage comes from the adapter's PromptResponse;
     // persisted on the turn row so the footer's usage popover survives reloads.
     usage: TurnUsage | null = null,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
   ): Promise<void> {
-    const finishing = this.finishTurnSnapshot(ctx, status, stopReason, usage);
+    const finishing = this.finishTurnSnapshot(ctx, status, stopReason, usage, response);
     ctx.finishing = finishing;
     return finishing;
+  }
+
+  /** The adapter's model, else the chat's, with the chat's effort. */
+  private turnRun(
+    chatId: string,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
+  ): TurnRunInfo | null {
+    let chat: ReturnType<typeof getChat> = null;
+    try { chat = getChat(chatId); } catch { /* the run is metadata only */ }
+    return cleanTurnRun({
+      model: response?.effectiveModel ?? chat?.model ?? undefined,
+      effort: chat?.effort || undefined,
+      apiDurationMs: response?.apiDurationMs,
+    });
   }
 
   private async finishTurnSnapshot(
@@ -7986,6 +8003,7 @@ export class ZerosEngine {
     status: "completed" | "failed" | "cancelled",
     stopReason: string | null,
     usage: TurnUsage | null,
+    response?: Pick<PromptResponse, "effectiveModel" | "apiDurationMs">,
   ): Promise<void> {
     this.sessionUpdateBatcher?.flush(ctx.sessionId);
     // A settled turn's transcript is durable before its row reports settled.
@@ -8042,6 +8060,7 @@ export class ZerosEngine {
         resettablePaths: paths,
         usage: usage ?? null,
         commits,
+        run: this.turnRun(ctx.chatId, response),
       });
       if (post) ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
       // Conversational, denied, failed-without-write, and net-zero turns remain

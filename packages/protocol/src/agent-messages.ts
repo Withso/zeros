@@ -516,7 +516,8 @@ function isTurnSummary(value: unknown): boolean {
     optionalNumbers(value, ["ord", "startedAt", "endedAt"]) &&
     optionalArray(value.files, file => isRecord(file) && isString(file.path) &&
       isString(file.status) && isNumber(file.additions) && isNumber(file.deletions) && optionalStrings(file, ["oldPath"])) &&
-    optionalArray(value.commits, isString) && (value.usage == null || isTurnUsage(value.usage));
+    optionalArray(value.commits, isString) && (value.usage == null || isTurnUsage(value.usage)) &&
+    (value.run == null || isRecord(value.run) && optionalStrings(value.run, ["model", "effort"]) && optionalNumbers(value.run, ["apiDurationMs"]));
 }
 
 function isTurnUsage(value: unknown): boolean {

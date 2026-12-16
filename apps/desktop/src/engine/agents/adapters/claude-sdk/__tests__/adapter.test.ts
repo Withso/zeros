@@ -417,6 +417,24 @@ describe("Claude user-turn accounting", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it("reports Claude's API time for the turn, and none when the result has none", async () => {
+    const mock = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const send = (turnId: string) => adapter.prompt({ sessionId: session.sessionId, turnId, prompt: [{ type: "text", text: "Continue" }] });
+      const first = send("a");
+      await flushMicrotasks();
+      mock.push({ type: "result", uuid: "r1", subtype: "success", is_error: false, user_message_uuid: mock.inputsSeen[0]?.uuid,
+        duration_ms: 9000, duration_api_ms: 4200 });
+      expect((await first).response.apiDurationMs).toBe(4200);
+      const second = send("b");
+      await flushMicrotasks();
+      mock.push({ type: "result", uuid: "r2", subtype: "success", is_error: false, user_message_uuid: mock.inputsSeen[1]?.uuid, duration_api_ms: 0 });
+      expect((await second).response.apiDurationMs).toBeUndefined();
+    } finally { await adapter.dispose(); }
+  });
+
   it("retains background deltas on their owner while a newer input is queued", async () => {
     const mock = makePushableQuery();
     const emitted: SessionNotification[] = [];

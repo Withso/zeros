@@ -3,6 +3,7 @@ import { claudeAutoCompactWindowFromEnv, type ClaudeAutoCompactWindow } from "@z
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import { cleanTurnRun } from "@zeros/protocol/turns";
 import { AgentInteractions } from "./interactions";
 import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/interaction-history";
 import { randomUUID } from "node:crypto";
@@ -1650,6 +1651,11 @@ export class Agents {
             stopReason: receipt.response?.stopReason ?? null,
             // Rides turnSummary on the mirrored prompt row; the control plane totals it per workspace.
             ...(receipt.response?.usage ? { usage: receipt.response.usage } : failedUsage ? { usage: failedUsage } : {}),
+            ...(() => {
+              const run = cleanTurnRun({ model: receipt.response?.effectiveModel ?? route.model, effort: route.effort,
+                apiDurationMs: receipt.response?.apiDurationMs });
+              return run ? { run } : {};
+            })(),
           }, route.backgroundPaths, route.observeBackgroundChanges && !this.hasOtherWorkspaceWriter(route));
           await this.publishRecordedTurn(route, recordedPrompt);
           if (notice && receipt.state === "failed") await this.update(route, notice);

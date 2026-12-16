@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from "react";
-import type { TurnUsageInfo } from "@/renderer/platform/turns";
+import type { TurnRunInfo, TurnUsageInfo } from "@/renderer/platform/turns";
+import type { ChatEffort } from "@/renderer/state/store";
+import { displayNameForModelValue, effortLabel } from "./model-catalog";
 import {
   HoverCard,
   HoverCardContent,
@@ -14,6 +16,7 @@ function valid(value: unknown): value is number {
 export function turnUsageDisplay(
   agentId: string | null | undefined,
   usage: TurnUsageInfo | null | undefined,
+  run?: TurnRunInfo | null,
 ) {
   const provider = agentId?.toLowerCase() ?? "";
   const name = provider.includes("claude")
@@ -40,8 +43,25 @@ export function turnUsageDisplay(
     (name !== "Codex" || usage?.costKind === "estimated") &&
     usage?.accountingVersion === 1 &&
     valid(usage.totalCostUsd);
+  // Older turns recorded no run, so they name only the agent.
+  const effort = run?.effort
+    ? effortLabel(agentId ?? null, run.effort as ChatEffort)
+    : undefined;
+  const title = [
+    name,
+    run?.model ? displayNameForModelValue(agentId ?? null, run.model) : undefined,
+    effort ? effort.charAt(0).toUpperCase() + effort.slice(1) : undefined,
+  ].filter(Boolean).join(" · ");
+  // The provider's API time excludes tool runs, so this is reply speed.
+  const speed =
+    valid(usage?.outputTokens) && usage.outputTokens > 0 &&
+    valid(run?.apiDurationMs) && run.apiDurationMs > 0
+      ? `${Math.round(usage.outputTokens / (run.apiDurationMs / 1000)).toLocaleString()} tokens/s`
+      : null;
   return {
     name,
+    title,
+    speed,
     input: tokens(input),
     output: tokens(usage?.outputTokens),
     cacheRead: tokens(usage?.cacheReadTokens),
@@ -53,6 +73,7 @@ export function turnUsageDisplay(
 export function TurnUsageCard({
   agentId,
   usage,
+  run,
   startedAt,
   endedAt,
   durationMs,
@@ -60,6 +81,7 @@ export function TurnUsageCard({
 }: {
   agentId?: string | null;
   usage?: TurnUsageInfo | null;
+  run?: TurnRunInfo | null;
   startedAt: number;
   endedAt: number;
   durationMs: number;
@@ -70,7 +92,7 @@ export function TurnUsageCard({
   useEffect(() => {
     if (!enabled) setOpen(false);
   }, [enabled]);
-  const details = turnUsageDisplay(agentId, usage);
+  const details = turnUsageDisplay(agentId, usage, run);
   const validTime = (time: number) =>
     valid(time) && time <= 8_640_000_000_000_000;
   const date = (time: number) =>
@@ -114,7 +136,7 @@ export function TurnUsageCard({
         size="fit"
         className="min-w-60 p-3 text-xs"
       >
-        <div className="text-fg1 font-medium">{details.name}</div>
+        <div className="text-fg1 font-medium">{details.title}</div>
         <div className="text-fg2 mt-1.5 mb-2.5 flex flex-wrap items-center gap-x-1.5 tabular-nums">
           <time
             dateTime={
@@ -139,6 +161,7 @@ export function TurnUsageCard({
             ["Input", details.input],
             ["Output", details.output],
             ["Cache read", details.cacheRead],
+            ...(details.speed ? [["Speed", details.speed]] : []),
           ].map(([label, value]) => (
             <div
               key={label}
