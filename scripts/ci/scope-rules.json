@@ -245,6 +245,11 @@
       ]
     },
     {
+      "id": "relay-worker",
+      "include": ["apps/relay/**"],
+      "lanes": ["protocol", "repository-contracts"]
+    },
+    {
       "id": "protocol-package",
       "include": ["packages/protocol/**"],
       "lanes": [
