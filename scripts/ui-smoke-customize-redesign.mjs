@@ -69,7 +69,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(row(page, "review-changes")).toBeVisible();
   check("Remove takes the skill out and Undo puts it back", true);
 
-  // New skill: the drawer in create mode, the Use switch first; the name is fixed once created.
+  // New skill: the drawer in create mode, the Use switch first; the name stays editable (rename) once created.
   await page.getByRole("button", { name: "New skill", exact: true }).click();
   const create = page.getByRole("dialog", { name: "New skill", exact: true });
   await settled(create);
@@ -83,7 +83,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await create.getByRole("button", { name: "Create skill", exact: true }).click();
   const created = page.getByRole("dialog", { name: "triage-issues", exact: true });
   await expect(created).toBeVisible();
-  await expect(created.getByLabel("Name", { exact: true })).not.toBeEditable();
+  await expect(created.getByLabel("Name", { exact: true })).toBeEditable();
   await expect(page.locator("#last-write")).toContainText('"expectedRevision":null');
   await page.keyboard.press("Escape");
   await expect(row(page, "triage-issues")).toBeFocused();
@@ -287,7 +287,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
 
     await row(page, "filesystem").click();
     await expect(page.getByRole("dialog")).toHaveCount(1);
-    await expect(page.getByRole("dialog", { name: "filesystem", exact: true }).locator("dl")).toContainText("npx fixture-files --root .");
+    await expect(page.getByRole("dialog", { name: "filesystem", exact: true }).getByRole("region", { name: "Command", exact: true })).toContainText("npx fixture-files --root .");
     await expect(docs).not.toHaveAttribute("data-selected", /.*/);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -497,7 +497,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await page.goto(new URL(`${base}?gateway=down`, parent.url()).href);
     await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
     await chooseView(page, "This computer");
-    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer." })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer" })).toBeVisible();
     await expect(row(page, "gateway-error")).toContainText("Paused on this computer");
     await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
     await shot(page, "gateway-down");

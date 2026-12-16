@@ -4,15 +4,21 @@ import {
   cloudSecretChanges,
   cloudSecretFieldId,
   cloudSecretFields,
+  commandFacts,
+  localUsedInChoices,
   macOnlyUrl,
   mcpConfigurationText,
   mcpRowIds,
   mcpServerMetadata,
   moveConfirmText,
+  moveNameError,
+  movedSecretNames,
   repositoryAccountChoice,
+  suggestedMoveName,
   thisComputerOnly,
   toolsUpdatedText,
   usedInChoices,
+  usedInChoicesSummary,
   usedInSummary,
   type ThisComputerOnlyContext,
 } from "../customize/mcp-drawer-model";
@@ -32,6 +38,21 @@ describe("the MCP drawer's metadata", () => {
     const facts = mcpServerMetadata({ name: "fs", command: "npx", args: ["server", "--root", "."] }, "Managed");
     expect(facts[1]).toEqual({ label: "Transport", value: "STDIO" });
     expect(facts[2]).toEqual({ label: "Command", value: "npx server --root .", mono: true });
+  });
+});
+
+describe("the Command card (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", () => {
+  it("shows the whole command, its variables by name and the working directory", () => {
+    expect(commandFacts({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret", MODE: "ro" } })).toEqual([
+      { label: "Command", value: "uvx mcp-postgres --readonly", mono: true },
+      { label: "Environment", value: "DATABASE_URL, MODE", mono: true },
+      { label: "Working directory", value: "Workspace folder" },
+    ]);
+    expect(commandFacts({ name: "docs", command: "node", args: ["./tools/docs-mcp.js"], cwd: "/Users/me/0kit" })).toEqual([
+      { label: "Command", value: "node ./tools/docs-mcp.js", mono: true },
+      { label: "Working directory", value: "/Users/me/0kit", mono: true },
+    ]);
+    expect(commandFacts({ name: "docs", transport: "http", url: "https://docs.example/mcp" })).toBeNull();
   });
 });
 
@@ -108,9 +129,9 @@ describe("This computer only", () => {
     expect(cloudSecretChanges(fields, values)).toBeNull();
     expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: " " })).toBeNull();
     expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: "s" })).toEqual({ env: { TOKEN: "t" }, headers: { "X-Key": "k" }, oauthClientSecret: "s" });
-    expect(moveConfirmText(docs, true, true)).toEqual({
+    expect(moveConfirmText(docs, true, { secrets: fields.map((field) => field.label) })).toEqual({
       title: "Keep on this computer only?",
-      body: "docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it. Enter its keys and values again; Zeros never sends them back.",
+      body: "docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it. Enter TOKEN, X-Key and its client secret again; Zeros never sends them back.",
       action: "Keep on this computer only",
     });
   });
@@ -123,6 +144,40 @@ describe("This computer only", () => {
     });
     expect(moveConfirmText({ ...docs, auth: "oauth" }, false).body).toContain("Your sign-in here isn’t uploaded, so you’ll sign in once more.");
     expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it, and you’ll sign in again here.");
+    expect(moveConfirmText(docs, true, { secrets: ["X-Key"] }).body).toContain("Enter X-Key again; Zeros never sends it back.");
+  });
+
+  it("names the keys that move to Myself with it (D20)", () => {
+    const postgres = { name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}", MODE: "readonly" } };
+    expect(movedSecretNames(postgres)).toEqual(["DATABASE_URL"]);
+    expect(moveConfirmText(postgres, false).body).toBe("postgres and its DATABASE_URL will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.");
+    const keyed = { ...docs, auth: "header", header_names: ["X-Key", "X-Team"], headers: { "X-Team": "${zeros.secret}" }, env: { TENANT: "${zeros.secret}" } };
+    expect(movedSecretNames(keyed)).toEqual(["TENANT", "X-Team", "X-Key"]);
+    expect(moveConfirmText(keyed, false).body).toBe("docs and its TENANT, X-Team and X-Key will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.");
+    expect(movedSecretNames({ ...docs, auth: "header", header_name: "Authorization" })).toEqual(["Authorization"]);
+    expect(movedSecretNames(docs)).toEqual([]);
+  });
+
+  it("asks for a new name when the other place has one by that name (D29)", () => {
+    const github = { name: "github", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] };
+    expect(moveConfirmText(github, false, { rename: { place: "Myself", taken: "GitHub" } })).toEqual({
+      title: "Rename and move?",
+      body: "Myself already has a server named GitHub. Give this one a new name to move it.",
+      action: "Rename and move",
+    });
+    expect(moveConfirmText({ ...github, env: { GITHUB_TOKEN: "${zeros.secret}" } }, false, { rename: { place: "Myself", taken: "GitHub" } }).body)
+      .toBe("Myself already has a server named GitHub. Give this one a new name to move it. Its GITHUB_TOKEN will be saved to your Zeros account, encrypted.");
+    expect(moveConfirmText({ name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" }, true, { rename: { place: "This computer", taken: "Linear" } }).body)
+      .toBe("This computer already has a server named Linear. Give this one a new name to move it.");
+    const taken = ["GitHub", "github-local"];
+    expect(suggestedMoveName("github", false, taken)).toBe("github-local-2");
+    expect(suggestedMoveName("linear", true, ["Linear"])).toBe("linear-personal");
+    // Case and the product name both count as the same name.
+    expect(moveNameError("github", taken)).toBe("Another server is already named “github”.");
+    expect(moveNameError("GITHUB-LOCAL", taken)).toBe("Another server is already named “GITHUB-LOCAL”.");
+    expect(moveNameError("  ", taken)).toBe("Name is required.");
+    expect(moveNameError("zeros-gateway", taken)).toBe("That server name is reserved. Choose another name.");
+    expect(moveNameError("github-mac", taken)).toBeNull();
   });
 });
 
@@ -189,5 +244,24 @@ describe("the tools' read time (Cust-MCP-States #1)", () => {
     expect(toolsUpdatedText(0, now)).toBeNull();
     expect(toolsUpdatedText(undefined, now)).toBeNull();
     expect(toolsUpdatedText(null, now)).toBeNull();
+  });
+});
+
+describe("Used in for a This computer server (D45, D85)", () => {
+  const projects = [{ repoRoot: "/Users/me/app", name: "app" }, { repoRoot: "/Users/me/web", name: "web" }, { repoRoot: "/Users/me/app", name: "app" }];
+
+  it("lists each repository on this Mac once, used unless the server is off there", () => {
+    const off = new Map([["/Users/me/web", new Set(["postgres"])]]);
+    expect(localUsedInChoices("Postgres", projects, off)).toEqual([
+      { repository: "/Users/me/app", label: "app", used: true },
+      { repository: "/Users/me/web", label: "web", used: false },
+    ]);
+  });
+
+  it("sums the choices up by the names it shows", () => {
+    const choice = (label: string, used: boolean) => ({ repository: `/r/${label}`, label, used });
+    expect(usedInChoicesSummary([choice("app", true)])).toBe("All repositories");
+    expect(usedInChoicesSummary([choice("To-do app", false), choice("web", false)])).toBe("All but To-do app and web");
+    expect(usedInChoicesSummary([choice("a", false), choice("b", false), choice("c", false)])).toBe("All but 3 repositories");
   });
 });

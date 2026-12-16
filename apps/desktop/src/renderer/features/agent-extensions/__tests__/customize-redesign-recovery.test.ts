@@ -370,7 +370,7 @@ describe("member choices and repository views in the redesign", () => {
     expect([...own.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual(["repo-docsMyself · Needs connection"]);
     const also = host.querySelector("[aria-label='From your views']")!;
     expect([...also.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual([
-      "notionAcme · Needs connection", "linearMyself · Needs connection", "sentryAcme · Not used in this repository",
+      "linearMyself · Needs connection", "notionAcme · Needs connection", "sentryAcme · off in this repository",
     ]);
   });
 
@@ -401,6 +401,15 @@ describe("member choices and repository views in the redesign", () => {
     await act(async () => use.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use notion"]')!.click());
     await flush();
     expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
+  });
+
+  it("keeps Add server in place while Myself loads (Cust-MCP-Page-states #1)", async () => {
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "user");
+    fixture.readCloudMcp = () => new Promise(() => {});
+    await render();
+    expect(host.querySelector("[aria-label='Servers'] [aria-busy='true'], [aria-busy='true']")).not.toBeNull();
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(true);
   });
 
   it.each([["member", false], ["admin", true]])("ends the organization list with Add a shared server for an admin (%s, Cust-MCP-Scope #3)", async (role, shown) => {
