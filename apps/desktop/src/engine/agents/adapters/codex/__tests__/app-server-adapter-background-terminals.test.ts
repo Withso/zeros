@@ -242,6 +242,80 @@ describe("Codex command execution", () => {
     await adapter.dispose();
   });
 
+  it("reads a background terminal's output after its turn and after it ends", async () => {
+    rt.terminalsByThread.set("thread-exact", [
+      {
+        itemId: "item-background",
+        processId: "process-exact",
+        command: "pnpm dev",
+        cwd: "/tmp/proj",
+        osPid: 987,
+        cpuPercent: 1,
+        rssKb: 2n,
+      },
+    ]);
+    const emit = {
+      onSessionUpdate: vi.fn(),
+      onPermissionRequest: vi.fn(),
+      onQuestionRequest: vi.fn(),
+      onAgentStderr: vi.fn(),
+      onAgentExit: vi.fn(),
+    };
+    const adapter = new CodexAppServerAdapter({
+      projectRoot: "/tmp/proj",
+      mcpServers: [],
+      sessionDirRoot: "/tmp/sessions",
+      emit,
+    });
+    const created = await adapter.newSession({ cwd: "/tmp/proj" });
+    const sessionId = created.session.sessionId;
+    const delta = (threadId: string, itemId: string, text: string) =>
+      rt.fire("item/commandExecution/outputDelta", { threadId, turnId: "turn-1", itemId, delta: text });
+
+    delta("thread-exact", "item-background", "starting\n");
+    rt.fire("turn/completed", {
+      threadId: "thread-exact",
+      turn: { id: "turn-1", status: "completed" },
+    });
+    let taskId = "";
+    await vi.waitFor(() => {
+      const update = emit.onSessionUpdate.mock.calls
+        .map((call) => call[1].update)
+        .find(
+          (candidate) =>
+            candidate.sessionUpdate === "background_tasks_update" &&
+            candidate.tasks.length === 1,
+        );
+      expect(update).toBeDefined();
+      taskId = update.tasks[0].taskId as string;
+    });
+
+    // The detached terminal keeps writing after its item and turn completed.
+    delta("thread-exact", "item-background", "ready on :3000\n");
+    delta("thread-other", "item-background", "another session\n");
+    await expect(
+      adapter.readBackgroundTaskOutput({ sessionId, taskId }),
+    ).resolves.toEqual({
+      taskId,
+      output: "starting\nready on :3000\n",
+      totalBytes: 24,
+      truncated: false,
+    });
+
+    await adapter.stopBackgroundTask({ sessionId, taskId });
+    await expect(
+      adapter.readBackgroundTaskOutput({ sessionId, taskId }),
+    ).resolves.toMatchObject({ output: "starting\nready on :3000\n" });
+
+    await expect(
+      adapter.readBackgroundTaskOutput({ sessionId, taskId: "background-task:unknown" }),
+    ).rejects.toThrow("This task's output is no longer available.");
+    await expect(
+      adapter.readBackgroundTaskOutput({ sessionId: "missing", taskId }),
+    ).rejects.toThrow("This task's output is no longer available.");
+    await adapter.dispose();
+  });
+
   it("coalesces repeated Stop clicks for the same live terminal", async () => {
     rt.terminalsByThread.set("thread-exact", [
       {
