@@ -9,7 +9,7 @@ import type { McpRepository } from "./repositories.js";
 import { defaultMcpAccount, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
-  materializeMcp, mcpBothRunNames, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
+  assertMcpCommandRunsInCloud, materializeMcp, mcpBothRunNames, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
 export interface McpRow {
@@ -346,8 +346,10 @@ export class McpStore {
         const count = await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM organization_extensions
           WHERE org_id=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid AND id<>$3`, [organizationId, ownerUserId, id]);
         if (count.rows[0]!.count >= 64) throw new HttpError(409, "mcp_limit", "This owner already has 64 MCP configurations");
+        const saved = existing ? McpConfigSchema.parse(existing.config) : undefined;
+        assertMcpCommandRunsInCloud(input.config, saved);
         const previous = existing ? this.secrets(existing) : {};
-        const next = mergeMcpSecrets(reconcileToolPermissions(input.config, existing && McpConfigSchema.parse(existing.config)), input.secrets ?? {}, previous);
+        const next = mergeMcpSecrets(reconcileToolPermissions(input.config, saved), input.secrets ?? {}, previous);
         // Historical SHA/HMAC markers stay opaque; only decrypted identity
         // equality permits retention, independently of the current server key.
         const retainedBinding = existing && sameOAuthIdentity({ config: existing.config, secrets: previous }, next) ? existing.oauth_binding : undefined;

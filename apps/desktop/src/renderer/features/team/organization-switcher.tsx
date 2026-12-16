@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { Badge } from "../../shared/ui/primitives/badge";
 import { Button } from "../../shared/ui/primitives/button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,7 +30,7 @@ import { isLocalDevelopment } from "../../platform/runtime";
 import { useAuth, type AuthStatus } from "../auth";
 import { setActiveOrganizationSelection } from "./active-team";
 import { localWorkShowsEverywhere } from "./organization-capabilities";
-import { OrganizationIcon } from "./organization-icon";
+import { OrganizationIcon, OrganizationTile } from "./organization-icon";
 import { APP_BASE_URL, organizationDashboardUrl } from "./organization-links";
 import { useActiveOrganization, useOrganizations } from "./team-store";
 import { acknowledgeOrganizations, useFreshOrganizationIds } from "./organization-arrivals";
@@ -122,9 +124,15 @@ export function openOrganizationManagement(
 export function OrganizationSwitcher({
   onOpenSettings,
   onOrganizationChanged,
+  variant = "row",
+  triggerClassName,
 }: {
   onOpenSettings?: () => void;
   onOrganizationChanged?: () => void;
+  /** row: Settings' 32px nav row. rail: the icon rail's 24px tile; Settings
+   * and Log out live on their own rail items there. */
+  variant?: "row" | "rail";
+  triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const {
@@ -204,22 +212,36 @@ export function OrganizationSwitcher({
       if (next && showMemberships) void reload();
       if (next && multipleAccounts) void refreshAccounts();
     }}>
-      {/* A 32px nav row on the same icon column as the rows below it; a long
-          organization name truncates while the icon and the trailing chevron
-          stay whole. */}
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          className="text-fg1 hover:bg-(--surface-hover) data-[state=open]:bg-(--surface-hover) [&_svg]:text-fg3 h-8 w-fit max-w-full min-w-0 self-start justify-start gap-2 rounded-md border-0 px-2 py-0 text-xs leading-4.5 font-medium [&_svg]:size-3.5 [&_svg]:shrink-0"
-          aria-label="Switch organization"
-        >
-          <OrganizationIcon organization={active} />
-          <span className="min-w-0 truncate text-left">{label}</span>
-          <ChevronDown className="size-3!" strokeWidth={1.5} />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-64">
+      {variant === "rail" ? (
+        <Tooltip label={label} side="right" sideOffset={8} disabled={open}>
+          <DropdownMenuTrigger asChild>
+            <IconButton label="Switch organization" size="standard" className={triggerClassName} data-rail-organization="">
+              <OrganizationTile organization={active} name={label} />
+            </IconButton>
+          </DropdownMenuTrigger>
+        </Tooltip>
+      ) : (
+        // A 32px nav row on the same icon column as the rows below it; a long
+        // organization name truncates while the icon and the trailing chevron
+        // stay whole.
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            className="text-fg1 hover:bg-(--surface-hover) data-[state=open]:bg-(--surface-hover) [&_svg]:text-fg3 h-8 w-fit max-w-full min-w-0 self-start justify-start gap-2 rounded-md border-0 px-2 py-0 text-xs leading-4.5 font-medium [&_svg]:size-3.5 [&_svg]:shrink-0"
+            aria-label="Switch organization"
+          >
+            <OrganizationIcon organization={active} />
+            <span className="min-w-0 truncate text-left">{label}</span>
+            <ChevronDown className="size-3!" strokeWidth={1.5} />
+          </Button>
+        </DropdownMenuTrigger>
+      )}
+      <DropdownMenuContent
+        align="start"
+        className="w-64"
+        {...(variant === "rail" ? { side: "right" as const, sideOffset: 8 } : {})}
+      >
         <DropdownMenuLabel className="text-fg3 flex items-center gap-2 font-normal">
           <span className="min-w-0 flex-1 truncate">{email ?? "Organizations"}</span>
           {plan && <span className="shrink-0" aria-label={`Plan: ${plan}`}>{plan}</span>}
@@ -309,24 +331,28 @@ export function OrganizationSwitcher({
             )}
           </>
         )}
-        <DropdownMenuSeparator />
-        {onOpenSettings && (
-          <DropdownMenuItem onSelect={onOpenSettings}>
-            <Settings />
-            <span>Settings</span>
-          </DropdownMenuItem>
+        {variant === "row" && (
+          <>
+            <DropdownMenuSeparator />
+            {onOpenSettings && (
+              <DropdownMenuItem onSelect={onOpenSettings}>
+                <Settings />
+                <span>Settings</span>
+              </DropdownMenuItem>
+            )}
+            {sessionActions.sessionAction === "log-out" ? (
+              <DropdownMenuItem onSelect={() => void signOut()}>
+                <LogOut />
+                <span>Log out</span>
+              </DropdownMenuItem>
+            ) : sessionActions.sessionAction === "sign-in" ? (
+              <DropdownMenuItem onSelect={() => void startBrowserSignIn()}>
+                <LogIn />
+                <span>Sign in</span>
+              </DropdownMenuItem>
+            ) : null}
+          </>
         )}
-        {sessionActions.sessionAction === "log-out" ? (
-          <DropdownMenuItem onSelect={() => void signOut()}>
-            <LogOut />
-            <span>Log out</span>
-          </DropdownMenuItem>
-        ) : sessionActions.sessionAction === "sign-in" ? (
-          <DropdownMenuItem onSelect={() => void startBrowserSignIn()}>
-            <LogIn />
-            <span>Sign in</span>
-          </DropdownMenuItem>
-        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

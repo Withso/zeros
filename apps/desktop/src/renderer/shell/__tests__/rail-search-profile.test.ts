@@ -51,10 +51,11 @@ vi.mock("../../shared/ui/primitives/dropdown-menu", () => {
 import { onMenuHelp } from "../../platform/app";
 import { TooltipProvider } from "../../shared/ui/primitives";
 import { onAppPaletteRequest, requestAppPalette, type AppPaletteRequest } from "../palette-requests";
-import { SidebarHelpMenu } from "../sidebar-help-menu";
+import { ProfileMenu, type ProfileSession } from "../profile-menu";
 
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
 const SIDEBAR = source("apps/desktop/src/renderer/shell/app-sidebar.tsx");
+const RAIL = source("apps/desktop/src/renderer/shell/shell-rail.tsx");
 const SHELL = source("apps/desktop/src/renderer/app-shell.tsx");
 
 let host: HTMLDivElement;
@@ -78,12 +79,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("the sidebar's Search", () => {
-  it("ends the organization row and opens ⌘K's palette, with the key in its tooltip", () => {
-    const row = SIDEBAR.slice(SIDEBAR.indexOf("<OrganizationSwitcher") - 400, SIDEBAR.indexOf("Destinations sit 2px apart"));
-    expect(row).toContain('<Tooltip label="Search" shortcut="⌘K">');
-    expect(row).toContain('onClick={() => requestAppPalette("commands")}');
-    expect(row.indexOf("<OrganizationSwitcher")).toBeLessThan(row.indexOf('label="Search"'));
+describe("the rail's Search", () => {
+  it("opens ⌘K's palette, with the key in its tooltip", () => {
+    expect(RAIL).toContain('label="Search" shortcut="⌘K"');
+    expect(SIDEBAR).toContain('onSearch={() => requestAppPalette("commands")}');
   });
 
   it("reaches the shell's palette host, which opens the requested palette", () => {
@@ -98,9 +97,11 @@ describe("the sidebar's Search", () => {
   });
 });
 
-describe("the sidebar's Help menu", () => {
-  function render() {
-    act(() => root.render(createElement(TooltipProvider, { children: createElement(SidebarHelpMenu) })));
+describe("the rail's profile menu", () => {
+  function render(session: ProfileSession | null = null) {
+    act(() => root.render(createElement(TooltipProvider, {
+      children: createElement(ProfileMenu, { name: "Alex Morgan", email: "alex@example.com", session }),
+    })));
   }
   const select = (label: string) => {
     const item = mocks.items.find(entry => entry.label === label);
@@ -112,11 +113,22 @@ describe("the sidebar's Help menu", () => {
     act(() => mocks.closeAutoFocus!(event));
     return event;
   };
+  const versionLabel = () =>
+    [...host.querySelectorAll("[data-label]")].find(node => node.textContent?.startsWith("Zeros ")) ?? null;
 
-  it("sits beside Settings in the profile row", () => {
-    const profile = SIDEBAR.slice(SIDEBAR.indexOf("Profile row"));
-    expect(profile.indexOf("<SidebarHelpMenu")).toBeGreaterThan(0);
-    expect(profile.indexOf("<SidebarHelpMenu")).toBeLessThan(profile.indexOf('label="Open settings"'));
+  it("sits under Settings at the rail's foot", () => {
+    expect(SIDEBAR).toContain("<ProfileMenu");
+    expect(RAIL.indexOf('label="Settings"')).toBeLessThan(RAIL.indexOf("{profile}"));
+  });
+
+  it("names who is signed in and ends with Log out", () => {
+    const run = vi.fn();
+    render({ action: "log-out", run });
+    expect(host.textContent).toContain("Alex Morgan");
+    expect(host.textContent).toContain("alex@example.com");
+    expect(mocks.items.map(entry => entry.label)).toEqual(["Keyboard shortcuts", "Send feedback", "What's new", "Log out"]);
+    select("Log out");
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it("opens the shortcuts list and feedback once the menu has closed", () => {
@@ -146,10 +158,10 @@ describe("the sidebar's Help menu", () => {
 
   it("names the app's version once opened, and none outside the app", async () => {
     render();
-    expect(host.querySelector("[data-label]")).toBeNull();
+    expect(versionLabel()).toBeNull();
     await act(async () => { mocks.openChange!(true); });
     expect(mocks.appInfo).toHaveBeenCalledWith("app_info");
-    expect(host.querySelector("[data-label]")?.textContent).toBe("Zeros 1.2.3");
+    expect(versionLabel()?.textContent).toBe("Zeros 1.2.3");
   });
 });
 
@@ -165,7 +177,7 @@ describe("the menu bar's Help menu in the renderer", () => {
     expect(handler.mock.calls).toEqual([["shortcuts"], ["feedback"], ["whats-new"]]);
   });
 
-  it("opens the same dialogs as the sidebar", () => {
+  it("opens the same dialogs as the rail's profile menu", () => {
     const wiring = SHELL.slice(SHELL.indexOf("void onMenuHelp("), SHELL.indexOf("void onMenuHelp(") + 300);
     expect(wiring).toContain('if (item === "shortcuts") setPalette("shortcuts");');
     expect(wiring).toContain("if (isFeedbackConfigured()) setFeedbackOpen(true);");

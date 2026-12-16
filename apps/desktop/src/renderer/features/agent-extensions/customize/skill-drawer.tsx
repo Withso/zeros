@@ -5,18 +5,21 @@
 // and says so. New skill: Name too, fixed once created, then Create skill. A
 // SKILL.md with a problem opens on a card (Cust-Skills-More #3): an Error pill
 // and why for one agents skip, or the front matter to fix, with Open file and
-// Edit here, whose whole text saves well-formed. Built-in and other tools'
-// skills open read-only with a lock pill naming the source; other tools'
-// skills can be copied into this library.
+// Edit here, whose whole text saves well-formed. Used in picks every
+// repository or some. Built-in, repository and other tools' skills open
+// read-only with a lock pill naming the source; other tools' skills can be
+// copied into this library.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Book, CircleAlert, Ellipsis, ExternalLink, Lock, RefreshCw, TriangleAlert } from "lucide-react";
+import { Book, ChevronDown, CircleAlert, Ellipsis, ExternalLink, Lock, RefreshCw, TriangleAlert } from "lucide-react";
 import type { ExtensionEntry, ZerosSkillInput } from "@zeros/protocol/agent-extensions";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input, Textarea } from "../../../shared/ui";
 import { Badge } from "../../../shared/ui/primitives/badge";
 import { Button } from "../../../shared/ui/primitives/button";
+import { Checkbox } from "../../../shared/ui/primitives/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
 import { Field } from "../../../shared/ui/primitives/field";
 import { IconButton } from "../../../shared/ui/primitives/icon-button";
@@ -24,7 +27,10 @@ import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { Switch } from "../../../shared/ui/primitives/switch";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { SettingsList, SettingsRow } from "../../settings/settings-ui";
-import { frontMatter, homeRelative, skillDraftError, skillMetadata, type SkillFact, type SkillField, type SkillRow } from "./skills-view-model";
+import {
+  frontMatter, homeRelative, skillDraftError, skillMetadata, toggleUsedIn, usedInChoices, usedInLabel,
+  type SkillFact, type SkillField, type SkillRepository, type SkillRow,
+} from "./skills-view-model";
 
 function Section({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
   const id = useId();
@@ -98,10 +104,51 @@ function SkillTitle({ name }: { name: string }) {
   );
 }
 
-/** "Stored": where the SKILL.md lives, or that it's saved on create. */
-function Stored({ path }: { path: string | null }) {
+/** Used in (Cust-Skills-Drawer #1, #2): every repository, or the ones
+ * ticked. Unticking the last one uses it everywhere again. */
+function UsedIn({ name, value, repositories, disabled, onChange }: {
+  name: string;
+  value: readonly string[] | undefined;
+  repositories: readonly SkillRepository[];
+  disabled: boolean;
+  onChange: (next: string[] | null) => void;
+}) {
+  const label = usedInLabel(value, repositories);
+  const choices = usedInChoices(value, repositories);
+  return (
+    <SettingsRow label="Used in">
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="secondary" size="compact" aria-label={`Used in: ${label}`} className="max-w-56" disabled={disabled}>
+            <span className="min-w-0 truncate">{label}</span>
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" size="md" className="flex max-h-96 flex-col gap-2" data-skill-used-in="">
+          <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{`Use ${name || "this skill"} in`}</p>
+          <ul aria-label={`Use ${name || "this skill"} in`} className="m-0 flex list-none flex-col overflow-y-auto p-0">
+            <li className="flex min-h-8 items-center">
+              <Checkbox checked={!value?.length} disabled={disabled || !value?.length} onChange={() => onChange(null)} label="All repositories" />
+            </li>
+            {choices.map((choice) => (
+              <li key={choice.repoRoot} className="flex min-h-8 items-center">
+                <Checkbox checked={choice.used} disabled={disabled} onChange={() => onChange(toggleUsedIn(value, choice.repoRoot, !choice.used))} label={choice.label} />
+              </li>
+            ))}
+            {choices.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories on this computer yet.</li> : null}
+          </ul>
+        </PopoverContent>
+      </Popover>
+    </SettingsRow>
+  );
+}
+
+/** "Stored": where the SKILL.md lives, or that it's saved on create; Used in
+ * first when the skill has one. */
+function Stored({ path, usedIn }: { path: string | null; usedIn?: ReactNode }) {
   return (
     <SettingsList>
+      {usedIn}
       <SettingsRow label="Stored">
         <span className={cn("text-fg3 min-w-0 truncate text-3xxs leading-4", path && "font-mono")} title={path ?? undefined}>
           {path ? homeRelative(path) : "Saved when you create it"}
@@ -126,7 +173,7 @@ export interface SkillDrawerActions {
   /** Saves the draft against the revision it was edited from; resolves the
    * saved skill, or null when the save failed (the caller reports why). A new
    * skill also says whether agents use it (`enabled`). */
-  onSave: (input: ZerosSkillInput, expectedRevision: string | null, enabled?: boolean) => Promise<ExtensionEntry | null>;
+  onSave: (input: ZerosSkillInput, expectedRevision: string | null, enabled?: boolean, usedIn?: string[] | null) => Promise<ExtensionEntry | null>;
   /** Re-reads the library; resolves the skill as it is on disk now (null when gone). */
   onReload: () => Promise<ExtensionEntry | null | undefined>;
   onRemove: (entry: ExtensionEntry) => Promise<boolean>;
@@ -135,6 +182,8 @@ export interface SkillDrawerActions {
   onShowFile?: (entry: ExtensionEntry) => void;
   /** The Use switch: agents load the skill in new chats only while it's on. */
   use?: { on: boolean; onChange: (on: boolean) => void };
+  /** Used in: this computer's repositories, and a change to an existing skill's. */
+  usedIn?: { repositories: readonly SkillRepository[]; onChange?: (next: string[] | null) => void };
 }
 
 /** One Zeros skill (`row`), or a new one when `row` is null. `row` is the
@@ -159,6 +208,8 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   const [notice, setNotice] = useState<"changed" | "current" | null>(null);
   // New skill's Use switch (Cust-Skills-Drawer #2): on unless switched off.
   const [useOn, setUseOn] = useState(true);
+  // New skill's Used in: every repository unless some are ticked.
+  const [draftUsedIn, setDraftUsedIn] = useState<string[] | null>(null);
   // A SKILL.md with a problem shows its card until Edit here (Cust-Skills-More #3).
   const [editing, setEditing] = useState(false);
   const bodyField = useRef<HTMLTextAreaElement | null>(null);
@@ -203,7 +254,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
     setSaving(true);
     try {
       const result = creating
-        ? await actions.onSave(draft, null, useOn)
+        ? await actions.onSave(draft, null, useOn, draftUsedIn)
         : await actions.onSave(draft, (over ?? base)?.revision ?? null);
       // The saved file is the form's new base, so its revision is not a move.
       if (result && !creating) { adopt(result); setNotice(null); setSaved(true); }
@@ -331,7 +382,15 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
         ) : null}
         {showFields ? <section aria-label="Skill" className="flex flex-col gap-4">{fields}</section> : null}
 
-        {!creating && issue ? <Metadata facts={skillMetadata(row)} /> : <Stored path={creating ? null : row.entry.sourcePath} />}
+        {!creating && issue ? <Metadata facts={skillMetadata(row)} /> : (
+          <Stored path={creating ? null : row.entry.sourcePath}
+            usedIn={actions.usedIn && (creating || live) ? (
+              <UsedIn name={creating ? name.trim() : row.entry.name} repositories={actions.usedIn.repositories}
+                value={creating ? draftUsedIn ?? undefined : live?.usedIn}
+                disabled={creating ? saving : busy || !actions.usedIn.onChange}
+                onChange={creating ? setDraftUsedIn : (next) => actions.usedIn?.onChange?.(next)} />
+            ) : undefined} />
+        )}
       </SideDrawerBody>
       {creating ? (
         <SideDrawerFooter>
@@ -343,15 +402,20 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   );
 }
 
-/** A built-in or another tool's skill: read-only, with a lock pill naming its
- * source (Cust-Skills-More #1, #2). A built-in shows its Use switch on, as
- * Zeros ships it; another tool's skill can be copied into this library. */
-export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
+/** A built-in, repository or another tool's skill: read-only, with a lock
+ * pill naming its source (Cust-Skills-More #1, #2). Built-in and repository
+ * skills keep their Use switch (D13); a repository skill opens in its
+ * editor; another tool's skill can be copied into this library. */
+export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy, use, onOpen }: {
   row: SkillRow;
   busy: boolean;
   /** Why Copy to mine can't run, such as instructions too long to copy. */
   copyBlocked?: string | null;
   onCopy?: () => void;
+  /** The Use switch, where Zeros can honour it (built-in and repository skills). */
+  use?: { on: boolean; onChange: (on: boolean) => void };
+  /** Opens the SKILL.md in its default app (a repository skill, native app only). */
+  onOpen?: () => void;
 }) {
   return (
     <>
@@ -367,11 +431,16 @@ export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
             {copyBlocked ?? `Edit it in ${row.tool}, or copy it to yours to change it here.`}
           </MessageRow>
         ) : null}
-        {row.group === "builtin" ? (
-          // Zeros delivers its built-ins itself; the engine has no switch for them yet.
+        {row.group === "repo" ? (
+          <MessageRow tone="neutral" flush
+            actions={onOpen ? <Button variant="secondary" size="compact" onClick={onOpen}><ExternalLink aria-hidden="true" />Open</Button> : undefined}>
+            Edit it in this repository’s .zeros/skills.
+          </MessageRow>
+        ) : null}
+        {use ? (
           <SettingsList>
             <SettingsRow label="Use this skill" hint="Agents load it in new chats">
-              <Switch aria-label={`Use ${row.entry.name}`} checked disabled />
+              <Switch aria-label={`Use ${row.entry.name}`} checked={use.on} disabled={busy} onCheckedChange={use.onChange} />
             </SettingsRow>
           </SettingsList>
         ) : null}

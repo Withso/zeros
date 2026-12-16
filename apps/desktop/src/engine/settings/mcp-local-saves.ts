@@ -8,9 +8,11 @@ import {
   insertMcpServer,
   listMcpAccounts,
   listMcpServers,
+  mcpServerIdsExcludedInRepo,
   McpStoreError,
   purgeRemovedMcpServer,
   restoreMcpServer,
+  setMcpServerUsedInRepo,
   softDeleteMcpServer,
   updateMcpServer,
   type McpAccountRecord,
@@ -419,6 +421,60 @@ export async function restoreStoredMcpServer(
   return result;
 }
 
+// ── Used in (D45, D85) ──────────────────────────────────────────────────────
+
+const usedInRoots = z.array(z.string().min(1).max(4096)).max(512);
+
+export const mcpUsedInInputSchema = z.object({ repoRoots: usedInRoots }).strict();
+
+export const mcpSetUsedInInputSchema = z
+  .object({ name: z.string().trim().min(1).max(256), repoRoots: usedInRoots.min(1).max(64), used: z.boolean() })
+  .strict();
+
+export interface McpUsedInResult {
+  /** False while This computer servers still come from settings files: Used in needs the local store. */
+  available: boolean;
+  /** Per folder asked for: the servers for every repository that are off there, by name. */
+  repositories: Array<{ repoRoot: string; off: string[] }>;
+}
+
+const USED_IN_UNAVAILABLE = "Turning a server off for one repository needs the new settings storage on this computer.";
+
+/** Where each server for every repository is off, by the folders Customize lists. A folder reads by its
+ *  repository's id, as the registry does, so a worktree reads its main checkout's choices. */
+export function listStoredMcpUsedIn(input: z.infer<typeof mcpUsedInInputSchema>): McpUsedInResult {
+  if (!mcpLocalStoreActive()) return { available: false, repositories: [] };
+  const names = new Map(scopeRows(null).map((row) => [row.id, row.name]));
+  return {
+    available: true,
+    repositories: input.repoRoots.map((repoRoot) => ({
+      repoRoot,
+      off: mcpServerIdsExcludedInRepo(storedRepoId(repoRoot)).flatMap((id) => {
+        const name = names.get(id);
+        return name === undefined ? [] : [name];
+      }),
+    })),
+  };
+}
+
+/** Turn a This computer server for every repository on or off for these repositories only. The server is named
+ *  as Customize shows it (names are unique for every repository, without case). Chats in those repositories get
+ *  the change once the registry reloads. */
+export async function setStoredMcpUsedIn(input: z.infer<typeof mcpSetUsedInInputSchema>, store: McpLocalStoreDeps): Promise<{ ok: true }> {
+  await store.vault().exclusive(MCP_SETTINGS_LOCK, async () => {
+    if (!mcpLocalStoreActive()) throw new Error(USED_IN_UNAVAILABLE);
+    const wanted = input.name.trim().toLowerCase();
+    const row = scopeRows(null).find((candidate) => candidate.name.trim().toLowerCase() === wanted);
+    if (!row) throw new Error("This MCP server is no longer on this computer.");
+    const repoIds = [...new Set(input.repoRoots.map(storedRepoId))];
+    openZerosDb().transaction(() => {
+      for (const repoId of repoIds) setMcpServerUsedInRepo(row.id, repoId, input.used);
+    })();
+  });
+  store.afterWrite?.({ credentials: false });
+  return { ok: true };
+}
+
 /** D50: once the restore window has passed, a removed This computer server is deleted for good, and so are its
  *  accounts' saved keys and sign-ins in the vault. Runs under the settings lock, so no save or restore interleaves,
  *  and must run only after the host's vault has been restored. The vault without those entries is stored durably
@@ -494,13 +550,19 @@ export function mcpCloudMaterial(row: McpServerRecord, saved: BackendCredentials
   return { config, secrets };
 }
 
+/** A new name for a server Myself already has one of (D29): the rules every server name follows. */
+const moveName = z.string().trim().min(1).max(128)
+  .refine((value) => [...value].every((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127))
+  .refine((value) => value !== "zeros-gateway");
+
 export const mcpMoveToCloudInputSchema = z
-  .object({ previous: z.record(z.string(), z.unknown()), organizationId: z.uuid(), serverId: z.uuid() })
+  .object({ previous: z.record(z.string(), z.unknown()), organizationId: z.uuid(), serverId: z.uuid(), name: moveName.optional() })
   .strict();
 
 export type McpMoveToCloudResult = McpStoredDeleteResult & { extension: { id: string; revision: number } };
 
-/** This computer → Myself: the copy in Zeros is written first, then the server here is soft-deleted, so a failure
+/** This computer → Myself, under `name` when Myself already has one by its name (D29): the copy in Zeros is
+ *  written first, then the server here is soft-deleted, so a failure
  *  leaves one copy. A failed removal here takes the Zeros copy back out; only if that also fails do both remain,
  *  and the error says so. The settings lock is not held across the upload; the removal checks `previous` again. */
 export async function moveStoredMcpServerToCloud(
@@ -516,7 +578,10 @@ export async function moveStoredMcpServerToCloud(
     const macOnly = mcpMacOnlyCommand(current);
     if (macOnly) throw new Error(MCP_MAC_ONLY_MOVE_ERROR[macOnly]);
     const account = defaultAccount(current.id);
-    return { version: current.version, material: mcpCloudMaterial(current, account ? vault.readEntry(mcpAccountKey(account.id)) : undefined) };
+    const material = mcpCloudMaterial(current, account ? vault.readEntry(mcpAccountKey(account.id)) : undefined);
+    // Only the copy in Zeros takes the new name; the one here is removed.
+    if (input.name !== undefined) material.config.name = input.name.trim();
+    return { version: current.version, material };
   });
   const uploaded = await cloud.save({ organizationId: input.organizationId, serverId: input.serverId, ...material });
   let credentials = false;
