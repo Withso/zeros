@@ -181,7 +181,9 @@ actor FixtureTransport: ShellTransport {
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let sample: [CloudMessageRow] = try decode(key.chatID == "chat-5" ? "FixtureAgentRun" : "FixtureTranscript")
+        let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
+                                                     "chat-7": "FixtureNeedsYou"][key.chatID]
+            ?? "FixtureTranscript")
         func row(_ index: Int) throws -> [String: Any] {
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
@@ -189,7 +191,7 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if key.chatID == "chat-1" || key.chatID == "chat-5" {
+            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
                 let item = sample[index]
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
@@ -227,6 +229,17 @@ actor FixtureTransport: ShellTransport {
         key.workspace.account == Self.account && key.workspace.organizationID == organizationID
             && (key.workspace.workspaceID == workspaceID || writable(key.workspace.workspaceID))
     }
+
+    /// The writable workspace's bridge: "Needs you" waits on a question and an approval until each is answered.
+    func openBridge(_ key: ChatCacheKey.Workspace) throws -> any BridgeSocket {
+        guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
+            throw CloudRefusal(status: 403, code: "forbidden")
+        }
+        return FixtureBridge(answered: answeredAsks)
+    }
+
+    /// Asks answered in this run, so a reconnect doesn't ask them again.
+    private let answeredAsks = FixtureBridge.Answered()
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
@@ -285,6 +298,97 @@ actor FixtureTransport: ShellTransport {
         guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         return .epochAdvanced
+    }
+}
+/// A scripted bridge: ready at once, the asks after the load, and each answer taken and settled.
+nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
+    nonisolated final class Answered: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<String> = []
+        func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+        func contains(_ id: String) -> Bool { lock.withLock { ids.contains(id) } }
+    }
+
+    private let feed: AsyncStream<Data>.Continuation
+    private var frames: AsyncStream<Data>.Iterator
+    private let answered: Answered
+
+    init(answered: Answered) {
+        let (stream, feed) = AsyncStream<Data>.makeStream()
+        self.feed = feed
+        frames = stream.makeAsyncIterator()
+        self.answered = answered
+        push(["type": "ENGINE_READY", "capabilities": []])
+    }
+
+    private func push(_ frame: [String: Any]) {
+        var full = frame
+        full["id"] = UUID().uuidString.lowercased()
+        full["source"] = "engine"
+        full["timestamp"] = 1
+        if let data = try? JSONSerialization.data(withJSONObject: full) { feed.yield(data) }
+    }
+
+    func receive() async throws -> Data {
+        guard let data = await frames.next() else { throw URLError(.networkConnectionLost) }
+        return data
+    }
+
+    func send(_ text: String) async throws {
+        guard let frame = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let type = frame["type"] as? String else { return }
+        let chat = frame["chatId"] as? String ?? ""
+        switch type {
+        case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            if !answered.contains("q:runner-question") { push(Self.question) }
+            if !answered.contains("p:delete-runner") { push(Self.approval) }
+        case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
+            let question = type == "AGENT_QUESTION_RESPONSE"
+            let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
+            answered.insert((question ? "q:" : "p:") + id)
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": type,
+                  "result": ["accepted": true]])
+            push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
+                          : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
+        default: break
+        }
+    }
+
+    func close() { feed.finish() }
+
+    private static var question: [String: Any] {
+        [
+            "type": "AGENT_QUESTION_REQUEST", "agentId": "claude", "chatId": "chat-7", "questionId": "runner-question",
+            "request": [
+                "sessionId": "exec-7", "questionId": "runner-question", "nativeRequestId": "native-7", "source": "native_rpc",
+                "blocking": true,
+                "questions": [[
+                    "id": "runner", "header": "Test runner", "prompt": "Which runner should the parity tests use?",
+                    "allowOther": true, "defaultOptionIds": ["vitest"],
+                    "options": [
+                        ["id": "vitest", "label": "Vitest", "description": "Recommended. Matches the rest of the repo."],
+                        ["id": "jest", "label": "Jest", "description": "Keeps the old config."],
+                    ],
+                ]],
+            ],
+        ]
+    }
+
+    private static var approval: [String: Any] {
+        [
+            "type": "AGENT_PERMISSION_REQUEST", "agentId": "claude", "chatId": "chat-7", "permissionId": "delete-runner",
+            "request": [
+                "sessionId": "exec-7", "executionId": "exec-7",
+                "toolCall": ["toolCallId": "bash-7", "title": "Bash",
+                             "rawInput": ["command": "rm -rf scripts/old-runner && pnpm test:parity",
+                                          "description": "Deletes the old runner, then runs the parity tests."]],
+                "options": [
+                    ["optionId": "allow", "name": "Allow once", "kind": "allow_once"],
+                    ["optionId": "always", "name": "Allow for this chat", "kind": "allow_always"],
+                    ["optionId": "deny", "name": "Deny", "kind": "reject_once"],
+                ],
+            ],
+        ]
     }
 }
 #endif

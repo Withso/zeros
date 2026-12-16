@@ -11,6 +11,12 @@ struct TranscriptScreen: View {
     @State private var atBottom = true
     /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
     @State private var refreshing = false
+    @State private var planFailed = false
+    /// Asks already brought into view and announced here. A reconnect sends the same ones again; they stay quiet.
+    /// The screen is rebuilt for each chat, so this starts empty for every chat.
+    @State private var announced: Set<String> = []
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
     /// You have moved the chat yourself, so opening it no longer pulls it to the end.
@@ -90,6 +96,10 @@ struct TranscriptScreen: View {
         // The system bar: back, the session title as a dropdown, and the workspace ⋯ menu, all in Liquid Glass.
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        // Listens for live questions and approvals while a turn runs or the chat ends in a question.
+        .task(id: listening) {
+            if let agent = listening { await store.asks.run(store.key, agentId: agent) }
+        }
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
             if hasWorkspaceActions {
@@ -206,6 +216,9 @@ struct TranscriptScreen: View {
                         }
                     }
                 }
+                ForEach(store.asks.asks) { ask in
+                    LiveAskCard(ask: ask, connection: store.asks).id("ask-" + ask.id).padding(.vertical, 6)
+                }
                 ForEach(outgoing) { bubble($0).id("outgoing-" + $0.id) }
             }
             .scrollTargetLayout()
@@ -248,6 +261,26 @@ struct TranscriptScreen: View {
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
         }
+        // A new text size reflows the whole chat: one that was at its end stays at its end, once the reflow is done too.
+        .onChange(of: typeSize) {
+            guard atBottom, !refreshing else { return }
+            position.scrollTo(edge: .bottom)
+            Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                if !refreshing { position.scrollTo(edge: .bottom) }
+            }
+        }
+        // A question or approval that just arrived comes into view, and VoiceOver says so; one settling doesn't.
+        // A pull to refresh shows what is already there, so it does neither.
+        .onChange(of: store.asks.asks.map(\.id)) { _, new in
+            let fresh = new.filter { !announced.contains($0) }
+            announced.formUnion(new)
+            guard let id = fresh.last, !refreshing else { return }
+            withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
+            let words = id.hasPrefix("p:") ? String(localized: "The agent needs your approval.")
+                                           : String(localized: "The agent has a question.")
+            AccessibilityNotification.Announcement(words).post()
+        }
         // Your own new message always brings the chat to its end; one leaving the list once delivered does not.
         .onChange(of: outgoing.count) { old, new in
             if new > old, !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
@@ -278,7 +311,9 @@ struct TranscriptScreen: View {
 
     private func row(_ entry: TranscriptEntry, page: TranscriptPage) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
+            TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy,
+                          plan: page.parkedPlan == entry.id && canAnswer ? planActions : nil)
+                .padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
             if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
                 TurnFooterBar(footer: footer, copy: copy)
@@ -304,6 +339,34 @@ struct TranscriptScreen: View {
         let height: CGFloat
     }
 
+    /// The chat's agent while there may be something live to answer; nil when there is nothing to listen for.
+    private var listening: String? {
+        // Not in the background: going there closes the socket, and coming back opens it again, when the workspace
+        // sends what it still waits on.
+        guard scenePhase != .background, canAnswer, let agent = store.savedAgent else { return nil }
+        let running = store.sender.live == .working || store.sender.live == .waiting
+        return running || store.transcript.value?.asksQuestion == true ? agent : nil
+    }
+
+    /// Whether you can act in this workspace: the composer's own rule.
+    private var canAnswer: Bool {
+        guard let row = workspaces.document(key), row.archivedAt == nil else { return false }
+        return row.access(for: key.account.accountID).allowsExecution
+    }
+
+    private var planActions: PlanActions {
+        PlanActions(busy: !outgoing.isEmpty || store.sender.submitting, failed: planFailed) { id, decision in
+            let text = decision == .approve ? String(localized: "Approved the plan") : String(localized: "Rejected the plan")
+            planFailed = false
+            Task {
+                do { try await store.sender.send(text, options: .plan(id, decision)) }
+                catch SendError.inProgress {}
+                // Not saved, so not sent: say so, and the card's actions stay to try again.
+                catch { planFailed = true }
+            }
+        }
+    }
+
     private func copy(_ text: String) {
         guard store.metadata != nil else { return }
         UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
@@ -315,6 +378,8 @@ private struct TranscriptRow: View {
     let page: TranscriptPage
     @Binding var expanded: Set<String>
     let copy: (String) -> Void
+    /// Set on the one plan you can answer from here.
+    var plan: PlanActions?
     var ancestors: Set<String> = []
     @State private var showingPrevious = false
     @State private var selecting = false
@@ -409,6 +474,8 @@ private struct TranscriptRow: View {
             } else {
                 ToolRow(face: ToolFace(icon: .mode, label: label)).frame(minHeight: 44)
             }
+        case .plan(let review):
+            PlanCard(review: review, actions: plan, copy: copy)
         case .unsupported:
             Text("This message isn’t supported in this version").font(.subheadline).foregroundStyle(ZerosColor.secondary)
         case .hidden: EmptyView()
@@ -664,5 +731,48 @@ private struct SelectableText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         if view.text != text { view.text = text }
+    }
+}
+
+/// What the plan card can do: answer the set-aside plan through the send queue, once.
+struct PlanActions {
+    /// A message of yours is still on its way, so the card waits rather than answer twice.
+    let busy: Bool
+    /// The last answer couldn't be saved to send.
+    let failed: Bool
+    let answer: (String, CloudPromptPlanDecision) -> Void
+}
+
+/// A plan from Plan mode, as drawn on the Chat board: one card with an orange edge, the numbered plan, and its
+/// actions bottom right when the phone can answer it.
+private struct PlanCard: View {
+    let review: TranscriptPlan
+    let actions: PlanActions?
+    let copy: (String) -> Void
+
+    var body: some View {
+        NeedsYouCard(icon: "lucide-list-todo", title: "Plan", waiting: review.pending) {
+            TranscriptMarkdown(blocks: review.blocks, copy: copy)
+            if review.text.truncated {
+                Text("Plan truncated").font(.footnote).foregroundStyle(ZerosColor.secondary)
+            }
+            if let actions, review.pending, let id = review.reviewID {
+                CardActions { buttons(actions, id) }.disabled(actions.busy)
+                if actions.failed {
+                    Text("Couldn’t send your answer. Try again.").font(.footnote).foregroundStyle(Color("red-text"))
+                }
+            } else if review.pending {
+                Text("Answer this plan in Zeros on your Mac.").font(.footnote).foregroundStyle(ZerosColor.secondary)
+            }
+        }
+        .accessibilityIdentifier("plan-card")
+    }
+
+    @ViewBuilder private func buttons(_ actions: PlanActions, _ id: String) -> some View {
+        Button { actions.answer(id, .reject) } label: { ActionTitle("Edit plan") }
+            .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
+            .accessibilityHint("Keeps the agent in Plan mode so you can ask for changes")
+        Button { actions.answer(id, .approve) } label: { ActionTitle("Approve and build") }
+            .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
     }
 }

@@ -315,6 +315,8 @@ public struct CloudPromptPlanReviewValue<Format: CloudPromptFormat>: Codable, Se
     }
 }
 
+extension CloudPromptPlanReviewValue: Equatable where Format.Decision: Equatable {}
+
 public enum CloudPromptPlanDecision: String, Codable, Sendable {
     case approve
     case reject

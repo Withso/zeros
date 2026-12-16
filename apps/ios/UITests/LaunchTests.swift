@@ -275,6 +275,68 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testSetAsidePlanIsApprovedThroughTheSendQueue() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        let session = app.buttons["Plan review"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        let card = app.descendants(matching: .any)["plan-card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Needs you"].exists)
+        XCTAssertTrue(app.buttons["Edit plan"].exists)
+        let approve = app.buttons["Approve and build"]
+        XCTAssertTrue(approve.isEnabled)
+        try auditNamingIssues(app)
+        approve.tap()
+        XCTAssertTrue(app.staticTexts["Approved the plan"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testLiveQuestionAndApprovalAreAnsweredFromThePhone() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        let session = app.buttons["Needs you"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        // The newest ask is in view: the exact command, Deny, Allow once and the quieter lasting choice, as the provider names it.
+        let approval = app.descendants(matching: .any)["approval-card"].firstMatch
+        XCTAssertTrue(approval.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Run this command?"].exists)
+        XCTAssertTrue(app.staticTexts["rm -rf scripts/old-runner && pnpm test:parity"].exists)
+        XCTAssertTrue(app.staticTexts["Deletes the old runner, then runs the parity tests."].exists)
+        XCTAssertTrue(app.buttons["Deny"].exists)
+        XCTAssertTrue(app.buttons["Allow for this chat"].exists)
+        try auditNamingIssues(app)
+        app.buttons["Allow once"].tap()
+        XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
+        // The question comes with the provider's pick already chosen, so it can be sent at once.
+        let question = app.descendants(matching: .any)["question-card"].firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Which runner should the parity tests use?"].exists)
+        XCTAssertTrue(app.buttons["Something else…"].exists)
+        let send = app.buttons["Send answer"]
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testViewOnlyPlanPointsToTheMac() {
+        let app = fixtureApp()
+        app.launch()
+        openAllAgents(app)
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        let session = app.buttons["Plan review"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        XCTAssertTrue(app.staticTexts["Answer this plan in Zeros on your Mac."].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Approve and build"].exists)
+    }
+
+    @MainActor
     func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
         let app = fixtureApp()
         app.launch()
@@ -450,34 +512,49 @@ final class LaunchTests: XCTestCase {
     /// The full audit. Each issue is named in the test log with its element; it still fails the test.
     /// The system navigation bar keeps its own fixed size (its title shows large in the Large Content Viewer instead),
     /// so Dynamic Type findings inside it are always skipped. Its Liquid Glass and the scroll edge effect under it
-    /// deliberately fade whatever has scrolled beneath the bar, so Contrast there is the system's, and skipped too.
+    /// deliberately fade whatever has scrolled beneath and just below the bar, so Contrast there is the system's, and
+    /// skipped too.
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null) throws {
         let bar = app.navigationBars.firstMatch
         let underBar = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY) : .null
+        // The bar's scroll edge effect fades a little further down than the bar itself.
+        let faded = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY + 32) : .null
         let skipped = other.union(underBar)
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
             guard let element = issue.element else { return false }
             switch issue.auditType {
             case .dynamicType: return skipped.intersects(element.frame)
-            case .contrast: return underBar.intersects(element.frame)
+            case .contrast: return faded.intersects(element.frame)
             default: return false
             }
         }
+        // The Dynamic Type check resizes the text and reflows the screen while it runs, so everything else is judged
+        // first, on the screen as the test left it.
+        let passes: [XCUIAccessibilityAuditType] = [.all.subtracting(.dynamicType), .dynamicType]
         // On a slow runner a push or reflow can still be fading in, which fails Contrast on every frame it touches.
         // A real issue is still there a second later, so only a finding that repeats fails the test.
         var found = false
-        try app.performAccessibilityAudit { issue in
-            if systemOwned(issue) { return true }
-            found = true
-            return true
+        for types in passes {
+            try app.performAccessibilityAudit(for: types) { issue in
+                if systemOwned(issue) { return true }
+                found = true
+                return true
+            }
         }
         guard found else { return }
         RunLoop.current.run(until: Date().addingTimeInterval(1))
-        try app.performAccessibilityAudit { issue in
+        for types in passes { try audit(app, types, systemOwned: systemOwned) }
+    }
+
+    /// One audit pass that fails the test on each issue the system doesn't own, naming it in the log.
+    @MainActor private func audit(_ app: XCUIApplication, _ types: XCUIAccessibilityAuditType,
+                                  systemOwned: @escaping (XCUIAccessibilityAuditIssue) -> Bool) throws {
+        try app.performAccessibilityAudit(for: types) { issue in
             let element = issue.element
             if systemOwned(issue) { return true }
             XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
-                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)") { _ in }
+                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)"
+                + (element == nil ? " (no element: \(issue.detailedDescription))" : "")) { _ in }
             return false
         }
     }

@@ -9,13 +9,21 @@ nonisolated struct SendOptions: Equatable, Sendable {
     var model: String?
     var effort: String?
     var permissionMode: CloudPromptPermissionMode?
+    /// An answer to a plan the workspace set aside; such a message names no model, effort or mode.
+    var planReview: CloudPromptPlanReview?
 
     init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil,
-         permissionMode: CloudPromptPermissionMode? = nil) {
+         permissionMode: CloudPromptPermissionMode? = nil, planReview: CloudPromptPlanReview? = nil) {
         self.agent = agent
         self.model = model
         self.effort = effort
         self.permissionMode = permissionMode
+        self.planReview = planReview
+    }
+
+    /// The answer to a parked plan, as the Mac sends it: Claude, one text part, nothing else chosen.
+    static func plan(_ id: String, _ decision: CloudPromptPlanDecision) -> SendOptions {
+        SendOptions(agent: .claude, planReview: CloudPromptPlanReview(id: id, decision: decision))
     }
 
     /// A choice from the workspace's agent options. Nil for an agent this version can't send; an unknown mode is left out.
@@ -159,8 +167,11 @@ final class ChatSender {
         guard loaded, valid else { throw SendError.notSaved }
         let id = uuid().uuidString.lowercased()
         let created = now()
+        // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
         let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
-                                         effort: options.effort, permissionMode: options.permissionMode,
+                                         effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
+                                         permissionMode: options.permissionMode,
+                                         planReview: options.planReview,
                                          prompt: PromptAttachment.prompt(text: trimmed, attachments: attachments),
                                          startedAt: Int((created.timeIntervalSince1970 * 1000).rounded(.down)),
                                          bubble: PromptAttachment.bubble(text: trimmed, attachments: attachments))
@@ -361,10 +372,12 @@ final class ChatSender {
     /// and the queue goes on, also after Stop.
     func sendNow(_ id: String) async {
         guard loaded, valid, let entry = queue.entries.first(where: { $0.id == id }), entry.state == .waiting else { return }
-        let steering = canSteer
+        let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.body)
+        // A plan answer is taken only as a prompt of its own, never as a steer, so it moves to the top instead.
+        let steering = canSteer && request?.planReview == nil
         if steering {
-            guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.body),
-                  let pending = try? CloudPendingSend(request.steering), queue.sendNow(id, body: pending.body) else { return }
+            guard let request, let pending = try? CloudPendingSend(request.steering),
+                  queue.sendNow(id, body: pending.body) else { return }
         } else {
             queue.moveToTop(id)
         }

@@ -43,6 +43,8 @@ protocol ShellTransport: Actor {
     /// Creates a cloud workspace. The same key answers with the workspace a lost earlier try already made.
     func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply
+    /// Opens the workspace's bridge for live questions and approvals, without waking it.
+    func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket
 }
 
 /// Reading scripts in tests that never create a workspace.
@@ -53,6 +55,10 @@ extension ShellTransport {
 
     nonisolated func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
+        throw ShellError.missingFixture
+    }
+
+    nonisolated func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
         throw ShellError.missingFixture
     }
 }

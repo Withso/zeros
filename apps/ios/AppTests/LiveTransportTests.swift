@@ -37,7 +37,10 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
             if url.path.hasPrefix("/v1/") {
                 #expect(url.host == "api-alpha.zeros.build")
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
-                #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "workspace-title-code-points")
+                // Connecting to a workspace also names multi-repository support; every other request names one feature.
+                let features = url.path.hasSuffix("/connect") ? "workspace-title-code-points, workspace-repositories-v1"
+                    : "workspace-title-code-points"
+                #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == features)
                 let authorized = request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true
                 #expect(authorized)
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Chat-Cache") == nil)
@@ -270,6 +273,30 @@ struct LiveTransportTests {
         #expect(try await transport.agentOptions(key) == nil)
         CloudProtocol.expect(path, Data(body.replacingOccurrences(of: ws, with: "55555555-5555-4555-8555-555555555555").utf8))
         await #expect(throws: ShellError.mismatchedOwner) { _ = try await transport.agentOptions(key) }
+        #expect(native.auth?.diagnostics.screenCounts["Send"] == 3)
+    }
+
+    @Test func bridgeTicketNeverWakesTheWorkspaceAndOnlyOpensASecureSocket() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, native, transport, stores) = try await login()
+        let key = stores.key.workspace(ws)
+        let path = list + "/" + ws + "/connect"
+        let ask: @Sendable (URLRequest) throws -> Void = { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.query == "wakePolicy=explicit")
+            #expect(request.value(forHTTPHeaderField: "Idempotency-Key") != nil)
+        }
+        // A stopped workspace (the control plane's own code) is told apart from a refusal, so listening asks again later.
+        CloudProtocol.expect(path, Data(#"{"error":{"code":"cloud_workspace_not_running","message":"Not running"}}"#.utf8),
+                             status: 409, check: ask)
+        let stopped = await #expect(throws: CloudRefusal.self) { _ = try await transport.openBridge(key) }
+        #expect(stopped?.status == 409 && stopped?.code == LiveAskConnection.notRunning)
+        CloudProtocol.expect(path, Data(#"{"error":{"code":"forbidden","message":"No"}}"#.utf8), status: 403, check: ask)
+        let refused = await #expect(throws: CloudRefusal.self) { _ = try await transport.openBridge(key) }
+        #expect(refused?.status == 403 && refused?.code == "forbidden")
+        let insecure = #"{"url":"ws://relay.example.invalid/x","protocols":["zeros.cloud.v2"],"expiresAt":"2026-01-01T00:00:00Z"}"#
+        CloudProtocol.expect(path, Data(insecure.utf8), check: ask)
+        await #expect(throws: BridgeTicketInvalid()) { _ = try await transport.openBridge(key) }
         #expect(native.auth?.diagnostics.screenCounts["Send"] == 3)
     }
 

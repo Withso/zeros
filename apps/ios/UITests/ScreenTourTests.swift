@@ -10,8 +10,21 @@ final class ScreenTourTests: XCTestCase {
         return app
     }
 
-    @MainActor private func shoot(_ app: XCUIApplication, _ name: String) {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+    /// With `settled`, waits until that element stops moving (the timeline scrolls a new card into view) instead of
+    /// a fixed pause; at most 5 s, since the tour only records screens.
+    @MainActor private func shoot(_ app: XCUIApplication, _ name: String, settled element: XCUIElement? = nil) {
+        if let element {
+            var last = CGRect.null
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                let frame = element.frame
+                if frame == last, element.isHittable { break }
+                last = frame
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            }
+        } else {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        }
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "tour-" + name
         shot.lifetime = .keepAlways
@@ -121,6 +134,32 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "chat-11-message-menu")
         app.buttons["Select text"].tap()
         if app.textViews["select-text"].waitForExistence(timeout: 5) { shoot(app, "chat-12-select-text") }
+    }
+
+    @MainActor func testPlanReview() throws {
+        let app = launch()
+        try writable(app)
+        let session = app.buttons["Plan review"]
+        guard session.waitForExistence(timeout: 10) else { return }
+        session.tap()
+        let plan = app.descendants(matching: .any)["plan-card"].firstMatch
+        if plan.waitForExistence(timeout: 10) { shoot(app, "chat-13-plan-review", settled: plan) }
+    }
+
+    @MainActor func testLiveAsks() throws {
+        let app = launch()
+        try writable(app)
+        let session = app.buttons["Needs you"]
+        guard session.waitForExistence(timeout: 10) else { return }
+        session.tap()
+        let approval = app.descendants(matching: .any)["approval-card"].firstMatch
+        guard approval.waitForExistence(timeout: 10) else { return }
+        shoot(app, "chat-14-approval", settled: approval)
+        app.buttons["Allow once"].tap()
+        let question = app.descendants(matching: .any)["question-card"].firstMatch
+        if question.waitForExistence(timeout: 10), approval.waitForNonExistence(timeout: 10) {
+            shoot(app, "chat-15-question", settled: question)
+        }
     }
 
     @MainActor func testComposer() throws {

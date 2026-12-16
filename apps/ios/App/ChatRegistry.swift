@@ -11,6 +11,8 @@ final class ChatStore {
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
     let sender: ChatSender
+    /// The agent's live questions and approvals, while the chat on screen listens for them.
+    let asks: LiveAskConnection
     /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
     var picked: AgentChoice?
     /// Text typed in this chat's composer and not sent yet.
@@ -42,6 +44,7 @@ final class ChatStore {
         lookup = metadata
         self.findSummary = findSummary ?? { _ in }
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
+        asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
         sender.accepted = { [weak self] in
             guard let self else { return }
             summaryLookup = Task { await self.accepted() }
@@ -152,6 +155,7 @@ final class ChatStore {
         isVisible = false
         wantedRevision = 0
         sender.invalidate()
+        asks.invalidate()
     }
 }
 
