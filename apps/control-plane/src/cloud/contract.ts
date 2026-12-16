@@ -6,6 +6,15 @@ import { CloudWorkspaceEnvironmentSchema } from "./environment-contract.js";
 import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./prompt-contract.js";
 import { RepositorySetupPathSchema } from "./repository-setup-contract.js";
 
+/** One run action as the Run actions editor saves it (a `[[scripts.run_actions]]` table). */
+export const RepositoryRunActionSchema = z.object({
+  id: z.string().min(1).max(128),
+  name: z.string().trim().min(1).max(200),
+  command: z.string().trim().min(1).max(16 * 1024),
+  icon: z.string().max(64).optional(),
+  run_on_create: z.boolean().optional(),
+  default: z.boolean().optional(),
+}).strict();
 export const RepositoryBehaviorSchema = z.object({
   archive_on_merge: z.boolean().optional(),
   delete_branch_on_archive: z.boolean().optional(),
@@ -14,6 +23,8 @@ export const RepositoryBehaviorSchema = z.object({
   /** review-effort-v1: effort and Fast for reviews with the review model; absent, the chat's. */
   review_effort: z.string().regex(/^[a-z]{1,16}$/).optional(),
   review_fast: z.boolean().optional(),
+  /** repository-run-actions-v1: the person's run actions for this repository, under the checkout's own files. */
+  run_actions: z.array(RepositoryRunActionSchema).max(64).optional(),
 }).strict();
 export type RepositoryBehavior = z.infer<typeof RepositoryBehaviorSchema>;
 /** Workers and desktops without it parse behavior strictly, so they never receive review_effort or review_fast. */
@@ -21,6 +32,19 @@ export const REVIEW_EFFORT_FEATURE = "review-effort-v1";
 export function withoutReviewEffort<T extends RepositoryBehavior>(behavior: T): T {
   const { review_effort: _effort, review_fast: _fast, ...rest } = behavior;
   return rest as T;
+}
+/** A worker that layers behavior.run_actions under its checkout's run actions; older workers and desktops never receive them. */
+export const REPOSITORY_RUN_ACTIONS_FEATURE = "repository-run-actions-v1";
+export function withoutRunActions<T extends RepositoryBehavior>(behavior: T): T {
+  const { run_actions: _runActions, ...rest } = behavior;
+  return rest as T;
+}
+/** The behavior a worker may parse (its config schema is strict): none before repository-behavior-v1, and each newer
+ * field only with its own feature. */
+export function workerBehavior(behavior: RepositoryBehavior | undefined, supports: { behavior: boolean; reviewEffort: boolean; runActions: boolean }) {
+  if (!behavior || !supports.behavior) return undefined;
+  const effort = supports.reviewEffort ? behavior : withoutReviewEffort(behavior);
+  return supports.runActions ? effort : withoutRunActions(effort);
 }
 
 export const CLOUD_V2_RELAY_PROTOCOL = 2;

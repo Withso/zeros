@@ -285,6 +285,16 @@ export async function runRepoSettingsSmoke({ page, check }) {
     if (shots) await page.screenshot({ path: join(shots, `p3-${state}.png`), fullPage: true, animations: "disabled" });
     await expect(button("Add to cloud")).toHaveCount(0);
     if (state === "cloud-only") {
+      // The person's cloud run actions edit in the same cards as this Mac's.
+      const runActions = projectPage.locator("section").filter({ hasText: "Private to you, in every cloud workspace you create or open." }).last();
+      await expect(runActions.getByRole("textbox", { name: "Action name" })).toHaveValue("Dev server");
+      await expect(runActions.getByRole("button", { name: "Add action" })).toBeVisible();
+      await expect(runActions.getByRole("switch", { name: "Auto-run after setup" })).toHaveCount(1);
+      await expect(runActions.getByRole("button", { name: "Copy from this Mac" })).toHaveCount(0);
+      if (shots) {
+        await runActions.scrollIntoViewIfNeeded();
+        await runActions.screenshot({ path: join(shots, "p3-cloud-run-actions.png"), animations: "disabled" });
+      }
       await expect(text("Not on this Mac")).toBeVisible();
       await expect(text("/fixture/cloud-settings")).toHaveCount(0);
       await expect(text("Managed by admins")).toHaveCount(0);

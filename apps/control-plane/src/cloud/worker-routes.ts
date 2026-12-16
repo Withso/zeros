@@ -1,4 +1,4 @@
-import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, REVIEW_EFFORT_FEATURE, withoutReviewEffort } from "./contract.js";
+import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior } from "./contract.js";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
@@ -288,16 +288,17 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
       if (config.workspace.devFixture && !features.has(DEV_FIXTURE_GIT_FEATURE))
         throw new HttpError(409, "worker_runtime_mismatch", "Dev fixture Git requires an updated cloud runtime.");
       const { setup, setupScript, baseCommit, github, root, repositories, submodules, behavior, sourceExisting, ...workspaceConfig } = config.workspace;
-      const supportsBehavior = features.has("repository-behavior-v1");
-      const behaviorFor = (value: NonNullable<typeof behavior>) => features.has(REVIEW_EFFORT_FEATURE) ? value : withoutReviewEffort(value);
+      const supports = { behavior: features.has("repository-behavior-v1"), reviewEffort: features.has(REVIEW_EFFORT_FEATURE),
+        runActions: features.has(REPOSITORY_RUN_ACTIONS_FEATURE) };
+      const primaryBehavior = workerBehavior(behavior, supports);
       if (setupScript !== undefined && !features.has("repository-setup-v1"))
         throw new HttpError(409, "cloud_repository_setup_runtime_required", "Update the cloud runtime before opening this workspace.");
       // A workspace of several repositories needs a worker that holds them all.
       if (repositories && !features.has(WORKSPACE_REPOSITORIES_FEATURE))
         throw new HttpError(409, "cloud_repositories_runtime_required", "Update the cloud runtime before opening this workspace.");
-      return { ...legacy, workspace: { ...workspaceConfig, ...(behavior && supportsBehavior ? { behavior: behaviorFor(behavior) } : {}),
+      return { ...legacy, workspace: { ...workspaceConfig, ...(primaryBehavior ? { behavior: primaryBehavior } : {}),
         ...(root && repositories ? { root, repositories: repositories.map(entry => ({ ...entry,
-          ...(!supportsBehavior ? { behavior: undefined } : entry.behavior ? { behavior: behaviorFor(entry.behavior) } : {}),
+          behavior: workerBehavior(entry.behavior, supports),
           ...(features.has("github-pr-v1") ? {} : { github: undefined }),
           ...(features.has("workspace-setup-v1") ? {} : { setup: undefined }),
           ...(features.has("checkout-v2") ? {} : { baseCommit: undefined }) })).map(entry => Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined)) as typeof entry) } : {}),

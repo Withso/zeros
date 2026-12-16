@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import { WorkspaceService } from "../service";
+import { WorkspaceService, withRepositoryRunActions } from "../service";
 import { repositoryFixture } from "./repository-fixture";
 
 const services: WorkspaceService[] = [];
@@ -64,4 +64,34 @@ it("refuses to save into a tracked settings file", async () => {
   await writeFile(join(root, ".zeros/settings.local.toml"), "");
   await git("add", "-f", ".zeros/settings.local.toml");
   await expect(write(service, { scripts: { run_actions: [action] } })).rejects.toThrow(/tracked by Git/);
+});
+
+it("layers the person's repository run actions under the checkout's and follows a changed configuration", async () => {
+  const { scope, state, root } = await repositoryFixture();
+  const published: BridgeMessage[] = [];
+  const service = await WorkspaceService.open(scope, state, { watch: false, lookupPr: noPr, publish: frame => { published.push(frame); } }); services.push(service);
+  const lint = { id: "lint", name: "Lint", command: "pnpm lint", default: false };
+  await service.configure({ ...scope.workspace, behavior: { run_actions: [{ ...action, command: "npm run dev" }, lint] } });
+  expect(published).toContainEqual(expect.objectContaining({ type: "DB_CHANGED", kinds: ["settings"] }));
+  expect(await service.runScripts()).toEqual({ run_actions: [{ ...action, command: "npm run dev" }, lint] });
+
+  // The private file's action replaces the repository one with its id; its own actions follow.
+  const test = { id: "test", name: "Test", command: "pnpm test", default: true };
+  await mkdir(join(root, ".zeros"));
+  await writeFile(join(root, ".zeros/settings.local.toml"), '[[scripts.run_actions]]\nid = "dev"\nname = "Dev server"\ncommand = "pnpm dev"\n\n[[scripts.run_actions]]\nid = "test"\nname = "Test"\ncommand = "pnpm test"\ndefault = true\n');
+  expect(await service.handle("settings.resolve", {})).toEqual({ effective: { scripts: { run_actions: [
+    { id: "dev", name: "Dev server", command: "pnpm dev" }, lint, test] } }, sources: {}, warnings: [] });
+
+  published.length = 0;
+  await service.configure({ ...scope.workspace, behavior: { archive_on_merge: true } });
+  expect(published).toContainEqual(expect.objectContaining({ type: "DB_CHANGED", kinds: ["settings"] }));
+  expect(await service.runScripts()).toEqual({ run: undefined, run_actions: [{ id: "dev", name: "Dev server", command: "pnpm dev" }, test] });
+});
+
+it("keeps a legacy run command as the default over repository run actions", () => {
+  const dev = { id: "dev", name: "Dev", command: "pnpm dev", default: true };
+  expect(withRepositoryRunActions({ run: "npm start" }, [dev])).toEqual({ run_actions: [
+    { ...dev, default: false }, { id: "run", name: "Run", command: "npm start", icon: "play", default: true }] });
+  expect(withRepositoryRunActions({ run: "npm start" }, undefined)).toEqual({ run: "npm start" });
+  expect(withRepositoryRunActions({ run_actions: [] }, [dev])).toEqual({ run_actions: [dev] });
 });

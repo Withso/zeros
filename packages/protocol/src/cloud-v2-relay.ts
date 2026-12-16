@@ -19,6 +19,15 @@ export { RepositorySetupPathSchema, REPOSITORY_SETUP_MAX_BYTES } from "./reposit
 export { CloudFailureSchema, CloudProviderFailureSchema, CloudMcpFailureSchema, cloudFailureMessage, mcpServerLabel } from "./cloud-failure";
 export type { CloudFailure, CloudProviderFailure, CloudMcpFailure } from "./cloud-failure";
 
+/** One run action as the Run actions editor saves it (a `[[scripts.run_actions]]` table). */
+export const RepositoryRunActionSchema = z.object({
+  id: z.string().min(1).max(128),
+  name: z.string().trim().min(1).max(200),
+  command: z.string().trim().min(1).max(16 * 1024),
+  icon: z.string().max(64).optional(),
+  run_on_create: z.boolean().optional(),
+  default: z.boolean().optional(),
+}).strict();
 export const RepositoryBehaviorSchema = z.object({
   archive_on_merge: z.boolean().optional(),
   delete_branch_on_archive: z.boolean().optional(),
@@ -27,7 +36,11 @@ export const RepositoryBehaviorSchema = z.object({
   /** review-effort-v1: effort and Fast for reviews with the review model; absent, the chat's. */
   review_effort: z.string().regex(/^[a-z]{1,16}$/).optional(),
   review_fast: z.boolean().optional(),
+  /** repository-run-actions-v1: the person's run actions for this repository, under the checkout's own files. */
+  run_actions: z.array(RepositoryRunActionSchema).max(64).optional(),
 }).strict();
+/** A worker that layers behavior.run_actions under its checkout's run actions; older workers and desktops never receive them. */
+export const REPOSITORY_RUN_ACTIONS_FEATURE = "repository-run-actions-v1";
 export type RepositoryBehavior = z.infer<typeof RepositoryBehaviorSchema>;
 /** Workers and desktops without it parse behavior strictly, so they never receive review_effort or review_fast. */
 export const REVIEW_EFFORT_FEATURE = "review-effort-v1";

@@ -1158,7 +1158,8 @@ export class CloudWorker {
         unborn: checkout?.unborn,
         signal: this.environmentLifetime.signal,
         recordNoop: holdTurns,
-        ...(!this.acting ? { startRun: async () => { await this.startRepositoryRun(workspace!); } } : {}),
+        ...(!this.acting ? { startRun: async () => { await this.startRepositoryRun(workspace!); },
+          startRunOnCreate: () => this.startRunOnCreate(workspace!) } : {}),
         runner: this.options.setupRunner, activity: () => { void this.reportIdle(); }, onStorageError: () => this.options.onError?.("storage"),
         ...(this.options.transport.reportSetup ? { report: (status: CloudV2SetupStatus) => this.options.transport.reportSetup!(status) } : {}),
         beforeRun: async () => {
@@ -1339,10 +1340,20 @@ export class CloudWorker {
     if (this.acting || !this.terminals) return unsupported();
     const actions = filterRunActionsForPlatform(parseRunActions(await service.runScripts()), "linux");
     const action = actions.find(row => actionId === undefined ? row.isDefault : row.id === actionId);
-    // The primary Run belongs to the workspace tab, even when its checkout sits under a project folder.
-    const folder = service === this.workspace ? service.scope.workspaceRoot : service.scope.root;
-    const alreadyRunning = action ? await this.terminals.startRun(service.scope.root, action, folder) : false;
+    const alreadyRunning = action ? await this.terminals.startRun(service.scope.root, action, this.runFolder(service)) : false;
     return { ok: true, hasCommand: !!action, alreadyRunning };
+  }
+
+  /** Like Local's create: every Run on create action, after the new disk's setup. A live one is left running. */
+  private async startRunOnCreate(service: WorkspaceService | undefined) {
+    if (this.acting || !this.terminals || !service) return;
+    for (const action of filterRunActionsForPlatform(parseRunActions(await service.runScripts()), "linux"))
+      if (action.runOnCreate) await this.terminals.startRun(service.scope.root, action, this.runFolder(service));
+  }
+
+  /** The primary Run belongs to the workspace tab, even when its checkout sits under a project folder. */
+  private runFolder(service: WorkspaceService) {
+    return service === this.workspace ? service.scope.workspaceRoot : service.scope.root;
   }
 
   private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
@@ -1446,7 +1457,8 @@ export class CloudWorker {
           runtime.application.replace({ variables: entry.environment.variables, files: entry.environment.files });
         runtime.setup = new WorkspaceSetup({ directory, workspace: repositoryScope.workspace, gitEnvironment: this.gitEnvironment,
           unborn: checkout?.unborn,
-          ...(!this.acting ? { startRun: async () => { await this.startRepositoryRun(runtime.service!); } } : {}),
+          ...(!this.acting ? { startRun: async () => { await this.startRepositoryRun(runtime.service!); },
+            startRunOnCreate: () => this.startRunOnCreate(runtime.service!) } : {}),
           application: runtime.application, signal: this.environmentLifetime.signal,
           // Its own status, under its name; the first repository's stays the workspace's.
           ...(reportRepositorySetup ? { report: (status: CloudV2SetupStatus) => reportRepositorySetup(entry.repository, status) } : {}),

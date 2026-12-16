@@ -2212,6 +2212,22 @@ describe("cloud v2 relay", () => {
       .toEqual(supportsEffort ? behavior : { review: "gpt-5.6-terra" });
   });
 
+  it.each(["repository-behavior-v1", "repository-behavior-v1,repository-run-actions-v1"])("sends repository run actions only to a worker that layers them: %s", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const original = deps.config;
+    const run_actions = [{ id: "dev", name: "Dev", command: "pnpm dev" }];
+    deps.config = async workspace => {
+      const config = await original(workspace);
+      return { ...config, workspace: { ...config.workspace, behavior: { archive_on_merge: true, run_actions } } };
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    expect(frames.find(frame => frame.t === "config").workspace.behavior).toEqual(features.includes("repository-run-actions-v1")
+      ? { archive_on_merge: true, run_actions } : { archive_on_merge: true });
+  });
+
   it.each(["", "agent-interactions-v10", "mcp-v1, agent-interactions-v1"])("gates interaction config on the actual worker handshake: %s", async features => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;
