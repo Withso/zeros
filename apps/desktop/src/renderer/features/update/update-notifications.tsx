@@ -16,7 +16,9 @@
 //     automatic preference), never on an ordinary quit.
 //   • The macOS "Check for Updates" menu item (menu-check-for-updates event)
 //     runs a manual check and, when nothing's newer, shows a "You're up to
-//     date!" toast.
+//     date!" toast. When it finds an update still downloading, the same toast
+//     shows "Downloading update" with its percent until it is ready. Background
+//     downloads stay silent.
 //
 // The actual download/install lives in apps/desktop/electron/updater.ts; this is just the
 // view. Under `pnpm dev` (no packaged main) the updater no-ops, so a manual
@@ -52,6 +54,7 @@ import { RequiredUpdateScreen } from "./required-update-screen";
 import { readLocalWork, useLocalWork, type LocalWork } from "./local-setup-activity";
 import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibility";
 import { onUpdateCheckRequest } from "./update-actions";
+import { downloadPercent } from "./download-progress";
 
 // How long to suppress the toast after the user dismisses it (×): re-surfacing
 // every hour just nags — a few hours strikes the balance. Tune freely.
@@ -114,6 +117,8 @@ export function UpdateNotifications(): ReactElement | null {
   // is freed, and used to loop invisibly forever). Show each distinct message
   // once, not once per 5-minute retry.
   const [shownError, setShownError] = useState("");
+  // The version a manual check found, followed until it is ready, fails or is dismissed.
+  const [followedVersion, setFollowedVersion] = useState<string | null>(null);
 
   const ready = status.kind === "ready";
   // From the Restart click until the app quits or main reports a failure.
@@ -122,6 +127,10 @@ export function UpdateNotifications(): ReactElement | null {
   const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
     (!shouldRestartWhenIdle || setupWaitExpired) && !restarting;
+  const showDownloadToast = followedVersion !== null && !required &&
+    (status.kind === "checking" || status.kind === "available" || status.kind === "downloading");
+  const percent = downloadPercent(status);
+  const downloadVersion = version || followedVersion;
   const localWork = useLocalWork(useDocumentActive(showReadyToast && !setupWaitExpired));
   const activity = anyAgentRunning
     ? (localWork && !setupWaitExpired ? LOCAL_WORK_ACTIVITY[localWork].withAgents : "Agents running")
@@ -155,6 +164,7 @@ export function UpdateNotifications(): ReactElement | null {
             // acknowledge the automatic restart while keeping it armed.
             setSuppressedUntil(0);
             setRestartWhenIdle(null);
+            setFollowedVersion(meta.version);
             if (getRestartAutomaticallyOnUpdate()) {
               toast.info(
                 "Zeros will restart to update once agents, setup and run actions are idle and you've been away for 10 minutes.",
@@ -197,10 +207,34 @@ export function UpdateNotifications(): ReactElement | null {
     setSuppressedUntil(Date.now() + RESHOW_INTERVAL_MS);
   }, []);
 
+  const handleStopFollowing = useCallback(() => setFollowedVersion(null), []);
+
+  // ── Follow a manually found download until it settles ──
+  useEffect(() => {
+    if (followedVersion === null) return;
+    if (status.kind === "ready" || status.kind === "error") setFollowedVersion(null);
+    else if (status.kind === "idle") {
+      // Main reports a failed background download as idle; this one was asked for.
+      setFollowedVersion(null);
+      toast.error("Couldn't download the update — try again in a bit.");
+    }
+  }, [followedVersion, status.kind]);
+
   // ── Show / update / hide the persistent toast ──
   useEffect(() => {
     if (!showReadyToast) {
-      dismissUpdateToast();
+      if (!showDownloadToast) {
+        dismissUpdateToast();
+        return;
+      }
+      // Same toast id: it turns into the ready toast in place once staged.
+      showUpdateToast({
+        title: "Downloading update",
+        description: [`Version ${downloadVersion}`, percent === null ? null : `${percent}%`].filter(Boolean).join(" · "),
+        progress: percent,
+        onSeeChanges: openChangelog,
+        onDismiss: handleStopFollowing,
+      });
       return;
     }
     showUpdateToast({
@@ -217,6 +251,10 @@ export function UpdateNotifications(): ReactElement | null {
     });
   }, [
     showReadyToast,
+    showDownloadToast,
+    downloadVersion,
+    percent,
+    handleStopFollowing,
     version,
     activity,
     anyAgentRunning,
