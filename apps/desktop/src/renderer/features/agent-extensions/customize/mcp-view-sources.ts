@@ -59,7 +59,7 @@ import {
   type CloudMcpLastCheck,
 } from "../mcp-cloud-api";
 import type { McpProbeResult } from "../mcp-server-editor";
-import { cloudSecretFields, mcpRowIds, mcpSourceText, type McpToolRules } from "./mcp-drawer-model";
+import { cloudSecretFields, foundToolName, importedSourceText, mcpRowIds, mcpSourceText, type McpToolRules } from "./mcp-drawer-model";
 import { githubRepositoryOfRemote, rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
@@ -103,6 +103,8 @@ export interface McpRow extends McpAvailability {
   movedToCloud?: boolean;
   /** Rows from other tools' configs (D1): the discovered definition. */
   found?: DiscoveredMcpSourceWire["servers"][number];
+  /** Found rows: the tool it was found in, kept as the server's Source once added. */
+  foundIn?: string;
 }
 
 function finishRow(row: Omit<McpRow, "tone" | "needsAttention">): McpRow {
@@ -136,6 +138,8 @@ export function localRows(input: {
   logs?: readonly McpServerLogWire[];
   /** When each server was added, by lowercase name (zeros.db; settings files have none). */
   addedAt?: Readonly<Record<string, string>>;
+  /** The tool each imported server came from, by lowercase name (zeros.db). */
+  importedFrom?: Readonly<Record<string, string>>;
 }): McpRow[] {
   const statuses = new Map<string, GatewayBackendStatusWire>((input.gateway?.servers ?? []).map((row) => [row.name, row]));
   const logs = new Map((input.logs ?? []).map((entry) => [entry.name, entry]));
@@ -155,7 +159,10 @@ export function localRows(input: {
       storage: input.storage,
       ...(input.repoRoot ? { repoRoot: input.repoRoot } : {}),
       ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
-      source: mcpSourceText("added", undefined, input.addedAt?.[asString(server.name).toLowerCase()]),
+      source: (() => {
+        const name = asString(server.name).toLowerCase(), tool = input.importedFrom?.[name];
+        return tool ? importedSourceText(tool, input.addedAt?.[name]) : mcpSourceText("added", undefined, input.addedAt?.[name]);
+      })(),
       canEdit: input.canEdit,
       status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, failure ? "error" : status?.state, status?.reason),
       detail: (down ? input.gateway?.error : failure ? failure.detail : status?.detail) ?? undefined,
@@ -206,7 +213,7 @@ export function foundRows(sources: readonly DiscoveredMcpSourceWire[] | undefine
         ? { name: found.name, transport: "stdio", command: found.command, ...(found.args?.length ? { args: found.args } : {}) }
         : { name: found.name, transport: found.transport, url: found.url };
       rows.push(finishRow({
-        key, server, found, views: ["local"], storage: "found", source: `From ${source.label}`, canEdit: false,
+        key, server, found, foundIn: foundToolName(source.label), views: ["local"], storage: "found", source: `From ${source.label}`, canEdit: false,
         // Not added: it runs nowhere in Zeros, so it never needs attention.
         status: { label: "Not added", hint: "Add it to use it with your agents.", tone: "neutral" },
       }));
@@ -467,7 +474,8 @@ export function useLocalMcpSource(input: {
     servers, gateway: gatewayRead.data, view, storage: repoRoot ? "repo-local" : "local", repoRoot, repositoryName, canEdit,
     ...(logsRead.data ? { logs: logsRead.data } : {}),
     ...(layer?.mcpServersAddedAt ? { addedAt: layer.mcpServersAddedAt } : {}),
-  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, logsRead.data, layer?.mcpServersAddedAt]);
+    ...(layer?.mcpServersImportedFrom ? { importedFrom: layer.mcpServersImportedFrom } : {}),
+  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, logsRead.data, layer?.mcpServersAddedAt, layer?.mcpServersImportedFrom]);
   return {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
@@ -511,7 +519,9 @@ function nativeScanOwner(bridge: object, execution: string): string {
 
 /** The request a This computer write sends. It never names a workspace, so
  * the runtime client sends it to the Mac engine. */
-export function localWriteParams(input: { repoRoot?: string; previous: RawServer | null; server: RawServer | null; secrets?: McpSecretChanges; toolPermissions?: McpToolRules | undefined }) {
+export function localWriteParams(input: { repoRoot?: string; previous: RawServer | null; server: RawServer | null; secrets?: McpSecretChanges; toolPermissions?: McpToolRules | undefined;
+  /** A new server imported from another tool, by its name (Metadata › Source). */
+  importedFrom?: string }) {
   return {
     layer: input.repoRoot ? "repo-local" as const : "user" as const,
     ...(input.repoRoot ? { repoRoot: input.repoRoot } : {}),
@@ -519,6 +529,7 @@ export function localWriteParams(input: { repoRoot?: string; previous: RawServer
     ...(input.server ? { server: input.server } : {}),
     ...(input.secrets ? { secrets: input.secrets } : {}),
     ...(input.server && input.toolPermissions ? { toolPermissions: input.toolPermissions } : {}),
+    ...(input.server && !input.previous && input.importedFrom ? { importedFrom: input.importedFrom } : {}),
   };
 }
 

@@ -831,7 +831,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (!local.bridge) throw new Error("Connect to the local engine to add this server.");
     const entry = row.storage === "found" ? foundServerEntry(row) : { server: row.server, secrets: undefined };
     if (local.servers.some((server) => server.name === entry.server.name)) throw new Error(`Another server is already named “${String(entry.server.name)}”.`);
-    await writeLocalServer(local.bridge, local.execution, { previous: null, server: entry.server, secrets: entry.secrets });
+    await writeLocalServer(local.bridge, local.execution, { previous: null, server: entry.server, secrets: entry.secrets, ...(row.foundIn ? { importedFrom: row.foundIn } : {}) });
     local.refreshGateway();
     toast.success(`Added ${String(entry.server.name)} to This computer`);
   }, "Couldn’t add this MCP server.");
@@ -854,7 +854,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       return { view: target, viewLabel: row.repository ?? viewLabel(target, { organization: organizationName }), server: row.server };
     }),
   ], [local.rows, repoProject, repoLocal.rows, view, cloudRows, organizationName]);
-  const addServer = (draft: Draft, where: { thisComputer: boolean; required?: boolean } = { thisComputer: false }) => run(async () => {
+  const addServer = (draft: Draft, where: { thisComputer: boolean; required?: boolean; toolRules?: McpToolRules } = { thisComputer: false }) => run(async () => {
     // "This computer only": Myself writes where the This computer view does;
     // a checkout keeps it in the checkout.
     const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
@@ -866,7 +866,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       if (toCloud) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
         // D4: a new server's changing tools ask first, where something asks.
-        const config = toolAccessEnforced({ storage: "cloud", server }) ? { ...server, tool_permissions: NEW_SERVER_TOOL_RULES } : server;
+        // The Share form says the most its tools may do (Cust-MCP-Edit-flows #2).
+        const config = toolAccessEnforced({ storage: "cloud", server }) ? { ...server, tool_permissions: where.toolRules ?? NEW_SERVER_TOOL_RULES } : server;
         const saved = await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config, secrets });
         // Share: "Members can turn it off" unticked requires it (Cust-MCP-Edit-flows #2).
         // The server is saved either way: a failed flag says so and moves on to
