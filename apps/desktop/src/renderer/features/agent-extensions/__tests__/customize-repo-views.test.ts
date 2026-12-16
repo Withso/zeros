@@ -19,6 +19,9 @@ const fixture = vi.hoisted(() => ({
   choices: [] as unknown[][],
   failUsedIn: false,
   projects: [] as Record<string, unknown>[],
+  /** This computer Used in, as the Local engine reads it (null: not in zeros.db). */
+  localOff: null as Map<string, Set<string>> | null,
+  localSets: [] as Array<{ name: string; repoRoots: readonly string[]; used: boolean }>,
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 vi.mock("../../../config/release-channel", async (original) => ({
@@ -36,6 +39,23 @@ vi.mock("../../../state/use-projects", async (original) => ({
   useProjects: () => ({ projects: fixture.projects }),
 }));
 vi.mock("../customize-extensions", () => ({ CustomizeExtensionsSection: () => null }));
+vi.mock("../customize/mcp-view-sources", async (original) => ({
+  ...await original<typeof import("../customize/mcp-view-sources")>(),
+  // As the real one: the change is read back before it resolves.
+  useLocalUsedIn: () => fixture.localOff ? {
+    off: fixture.localOff,
+    set: async (input: { name: string; repoRoots: readonly string[]; used: boolean }) => {
+      fixture.localSets.push(input);
+      const next = new Map(fixture.localOff);
+      for (const root of input.repoRoots) {
+        const names = new Set(next.get(root) ?? []);
+        if (input.used) names.delete(input.name.toLowerCase()); else names.add(input.name.toLowerCase());
+        next.set(root, names);
+      }
+      fixture.localOff = next;
+    },
+  } : null,
+}));
 vi.mock("../../auth/use-auth", () => ({ useAuth: () => ({ status: "authenticated", startBrowserSignIn: async () => ({ ok: true }) }) }));
 vi.mock("../../team/team-store", async (original) => ({
   ...await original<typeof import("../../team/team-store")>(),
@@ -132,6 +152,8 @@ beforeEach(() => {
   fixture.toast.mockReset(); fixture.toast.success.mockReset(); fixture.toast.error.mockReset();
   fixture.repositories = async () => [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }];
   fixture.projects = [];
+  fixture.localOff = null;
+  fixture.localSets = [];
   fixture.rows = [
     server(REPO, "user", "repo-docs", { repository: "acme/app" }),
     server(NOTION, "organization", "notion"),
@@ -343,5 +365,64 @@ describe("D85: Used in for your own servers", () => {
     await act(async () => boxes[1]!.click());
     await flush();
     expect(fixture.choices).toEqual([["used-in", KEY, LINEAR, "acme/web", false]]);
+  });
+});
+
+describe("D45, D85: Used in for This computer servers", () => {
+  const checkout = (id: string, name: string, originUrl: string | null) => ({ id, name, repoRoot: `/Users/me/${name}`, repoSlug: name, originUrl, addedAt: 0 });
+
+  it.each([
+    ["an organization", false, `customize:view:${ORG}`],
+    ["the Local owner", true, "customize:view:local"],
+  ])("a checkout's view switches a This computer server for that checkout only, with Undo, for %s", async (_owner, personal, key) => {
+    fixture.personal = personal;
+    fixture.localOff = new Map();
+    fixture.projects = [checkout("p1", "app", null), checkout("p2", "web", null)];
+    setSetting(key, "repo:p1");
+    await render();
+    expect(rowsOf("From your views")).toEqual([["postgresStarts with each chat", true]]);
+    expect(host.textContent).toContain("Switches here only change this repository.");
+
+    await act(async () => switchFor("postgres").click());
+    await flush();
+    expect(fixture.localSets).toEqual([{ name: "postgres", repoRoots: ["/Users/me/app"], used: false }]);
+    expect(rowsOf("From your views")).toEqual([["postgresOff in this repository", false]]);
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("postgres is off in app.",
+      expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
+    // This computer needs no network: Undo works offline.
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const [, options] = fixture.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
+    await act(async () => options.action.onClick());
+    await flush();
+    expect(fixture.localSets.at(-1)).toEqual({ name: "postgres", repoRoots: ["/Users/me/app"], used: true });
+    expect(rowsOf("From your views")).toEqual([["postgresStarts with each chat", true]]);
+  });
+
+  it("a GitHub repository's view switches its checkouts on this Mac, and lists one off there after the rest", async () => {
+    fixture.localOff = new Map([["/Users/me/app", new Set(["postgres"])]]);
+    fixture.projects = [checkout("p1", "app", "git@github.com:Acme/App.git"), checkout("p2", "web", null)];
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(rowsOf("From your views")).toEqual([
+      ["linearMyself · Needs connection", true], ["notionAcme · Needs connection", true],
+      ["sentryAcme · off in this repository", false], ["postgresThis computer · off in this repository", false],
+    ]);
+    expect(switchFor("postgres").getAttribute("aria-label")).toBe("Use postgres in acme/app");
+    await act(async () => switchFor("postgres").click());
+    await flush();
+    expect(fixture.localSets).toEqual([{ name: "postgres", repoRoots: ["/Users/me/app"], used: true }]);
+    expect(fixture.toast.mock.calls[0]![0]).toBe("postgres is on in acme/app.");
+  });
+
+  it("has nothing to switch in a GitHub repository with no checkout on this Mac, or before This computer servers are in zeros.db", async () => {
+    fixture.localOff = new Map();
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(rowsOf("From your views")[1]).toEqual(["postgresThis computer · Starts with each chat", null]);
+    fixture.localOff = null;
+    fixture.projects = [checkout("p1", "app", null)];
+    setSetting(`customize:view:${ORG}`, "repo:p1");
+    await remount();
+    expect(rowsOf("From your views")).toEqual([["postgresStarts with each chat", null]]);
   });
 });

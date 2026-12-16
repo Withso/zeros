@@ -17,6 +17,7 @@ const fixture = vi.hoisted(() => {
     bridge: {
       executionIdentity: { kind: "local" } as Identity,
       onExecutionIdentityChange: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      on: () => () => {},
     },
     doc: { mcp: { servers: [] as Record<string, unknown>[] } } as Record<string, unknown>,
     composed: new Map<string, ComposedMcpServerWire[] | Error>(),

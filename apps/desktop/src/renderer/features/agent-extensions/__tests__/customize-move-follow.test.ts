@@ -12,7 +12,7 @@ const MOVED = "33333333-3333-4333-8333-333333333333";
 const LOCAL_ID = "44444444-4444-4444-8444-444444444444";
 
 const fixture = vi.hoisted(() => ({
-  bridge: { executionIdentity: { kind: "local" }, onExecutionIdentityChange: () => () => {} },
+  bridge: { executionIdentity: { kind: "local" }, onExecutionIdentityChange: () => () => {}, on: () => () => {} },
   doc: { mcp: { servers: [] as Record<string, unknown>[] } } as Record<string, unknown>,
   rows: [] as Record<string, unknown>[],
   readCloudMcp: null as null | (() => Promise<unknown[]>),

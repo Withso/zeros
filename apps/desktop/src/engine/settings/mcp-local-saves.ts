@@ -8,9 +8,11 @@ import {
   insertMcpServer,
   listMcpAccounts,
   listMcpServers,
+  mcpServerIdsExcludedInRepo,
   McpStoreError,
   purgeRemovedMcpServer,
   restoreMcpServer,
+  setMcpServerUsedInRepo,
   softDeleteMcpServer,
   updateMcpServer,
   type McpAccountRecord,
@@ -405,6 +407,60 @@ export async function restoreStoredMcpServer(
   });
   store.afterWrite?.({ credentials });
   return result;
+}
+
+// ── Used in (D45, D85) ──────────────────────────────────────────────────────
+
+const usedInRoots = z.array(z.string().min(1).max(4096)).max(512);
+
+export const mcpUsedInInputSchema = z.object({ repoRoots: usedInRoots }).strict();
+
+export const mcpSetUsedInInputSchema = z
+  .object({ name: z.string().trim().min(1).max(256), repoRoots: usedInRoots.min(1).max(64), used: z.boolean() })
+  .strict();
+
+export interface McpUsedInResult {
+  /** False while This computer servers still come from settings files: Used in needs the local store. */
+  available: boolean;
+  /** Per folder asked for: the servers for every repository that are off there, by name. */
+  repositories: Array<{ repoRoot: string; off: string[] }>;
+}
+
+const USED_IN_UNAVAILABLE = "Turning a server off for one repository needs the new settings storage on this computer.";
+
+/** Where each server for every repository is off, by the folders Customize lists. A folder reads by its
+ *  repository's id, as the registry does, so a worktree reads its main checkout's choices. */
+export function listStoredMcpUsedIn(input: z.infer<typeof mcpUsedInInputSchema>): McpUsedInResult {
+  if (!mcpLocalStoreActive()) return { available: false, repositories: [] };
+  const names = new Map(scopeRows(null).map((row) => [row.id, row.name]));
+  return {
+    available: true,
+    repositories: input.repoRoots.map((repoRoot) => ({
+      repoRoot,
+      off: mcpServerIdsExcludedInRepo(storedRepoId(repoRoot)).flatMap((id) => {
+        const name = names.get(id);
+        return name === undefined ? [] : [name];
+      }),
+    })),
+  };
+}
+
+/** Turn a This computer server for every repository on or off for these repositories only. The server is named
+ *  as Customize shows it (names are unique for every repository, without case). Chats in those repositories get
+ *  the change once the registry reloads. */
+export async function setStoredMcpUsedIn(input: z.infer<typeof mcpSetUsedInInputSchema>, store: McpLocalStoreDeps): Promise<{ ok: true }> {
+  await store.vault().exclusive(MCP_SETTINGS_LOCK, async () => {
+    if (!mcpLocalStoreActive()) throw new Error(USED_IN_UNAVAILABLE);
+    const wanted = input.name.trim().toLowerCase();
+    const row = scopeRows(null).find((candidate) => candidate.name.trim().toLowerCase() === wanted);
+    if (!row) throw new Error("This MCP server is no longer on this computer.");
+    const repoIds = [...new Set(input.repoRoots.map(storedRepoId))];
+    openZerosDb().transaction(() => {
+      for (const repoId of repoIds) setMcpServerUsedInRepo(row.id, repoId, input.used);
+    })();
+  });
+  store.afterWrite?.({ credentials: false });
+  return { ok: true };
 }
 
 /** D50: once the restore window has passed, a removed This computer server is deleted for good, and so are its

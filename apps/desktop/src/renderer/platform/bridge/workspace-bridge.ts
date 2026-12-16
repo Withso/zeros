@@ -2670,6 +2670,30 @@ export interface DiscoveredMcpSourceWire {
   warning?: string;
 }
 
+/** Used in for This computer servers (D45, D85): per folder asked for, the servers for every repository that
+ * are off there, by name. `available` is false while those servers still come from settings files. */
+export interface McpUsedInWire {
+  available: boolean;
+  repositories: Array<{ repoRoot: string; off: string[] }>;
+}
+
+/** Local engine only: where This computer servers are off, for these repository folders. */
+export async function bridgeMcpUsedIn(bridge: RuntimeClient, repoRoots: readonly string[]): Promise<McpUsedInWire> {
+  const res = (await workspaceOp(bridge, "mcp.usedIn", { repoRoots: [...repoRoots] }, 10_000, true)) as Partial<McpUsedInWire> | null;
+  return {
+    available: res?.available === true,
+    repositories: Array.isArray(res?.repositories) ? res.repositories : [],
+  };
+}
+
+/** Local engine only: turn a This computer server off (or on again) in these repositories only. */
+export async function bridgeMcpSetUsedIn(
+  bridge: RuntimeClient,
+  input: { name: string; repoRoots: readonly string[]; used: boolean },
+): Promise<void> {
+  await workspaceOp(bridge, "mcp.setUsedIn", { name: input.name, repoRoots: [...input.repoRoots], used: input.used }, 10_000, true);
+}
+
 /** Scanning home MCP configs is host-local: remote calls fail; a reply without sources reads as empty. */
 export async function bridgeMcpScanNative(
   bridge: RuntimeClient,
