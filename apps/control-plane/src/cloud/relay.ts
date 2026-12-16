@@ -18,7 +18,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpToolPermissions, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -30,6 +30,7 @@ import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthe
 import { CLOUD_PROMPT_RECEIPTS_PROTOCOL, type CloudPromptReceiptFrame, type CloudPromptReceiptStreamFrame } from "./prompt-contract.js";
 import type { PromptReceiptSink } from "./prompt-receipts.js";
 import type { DeployDrain } from "./deploy-drain.js";
+import { legacyRuntimeMcpServers } from "../mcp/model.js";
 
 const ADMISSION_RETRY_MIN_MS = 250, ADMISSION_RETRY_MAX_MS = 2_000;
 const OUTPUT_AUTHORITY_ATTEMPTS = 3;
@@ -1190,7 +1191,7 @@ export class CloudV2Relay implements PromptReceiptSink {
         ...(workerSupportsCheckoutUpstream(ws) && this.deps.checkoutUpstream ? { checkoutUpstream: 1 } : {}),
         // Direct reads serve creator-only workspaces; an activated one keeps its PR reads on this route.
         ...(workerSupportsDirectGithub(ws) && this.deps.directGithub && config.actingUser !== 1 ? { directGithub: 1 } : {}),
-        ...(workerSupportsMcp(ws) && mcpServers ? { mcpServers } : {}),
+        ...(workerSupportsMcp(ws) && mcpServers ? { mcpServers: workerSupportsMcpToolPermissions(ws) ? mcpServers : legacyRuntimeMcpServers(mcpServers) } : {}),
         ...(workerSupportsMcp(ws) && workerSupportsMcpKeepRunning(ws) && mcpServers && mcpKeepRunning?.length ? { mcpKeepRunning } : {}),
         ...(workerSupportsAgentInteractions(ws) && agentInteractions === 1 ? { agentInteractions } : {}),
         ...(config.actingUser === 1 && workerSupportsCreatorLogins(ws) && agentLogins ? { agentLogins } : {}),

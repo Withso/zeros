@@ -309,7 +309,8 @@ export class CloudWorker {
       const created = new McpGateway({ workspaceRoot, admit: async () => this.runtimeGate.admit(),
         ...(transport.mcpAuthorization ? { authorization: (id: string, force?: boolean, signal?: AbortSignal) => transport.mcpAuthorization!(id, force, signal, contextId) } : {}),
         onFailure: (executionId, failure) => agents.mcpFailure(executionId, failure),
-        onConnection: (executionId, serverId, outcome) => agents.mcpConnection(executionId, serverId, outcome) });
+        onConnection: (executionId, serverId, outcome) => agents.mcpConnection(executionId, serverId, outcome),
+        approve: (executionId, request, signal) => agents.mcpApproval(executionId, request, signal) });
       gateway = created.configure(context.servers, contextId).then(() => created, async error => { await created.dispose(); throw error; });
       this.contextMcp.set(contextId, gateway);
       this.contexts.onEnd(contextId, () => {
@@ -1068,7 +1069,8 @@ export class CloudWorker {
       if (this.disposed || this.stopping) { await Promise.allSettled([...repositories.values()].map(entry => entry.dispose())); return false; }
       mcp = new McpGateway({ workspaceRoot: rootScope.root, authorization: this.options.transport.mcpAuthorization?.bind(this.options.transport), admit: async () => this.runtimeGate.admit(),
         onFailure: (executionId, failure) => agents?.mcpFailure(executionId, failure),
-        onConnection: (executionId, serverId, outcome) => agents?.mcpConnection(executionId, serverId, outcome) });
+        onConnection: (executionId, serverId, outcome) => agents?.mcpConnection(executionId, serverId, outcome),
+        approve: async (executionId, request, signal) => agents ? agents.mcpApproval(executionId, request, signal) : "deny" });
       await measureStartup("worker_services_mcp", () => mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (this.disposed || this.stopping) return false;
       const currentGitEnvironment = () => this.workspaceGitEnvironment(config.workspace.repository);

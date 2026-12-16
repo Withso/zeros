@@ -22,6 +22,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 import { preparePromptFiles } from "./prompt-files";
 import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome } from "./mcp/gateway";
 import { withCloudMcp } from "./mcp/session-inventory";
+import { mcpToolDecision, mcpToolPermissionRequest, type McpToolApprovalRequest, type McpToolDecision } from "./mcp/tool-permissions";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
@@ -225,6 +226,13 @@ export class Agents {
       await this.store.fold(route.chatId, notification, ownsFailure);
       if (ownsFailure()) await this.update(route, notification);
     }).catch(() => { if (ownsFailure()) this.cancelForInput(route, INPUT_CANCELLED); });
+  }
+  /** Asks the chat whose execution called a tool set to Ask (B16). Without a
+   * live chat that takes answers, the tool does not run. */
+  async mcpApproval(executionId: string, request: McpToolApprovalRequest, signal: AbortSignal): Promise<McpToolDecision> {
+    const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
+    if (!route || route.closed || this.chats.get(route.chatId) !== route || !route.interactions) return "deny";
+    return mcpToolDecision(await route.interactions.permission(mcpToolPermissionRequest(request, route.id), signal));
   }
   /** The name the server was configured with, for the chat's note. */
   private mcpServerName(route: Runtime, serverId: string): string | undefined {

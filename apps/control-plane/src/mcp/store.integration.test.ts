@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { withUserTx } from "../db.js";
 import { McpStore } from "./store.js";
-import { SECRET_REF } from "./model.js";
+import { legacyRuntimeMcpServers, SECRET_REF } from "./model.js";
 import { CloudV2Store } from "../cloud/store.js";
 import { grantTestPro } from "../test-pro.js";
 import { sealMcpMaterial } from "./envelope.js";
@@ -253,7 +253,7 @@ d("organization MCP store", () => {
     }
   });
 
-  it("stores tool rules older releases can read, keeps them through an older editor's round-trip and never sends them to current runtimes", async () => {
+  it("stores tool rules older releases can read, keeps them through an older editor's round-trip and never sends them to runtimes that cannot read them", async () => {
     const remote = { name: "tools-http", transport: "http" as const, url: "https://tools.example.test/mcp" };
     const id = randomUUID();
     const row = async () => (await pool.query<{ config: Record<string, unknown>; revision: number; updated_at: Date }>(
@@ -265,7 +265,7 @@ d("organization MCP store", () => {
     // Converted on read, never rewritten in place.
     const listed = (await store.list(org, member)).find(entry => entry.id === id)!;
     expect(listed.config).toEqual({ ...remote, tool_permissions: { v: 1, tools: { drop: "off" } }, disabled_tools: ["drop"] });
-    expect(await store.resolve(org, member, "org/repo")).toEqual([{ id, ...remote, auth: "none", disabled_tools: ["drop"] }]);
+    expect(legacyRuntimeMcpServers(await store.resolve(org, member, "org/repo"))).toEqual([{ id, ...remote, auth: "none", disabled_tools: ["drop"] }]);
     expect(await row()).toEqual(stored);
     // An older editor's unchanged round-trip, carrying the converted permissions, still stores no new key.
     const plain = await store.put(org, admin, id, { ...input("organization"), expectedRevision: listed.revision, config: listed.config });
@@ -288,24 +288,33 @@ d("organization MCP store", () => {
     expect(dropped.config.tool_permissions).toEqual({ v: 1, tools: { write: "ask", read: "off", new: "off" } });
     expect(names(dropped.config.disabled_tools)).toEqual(["new", "read", "write"]);
 
-    // Ask fails closed for consumers that cannot prompt; the full permissions
-    // only go to a caller that opts in.
-    const [legacy] = await store.resolve(org, member, "org/repo");
+    // Ask fails closed for consumers that cannot prompt: it stays listed as Off
+    // beside the permissions, which only reach a consumer that reads them.
+    const [delivered] = await store.resolve(org, member, "org/repo");
+    expect({ ...delivered, disabled_tools: names(delivered!.transport === "stdio" ? [] : delivered!.disabled_tools) })
+      .toEqual({ id, ...remote, auth: "none", disabled_tools: ["new", "read", "write"], tool_permissions: dropped.config.tool_permissions });
+    const [legacy] = legacyRuntimeMcpServers([delivered!]);
     expect({ ...legacy, disabled_tools: names(legacy!.transport === "stdio" ? [] : legacy!.disabled_tools) })
       .toEqual({ id, ...remote, auth: "none", disabled_tools: ["new", "read", "write"] });
     const [negotiated] = await store.resolve(org, member, "org/repo", undefined, undefined, { toolPermissions: true });
     expect(negotiated).toMatchObject({ id, tool_permissions: dropped.config.tool_permissions });
     expect(names(negotiated!.transport === "stdio" ? [] : negotiated!.disabled_tools)).toEqual(["new", "read"]);
 
-    // Rules no consumer enforces yet are refused instead of stored.
-    for (const rejected of [{ ...config, name: "tools-stdio", tool_permissions: { v: 1, tools: { drop: "ask" } } },
-      { ...remote, name: "tools-defaults", tool_permissions: { v: 1, defaults: { changes: "ask" } } }])
-      await expect(store.put(org, admin, randomUUID(), { ...input("organization"), config: rejected }))
-        .rejects.toMatchObject({ status: 422, code: "mcp_tool_permission_unsupported" });
-    const stdio = await store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...config, name: "tools-stdio", tool_permissions: { v: 1, tools: { drop: "allow" } } } });
-    expect(stdio.config).toMatchObject({ tool_permissions: { v: 1 } });
+    // B16: defaults and stdio rules are stored; a consumer that cannot read
+    // them does not get those servers at all.
+    const process = await store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...config, name: "tools-stdio", tool_permissions: { v: 1, tools: { drop: "ask" } } } });
+    const defaults = await store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...remote, name: "tools-defaults", tool_permissions: { v: 1, defaults: { changes: "ask" } } } });
+    expect(process.config.tool_permissions).toEqual({ v: 1, tools: { drop: "ask" } });
+    expect(defaults.config.tool_permissions).toEqual({ v: 1, defaults: { changes: "ask" } });
+    const open = await store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...config, name: "tools-open", tool_permissions: { v: 1, tools: { drop: "allow" } } } });
+    expect(open.config).toMatchObject({ tool_permissions: { v: 1 } });
     const servers = await store.resolve(org, member, "org/repo");
-    expect(servers.find(server => server.id === stdio.id)).not.toHaveProperty("tool_permissions");
+    expect(servers.find(server => server.id === process.id)).toMatchObject({ tool_permissions: { v: 1, tools: { drop: "ask" } } });
+    expect(servers.find(server => server.id === defaults.id)).toMatchObject({ tool_permissions: { v: 1, defaults: { changes: "ask" } } });
+    const forOlder = legacyRuntimeMcpServers(servers);
+    expect(forOlder.map(server => server.id)).not.toContain(process.id);
+    expect(forOlder.map(server => server.id)).not.toContain(defaults.id);
+    expect(forOlder.find(server => server.id === open.id)).not.toHaveProperty("tool_permissions");
     await expect(store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...remote, name: "bad", tool_permissions: { v: 1, tools: { a: "deny" } } } }))
       .rejects.toMatchObject({ status: 422, code: "invalid_mcp_config" });
     await expect(store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...remote, name: "many",

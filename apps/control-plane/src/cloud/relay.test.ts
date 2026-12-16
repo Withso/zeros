@@ -1760,6 +1760,20 @@ describe("cloud v2 relay", () => {
     else expect(frames.find(frame => frame.t === "config")).not.toHaveProperty("mcpServers");
   });
 
+  it.each(["mcp-v1", "mcp-v1,mcp-tool-permissions-v1"])("delivers tool rules only to a worker that enforces them (%s, B16)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const ask = { id: workspaceId, name: "ask", transport: "http" as const, url: "https://mcp.example.test", disabled_tools: ["write"], tool_permissions: { v: 1 as const, tools: { write: "ask" as const } } };
+    const process = { id: "6f1c2a4e-3b5d-4c7e-9a1b-2d3e4f5a6b7c", name: "process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const, tools: { drop: "off" as const } } };
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers: [ask, process] });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const { tool_permissions: _permissions, ...legacy } = ask;
+    expect(frames.find(frame => frame.t === "config").mcpServers).toEqual(features.includes("mcp-tool-permissions-v1") ? [ask, process] : [legacy]);
+  });
+
   it.each(["mcp-v1", "mcp-v1,mcp-keep-running-v1"])("delivers the servers a running turn may keep only to a worker that supports it (%s, D87)", async features => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const mcpServers = [{ id: workspaceId, name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpKeepRunning = ["6f1c2a4e-3b5d-4c7e-9a1b-2d3e4f5a6b7c"];

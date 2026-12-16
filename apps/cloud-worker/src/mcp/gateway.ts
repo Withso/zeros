@@ -13,6 +13,7 @@ import { McpHttpLauncher, resolveMcpCwd } from "./launcher";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
 import { mcpFailure, mcpFailureError } from "./failure";
 import { McpRuntimeActivity } from "./runtime-activity";
+import { mcpToolMode, type McpToolApprovalRequest, type McpToolDecision, type McpToolMode } from "./tool-permissions";
 
 export interface McpAuthorization { headers: Record<string, string>; expiresAt?: number }
 export type McpAuthorizationRequest = (id: string, force?: boolean, signal?: AbortSignal, contextId?: string) => Promise<McpAuthorization>;
@@ -22,7 +23,9 @@ export type DriverMcpServers = Record<string, { type: "http"; url: string; heade
 /** How one execution's latest connection to a server ended. */
 export type McpConnectionOutcome = "connected" | CloudMcpFailure;
 interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike; onFailure?: (executionId: string, failure: CloudMcpFailure) => void;
-  onConnection?: (executionId: string, serverId: string, outcome: McpConnectionOutcome) => void; admit?: () => Promise<() => void>; toolListTimeoutMs?: number }
+  onConnection?: (executionId: string, serverId: string, outcome: McpConnectionOutcome) => void; admit?: () => Promise<() => void>; toolListTimeoutMs?: number;
+  /** Asks the execution's chat before a tool set to Ask runs. */
+  approve?: (executionId: string, request: McpToolApprovalRequest, signal: AbortSignal) => Promise<McpToolDecision> }
 /** The name a native provider knows a gateway server by. */
 export function driverMcpKey(server: { id: string; name: string }): string {
   return `${server.name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0,80)}_${server.id.replaceAll("-", "")}`;
@@ -40,6 +43,8 @@ interface Entry {
 }
 interface Session {
   executionId?: string;
+  /** Whether each tool this session listed is read-only, for its group default. */
+  tools?: Map<string, boolean>;
   entry: Entry; client: Client<McpRequest, Notification, Result>; server?: Server<McpRequest, Notification, Result>;
   transport?: StreamableHTTPServerTransport; controller: AbortController; closed?: Promise<void>;
 }
@@ -199,19 +204,31 @@ export class McpGateway {
         capabilities: session.client.getServerCapabilities() ?? {}, instructions: this.redact(entry, { instructions: session.client.getInstructions() }).instructions,
       });
       session.server = server;
-      const disabled = new Set(config.transport === "stdio" ? [] : config.disabled_tools ?? []);
-      server.fallbackRequestHandler = (request, extra) => this.call(async () => {
-        if (request.method === "tools/call" && disabled.has(String(request.params?.name))) throw new McpError(-32602, "This MCP tool is disabled.");
-        try {
-          const timeout = request.method === "tools/list" ? this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS : 120_000;
-          const result = await session.client.request(request, ResultSchema, { signal: extra.signal, timeout, maxTotalTimeout: timeout });
-          if (request.method === "tools/list") {
-            const list = this.usableTools(session, result);
-            return this.redact(entry, { ...list, tools: list.tools.filter(tool => !disabled.has(tool.name)) });
+      server.fallbackRequestHandler = async (request, extra) => {
+        if (request.method === "tools/call") {
+          const name = String(request.params?.name), mode = this.toolMode(session, name);
+          if (mode === "off") throw new McpError(-32602, "This MCP tool is disabled.");
+          // Outside this.call: a person may take minutes to answer, and the
+          // chat's pending card already keeps the runtime from going quiet.
+          if (mode === "ask") {
+            const refused = await this.ask(session, name, request.params?.arguments, extra.signal);
+            if (refused) return refused;
           }
-          return this.redact(entry, result);
-        } catch (error) { throw this.failure(session, error); }
-      });
+        }
+        return this.call(async () => {
+          try {
+            const timeout = request.method === "tools/list" ? this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS : 120_000;
+            const result = await session.client.request(request, ResultSchema, { signal: extra.signal, timeout, maxTotalTimeout: timeout });
+            if (request.method === "tools/list") {
+              const list = this.usableTools(session, result);
+              session.tools ??= new Map();
+              for (const tool of list.tools) session.tools.set(tool.name, tool.annotations?.readOnlyHint === true);
+              return this.redact(entry, { ...list, tools: list.tools.filter(tool => this.toolMode(session, tool.name) !== "off") });
+            }
+            return this.redact(entry, result);
+          } catch (error) { throw this.failure(session, error); }
+        });
+      };
       session.client.fallbackRequestHandler = (request, extra) => this.call(async () => {
         try { return await server.request(request, ResultSchema, { signal: extra.signal, timeout: 120_000 }); }
         catch (error) { throw this.failure(session, error); }
@@ -241,6 +258,27 @@ export class McpGateway {
       const id = body && typeof body === "object" && "id" in body && (typeof body.id === "string" || typeof body.id === "number") ? body.id : null;
       res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: failure.code, message: failure.message, data: failure.data } }));
     } finally { clearTimeout(deadline); res.off("close", abort); }
+  }
+
+  private toolMode(session: Session, tool: string): McpToolMode {
+    return mcpToolMode(session.entry.config, tool, session.tools?.get(tool));
+  }
+
+  /** Undefined when the person allowed the call; otherwise the tool result
+   * that tells the agent it did not run. Fails closed without a chat. */
+  private async ask(session: Session, tool: string, input: unknown, signal: AbortSignal): Promise<Result | undefined> {
+    const { entry, executionId } = session, approve = this.options.approve, server = entry.config.name;
+    const refuse = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
+    if (!executionId || !approve) return refuse(`${server} needs your approval for ${tool}, and this call didn't come from a Zeros chat. It did not run.`);
+    const args = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+    let decision: McpToolDecision;
+    try {
+      decision = await approve(executionId, { serverId: entry.config.id, server, tool, readOnly: session.tools?.get(tool) ?? false, arguments: args },
+        AbortSignal.any([signal, session.controller.signal, entry.controller.signal]));
+    } catch { decision = "expired"; }
+    if (decision === "allow") return undefined;
+    if (decision === "expired") return refuse(`${tool} on ${server} waited for approval and got no answer. It did not run.`);
+    return refuse(`The person declined ${tool} on ${server}. It did not run. Don't call it again unless they ask.`);
   }
 
   /** One malformed tool leaves out that tool, not the server's whole catalog. */

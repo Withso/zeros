@@ -200,9 +200,12 @@ describe("Codex driver with an offline app-server process", () => {
     const mcpServers = { tools: { type: "http" as const, url: "http://127.0.0.1:3222/mcp/fixture", headers: { Authorization: "Bearer fixture-mcp-secret" } } };
     await driver.open({ ...openInput, mcpServers });
     await driver.prompt(content("mcp-configuration"));
-    expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: { tools: { url: mcpServers.tools.url, http_headers: { Authorization: "[redacted]" } } } }, secretInArgs: false });
+    expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: { tools: { url: mcpServers.tools.url, http_headers: { Authorization: "[redacted]" },
+      default_tools_approval_mode: "approve", tool_timeout_sec: 1020 } } }, secretInArgs: false });
   });
 
+  // D52: the worker gateway asks for tools set to Ask, so Codex does not ask
+  // again, and waits as long as the chat's card can.
   it("keeps the user's own MCP servers beside zeros_workspace in the one native mcp_servers table", async () => {
     const { driver, events } = setup();
     const mcpServers = {
@@ -212,7 +215,8 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.open({ ...openInput, mcpServers });
     await driver.prompt(content("mcp-configuration"));
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: {
-      fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" } },
+      fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" },
+        default_tools_approval_mode: "approve", tool_timeout_sec: 1020 },
       zeros_workspace: { url: mcpServers.zeros_workspace.url, http_headers: { Authorization: "[redacted]" } },
     } }, secretInArgs: false });
   });

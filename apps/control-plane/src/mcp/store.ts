@@ -28,9 +28,12 @@ export interface McpExtension {
   /** Ignored by clients in the field like `accounts`. See McpChoices. */
   use: McpChoices["use"]; required: McpChoices["required"]; usedIn: McpChoices["usedIn"]; accountRepositories: McpChoices["accountRepositories"];
 }
-/** `toolPermissions` sends `tool_permissions`. Desktops and workers in the
- * field parse runtime servers strictly and cannot prompt, so by default they
- * receive only `disabled_tools`, with Ask projected to Off. */
+/** Every runtime server carries `tool_permissions`, and by default its
+ * `disabled_tools` also lists Ask, so a worker that reads only that list
+ * fails closed. `toolPermissions`: the consumer asks before an Ask tool runs
+ * and reads `disabled_tools` first, so Ask is left out of it. Desktops and
+ * workers in the field parse runtime servers strictly: what reaches them goes
+ * through legacyRuntimeMcpServers. */
 export interface McpRuntimeDelivery {
   toolPermissions?: boolean;
   /** The consumer takes both-run resolution: an own server and an
@@ -643,12 +646,12 @@ export class McpStore {
   }
   runtime(row: McpRow, delivery: McpRuntimeDelivery = {}): RuntimeMcpServer {
     const config = materializeMcp(McpConfigSchema.parse(row.config), this.secrets(row)), permissions = toolPermissionsOf(config);
-    const toolPermissions = delivery.toolPermissions ? { tool_permissions: permissions } : {};
+    const toolPermissions = { tool_permissions: permissions };
     if (config.transport === "stdio") return { id: row.id, name: config.name, transport: "stdio", command: config.command,
       ...(config.args ? { args: config.args } : {}), ...(config.cwd ? { cwd: config.cwd } : {}),
       ...(config.env ? { env: config.env } : {}), ...(config.listen_url ? { listen_url: config.listen_url } : {}), ...toolPermissions };
-    // Stored `disabled_tools` already lists Off and Ask tools; a consumer that
-    // can prompt receives Ask through `tool_permissions` instead.
+    // Stored `disabled_tools` already lists Off and Ask tools; a desktop that
+    // can prompt receives Ask through `tool_permissions` alone.
     const ask = new Set(Object.entries(permissions.tools ?? {}).filter(([, mode]) => mode === "ask").map(([tool]) => tool));
     const disabled = [...new Set([...config.disabled_tools ?? [], ...unpromptedOffTools(permissions)])]
       .filter(tool => !delivery.toolPermissions || !ask.has(tool));

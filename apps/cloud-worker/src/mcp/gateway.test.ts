@@ -492,3 +492,97 @@ describe("worker MCP gateway connection outcomes", () => {
     expect(onConnection).toHaveBeenCalledTimes(calls);
   });
 });
+
+describe("worker MCP gateway tool permissions (B16)", () => {
+  async function annotated() {
+    const calls: string[] = [], transports = new Set<StreamableHTTPServerTransport>();
+    const server = createServer(async (req, res) => {
+      const existing = [...transports].find(t => t.sessionId === req.headers["mcp-session-id"]);
+      if (existing) { await existing.handleRequest(req, res); return; }
+      const mcp = new Server({ name: "annotated", version: "1" }, { capabilities: { tools: {} } });
+      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
+        { name: "read", inputSchema: { type: "object" as const }, annotations: { readOnlyHint: true } },
+        { name: "write", inputSchema: { type: "object" as const }, annotations: { readOnlyHint: false } },
+        { name: "plain", inputSchema: { type: "object" as const } },
+      ] }));
+      mcp.setRequestHandler(CallToolRequestSchema, async request => { calls.push(request.params.name); return { content: [{ type: "text", text: request.params.name }] }; });
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
+      transports.add(transport); await mcp.connect(transport); await transport.handleRequest(req, res);
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { for (const t of transports) await t.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+    return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`, calls };
+  }
+  async function connect(gateway: McpGateway, executionId?: string) {
+    const [entry] = Object.values(await gateway.providers(executionId)), client = new Client({ name: "native", version: "1" });
+    cleanups.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    return client;
+  }
+  const text = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]?.text;
+
+  it("hides and refuses a stdio server's Off tool", async () => {
+    const gateway = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "child", transport: "stdio", command: process.execPath,
+      args: [fileURLToPath(new URL("./__fixtures__/server.mjs", import.meta.url))], tool_permissions: { v: 1, tools: { inspect: "off" } } }]);
+    const client = await connect(gateway);
+    expect((await client.listTools()).tools).toEqual([]);
+    await expect(client.callTool({ name: "inspect" })).rejects.toThrow("disabled");
+  });
+
+  it("asks the chat before an Ask tool runs and runs it only when allowed", async () => {
+    const remote = await annotated(), id = randomUUID(), executionId = randomUUID();
+    const approve = vi.fn<NonNullable<ConstructorParameters<typeof McpGateway>[0]["approve"]>>().mockResolvedValueOnce("deny").mockResolvedValueOnce("allow");
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "annotated", transport: "http", url: remote.url,
+      tool_permissions: { v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { plain: "off" } } }]);
+    const client = await connect(gateway, executionId);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["read", "write"]);
+    expect(text(await client.callTool({ name: "read" }))).toBe("read");
+    expect(approve).not.toHaveBeenCalled();
+    const denied = await client.callTool({ name: "write", arguments: { path: "a" } });
+    expect(denied.isError).toBe(true);
+    expect(text(denied)).toMatch(/declined/i);
+    expect(remote.calls).toEqual(["read"]);
+    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" } }, expect.any(AbortSignal));
+    expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
+    expect(remote.calls).toEqual(["read", "write"]);
+    await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
+  });
+
+  it("refuses an Ask tool when no chat can answer", async () => {
+    const remote = await annotated(), approve = vi.fn(async () => "allow" as const);
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+    const unscoped = await connect(gateway);
+    expect((await unscoped.callTool({ name: "write" })).isError).toBe(true);
+    expect(approve).not.toHaveBeenCalled();
+    const withoutApprover = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => withoutApprover.dispose());
+    await withoutApprover.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+    expect((await (await connect(withoutApprover, randomUUID())).callTool({ name: "write" })).isError).toBe(true);
+    expect(remote.calls).toEqual([]);
+  });
+
+  it("follows tool_permissions over the disabled_tools an older consumer reads", async () => {
+    const remote = await annotated(), approve = vi.fn(async () => "allow" as const);
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, disabled_tools: ["write", "plain"],
+      tool_permissions: { v: 1, tools: { write: "ask", plain: "off" } } }]);
+    const client = await connect(gateway, randomUUID());
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["read", "write"]);
+    expect(text(await client.callTool({ name: "write" }))).toBe("write");
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a tool it has not listed by the stricter group default", async () => {
+    const remote = await annotated(), approve = vi.fn(async () => "deny" as const);
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, defaults: { changes: "ask" } } }]);
+    const client = await connect(gateway, randomUUID());
+    expect((await client.callTool({ name: "read" })).isError).toBe(true);
+    expect(approve).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tool: "read", readOnly: false }), expect.any(AbortSignal));
+    await client.listTools();
+    expect(text(await client.callTool({ name: "read" }))).toBe("read");
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+});
