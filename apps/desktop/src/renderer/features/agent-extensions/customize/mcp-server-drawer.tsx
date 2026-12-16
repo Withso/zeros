@@ -601,14 +601,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             hint={toolsShown && toolNote && member ? toolNote : undefined}>
             {!toolsShown ? (
               <SettingsList>
-                <SettingsRow label={<span className="text-fg3">{enabled ? "Tools appear after it connects." : "Tools appear when it’s on and connected."}</span>}>
-                  {/* A command server has no status card: its tools load here. */}
-                  {command && actions.onRefreshTools ? (
-                    <Button variant="ghost" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
-                      <RefreshCw aria-hidden="true" />Refresh
-                    </Button>
-                  ) : null}
-                </SettingsRow>
+                <SettingsRow label={<span className="text-fg3">{!enabled ? "Tools appear when it’s on and connected."
+                  // A connection check never runs a command: a chat starts it.
+                  : command ? "Its tools load when a chat starts it." : "Tools appear after it connects."}</span>} />
               </SettingsList>
             ) : (
               <>

@@ -340,32 +340,39 @@ describe("the Customize redesign", () => {
     expect(moveRowFocus(host, docs, "a")).toBeNull();
   });
 
-  it("checks a This computer server through the Mac engine and lists its tools", async () => {
+  it("offers no check for a command server: the engine's check never runs a command (Cust-MCP-Repos #2)", async () => {
     fixture.doc = { mcp: { servers: [{ name: "files", transport: "stdio", command: "npx", args: ["files-mcp"] }] } };
+    await render();
+    await act(async () => rowButton("files")!.click());
+    expect([...dialog()!.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Check connection");
+    expect(drawerSection(dialog()!, "Tools")!.querySelector("button")).toBeNull();
+    expect(drawerSection(dialog()!, "Command")!.textContent).toContain("npx files-mcp");
+  });
+
+  it("checks a This computer server through the Mac engine and lists its tools", async () => {
+    fixture.doc = { mcp: { servers: [{ name: "files", transport: "http", url: "https://files.example/mcp" }] } };
     fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => op === "mcp.probe"
       ? { status: "connected", toolCount: 2, tools: ["read_file", "write_file"], stages: [] } : {});
     await render();
     await act(async () => rowButton("files")!.click());
-    // A command server loads its tools from the Tools card (Cust-MCP-Repos #2).
-    const check = drawerSection(dialog()!, "Tools")!.querySelector("button")!;
-    expect(check.textContent).toBe("Refresh");
+    const check = [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Check connection")!;
     await act(async () => check.click());
     await flush();
     const probe = fixture.workspaceOp.mock.calls.find(([, op]) => op === "mcp.probe")!;
     // No workspace, cwd or cloud key: the runtime sends it to the Mac engine.
     expect(probe[0]).toBe(fixture.bridge);
     expect(Object.keys(probe[2] as object).sort()).toEqual(["requestId", "secrets", "server"]);
-    expect(drawerSection(dialog()!, "Tools")!.textContent).toContain("Updated just now");
+    expect(dialog()!.textContent).toContain("2 tools");
     expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["Read file", "Write fil"]);
   });
 
   it("drops a check reply that arrives after the engine connection changed", async () => {
-    fixture.doc = { mcp: { servers: [{ name: "files", transport: "stdio", command: "npx" }] } };
+    fixture.doc = { mcp: { servers: [{ name: "files", transport: "http", url: "https://files.example/mcp" }] } };
     let reply!: (value: unknown) => void;
     fixture.workspaceOp.mockImplementation((_bridge: unknown, op: string) => op === "mcp.probe" ? new Promise((resolve) => { reply = resolve; }) : Promise.resolve({}));
     await render();
     await act(async () => rowButton("files")!.click());
-    await act(async () => drawerSection(dialog()!, "Tools")!.querySelector("button")!.click());
+    await act(async () => [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Check connection")!.click());
     await switchOwner(CLOUD_B);
     await act(async () => reply({ status: "connected", toolCount: 1, tools: ["stale"], stages: [] }));
     await switchOwner({ kind: "local" });

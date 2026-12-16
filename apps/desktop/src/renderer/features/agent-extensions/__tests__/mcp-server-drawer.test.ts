@@ -255,11 +255,9 @@ describe("the server drawer", () => {
     expect(facts).toEqual([["Command", "uvx mcp-postgres --readonly"], ["Environment", "DATABASE_URL"], ["Working directory", "Workspace folder"]]);
     // The command is not repeated under Metadata.
     expect([...section("Metadata")!.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Source", "Transport", "Available to", "Identifier"]);
-    // Its tools load from the Tools card.
-    expect(section("Tools")!.textContent).toContain("Tools appear after it connects.");
-    await act(async () => section("Tools")!.querySelector<HTMLButtonElement>("button")!.click());
-    expect(actions.onRefreshTools).toHaveBeenCalledTimes(1);
-    expect(actions.onCheck).not.toHaveBeenCalled();
+    // A check never runs a command, so nothing offers one.
+    expect(section("Tools")!.textContent).toBe("ToolsIts tools load when a chat starts it.");
+    expect(section("Tools")!.querySelector("button")).toBeNull();
   });
 
   it("says when tools appear for a server with none yet", async () => {

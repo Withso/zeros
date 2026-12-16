@@ -711,8 +711,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const cloudToolsKey = openRow?.storage === "cloud" && cloud.key && openRow.cloud
     ? mcpConnectionKey(cloud.key, openRow.server, openRow.cloud) : null;
   const openLocalSource = openRow && (openRow.storage === "local" || openRow.storage === "repo-local") ? (openRow.repoRoot ? repoLocal : local) : null;
-  // Gateway-managed servers (sign-in, API key) report through the gateway.
-  const localCheckable = !!openLocalSource && !!openRow && openRow.server.auth !== "oauth" && openRow.server.auth !== "header";
+  // Gateway-managed servers (sign-in, API key) report through the gateway. A
+  // check never runs a command (the engine's probe refuses STDIO): a chat starts it.
+  const localCheckable = !!openLocalSource && !!openRow && openRow.server.auth !== "oauth" && openRow.server.auth !== "header"
+    && transportOf(openRow.server) !== "stdio";
   const localCheckKey = localCheckable && openLocalSource.statusKey ? mcpConnectionKey(openLocalSource.statusKey, openRow.server) : null;
   const checkKey = cloudToolsKey ?? localCheckKey;
   const lastCheck = useSyncExternalStore(
