@@ -1,0 +1,164 @@
+import { expect, it, onTestFinished } from "vitest";
+import { rehearsal, provision, stagingTarget } from "./staging-run";
+import { startStage } from "./staging-worker";
+
+it("only connects to the dedicated Worker or a numeric loopback rehearsal", () => {
+  for (const url of [
+    "https://web.test.workers.dev",
+    "http://zeros-relay-staging.test.workers.dev",
+    "https://zeros-relay-staging.test.workers.dev/path",
+    "https://zeros-relay-staging.test.workers.dev.evil.com",
+    "https://u@zeros-relay-staging.test.workers.dev",
+    "http://localhost:8080",
+  ]) {
+    expect(() => stagingTarget(url)).toThrow();
+  }
+});
+
+it("refuses unsigned requests, cross-run signatures, substitutions and out-of-range slots", async () => {
+  const keys = provision();
+  const stage = await startStage(keys);
+  onTestFinished(stage.close);
+  const run = rehearsal(stage.origin, keys);
+  const url = stage.origin + "/reserve";
+  const request = (headers: Record<string, string>) =>
+    fetch(url, { method: "POST", headers });
+  expect((await request({})).status).toBe(401);
+  expect(
+    (
+      await request(
+        rehearsal(stage.origin, provision()).headers("/reserve", "0"),
+      )
+    ).status,
+  ).toBe(401);
+  expect(
+    (await request({ ...run.headers("/reserve", "0"), "x-slot-number": "1" }))
+      .status,
+  ).toBe(401);
+  expect((await request(run.headers("/reserve", "100"))).status).toBe(400);
+  expect((await request(run.headers("/remove", "0"))).status).toBe(401);
+}, 30000);
+
+it("issues and deletes synthetic rooms, stopping new reservations before pausing traffic", async () => {
+  const keys = provision();
+  const stage = await startStage(keys);
+  onTestFinished(stage.close);
+  const run = rehearsal(stage.origin, keys);
+  const room = await run.reserve(99);
+  expect((await room.register()).status).toBe(201);
+  expect((await run.post("/freeze")).status).toBe(204);
+  await expect(run.reserve(0)).rejects.toThrow("503");
+  expect((await run.post("/pause")).status).toBe(204);
+  expect((await room.remove()).status).toBe(204);
+}, 30000);
+
+it.skipIf(process.env.ZEROS_REHEARSE_RELAY !== "1")(
+  "rehearses the full bounded run on loopback",
+  async () => {
+    const { exercise } = await import("./staging-traffic");
+    const keys = provision();
+    const stage = await startStage(keys);
+    onTestFinished(stage.close);
+    const report = await exercise(rehearsal(stage.origin, keys));
+    expect(report).toMatchObject({
+      rooms: 100,
+      removed: 100,
+      deliveries: 220,
+      credits: 220,
+    });
+    console.info(report);
+  },
+  180_000,
+);
+
+it("keeps credentials out of the deployment package and refuses shared targets", async () => {
+  const { checkTarget, credentials, runStage } =
+    await import("./staging-deploy");
+  const { config } = await import("./staging-worker");
+  const keys = provision();
+  const settings = config(keys, true);
+  expect(settings.name).toBe("zeros-relay-staging");
+  expect(settings.observability.enabled).toBe(false);
+  expect(settings.preview_urls).toBe(false);
+  expect(settings.durable_objects.code_update_strategy.mode).toBe("immediate");
+  for (const pair of [keys.issuer, keys.operator]) {
+    expect(
+      JSON.stringify(settings).includes(
+        Buffer.from(pair.secretKey).toString("base64url"),
+      ),
+    ).toBe(false);
+  }
+  expect(config(keys, false).vars.ENABLED).toBe("0");
+  expect(() => credentials({ CLOUDFLARE_API_TOKEN: "placeholder" })).toThrow();
+  await expect(runStage("--live", {})).rejects.toThrow(
+    "missing staging access",
+  );
+  expect(() => checkTarget({ bindings: [] })).not.toThrow();
+  expect(() => checkTarget({ bindings: [], tail_consumers: [{}] })).toThrow();
+  expect(() =>
+    checkTarget({ bindings: [{ name: "DATA", type: "kv_namespace" }] }),
+  ).toThrow();
+  const bindings = Object.entries(settings.vars).map(([name, text]) => ({
+    name,
+    type: "plain_text",
+    text,
+  }));
+  expect(() => checkTarget({ bindings })).toThrow();
+  bindings.find((b) => b.name === "ENABLED")!.text = "0";
+  expect(() => checkTarget({ bindings })).not.toThrow();
+});
+
+it("reserves cleanup capacity and stops before the approved run budget", async () => {
+  const { checkBudget } = await import("./staging-run");
+  expect(() => checkBudget(2000, 10000, 32 * 1024 * 1024)).not.toThrow();
+  expect(() => checkBudget(2001, 0, 0)).toThrow();
+  expect(() => checkBudget(0, 10001, 0)).toThrow();
+  expect(() => checkBudget(0, 0, 32 * 1024 * 1024 + 1)).toThrow();
+  expect(() => checkBudget(2000, 10000, 1000, 5)).toThrow();
+});
+
+it("leaves only cleanup and counters available during immediate drain", async () => {
+  const keys = provision();
+  const stage = await startStage(keys, "drain");
+  onTestFinished(stage.close);
+  const run = rehearsal(stage.origin, keys);
+  expect((await run.post("/ready", "", "1")).status).toBe(409);
+  expect((await run.post("/reserve", "0")).status).toBe(503);
+  expect((await run.post("/register")).status).toBe(503);
+  expect(
+    (await run.post("/remove", "0", "AAAAAAAAAAAAAAAAAAAAAA")).status,
+  ).toBe(409);
+  expect(
+    (await run.post("/counters", "0", "AAAAAAAAAAAAAAAAAAAAAA")).status,
+  ).toBe(404);
+});
+
+it.each(["publish", "exercise", "drain", "cleanup"])(
+  "disables staging after a failure at %s",
+  async (failure) => {
+    const { withDeployment } = await import("./staging-deploy");
+    const modes: (boolean | "drain")[] = [];
+    const stop = (stage: string) => {
+      if (failure === stage) throw new Error(stage);
+    };
+    await expect(
+      withDeployment(
+        async (mode) => {
+          modes.push(mode);
+          if (mode === true) stop("publish");
+          if (mode === "drain") stop("drain");
+        },
+        async (drain) => {
+          stop("exercise");
+          await drain();
+          stop("cleanup");
+        },
+      ),
+    ).rejects.toThrow(failure);
+    expect(modes).toEqual(
+      failure === "publish" || failure === "exercise"
+        ? [true, false]
+        : [true, "drain", false],
+    );
+  },
+);

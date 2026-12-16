@@ -50,6 +50,11 @@ export async function start(enabled = "1") {
         }
         return super.webSocketMessage(ws,data);
       }
+      async expireRun(){
+        const r=this.ctx.storage.kv.get("binding");
+        this.ctx.storage.kv.put("binding",{...r,deadline:Date.now()-1});
+        await this.ctx.storage.setAlarm(Date.now()+1);
+      }
       async age(ms){
         const r=this.ctx.storage.kv.get("binding");
         this.ctx.storage.kv.put("binding",{...r,lastUse:Date.now()-ms});

@@ -1,7 +1,8 @@
 # Remote workspace Relay
 
-This package runs locally in workerd. It has no deployment target or live
-account integration. Run `pnpm test:git apps/relay` from the repository root.
+The ordinary entry point runs locally in workerd. The separate staging entry
+point accepts disposable synthetic traffic only. Neither entry point integrates
+with live accounts. Run `pnpm test:git apps/relay` from the repository root.
 
 ## Who owns the room
 
@@ -90,3 +91,63 @@ Run these at the repository root. Both use disposable loopback fixtures.
 - `ZEROS_TEST_RELAY_OUTAGES=1 pnpm test:git controller-relay.test -t 'connector loss and'`
   holds the connector down for five seconds and two minutes in real time.
   The regular suite advances the host clock instead.
+
+## Disposable staging rehearsal
+
+Use the following commands from the repository root. The CLI requires an
+explicit mode. No push, test or build deploys this Worker.
+
+- `pnpm exec tsx apps/relay/test/staging-cli.ts --local` runs the synthetic
+  workload on loopback. It needs no account or network access.
+- `pnpm exec tsx apps/relay/test/staging-cli.ts --dry-run` builds the staged
+  Worker with Wrangler offline.
+- `pnpm exec tsx apps/relay/test/staging-cli.ts --preflight` checks the
+  existing dedicated Worker without changing it.
+- `pnpm exec tsx apps/relay/test/staging-cli.ts --live` deploys the rehearsal,
+  runs it once, tests immediate redeployment, removes the rooms and deploys
+  the disabled configuration even on an ordinary failure. Only run this
+  after the operator has approved the run and verified the budget and access.
+  Never rerun a failed live test without accounting for the first run.
+
+### Operator checks
+
+Use a dedicated, empty `zeros-relay-staging` Worker on workers.dev in the
+approved account. No custom domains, routes, triggers, tail consumers, preview
+URLs or shared bindings. Use a short-lived token scoped to that Worker. Provide
+`RELAY_STAGING_ACCOUNT_ID` and `RELAY_STAGING_API_TOKEN` through the secure
+environment. Check analytics access separately before the live test. Never put
+keys in command arguments or retain raw headers, addresses or logs.
+
+The only clients are in the test process. It signs requests with a fresh key
+and reserves 100 deterministic room slots across 34 synthetic owners through
+the private issuer. The Worker gets only public keys. The origin is fixed to
+the dedicated Worker or numeric loopback. The harness sends synthetic frames
+through separate Noise sessions, including padded fragments, credits and
+reconnects. It simulates the host's admission decision for measuring transport
+cost. The real grant and pairing journey runs separately.
+
+The driver checks a conservative planning allowance against half the approved
+test budget before deployment. It limits the run to 2,000 HTTP requests
+including cleanup, 10,000 outgoing WebSocket messages and 32 MiB of outgoing
+data. Rooms enforce the normal quotas and an absolute 15-minute deadline.
+These bounds limit the generated load. They cannot cap third-party requests
+or the provider invoice. Check account usage before and after the run.
+
+### Shutdown and evidence
+
+The staging gate blocks new connections first. The directory then disables
+forwarding at lease expiry or on wake. Finally the live harness requests an
+immediate Durable Object update and waits for every remaining connection to
+end. If the process is lost, set the dedicated Worker’s `ENABLED` variable to
+`0` and publish the change with immediate updates. Disable its workers.dev
+endpoint if necessary. Keep the namespaces until the
+room alarms have cleaned up. Each room retains the original run deadline.
+Check room deletion and connection counts before declaring cleanup complete.
+
+The CLI reports aggregate counts and durations in milliseconds. Cold and
+reconnect times include the client's full exchange. They are not billed CPU
+or duration. Record the UTC interval, compare request counts, rows written
+and billed GB-seconds for the three staging namespaces with the cost model,
+and verify the absence of content or credentials in observability. Missing
+provider data is inconclusive. A local run cannot measure live deployment
+drain time or Cloudflare charges.

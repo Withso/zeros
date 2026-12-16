@@ -136,3 +136,13 @@ it("reclaims revoked slots without allowing publication replay on either side of
   expect((await request("/stream", newer)).status).toBe(403);
   expect((await request("/stream", pass)).status).toBe(403);
 });
+
+it("retires a timed staging room even with a connected host and a long re-entry pass", async () => {
+  const s = await setup();
+  await s.publish(s.book.issue("reentry", Date.now()));
+  const room = await inspect(s.roomId);
+  await room.expireRun();
+  expect(await s.host.json()).toMatchObject({ code: "pass-revoked" });
+  await expect.poll(async () => (await room.inspect()).binding).toBeUndefined();
+  expect(await register(s.headers)).toBe(401);
+});

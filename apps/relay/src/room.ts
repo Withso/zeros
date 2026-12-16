@@ -1,3 +1,4 @@
+import { duration as stagingDuration } from "./staging-proof";
 import { advance, address, flow, type Flow } from "./flow";
 import {
   buckets,
@@ -26,6 +27,7 @@ type Binding = Reservation & {
   epoch: number;
   lastUse: number;
   retiring: boolean;
+  deadline?: number;
 };
 type PassState = {
   scope: Pass["scope"];
@@ -143,6 +145,13 @@ export class Room extends DurableObject<Bindings> {
       )
         return "conflict" as const;
       if (!existing) {
+        // Persist the deadline so a later deploy cannot extend an old run.
+        const deadline = this.env.ENVIRONMENT === "staging"
+          ? Number(this.env.RUN_UNTIL) : undefined;
+        if (deadline !== undefined &&
+            (!Number.isSafeInteger(deadline) || deadline <= this.now() ||
+             deadline > this.now() + stagingDuration))
+          throw new Error("invalid run window");
         const epoch = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
         this.kv.put("usage", initialLedger(this.now()));
         this.kv.put("binding", {
@@ -150,6 +159,7 @@ export class Room extends DurableObject<Bindings> {
           epoch,
           lastUse: this.now(),
           retiring: false,
+          deadline,
         });
       }
       await this.schedule();
@@ -200,7 +210,7 @@ export class Room extends DurableObject<Bindings> {
     for (const [, p] of this.allPasses())
       if (p.scope === "reentry" && !p.revoked)
         deadline = Math.max(deadline, p.exp);
-    return deadline;
+    return Math.min(deadline, r.deadline ?? Infinity);
   }
   private async schedule() {
     const r = this.binding();
@@ -217,7 +227,7 @@ export class Room extends DurableObject<Bindings> {
     const now = this.now();
     for (const ws of this.clients())
       if ((meta(ws) as Client).until <= now) end(ws, "pass-expired");
-    if (!r.retiring && now >= this.retention(r) && this.host()) {
+    if (!r.retiring && now < (r.deadline ?? Infinity) && now >= this.retention(r) && this.host()) {
       this.kv.put("binding", { ...r, lastUse: now });
       return this.schedule();
     }
@@ -231,7 +241,7 @@ export class Room extends DurableObject<Bindings> {
   fetch(req: Request) {
     return this.ctx.blockConcurrencyWhile(async () => {
       const r = this.binding();
-      if (!r || r.retiring || r.slot !== req.headers.get("X-Slot"))
+      if (!r || r.retiring || this.now() >= (r.deadline ?? Infinity) || r.slot !== req.headers.get("X-Slot"))
         return empty(401);
       let policy: Policy;
       try {
@@ -613,6 +623,7 @@ export class Room extends DurableObject<Bindings> {
         if (
           !r ||
           r.retiring ||
+          this.now() >= (r.deadline ?? Infinity) ||
           !policy.enabled ||
           !policy.budgetAvailable ||
           a.policy !== policy.epoch ||
