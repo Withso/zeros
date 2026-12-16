@@ -4,6 +4,7 @@ import { chmod, mkdir, open, rename } from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { mcpSecretForms } from "./secret-forms";
 
 /** What Customize shows for one This computer server: its latest start
  * failure, with the output lines before it, and the tail of its output. */
@@ -49,9 +50,10 @@ export class McpServerLogs {
 
   /** Reads a started server's output streams until they end. */
   capture(name: string, streams: readonly (Readable | null | undefined)[], secrets: readonly string[]): void {
-    const masked = [...new Set(secrets.filter((secret) => secret.length >= 4))].sort((a, b) => b.length - a.length);
+    // Short values as they are; longer ones in their encoded forms too (base64, Basic).
+    const masked = [...new Set([...secrets.filter((secret) => secret.length >= 4), ...mcpSecretForms(secrets)])].sort((a, b) => b.length - a.length);
     const redact = (line: string) => masked.reduce((text, secret) => text.split(secret).join(MASK), line)
-      .replace(/(\bbearer\s+)[^\s"',;]+/gi, `$1${MASK}`);
+      .replace(/(\b(?:bearer|basic)\s+)[^\s"',;]+/gi, `$1${MASK}`);
     for (const stream of streams) {
       if (!stream) continue;
       const decoder = new StringDecoder("utf8");
