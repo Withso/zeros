@@ -327,6 +327,7 @@ export function SidebarWorkspaceRow({
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
   const localFolder = isLocalMainWorkspace(workspace);
+  const dispatch = useWorkspaceDispatch();
   const changeLines = useWorkspaceChangeLines(
     localFolder ? null : workspace,
     surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null),
@@ -606,6 +607,9 @@ export function SidebarWorkspaceRow({
           label: shellTabForFolder(workspace.path) ? "Go to tab" : "Open in new tab",
           onSelect: () => openWorkspaceInNewShellTab(workspace.path),
         }}
+        onOpenRepositorySettings={project && !localFolder
+          ? () => dispatch({ type: "OPEN_REPO_PAGE", projectId: project.id, view: DEFAULT_REPO_SETTINGS_VIEW })
+          : undefined}
       >
         <PopoverAnchor asChild>{row}</PopoverAnchor>
       </WorkspaceContextMenu>
