@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
+  organization: "org-a" as string | null,
   retry: null as null | ((value: unknown) => void),
   workspaceOp: vi.fn(),
 }));
@@ -12,6 +13,10 @@ vi.mock("../../../platform/settings", () => ({
   getSetting: (key: string, fallback: unknown) => settings.has(key) ? settings.get(key) : fallback,
   setSetting: (key: string, value: unknown) => { settings.set(key, value); return true; },
   removeSetting: (key: string) => { settings.delete(key); },
+}));
+vi.mock("../../team/team-store", async (original) => ({
+  ...await original<typeof import("../../team/team-store")>(),
+  getActiveCloudOrganizationIdSnapshot: () => fixture.organization,
 }));
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => ({}) }));
 vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
@@ -33,6 +38,7 @@ const retryButton = () => [...host.querySelectorAll("button")].find((button) => 
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  fixture.organization = "org-a";
   fixture.workspaceOp.mockReset();
   fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => {
     if (op === "mcp.chatNotices.list") return { notices: [{ serverKey: "Acme_Wiki", reason: "failed", payload: null }] };
@@ -72,6 +78,18 @@ describe("Retry on a Local chat's toast (C5)", () => {
     await flush();
     await act(async () => retryButton()!.click());
     await render(next, openCustomize);
+    await act(async () => fixture.retry!({ retried: false }));
+    await flush();
+    expect(openCustomize).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing when Retry answers after you switched organization on the same chat", async () => {
+    const openCustomize = vi.fn();
+    await render({ chatId: "chat-a", folder: "/code/app" }, openCustomize);
+    await flush();
+    await act(async () => retryButton()!.click());
+    fixture.organization = "org-b";
+    await render({ chatId: "chat-a", folder: "/code/app" }, openCustomize);
     await act(async () => fixture.retry!({ retried: false }));
     await flush();
     expect(openCustomize).not.toHaveBeenCalled();

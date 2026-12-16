@@ -27,6 +27,7 @@ import {
   cloudMcpChatToasts,
   cloudMcpToastShown,
   dismissMcpChatToast,
+  forgetCloudMcpToastsShown,
   localMcpChatToasts,
   markCloudMcpToastsShown,
   mcpChatToastsSnapshot,
@@ -132,7 +133,10 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
   // A wait for sign-in that ended goes with it (D36).
   useEffect(() => {
     if (!chatId || !cloud) return;
-    for (const key of retiredCloudMcpWaits(mcpChatToastsSnapshot(chatId), cloudToasts)) dismissMcpChatToast(chatId, key);
+    const retired = retiredCloudMcpWaits(mcpChatToastsSnapshot(chatId), cloudToasts);
+    for (const toast of retired) dismissMcpChatToast(chatId, toast.key);
+    // A Stop that was refused makes the wait current again: show it again then.
+    forgetCloudMcpToastsShown(chatId, retired.map((toast) => toast.serverKey));
   }, [chatId, cloud, cloudToasts]);
 
   useEffect(() => {
@@ -186,9 +190,10 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
         if (!bridge) throw new Error("Connect to the local engine to retry.");
         // Nothing runs it now (a server the agent starts itself): check it in
         // Customize, unless you have left this chat meanwhile.
-        const origin = { chatId, folder };
+        const origin = { chatId, folder, organization: getActiveCloudOrganizationIdSnapshot() };
         await retryLocalMcpChatServerOrCustomize((name, params) => workspaceOp(bridge, name, params, 120_000), target.serverKey, openCustomize,
-          () => shownNow.current.mounted && shownNow.current.active && current.current === origin.chatId && shownNow.current.folder === origin.folder);
+          () => shownNow.current.mounted && shownNow.current.active && current.current === origin.chatId && shownNow.current.folder === origin.folder
+            && getActiveCloudOrganizationIdSnapshot() === origin.organization);
         return;
       }
       if (target.restoreId) {

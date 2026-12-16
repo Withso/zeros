@@ -113,10 +113,10 @@ function waitOver(messages: readonly AgentMessage[], index: number): boolean {
     (message.kind === "text" || message.kind === "tool" || message.kind === "thinking") && !("parentToolId" in message && message.parentToolId));
 }
 
-/** The shown cloud wait toasts that are no longer current, by key. */
-export function retiredCloudMcpWaits(shown: readonly McpChatToast[], current: readonly McpChatToast[]): string[] {
+/** The shown cloud wait toasts that are no longer current. */
+export function retiredCloudMcpWaits(shown: readonly McpChatToast[], current: readonly McpChatToast[]): McpChatToast[] {
   const waiting = new Set(current.filter((toast) => toast.reason === "sign-in-expired").map((toast) => toast.key));
-  return shown.filter((toast) => toast.source === "cloud" && toast.reason === "sign-in-expired" && !waiting.has(toast.key)).map((toast) => toast.key);
+  return shown.filter((toast) => toast.source === "cloud" && toast.reason === "sign-in-expired" && !waiting.has(toast.key));
 }
 
 /** A cloud chat's toasts: the worker's note for a failed call of the agent's
@@ -165,6 +165,16 @@ export function markCloudMcpToastsShown(chatId: string, serverKeys: readonly str
   const shown = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : [];
   const next = [...shown.filter((value) => !serverKeys.some((key) => value === `${chatId}:${key}`)), ...serverKeys.map((key) => `${chatId}:${key}`)];
   setSetting(CLOUD_SHOWN_KEY, next.slice(-MAX_SHOWN));
+}
+
+/** Lets these servers' toasts show again in this chat: a retired wait that
+ * becomes current again (a Stop that was refused) is shown once more. */
+export function forgetCloudMcpToastsShown(chatId: string, serverKeys: readonly string[]): void {
+  if (!serverKeys.length) return;
+  const raw = getSetting<unknown>(CLOUD_SHOWN_KEY, []);
+  const shown = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : [];
+  const forget = new Set(serverKeys.map((key) => `${chatId}:${key}`));
+  setSetting(CLOUD_SHOWN_KEY, shown.filter((value) => !forget.has(value)));
 }
 
 // The toasts each chat shows now. They stay with their chat while you switch
