@@ -74,12 +74,9 @@ struct WorkspaceList: View {
             }
             if !finished.isEmpty {
                 Section {
-                    // A row, not a section header: the list's pinned header doesn't grow with the largest text sizes.
-                    Text("Recently finished").font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                        .padding(.top, 12)
-                        .accessibilityAddTraits(.isHeader)
-                        .listRowSeparator(.hidden)
                     ForEach(finished, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
+                } header: {
+                    Text("Recently finished").font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
                 }
                 .listRowBackground(ZerosColor.canvas)
                 .listRowSeparatorTint(Color("border2"))

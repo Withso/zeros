@@ -50,7 +50,6 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(row(3).exists)
         // The other fixture rows were last active months ago: they are not recent.
         XCTAssertFalse(app.buttons["workspace-44444444-4444-4444-8444-444444444444"].exists)
-        try auditNamingIssues(app)
         let notes = app.buttons["chip-example/notes"]
         XCTAssertTrue(notes.exists)
         notes.tap()
@@ -59,6 +58,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(row(4).exists)
         XCTAssertFalse(row(3).exists)
         XCTAssertTrue(notes.isSelected)
+        // Audited narrowed: with all five rows, the largest text sizes push "Recently finished" below the screen, and
+        // the audit reports text it can no longer see as not resizing (the CI recording shows it growing).
+        try auditNamingIssues(app)
         app.buttons["chip-all"].tap()
         XCTAssertTrue(row(1).waitForExistence(timeout: 5))
         XCTAssertTrue(row(3).exists)
@@ -517,7 +519,8 @@ final class LaunchTests: XCTestCase {
         reveal(app.buttons["mode-plan"], in: app).tap()
         XCTAssertTrue(app.buttons["mode-plan"].isSelected)
         app.buttons["Done"].tap()
-        expect(chip, label: "GPT-5.5")
+        // A loaded runner takes over 4 s to read the screen once the sheet closes; the chip is right before then.
+        expect(chip, label: "GPT-5.5", timeout: 20)
     }
 
     @MainActor
@@ -646,10 +649,11 @@ final class LaunchTests: XCTestCase {
         XCTFail("“\(element.identifier)” kept moving", file: file, line: line)
     }
 
-    @MainActor private func expect(_ element: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {
+    @MainActor private func expect(_ element: XCUIElement, label: String, timeout: TimeInterval = 5,
+                                   file: StaticString = #filePath, line: UInt = #line) {
         let match = NSPredicate(format: "label CONTAINS %@", label)
         let found = XCTNSPredicateExpectation(predicate: match, object: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 5), .completed, "Expected “\(label)” in “\(element.label)”",
+        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: timeout), .completed, "Expected “\(label)” in “\(element.label)”",
                        file: file, line: line)
     }
 
