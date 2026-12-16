@@ -19,6 +19,10 @@ import {
   viewsNeedingAttention,
   type CustomizeViewContext,
   skillsRepoRoot,
+  decodeMovedToMyself,
+  MOVED_TO_MYSELF_MAX,
+  rememberMovedToMyself,
+  settledMovedToMyself,
 } from "../customize/customize-view-model";
 
 const context = (over: Partial<CustomizeViewContext> = {}): CustomizeViewContext => ({
@@ -200,5 +204,27 @@ describe("the checkout whose skills a view lists (U7)", () => {
     expect(skillsRepoRoot("local", projects)).toBeUndefined();
     expect(skillsRepoRoot("user", projects)).toBeUndefined();
     expect(skillsRepoRoot("org", projects)).toBeUndefined();
+  });
+});
+
+describe("Myself servers moved from This computer (Cust-MCP-RunsIn #4)", () => {
+  const A = "cloud:11111111-1111-4111-8111-111111111111", B = "cloud:22222222-2222-4222-8222-222222222222";
+  it("keeps only row keys of Zeros servers, once each", () => {
+    expect(decodeMovedToMyself([A, A, "local:x", 3, B])).toEqual([A, B]);
+    expect(decodeMovedToMyself("nope")).toEqual([]);
+  });
+  it("remembers the newest last, bounded", () => {
+    expect(rememberMovedToMyself([A, B], A)).toEqual([B, A]);
+    const many = Array.from({ length: MOVED_TO_MYSELF_MAX }, (_, i) => `cloud:${String(i).padStart(8, "0")}-1111-4111-8111-111111111111`);
+    expect(rememberMovedToMyself(many, A)).toHaveLength(MOVED_TO_MYSELF_MAX);
+    expect(rememberMovedToMyself(many, A).at(-1)).toBe(A);
+  });
+  it("settles a server once it signs in or stops signing in; another owner's stay", () => {
+    const oauth = { name: "s", auth: "oauth" };
+    expect(settledMovedToMyself([A, B], [
+      { key: A, server: oauth, cloud: { oauth: { status: "connected" } } },
+    ])).toEqual([A]);
+    expect(settledMovedToMyself([A], [{ key: A, server: oauth, cloud: { oauth: { status: "needs-auth" } } }])).toEqual([]);
+    expect(settledMovedToMyself([A], [{ key: A, server: { name: "s" } }])).toEqual([A]);
   });
 });
