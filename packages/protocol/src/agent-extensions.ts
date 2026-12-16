@@ -59,6 +59,9 @@ export interface ExtensionEntry {
   warning?: string;
   /** Shipped with Zeros (`sourceId: "builtin"`): listed, never edited here. */
   readOnly?: boolean;
+  /** A user Zeros skill used only in these repositories (their main
+   * checkouts); absent means every repository. */
+  usedIn?: string[];
 }
 export interface ExtensionSource {
   id: string;
@@ -109,11 +112,25 @@ export const removeZerosSkillSchema = z.object({
   name: zerosSkillSchema.shape.name,
   expectedRevision: z.string(),
 });
+/** Renames a skill of one library; refused when the new name is taken. */
+export const renameZerosSkillSchema = z.object({
+  repoRoot: z.string().min(1).optional(),
+  name: zerosSkillSchema.shape.name,
+  newName: zerosSkillSchema.shape.name,
+  expectedRevision: z.string(),
+});
 /** Customize's Use switch: agents receive a skill of this library only while it is on. */
 export const setZerosSkillEnabledSchema = z.object({
   repoRoot: z.string().min(1).optional(),
   name: zerosSkillSchema.shape.name,
   enabled: z.boolean(),
+  /** A skill Zeros ships (zeros-design, zeros-local-cli), switched for this computer. */
+  builtin: z.boolean().optional(),
+});
+/** Used in for a skill of the user library: these repositories only, or null for every repository. */
+export const setZerosSkillUsedInSchema = z.object({
+  name: zerosSkillSchema.shape.name,
+  repoRoots: z.array(z.string().min(1).max(4096)).min(1).max(64).nullable(),
 });
 export type ZerosSkillInput = z.infer<typeof zerosSkillSchema>;
 

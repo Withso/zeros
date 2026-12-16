@@ -42,11 +42,14 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
   authBusy,
   authFailed = null,
   onAuthenticate,
+  displayNames,
 }: {
   snapshot: SessionToolsInventorySnapshot;
   authBusy: string | null;
   authFailed?: string | null;
   onAuthenticate: (id: string) => void;
+  /** MCP rows named by owner, "Linear · Acme" (composer-tool-owners.ts). */
+  displayNames?: ReadonlyMap<string, string>;
 }) {
   const groups = useMemo(
     () =>
@@ -127,6 +130,7 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
                 <ToolRows
                   label={label}
                   entries={rows}
+                  displayNames={group.kind === "mcp" ? displayNames : undefined}
                   canAuthenticate={group.kind === "mcp"}
                   authBusy={authBusy}
                   authFailed={authFailed}
@@ -183,6 +187,7 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
 function ToolRows({
   label,
   entries,
+  displayNames,
   canAuthenticate,
   authBusy,
   authFailed,
@@ -190,19 +195,22 @@ function ToolRows({
 }: {
   label: string;
   entries: readonly SessionToolInventoryEntry[];
+  displayNames?: ReadonlyMap<string, string>;
   /** Only MCP connections offer an Authenticate action. */
   canAuthenticate: boolean;
   authBusy: string | null;
   authFailed: string | null;
   onAuthenticate: (id: string) => void;
 }) {
+  const shown = (entry: SessionToolInventoryEntry) => displayNames?.get(entry.id) ?? entry.name;
   const counts = new Map<string, number>();
-  for (const entry of entries) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
+  for (const entry of entries) counts.set(shown(entry), (counts.get(shown(entry)) ?? 0) + 1);
   return (
     <ul aria-label={label}>
       {entries.map((entry) => {
-        const scope = counts.get(entry.name)! > 1 ? entry.environmentId ?? "Thread" : null;
-        const name = scope ? `${entry.name} (${scope})` : entry.name;
+        const base = shown(entry);
+        const scope = counts.get(base)! > 1 ? entry.environmentId ?? "Thread" : null;
+        const name = scope ? `${base} (${scope})` : base;
         return (
         <li
           key={entry.id}
@@ -211,7 +219,7 @@ function ToolRows({
           className="flex min-h-7 items-center gap-2 py-1 pr-1.5 pl-6 text-xs leading-4.5"
         >
           <Tooltip label={name}>
-            <div className="text-fg1 min-w-0 flex-1 truncate">{entry.name}{scope && <span className="text-fg2"> ({scope})</span>}</div>
+            <div className="text-fg1 min-w-0 flex-1 truncate">{base}{scope && <span className="text-fg2"> ({scope})</span>}</div>
           </Tooltip>
           {entry.status === "connected" && entry.toolCount !== undefined && (
             <span className="text-fg2 shrink-0 tabular-nums" data-tool-count="">

@@ -1,4 +1,5 @@
-import { draftError, newSecretsFromDraft, readRawServers, serverFromDraft, type Draft, type RawServer } from "./mcp-server-model";
+import { MCP_MAC_ONLY_CLOUD_ERROR, mcpMacOnlyCommand } from "../../../../shared/mcp-mac-only-command";
+import { asString, draftError, newSecretsFromDraft, readRawServers, serverFromDraft, transportOf, type Draft, type RawServer } from "./mcp-server-model";
 
 export interface McpSecretChanges {
   env?: Record<string, string | null>;
@@ -6,9 +7,31 @@ export interface McpSecretChanges {
   oauthClientSecret?: string | null;
 }
 
-export function mcpDraftError(draft: Draft, takenNames = new Set<string>()): string | null {
+/** Where a draft is saved: `cloud` for Myself or an organization, whose
+ * servers also run in cloud chats; `previous` is the definition it edits. */
+export interface McpDraftPlace {
+  cloud?: boolean;
+  previous?: RawServer | null;
+}
+
+/** A command or working folder on this Mac can't start in cloud chats, so
+ * Myself and organizations refuse it (D19, D77), as a move does. A server
+ * saved so before this rule keeps its command and folder through an edit. */
+export function mcpCloudCommandError(draft: Draft, place: McpDraftPlace): string | null {
+  if (!place.cloud || draft.transport !== "stdio") return null;
+  const macOnly = mcpMacOnlyCommand({ transport: "stdio", command: draft.command, cwd: draft.cwd });
+  if (!macOnly) return null;
+  const previous = place.previous;
+  const kept = !!previous && transportOf(previous) === "stdio" && asString(previous.command).trim() === draft.command.trim()
+    && asString(previous.cwd).trim() === draft.cwd.trim();
+  return kept ? null : MCP_MAC_ONLY_CLOUD_ERROR[macOnly];
+}
+
+export function mcpDraftError(draft: Draft, takenNames = new Set<string>(), place: McpDraftPlace = {}): string | null {
   const error = draftError(draft, takenNames);
   if (error) return error;
+  const cloudError = mcpCloudCommandError(draft, place);
+  if (cloudError) return cloudError;
   if (draft.transport !== "stdio" && draft.auth === "header") {
     if (!draft.headers.some(row => row.key.trim())) return "Add at least one API key header.";
     const empty = draft.headers.find(row => row.key.trim() && !row.stored && !row.value.trim());
@@ -36,9 +59,11 @@ export async function saveMcpDraft(input: {
   draft: Draft;
   initial: RawServer | null;
   takenNames: Set<string>;
+  /** Saved to Myself or an organization (cloud chats get it). */
+  cloud?: boolean;
   persist: (server: RawServer, secrets: McpSecretChanges) => Promise<void>;
 }): Promise<void> {
-  const error = mcpDraftError(input.draft, input.takenNames);
+  const error = mcpDraftError(input.draft, input.takenNames, { cloud: input.cloud, previous: input.initial });
   if (error) throw new Error(error);
   await input.persist(serverFromDraft(input.draft, input.initial), secretChangesFromDraft(input.draft));
 }

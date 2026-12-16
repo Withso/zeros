@@ -7,8 +7,9 @@ import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpServerDrawerContent, type McpDrawerRepositories, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
-import type { ThisComputerOnly } from "../customize/mcp-drawer-model";
+import type { ThisComputerOnly, UsedInChoice } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
+import type { McpProbeResult } from "../mcp-server-editor";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -17,16 +18,16 @@ let actions: { [K in keyof McpServerDrawerActions]-?: ReturnType<typeof vi.fn> }
 const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
-  signingIn?: boolean; noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
-  toolsUpdatedAt?: number; removed?: boolean;
+  signingIn?: boolean; waitingForCode?: boolean;
+  toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
       row, organizationName: "Acme", busy: false, signingIn: extra.signingIn ?? false, signInWaiting: false, checking: extra.checking ?? false,
-      noBrowser: extra.noBrowser ?? null,
+      waitingForCode: extra.waitingForCode ?? false,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
-      repository: extra.repository ?? null, repositories: extra.repositories,
-      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed,
+      repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
+      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, lastCheck: extra.lastCheck, moveDestination: extra.moveDestination ?? null,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
 ));
@@ -69,7 +70,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
-    onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
+    onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onOpenBrowserAgain: vi.fn(), onAddToMine: vi.fn(),
     onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
   };
   host = document.createElement("div");
@@ -90,6 +91,8 @@ describe("the server drawer", () => {
     await menu("Edit");
     const url = section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!;
     expect(url.value).toBe("https://docs.example/mcp");
+    // Editing says what a new URL or sign-in costs (Cust-MCP-Edit-flows #1).
+    expect(section("Connection")!.textContent).toContain("Changing the URL or sign-in asks every account to sign in again.");
     expect(button("Save")!.disabled).toBe(true);
     await type(url, "https://docs.example/v2");
     await act(async () => button("Cancel")!.click());
@@ -183,7 +186,7 @@ describe("the server drawer", () => {
   });
 
   it("checks a This computer server on demand, and Retry stays for gateway servers", async () => {
-    const row = localRow({ name: "files", transport: "stdio", command: "npx", args: ["files-mcp"] });
+    const row = localRow({ name: "files", transport: "http", url: "https://files.example/mcp" });
     await render(row);
     await act(async () => button("Check connection")!.click());
     expect(actions.onCheck).toHaveBeenCalledTimes(1);
@@ -199,6 +202,60 @@ describe("the server drawer", () => {
     expect(button("Check connection")).toBeUndefined();
     await act(async () => button("Retry")!.click());
     expect(actions.onRetry).toHaveBeenCalled();
+  });
+
+  it("shows the failed connection step, the server's last line and Retry in place of the status card (Cust-MCP-Signin #4)", async () => {
+    const row = cloudRows([{
+      id: "33333333-3333-4333-8333-333333333333", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "github", transport: "http", url: "https://api.github.example/mcp" }, secrets: { env: [], headers: [], oauthClientSecret: false },
+      canEdit: true, updatedAt: "2026-01-01T00:00:00.000Z",
+    }], { editable: true })[0]!;
+    const connection: McpProbeResult = { status: "failed", message: "The server did not complete the MCP connection check", stages: [
+      { stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "failed" },
+    ] };
+    await render({ ...row, status: { label: "Connection failed", hint: "", tone: "error", action: "check", problem: "protocol" }, tone: "error" }, { lastCheck: connection, without: ["onCheck"] });
+    expect(section("Status")).toBeUndefined();
+    const card = section("Connection")!;
+    expect([...card.querySelectorAll("li")].map((step) => [step.textContent, step.getAttribute("data-step")])).toEqual([
+      ["Details saved", "done"], ["Server reached", "done"], ["The server didn’t accept the MCP connection", "failed"], ["Load tools", "pending"],
+    ]);
+    expect(card.textContent).toContain("The server did not complete the MCP connection check");
+    await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Retry")!.click());
+    expect(actions.onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the steps while signing in, with Cancel and Open browser again (Cust-MCP-Add-flows #3)", async () => {
+    await render(localRow({ name: "acme-tools", transport: "http", url: "https://mcp.acme.dev/mcp", auth: "oauth" }), { signingIn: true });
+    const card = section("Connecting")!;
+    expect([...card.querySelectorAll("li")].map((step) => step.textContent)).toEqual([
+      "Details saved", "Server reached", "MCP connection", "Waiting for your browser sign-in…", "Load tools",
+    ]);
+    await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Open browser again")!.click());
+    expect(actions.onOpenBrowserAgain).toHaveBeenCalledTimes(1);
+    await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
+    expect(actions.onCancelSignIn).toHaveBeenCalledTimes(1);
+    // Without a link to open again, only Cancel.
+    await render(localRow({ name: "acme-tools", transport: "http", url: "https://mcp.acme.dev/mcp", auth: "oauth" }), { signingIn: true, without: ["onOpenBrowserAgain"] });
+    expect([...section("Connecting")!.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Cancel"]);
+  });
+
+  it("asks before signing out of the only account, and Cancel keeps it (Cust-MCP-Accounts #2)", async () => {
+    const row = localRows({
+      servers: [{ name: "sentry", transport: "http", url: "https://mcp.sentry.dev/mcp", auth: "oauth" }],
+      gateway: { running: true, error: null, servers: [{ name: "sentry", url: "https://mcp.sentry.dev/mcp", state: "connected", toolCount: 12 }] },
+      view: "local", storage: "local", canEdit: true,
+    })[0]!;
+    await render(row);
+    const account = () => section("Account")!;
+    await act(async () => button("Sign out")!.click());
+    expect(actions.onSignOut).not.toHaveBeenCalled();
+    expect(account().textContent).toContain("This is Sentry’s only account. Agents lose its tools until you sign in again.");
+    await act(async () => button("Cancel")!.click());
+    expect(account().textContent).not.toContain("only account");
+    await act(async () => button("Sign out")!.click());
+    const confirm = [...account().querySelectorAll("[role='group'] button")].find((node) => node.textContent === "Sign out")!;
+    await act(async () => (confirm as HTMLButtonElement).click());
+    expect(actions.onSignOut).toHaveBeenCalledTimes(1);
   });
 
   it("opens on 6 tools, pages 50 more at a time, and search starts over (Cust-MCP-States #1)", async () => {
@@ -247,25 +304,48 @@ describe("the server drawer", () => {
     expect(section("Tools")!.querySelector("h3")!.textContent).toBe("Tools7 tools");
   });
 
+  it("shows a command server's Command card, with no status card or Check connection (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", async () => {
+    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret" } }));
+    expect(section("Status")).toBeUndefined();
+    expect(button("Check connection")).toBeUndefined();
+    const facts = [...section("Command")!.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling!.textContent]);
+    expect(facts).toEqual([["Command", "uvx mcp-postgres --readonly"], ["Environment", "DATABASE_URL"], ["Working directory", "Workspace folder"]]);
+    // The command is not repeated under Metadata.
+    expect([...section("Metadata")!.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Source", "Transport", "Available to", "Identifier"]);
+    // A check never runs a command, so nothing offers one.
+    expect(section("Tools")!.textContent).toBe("ToolsIts tools load when a chat starts it.");
+    expect(section("Tools")!.querySelector("button")).toBeNull();
+  });
+
   it("says when tools appear for a server with none yet", async () => {
     await render(localRow({ name: "fresh", transport: "http", url: "https://fresh.example/mcp" }));
     expect(section("Tools")!.textContent).toBe("ToolsTools appear after it connects.");
   });
 
-  it("signs in without a browser inside the drawer (Cust-MCP-Signin #2)", async () => {
-    const onComplete = vi.fn();
-    await render(localRow({ name: "figma", transport: "http", url: "https://figma.example/mcp", auth: "oauth" }),
-      { signingIn: true, noBrowser: { url: "https://figma.example/authorize?x=1", busy: false, onComplete } });
-    const panel = host.querySelector<HTMLElement>("[data-mcp-no-browser]")!;
-    expect(panel.textContent).toContain("Sign in to figma");
-    expect(panel.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("https://figma.example/authorize?x=1");
-    expect(section("Status")!.textContent).toContain("Waiting for the code…");
-    expect(button("Finish sign-in")!.disabled).toBe(true);
-    await type(panel.querySelector<HTMLInputElement>("input[type=password]")!, " code=abc ");
-    await act(async () => button("Finish sign-in")!.click());
-    expect(onComplete).toHaveBeenCalledExactlyOnceWith("code=abc");
+  it("waits for the code while signing in without a browser; the dialog takes it, not the drawer (Cust-MCP-Signin #2)", async () => {
+    await render(localRow({ name: "figma", transport: "http", url: "https://figma.example/mcp", auth: "oauth" }), { signingIn: true, waitingForCode: true });
+    expect(host.querySelector("[data-mcp-no-browser]")).toBeNull();
+    expect(section("Connecting")!.textContent).toContain("Waiting for the code…");
     await act(async () => button("Cancel")!.click());
     expect(actions.onCancelSignIn).toHaveBeenCalled();
+  });
+
+  it("edits with the logo in Name and where the keys are kept (Cust-MCP-Edit-flows #1, States #3)", async () => {
+    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}" } }));
+    await menu("Edit");
+    expect(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!.closest("[data-slot='input-group']")).not.toBeNull();
+    expect(host.textContent).toContain("Logo found from the package.");
+    expect(host.textContent).toContain("Values stay in this computer’s Keychain.");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}" } },
+      secrets: { env: ["DATABASE_URL"], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!);
+    await menu("Edit");
+    expect(host.textContent).toContain("Stored securely.");
+    expect(host.textContent).not.toContain("Keychain");
   });
 
   it("keeps a saved OAuth client secret unless it is removed", async () => {
@@ -317,7 +397,7 @@ describe("the server drawer", () => {
     await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
     const confirm = storage().querySelector<HTMLElement>('[role="group"]')!;
     expect(confirm.getAttribute("aria-label")).toBe("Keep on this computer only?");
-    expect(confirm.textContent).toContain("Enter its keys and values again; Zeros never sends them back.");
+    expect(confirm.textContent).toContain("Enter TENANT and X-Key again; Zeros never sends them back.");
     const fields = [...confirm.querySelectorAll<HTMLInputElement>("input[type=password]")];
     expect(fields.map((field) => host.querySelector(`label[for="${field.id}"]`)!.textContent)).toEqual(["TENANT", "X-Key"]);
     expect(fields.every((field) => field.value === "")).toBe(true);
@@ -347,6 +427,43 @@ describe("the server drawer", () => {
     expect(section("Use")!.querySelector("input[type=password]")).toBeNull();
     await act(async () => button("Keep on this computer only")!.click());
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined);
+  });
+
+  it("refuses an edit that points a Myself server at a command on this Mac (D19, D77)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "db", transport: "stdio", command: "npx", args: ["-y", "db-mcp"] },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    await render(row);
+    await menu("Edit");
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='npx -y @acme/mcp']")!, "./bin/db-mcp");
+    await act(async () => button("Save")!.click());
+    expect(host.querySelector("[role='alert']")!.textContent).toBe("Its command is a file on this Mac. Cloud chats can’t start it.");
+    expect(actions.onSaveConnection).not.toHaveBeenCalled();
+    // This computer keeps such a command.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(localRow({ name: "db", transport: "stdio", command: "npx", args: ["-y", "db-mcp"] }));
+    await menu("Edit");
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='npx -y @acme/mcp']")!, "./bin/db-mcp");
+    await act(async () => button("Save")!.click());
+    expect(actions.onSaveConnection).toHaveBeenCalledOnce();
+  });
+
+  it("moves a Myself server here under a new name when this computer has one by its name (D29)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    await render(row, { placement: { checked: false, lock: null }, moveDestination: { place: "This computer", servers: [{ name: "Linear", transport: "http", url: "https://mcp.linear.app/mcp" }] } });
+    await act(async () => section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    expect(section("Use")!.textContent).toContain("This computer already has a server named Linear. Give this one a new name to move it.");
+    expect(button("Keep on this computer only")).toBeUndefined();
+    expect(section("Use")!.querySelector<HTMLInputElement>("input[aria-label='New name']")!.value).toBe("linear-personal");
+    await act(async () => button("Rename and move")!.click());
+    expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined, "linear-personal");
   });
 
   it("keeps a command server whose command is a file on this Mac here, ticked, with the reason (D77)", async () => {
@@ -435,7 +552,7 @@ describe("the server drawer", () => {
       // A fixed On with a lock, not a switch that never moves (Cust-MCP-Roles #2).
       expect(switches()).toHaveLength(0);
       expect(section("Use")!.querySelector("[data-mcp-required]")!.textContent).toBe("On");
-      expect(section("Use")!.textContent).toContain("Required by Acme admins");
+      expect(section("Use")!.textContent).toContain("Required by admins");
       await render(shared({ required: false }), { repositories });
       expect(switches()[0]!.disabled).toBe(false);
       expect(section("Use")!.textContent).not.toContain("Required by");
@@ -558,5 +675,41 @@ describe("the server drawer", () => {
     expect(writeText).toHaveBeenCalledOnce();
     const copied = (writeText.mock.calls[0] as unknown as [string])[0];
     expect(JSON.parse(copied)).toEqual({ mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "" } } } });
+  });
+});
+
+describe("Used in for a This computer server (D45, D85)", () => {
+  const boxes = () => [...usedInList()!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  const choices: UsedInChoice[] = [
+    { repository: "/Users/me/app", label: "app", used: true },
+    { repository: "/Users/me/web", label: "web", used: false },
+  ];
+
+  it("lists the repositories on this Mac and turns one off or on by its folder", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices });
+    expect(section("Repositories")!.textContent).toContain("Turn it off for single repositories");
+    expect(section("Repositories")!.querySelector("button[aria-label^='Used in']")!.getAttribute("aria-label")).toBe("Used in: All but web");
+    await openUsedIn();
+    expect(usedInList()!.querySelector("[data-mcp-used-in-title]")!.textContent).toBe("Use postgres in");
+    expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, false], [false, false]]);
+    await act(async () => boxes()[1]!.click());
+    expect(actions.onUsedIn).toHaveBeenCalledExactlyOnceWith("/Users/me/web", true);
+  });
+
+  it("has none while This computer servers still come from settings files, or for a server of one repository", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }));
+    expect(section("Repositories")).toBeUndefined();
+    const repoRow = localRows({
+      servers: [{ name: "docs", command: "docs" }], gateway: { running: true, error: null, servers: [] }, view: "repo:p1", storage: "repo-local", repoRoot: "/Users/me/app", canEdit: true,
+    })[0]!;
+    await render(repoRow, { localUsedIn: choices });
+    expect(section("Repositories")).toBeUndefined();
+  });
+
+  it("says when there are no repositories on this Mac yet", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: [] });
+    expect(section("Repositories")!.textContent).toContain("All repositories");
+    await openUsedIn();
+    expect(usedInList()!.textContent).toContain("No repositories yet.");
   });
 });

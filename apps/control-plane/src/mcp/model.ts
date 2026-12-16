@@ -48,6 +48,29 @@ export type McpConfig = z.infer<typeof McpConfigSchema>;
 export function oauthClientMode(config: McpConfig): "auto" | "metadata" | "dynamic" | "custom" {
   return config.transport === "stdio" ? "auto" : config.oauth_client_mode ?? (config.oauth_client_id ? "custom" : "auto");
 }
+/** Why a command server can only run on the computer that added it, or null:
+ * a command that names a file (absolute, home, relative or drive path, or any
+ * path with a separator) or any working folder. A bare command such as `npx`
+ * or `uvx` resolves anywhere. The desktop applies the same rule
+ * (apps/desktop/shared/mcp-mac-only-command.ts). */
+export function mcpCommandOnOneComputer(config: McpConfig): "command" | "cwd" | null {
+  if (config.transport !== "stdio") return null;
+  const command = config.command.trim();
+  if (command === "~" || command === "." || command === ".." || /[\\/]/.test(command) || /^[A-Za-z]:/.test(command)) return "command";
+  return config.cwd?.trim() ? "cwd" : null;
+}
+
+/** Myself and organization servers also run in cloud chats, so a new command
+ * or working folder on one computer is refused (D19, D77). A definition saved
+ * so before this rule keeps them through other edits. */
+export function assertMcpCommandRunsInCloud(config: McpConfig, previous: McpConfig | undefined): void {
+  const kind = mcpCommandOnOneComputer(config);
+  if (!kind || (previous?.transport === "stdio" && config.transport === "stdio"
+    && previous.command.trim() === config.command.trim() && (previous.cwd ?? "").trim() === (config.cwd ?? "").trim())) return;
+  throw new HttpError(422, "mcp_command_on_this_computer", kind === "command"
+    ? "This server's command is a file on one computer, so cloud chats can't start it"
+    : "This server's working folder is on one computer, so cloud chats can't start it");
+}
 export const McpSecretsPatchSchema = z.object({
   env: z.record(envName, text.nullable()).refine(value => Object.keys(value).length <= 128).optional(),
   headers: z.record(headerName, text.refine(value => !/[\r\n]/.test(value)).nullable()).refine(value => Object.keys(value).length <= 128).optional(),
