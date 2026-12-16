@@ -5,8 +5,12 @@ import { useSidebarResourceSummaryHint } from "./sidebar-resource-summary-eligib
 /** The Internal resource summary needs a wider title segment; this floor
  *  never rewrites the saved preference. */
 const RESOURCE_SUMMARY_MIN_PX = 280;
-/** The island keeps its column floors: chat 360 + side column 200 + seams. */
-const WORKSPACE_FLOOR_PX = 580;
+/** What the island keeps beside the sidebar. At the smallest window (840 wide,
+ *  Shell-States #9) the sidebar is at its 220 floor and the island holds the
+ *  chat's 360 plus the rest for the side column, so the sidebar narrows from
+ *  its saved width as the window does, rather than taking the side column's
+ *  room. */
+const WORKSPACE_FLOOR_PX = 620;
 
 /** The sidebar column's live width. The floor wins over the window cap, as
  *  min-width beats max-width. */

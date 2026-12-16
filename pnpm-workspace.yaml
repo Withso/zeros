@@ -1,6 +1,7 @@
 packages:
   - "apps/cloud-worker"
   - "apps/marketing"
+  - "apps/relay"
   - "packages/*"
 
 # Independent deployment boundaries:

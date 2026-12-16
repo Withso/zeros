@@ -21,6 +21,7 @@ import { providerSubscription } from "./provider-subscription";
 import { openCodeProviderKeys } from "./opencode-provider-keys";
 import { antigravitySettings } from "./antigravity";
 import { cloudProviderAuth, cloudProviderImportMacKey } from "./cloud-provider-auth";
+import { cloudEnvironmentLocal } from "./cloud-environment-local";
 import {
   nativeAppIcons,
   nativeAppNames,
@@ -163,6 +164,7 @@ export function registerAllCommands(): void {
   setCommand("antigravity_settings", antigravitySettings);
   setCommand("cloud_provider_auth", cloudProviderAuth);
   setCommand("cloud_provider_import_mac_key", cloudProviderImportMacKey);
+  setCommand("cloud_environment_local", cloudEnvironmentLocal);
 
   // App settings (plain-JSON, main-process readable) + in-place engine
   // restart. These settings persist to <userData>/app-settings.json so

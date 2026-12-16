@@ -117,11 +117,14 @@ export interface RunFileOptions {
    * GIT_INDEX_FILE, so a caller that wants one names it here.
    */
   gitIndexFile?: string;
+  /** Keep stdout as bytes (`bytes`, with an empty `stdout`), for a blob that is not text. */
+  binary?: boolean;
 }
 
 export interface RunFileResult {
   stdout: string;
   stderr: string;
+  bytes?: Buffer;
 }
 
 interface BunSubprocess {
@@ -164,6 +167,12 @@ async function readBunOutput(
   stream: ReadableStream<Uint8Array> | null,
 ): Promise<string> {
   return stream ? new Response(stream).text() : "";
+}
+
+async function readBunBytes(
+  stream: ReadableStream<Uint8Array> | null,
+): Promise<Buffer> {
+  return Buffer.from(stream ? await new Response(stream).arrayBuffer() : new ArrayBuffer(0));
 }
 
 function subprocessFailure(args: {
@@ -269,10 +278,13 @@ export async function runFile(
     let exitCode: number;
     let stdout: string;
     let stderr: string;
+    let bytes: Buffer | undefined;
     try {
       [exitCode, stdout, stderr] = await Promise.all([
         child.exited,
-        readBunOutput(child.stdout),
+        opts.binary
+          ? readBunBytes(child.stdout).then((value) => { bytes = value; return ""; })
+          : readBunOutput(child.stdout),
         readBunOutput(child.stderr),
       ]);
     } finally {
@@ -288,7 +300,7 @@ export async function runFile(
       // ERR_CHILD_PROCESS_STDIO_MAXBUFFER. Normalize the error shape so callers
       // can distinguish an oversized result from an ordinary Git failure.
       const outputBytes =
-        Buffer.byteLength(stdout, "utf8") + Buffer.byteLength(stderr, "utf8");
+        (bytes?.length ?? Buffer.byteLength(stdout, "utf8")) + Buffer.byteLength(stderr, "utf8");
       const exceededOutputCap =
         child.killed &&
         child.signalCode !== null &&
@@ -306,7 +318,19 @@ export async function runFile(
         stderr,
       });
     }
-    return { stdout, stderr };
+    return { stdout, stderr, ...(bytes ? { bytes } : {}) };
+  }
+
+  if (opts.binary) {
+    const { stdout, stderr } = await execFileAsync(command, args, {
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      encoding: "buffer",
+      maxBuffer: opts.maxBufferBytes ?? 16 * 1024 * 1024,
+      ...(opts.timeoutMs && opts.timeoutMs > 0 ? { timeout: opts.timeoutMs } : {}),
+      ...(opts.env ? { env: opts.env } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    return { stdout: "", stderr: stderr.toString("utf8"), bytes: stdout };
   }
 
   const child = execFileAsync(command, args, {

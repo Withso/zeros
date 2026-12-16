@@ -1,5 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Laptop } from "lucide-react";
 import { Button, Input, Textarea } from "../../shared/ui";
+import { Checkbox } from "../../shared/ui/primitives/checkbox";
+import { isNativeRuntime } from "../../platform/runtime";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
 import { UserEnvironmentPanel } from "../repositories/repositories-panel";
@@ -11,7 +14,8 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { CloudRepositoryPicker, type CloudRepositorySelection } from "./cloud-repository-picker";
 import { PlaceLabel, SettingsActions, SettingsField, SettingsGroup, SettingsRow, SettingsSection } from "./settings-ui";
 import { cloudEnvironmentCache, cloudEnvironmentError, cloudEnvironmentKey, readCloudEnvironment,
-  saveCloudEnvironment, saveCloudEnvironmentFile } from "./cloud-environment-api";
+  copyLocalVariables, listLocalVariables, saveCloudEnvironment, saveCloudEnvironmentFile } from "./cloud-environment-api";
+import { LOCAL_VARIABLE_NOTES, localVariableChoices, parseEnvironmentLines, type LocalVariableChoice } from "./cloud-environment-bulk";
 import { readEnvironmentSelection, saveEnvironmentSelection } from "./environment-selection";
 import { subscribeUserSettingsSection } from "./settings-navigation";
 import { editMultilineValue, secretOffset, textareaValue } from "./environment-secret-value";
@@ -76,7 +80,9 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
   const key = cloudEnvironmentKey(organizationId, repository);
   const snapshot = useRecoveringRead(cloudEnvironmentCache, key, readCloudEnvironment, { maxAgeMs: 30_000 });
   const [name, setName] = useState(""), [value, setValue] = useState(""), [path, setPath] = useState(defaultEnvironmentPath);
-  const [savedLines, setSavedLines] = useState(0);
+  const [savedLines, setSavedLines] = useState(0), [added, setAdded] = useState(0);
+  const [copying, setCopying] = useState(false), [choices, setChoices] = useState<LocalVariableChoice[] | null>(null);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set()), [listError, setListError] = useState<string | null>(null);
   const [file, setFile] = useState<File | string | null>(null), [fileGeneration, setFileGeneration] = useState(0);
   const [replacement, setReplacement] = useState<{ path: string; revision: number } | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [clearing, setClearing] = useState(false);
@@ -98,9 +104,21 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
     } finally { running.current = false; if (current()) setBusy(false); }
   };
   const revision = snapshot.data?.revision ?? 0, disabled = busy || !snapshot.data || !!snapshot.readError;
-  const replace = (next: string) => { setName(next); setValue(""); setSavedLines(0); valueInput.current?.focus(); };
+  const replace = (next: string) => { setName(next); setValue(""); setSavedLines(0); setAdded(0); valueInput.current?.focus(); };
   const shownValue = textareaValue(value);
   const lines = shownValue.split("\n").length;
+  const pastedVariables = useMemo(() => lines > 1 ? parseEnvironmentLines(value) : null, [lines, value]);
+  const pastedCount = pastedVariables ? Object.keys(pastedVariables).length : 0;
+  const openCopy = () => {
+    const cloudNames = new Set(snapshot.data?.variables.map(variable => variable.name));
+    setCopying(true); setChoices(null); setListError(null); setError(null);
+    void listLocalVariables().then(local => {
+      if (!current()) return;
+      const next = localVariableChoices(local, cloudNames);
+      setChoices(next);
+      setTicked(new Set(next.filter(choice => choice.checked).map(choice => choice.name)));
+    }, (cause: unknown) => { if (current()) setListError(cloudEnvironmentError(cause)); });
+  };
   const pastedFile = typeof file === "string";
   const fileConflict = snapshot.data?.files.some(saved => saved.path === path);
   const saveFile = (destination: string, expectedRevision: number) => {
@@ -116,15 +134,17 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
     <p className="text-fg2 text-xs">Values are write-only. Agents, setup and terminals in your workspace can read them. They are never copied to the shared Cloud Computer.</p>
     {snapshot.loading && <p className="text-fg2 text-xs" role="status">Loading environment…</p>}
     {(error || snapshot.error) && <p className="text-red-text text-xs" role="alert">{error ?? cloudEnvironmentError(snapshot.error)}</p>}
-    <SettingsGroup title="Application variables" description="Up to 128 variables, 16 KiB per value. Runtime and provider names are reserved.">
+    <SettingsGroup title="Application variables" description="Up to 128 variables, 16 KiB per value. Runtime and provider names are reserved."
+      action={isNativeRuntime() && <Button variant="ghost" size="compact" disabled={disabled} onClick={openCopy}><Laptop aria-hidden />Copy from this Mac</Button>}>
       {snapshot.data?.variables.map(variable => <SettingsRow key={variable.name} label={variable.name} hint={`${variable.bytes} bytes · Value saved`}>
         <div className="flex gap-2"><Button variant="ghost" disabled={disabled} onClick={() => replace(variable.name)} aria-label={`Replace ${variable.name}`}>Replace</Button>
           <Button variant="ghost" disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, variables: { [variable.name]: null } }, s))} aria-label={`Remove ${variable.name}`}>Remove</Button></div>
       </SettingsRow>)}
       <SettingsField label="Variable name" htmlFor="cloud-environment-name"><Input id="cloud-environment-name" placeholder="APP_API_KEY" value={name} disabled={busy} autoComplete="off" spellCheck={false} maxLength={128} onChange={event => setName(event.target.value)} /></SettingsField>
       <SettingsField label="New value" htmlFor="cloud-environment-value"
-        hint={<span id="cloud-environment-value-hint" className={savedLines > 1 ? "text-green-text" : undefined} aria-live="polite">
-          {savedLines > 1 ? `${savedLines} lines saved · stays hidden` : lines > 1 ? `${lines} lines · stays hidden after saving` : "Saving the same name replaces its value."}
+        hint={<span id="cloud-environment-value-hint" className={savedLines > 1 || added ? "text-green-text" : undefined} aria-live="polite">
+          {added ? `${added} ${added === 1 ? "variable" : "variables"} added` : savedLines > 1 ? `${savedLines} lines saved · stays hidden`
+            : lines > 1 ? `${lines} lines · stays hidden after saving` : "Saving the same name replaces its value."}
         </span>}>
         <Textarea id="cloud-environment-value" className="cloud-environment-secret" ref={valueInput}
           aria-describedby="cloud-environment-value-hint" autoComplete="new-password" autoCapitalize="off" autoCorrect="off"
@@ -134,7 +154,7 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
           onChange={event => {
             const input = event.currentTarget;
             setValue(editMultilineValue(value, input.value, input.selectionStart));
-            setSavedLines(0);
+            setSavedLines(0); setAdded(0);
           }}
           onPaste={event => {
             const pasted = event.clipboardData.getData("text/plain");
@@ -144,7 +164,7 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
             const from = secretOffset(value, input.selectionStart), to = secretOffset(value, input.selectionEnd);
             input.setRangeText(textareaValue(pasted), input.selectionStart, input.selectionEnd, "end");
             setValue(value.slice(0, from) + pasted + value.slice(to));
-            setSavedLines(0);
+            setSavedLines(0); setAdded(0);
           }} />
       </SettingsField>
       <SettingsActions>
@@ -154,8 +174,11 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
           setFileGeneration(g => g + 1);
           pathInput.current?.focus();
         }}>Save as env file</Button>}
+        {pastedVariables && <Button disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, variables: pastedVariables }, s), () => {
+          setValue(""); setSavedLines(0); setAdded(pastedCount);
+        })}>Add {pastedCount} variables</Button>}
         <Button disabled={disabled || !name} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, variables: { [name]: value } }, s), () => {
-          setName(""); setValue(""); setSavedLines(lines);
+          setName(""); setValue(""); setSavedLines(lines); setAdded(0);
         })}>Save variable</Button>
       </SettingsActions>
     </SettingsGroup>
@@ -181,6 +204,34 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
             if (replacement) saveFile(replacement.path, replacement.revision);
             setReplacement(null);
           }}>Replace file</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog open={copying} onOpenChange={open => { if (!open) setCopying(false); }}>
+      <DialogContent><DialogHeader><DialogTitle>Copy from this Mac</DialogTitle>
+        <DialogDescription>Choose Local variables to save as private cloud defaults for {repository.owner}/{repository.name}.</DialogDescription></DialogHeader>
+        <DialogBody aria-busy={choices === null && !listError}>
+          {listError ? <p className="text-red-text m-0 text-xs" role="alert">{listError}</p>
+            : choices?.length === 0 ? <p className="text-fg2 m-0 text-xs">No Local variables are saved on this Mac.</p>
+            : choices && <ul aria-label="Local variables" className="m-0 flex max-h-72 list-none flex-col overflow-y-auto p-0">
+              {choices.map(choice => <li key={choice.name} className="border-border2 border-b last:border-b-0">
+                <label className={`flex min-h-9 items-center gap-2.5 ${choice.selectable ? "cursor-pointer" : ""}`}>
+                  <Checkbox checked={ticked.has(choice.name)} disabled={!choice.selectable || busy} onChange={() => setTicked(current => {
+                    const next = new Set(current);
+                    if (!next.delete(choice.name)) next.add(choice.name);
+                    return next;
+                  })} />
+                  <span className={`min-w-0 flex-1 truncate font-mono text-xs ${choice.selectable ? "text-fg1" : "text-fg3"}`}>{choice.name}</span>
+                  {choice.note && <span className="text-fg3 text-3xxs shrink-0 leading-4">{LOCAL_VARIABLE_NOTES[choice.note]}</span>}
+                </label>
+              </li>)}
+            </ul>}
+          {error && copying && <p className="text-red-text m-0 mt-2 text-xs" role="alert">{error}</p>}
+        </DialogBody>
+        <DialogFooter><Button variant="secondary" onClick={() => setCopying(false)}>Cancel</Button>
+          <Button variant="primary" disabled={disabled || ticked.size === 0} onClick={() => {
+            const names = [...ticked];
+            void run(s => copyLocalVariables(key, revision, names, s), () => { setCopying(false); setAdded(names.length); });
+          }}>Save {ticked.size} {ticked.size === 1 ? "variable" : "variables"}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
     <Dialog open={clearing} onOpenChange={setClearing}><DialogContent><DialogHeader><DialogTitle>Clear cloud defaults?</DialogTitle>

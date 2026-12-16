@@ -4,6 +4,7 @@ import { WorkspaceRuntimeClient } from "./bridge/workspace-runtime-client";
 import { runtimeExecutionKey } from "./bridge/ws-client";
 import { getActiveBridge } from "./bridge/active-bridge";
 import {
+  bridgeFileBlobRead,
   bridgeFileRead,
   bridgeFileWrite,
   workspaceOp,
@@ -28,6 +29,8 @@ export interface ReadFileResult {
   media?: FileMediaDescriptor;
   error?: string;
   code?: "WORKSPACE_ROOT_UNAVAILABLE";
+  /** The blob a read by blob id returned; an older runtime ignores the id and omits it. */
+  blobId?: string;
   /** Prefer a read-only view for tagged Design files; older transports may omit the tag, but the backend still refuses the save. */
   designPath?: boolean;
 }
@@ -126,6 +129,14 @@ export async function readWorkspaceFile(
   if (!bridge || bridge.executionIdentity?.kind === "cloud") return native;
   const workspaceId = await resolveExactBridgeWorkspaceIdForCwd(bridge, cwd).catch(() => null);
   return workspaceId && getActiveBridge() === bridge ? readOverBridge(bridge, workspaceId) : native;
+}
+
+/** An image as Git stored it, by blob id. Always the workspace runtime (Local
+ * engine or cloud worker): only it can read the repository's objects. */
+export async function readWorkspaceBlobImage(cwd: string, relPath: string, blob: string): Promise<ReadFileResult> {
+  refuseRemoteFile(cwd, relPath);
+  const { bridge, workspaceId } = await resolveBridgeFileTarget(cwd, "read an image from Git");
+  return bridgeFileBlobRead(bridge, workspaceId, relPath, blob);
 }
 
 /** Fence a media stream by its captured owner and runtime through every range read. */
