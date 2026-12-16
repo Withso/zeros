@@ -306,6 +306,8 @@ describe("the Customize redesign", () => {
     try {
       await render();
       expect(host.querySelector("[data-customize-signed-out]")).not.toBeNull();
+      // The lock sits in a tile (Cust-MCP-Scope-2 #2).
+      expect(host.querySelector("[data-customize-signed-out] [data-empty-state-tile]")).not.toBeNull();
       expect(rowButton("docs")).toBeUndefined();
       const signIn = [...host.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!;
       await act(async () => signIn.click());

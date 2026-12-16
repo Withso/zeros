@@ -160,7 +160,7 @@ describe("This computer only", () => {
 
   it("keeps a server only this Mac can reach ticked, with the reason (D19)", () => {
     for (const url of ["http://localhost:3000/mcp", "http://127.0.0.1:8080", "https://192.168.1.4/mcp", "https://10.0.0.2", "https://printer.local/mcp", "http://[::1]:9/mcp", "https://172.20.0.1"])
-      expect(thisComputerOnly(local({ ...docs, url }), ready)).toEqual({ checked: true, lock: "Its address only works on this Mac." });
+      expect(thisComputerOnly(local({ ...docs, url }), ready)).toEqual({ checked: true, lock: "Its address only works on this Mac.", fixed: true });
     expect(thisComputerOnly(local({ ...docs, url: "http://docs.example/mcp", auth: "oauth" }), ready)?.lock).toBe("Sign-in in Zeros needs an HTTPS address.");
     expect(thisComputerOnly(local({ ...docs, url: "http://docs.example/mcp" }), ready)?.lock).toBeNull();
     expect(thisComputerOnly(local({ name: "fs", transport: "stdio", command: "npx" }), ready)?.lock).toBeNull();
@@ -180,11 +180,29 @@ describe("This computer only", () => {
   it("keeps a command server whose command is a file or that has a working folder ticked, with the reason (D77)", () => {
     const stdio = (server: Record<string, unknown>) => thisComputerOnly(local({ name: "fs", transport: "stdio", ...server }), ready);
     for (const command of ["/usr/local/bin/fs-mcp", "~/bin/fs-mcp", "./fs-mcp", "../tools/fs-mcp", "bin/fs-mcp", "C:\\tools\\fs.exe"])
-      expect(stdio({ command })).toEqual({ checked: true, lock: "Its command is a file on this Mac." });
-    expect(stdio({ command: "npx", cwd: "/Users/me/fs" })).toEqual({ checked: true, lock: "Its working folder is on this Mac." });
+      expect(stdio({ command })).toEqual({ checked: true, lock: "Its command is a file on this Mac.", fixed: true });
+    expect(stdio({ command: "npx", cwd: "/Users/me/fs" })).toEqual({ checked: true, lock: "Its working folder is on this Mac.", fixed: true });
     for (const command of ["npx", "uvx", "node", "docker", "python"]) expect(stdio({ command })?.lock).toBeNull();
     // Even signed out, the reason it can never move comes first.
     expect(thisComputerOnly(local({ name: "fs", transport: "stdio", command: "./fs" }), { ...ready, signedIn: false })?.lock).toBe("Its command is a file on this Mac.");
+  });
+
+  it("keeps a command whose arguments need this computer, locked for good (Cust-MCP-Repos #2, Cust-MCP-States #4)", () => {
+    const stdio = (command: string, args: string[]) => thisComputerOnly(local({ name: "x", transport: "stdio", command, args }), ready);
+    expect(stdio("node", ["./tools/docs-mcp.js"])).toEqual({ checked: true, lock: "Its command uses a file in this repository", fixed: true });
+    expect(stdio("node", ["../docs-mcp.js"])?.lock).toBe("Its command uses a file in this repository");
+    expect(stdio("npx", ["-y", "@playwright/mcp"])).toEqual({ checked: true, lock: "Its command needs a browser on this computer", fixed: true });
+    expect(stdio("npx", ["-y", "@playwright/mcp@latest"])?.lock).toBe("Its command needs a browser on this computer");
+    expect(stdio("npx", ["chrome-devtools-mcp"])?.lock).toBe("Its command needs a browser on this computer");
+    expect(stdio("python", ["/Users/me/server.py"])?.lock).toBe("Its command uses a file on this Mac");
+    expect(stdio("python", ["~/server.py"])?.lock).toBe("Its command uses a file on this Mac");
+    // A package name with a slash is not a file.
+    expect(stdio("npx", ["-y", "@modelcontextprotocol/server-filesystem"])).toEqual({ checked: true, lock: null });
+    expect(stdio("uvx", ["mcp-server-fetch"])?.fixed).toBeUndefined();
+    // Even signed out, the reason it can never move comes first.
+    expect(thisComputerOnly(local({ name: "x", transport: "stdio", command: "node", args: ["./x.js"] }), { ...ready, signedIn: false })?.lock)
+      .toBe("Its command uses a file in this repository");
+    expect(thisComputerOnly(local(docs), { ...ready, signedIn: false })?.fixed).toBeUndefined();
   });
 
   it("lets a Myself server with stored keys move, asking for one field per key (D76)", () => {

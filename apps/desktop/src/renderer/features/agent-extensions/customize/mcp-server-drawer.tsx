@@ -740,12 +740,15 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                 <SettingsRow label="This computer only"
                   hint={placement.lock ?? (confirmMove !== null ? (placement.checked ? "Was on" : "Was off")
                     : placement.checked ? "Cloud chats and your other computers don’t get it" : "Off: runs here and in your cloud chats")}>
-                  <Checkbox
-                    aria-label="This computer only"
-                    checked={confirmMove ?? placement.checked}
-                    disabled={!!placement.lock || moving || busy || signingIn}
-                    onChange={() => { if (confirmMove === null) setConfirmMove(!placement.checked); else closeConfirm(); }}
-                  />
+                  {/* What the server is keeps it here for good: a lock, not a checkbox (Cust-MCP-Repos #2, Cust-MCP-States #4). */}
+                  {placement.fixed ? <Lock role="img" aria-label="This computer only, locked" data-mcp-placement-locked="" className="text-fg3 size-3.5 shrink-0" /> : (
+                    <Checkbox
+                      aria-label="This computer only"
+                      checked={confirmMove ?? placement.checked}
+                      disabled={!!placement.lock || moving || busy || signingIn}
+                      onChange={() => { if (confirmMove === null) setConfirmMove(!placement.checked); else closeConfirm(); }}
+                    />
+                  )}
                 </SettingsRow>
               ) : null}
               {placement && actions.onMove && confirm ? (

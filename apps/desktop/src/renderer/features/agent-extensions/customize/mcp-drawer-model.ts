@@ -246,6 +246,23 @@ export interface ThisComputerOnly {
   checked: boolean;
   /** Why the choice can't change now (one line), or null. */
   lock: string | null;
+  /** The lock comes from what the server is, not from now: it never moves,
+   * so the drawer shows a lock in place of the checkbox (Cust-MCP-Repos #2). */
+  fixed?: true;
+}
+
+/** Packages whose server drives a browser on the machine it runs on. */
+const BROWSER_PACKAGE = /^(@playwright\/mcp|@modelcontextprotocol\/server-puppeteer|puppeteer-mcp-server|chrome-devtools-mcp|@browsermcp\/mcp)(@[^/]*)?$/i;
+
+/** Why a command server's arguments keep it on this computer, or null: it
+ * drives a browser here (Cust-MCP-States #4), or it runs a file in this
+ * repository (Cust-MCP-Repos #2) or elsewhere on this Mac. */
+export function commandArgsStayHere(server: RawServer): string | null {
+  const args = (Array.isArray(server.args) ? server.args : []).filter((arg): arg is string => typeof arg === "string").map((arg) => arg.trim());
+  if (args.some((arg) => BROWSER_PACKAGE.test(arg))) return "Its command needs a browser on this computer";
+  if (args.some((arg) => /^\.\.?[\\/]/.test(arg))) return "Its command uses a file in this repository";
+  if (args.some((arg) => /^(~[\\/]|\/|[A-Za-z]:[\\/])/.test(arg))) return "Its command uses a file on this Mac";
+  return null;
 }
 
 /** The "This computer only" choice for a server, or null where it doesn't
@@ -260,13 +277,15 @@ export function thisComputerOnly(
   if (row.storage === "local" && !row.repoRoot) {
     const remote = transportOf(row.server) !== "stdio";
     const macOnlyCommand = remote ? null : mcpMacOnlyCommand(row.server);
-    const lock = macOnlyCommand ? MCP_MAC_ONLY_COMMAND_HINT[macOnlyCommand]
-      : remote && macOnlyUrl(asString(row.server.url)) ? "Its address only works on this Mac."
-      // Zeros signs in from the control plane, which calls only public HTTPS.
-      : remote && row.server.auth === "oauth" && !asString(row.server.url).toLowerCase().startsWith("https:") ? "Sign-in in Zeros needs an HTTPS address."
-        : !context.signedIn ? "Sign in to Zeros to store it there."
-          : !context.cloud ? "This organization has no cloud."
-            : !context.online ? "Offline" : null;
+    const fixed = macOnlyCommand ? MCP_MAC_ONLY_COMMAND_HINT[macOnlyCommand]
+      : !remote ? commandArgsStayHere(row.server)
+        : macOnlyUrl(asString(row.server.url)) ? "Its address only works on this Mac."
+          // Zeros signs in from the control plane, which calls only public HTTPS.
+          : row.server.auth === "oauth" && !asString(row.server.url).toLowerCase().startsWith("https:") ? "Sign-in in Zeros needs an HTTPS address." : null;
+    if (fixed) return { checked: true, lock: fixed, fixed: true };
+    const lock = !context.signedIn ? "Sign in to Zeros to store it there."
+      : !context.cloud ? "This organization has no cloud."
+        : !context.online ? "Offline" : null;
     return { checked: true, lock };
   }
   if (row.storage === "cloud" && row.owner === "user" && !row.repository) {

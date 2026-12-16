@@ -22,7 +22,7 @@ import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../sha
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type AuthOption } from "./mcp-connection-form";
-import { catalogForHost, type McpCatalogEntry } from "./mcp-logo-catalog";
+import { catalogForHost, mcpDisplayName, type McpCatalogEntry } from "./mcp-logo-catalog";
 import { McpImportStep } from "./mcp-import-step";
 import { McpLogo } from "./mcp-logo";
 import type { McpAddressEntry } from "./customize-view-model";
@@ -44,6 +44,13 @@ const SHARE_AUTH: readonly AuthOption[] = [
 /** A row's 28px icon tile, as the server rows draw their logos. */
 function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
+}
+
+/** D37's words for the same address in another view, asked in the drawer (Q6 A). */
+export function duplicateWarning(entry: McpAddressEntry): string {
+  if (entry.view === "org") return `${entry.viewLabel} already shares this server. Add your own copy anyway?`;
+  const name = mcpDisplayName(entry.server) || String(entry.server.name);
+  return `${name} is already ${entry.view === "local" ? "on" : "in"} ${entry.viewLabel}. Add your own copy anyway?`;
 }
 
 export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, inCloud = false, secretsStayHere = false, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange, repository, shareWith }: {
@@ -274,24 +281,11 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
       </SideDrawerBody>
       <SideDrawerFooter className="flex-col items-stretch">
         {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
-        {duplicate ? (
-          <MessageRow
-            tone="warning"
-            role="alert"
-            flush
-            actions={(
-              <>
-                <Button variant="ghost" size="compact" onClick={() => setDuplicate(null)}>Cancel</Button>
-                <Button variant="ghost" size="compact" onClick={() => void submit(true)}>Add anyway</Button>
-              </>
-            )}
-          >
-            {`Already in ${duplicate.viewLabel} as ${String(duplicate.server.name)}.`}
-          </MessageRow>
-        ) : null}
+        {/* Asked once, in the drawer: the add button adds anyway, Cancel leaves (D37, Q6 A). */}
+        {duplicate ? <MessageRow tone="warning" role="alert" flush>{duplicateWarning(duplicate)}</MessageRow> : null}
         <div className="flex items-center justify-end gap-2">
           <Button variant="ghost" onClick={onCancel} disabled={saving}>Cancel</Button>
-          <Button variant="primary" loading={saving} disabled={!!duplicate} onClick={() => void submit(false)}>
+          <Button variant="primary" loading={saving} onClick={() => void submit(!!duplicate)}>
             {sharing ? "Share" : connection.draft.transport !== "stdio" && connection.draft.auth === "oauth" ? "Add and sign in" : "Add server"}
           </Button>
         </div>

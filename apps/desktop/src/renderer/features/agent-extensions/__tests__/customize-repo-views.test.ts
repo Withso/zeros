@@ -319,6 +319,17 @@ describe("a repository's own servers (Cust-MCP-Repo-view #2)", () => {
   });
 });
 
+describe("what a repository gets (D42, Cust-MCP-Repo-view #2)", () => {
+  it("leaves out a server that is off everywhere", async () => {
+    fixture.rows = [...fixture.rows, server("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "user", "playwright", {
+      config: { name: "playwright", transport: "http", url: "https://playwright.example/mcp", enabled: false },
+    })];
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(rowsOf("From your views").map(([text]) => String(text).split(" · ")[0])).toEqual(["linearMyself", "postgresThis computer", "notionAcme", "sentryAcme"]);
+  });
+});
+
 describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
   it("shows its own servers not running, with their switch greyed", async () => {
     fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
@@ -340,12 +351,17 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
   });
 
 
-  it("says so and keeps its servers", async () => {
+  it("says so, a title and a line, and keeps only its own servers", async () => {
     fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
     await render();
-    expect(host.textContent).toContain("You no longer have access to acme/app on GitHub. Its servers are kept but don’t run in cloud chats until access comes back.");
+    const notice = host.querySelector("[data-customize-lost-access]")!;
+    expect(notice.querySelector("[data-notice-title]")!.textContent).toBe("You no longer have access to acme/app on GitHub");
+    expect(notice.querySelector("[data-notice-detail]")!.textContent).toBe("Its servers are kept but don’t run in cloud chats until access comes back.");
+    expect([...notice.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["GitHub settings"]);
     expect(group("Only in this repository")).not.toBeNull();
+    // Nothing else runs there in cloud chats now (Cust-MCP-Repo-view #5).
+    expect(group("From your views")).toBeNull();
   });
 
   it("says nothing while the repository is still listed", async () => {
@@ -359,7 +375,7 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
     fixture.projects = [{ id: "p1", name: "app", repoRoot: "/Users/me/app", repoSlug: "acme-app", originUrl: "git@github.com:acme/app.git", addedAt: 0 }];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect(host.textContent).toContain("You no longer have access to acme/app on GitHub.");
+    expect(host.querySelector("[data-customize-lost-access]")!.textContent).toContain("You no longer have access to acme/app on GitHub");
   });
 });
 
