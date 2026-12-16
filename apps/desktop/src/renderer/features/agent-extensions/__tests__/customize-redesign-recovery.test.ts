@@ -170,7 +170,8 @@ describe("cloud MCP failure recovery in the redesign", () => {
     await render();
     await render();
     const empty = host.querySelector("[data-customize-empty]")!;
-    expect(empty.textContent).toBe(share ? "Acme hasn’t shared any servers yet.Share a server" : "Acme hasn’t shared any servers yet.");
+        // No period, as the frame has it (Cust-MCP-Scope #5).
+    expect(empty.textContent).toBe(share ? "Acme hasn’t shared any servers yetShare a server" : "Acme hasn’t shared any servers yet");
     // Only the empty card offers Share a server, for an admin only.
     expect([...host.querySelectorAll("button")].filter((button) => button.textContent === "Share a server")).toHaveLength(share ? 1 : 0);
     // An empty organization shows only its empty card (Cust-MCP-Scope #5).
@@ -501,6 +502,33 @@ describe("member choices and repository views in the redesign", () => {
     const switches = [...host.querySelectorAll<HTMLButtonElement>("[aria-label='Servers'] [role='switch']")];
     expect(switches.map((node) => [node.getAttribute("aria-label"), node.disabled])).toEqual([["Use notion", true], ["Use sentry", true]]);
     expect(host.querySelector("[data-customize-add-row]")).toBeNull();
+  });
+
+  it("lists a shared server waiting for your own sign-in in Needs attention and in Servers (Cust-MCP-Scope #3)", async () => {
+    fixture.rows = fixture.rows.map((row) => (row as { id: string }).id === SERVER
+      ? { ...(row as object), config: { name: "vercel", transport: "http", url: "https://vercel.example/mcp", auth: "oauth" }, oauth: { status: "needs-auth" },
+        lastCheck: { status: "connected", toolCount: 18, checkedAt: "2026-01-01T00:00:00Z" } } : row);
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await flush();
+    const names = (section: string) => [...host.querySelectorAll(`[aria-label='${section}'] button[aria-haspopup='dialog']`)]
+      .map((row) => `${row.querySelector("[data-customize-row-name]")?.textContent} · ${row.querySelector(".text-3xxs .truncate")?.textContent}`);
+    expect(names("Needs attention")).toEqual(["vercel · Sign in with your account"]);
+    expect(names("Servers")).toEqual(["vercel · 18 tools", "sentry · Needs connection"]);
+  });
+
+  it("offline keeps Add server, and greys the rows it lists on saved settings (Cust-MCP-Page-states #2)", async () => {
+    setSetting(`customize:view:${ORG}`, "user");
+    await render();
+    await flush();
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    await act(async () => window.dispatchEvent(new Event("offline")));
+    await flush();
+    const add = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Add server")!;
+    expect(add.disabled).toBe(false);
+    const row = host.querySelector("[aria-label='Servers'] button[aria-haspopup='dialog']")!;
+    expect(row.textContent).toContain("Offline · using saved settings");
+    expect(row.querySelector("[data-customize-row-name]")!.className).toContain("text-fg3");
   });
 
   it("an admin changes where a shared server is used, through the chosen GitHub placement", async () => {
