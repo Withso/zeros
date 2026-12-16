@@ -8,7 +8,7 @@
 // an admin removed keeps only its notice and Metadata (Cust-MCP-Roles #3).
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Ellipsis, Lock, RefreshCw, Search, X } from "lucide-react";
+import { Ban, ChevronDown, CircleAlert, CircleCheck, Copy, Ellipsis, ExternalLink, Lock, RefreshCw, Search, TriangleAlert } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
@@ -25,10 +25,10 @@ import { Badge } from "../../../shared/ui/primitives/badge";
 import { IconButton } from "../../../shared/ui/primitives/icon-button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
-import { SETTINGS_CARD_LIST_CLS, SettingsField, SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { SETTINGS_CARD_LIST_CLS, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
 import { asString, endpointSummary, isEnabled, secureDraftFromServer, transportOf, type Draft, type RawServer } from "../mcp-server-model";
-import { connectionDraftFrom, McpCallbackUrlField, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
+import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
   cloudSecretChanges,
   cloudSecretFieldId,
@@ -43,6 +43,7 @@ import {
   moveNameError,
   repositoryAccountChoice,
   serverNames,
+  serverUrlHint,
   suggestedMoveName,
   statusPill,
   askEnforced,
@@ -82,22 +83,42 @@ const STATUS_TEXT: Record<McpRow["tone"], string | undefined> = {
   warning: "text-yellow-text",
   error: "text-red-text",
 };
-/** A connection step's mark and words (Cust-MCP-Signin #4). */
+/** A connection step's mark (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3):
+ * circled checks, a turning arrow for the step under way, a red mark where
+ * it stopped and a struck circle for the steps not reached. */
 const STEP_ICON: Record<"done" | "failed" | "active" | "pending", ReactNode> = {
-  done: <Check aria-hidden="true" className="text-green-text size-3.5 shrink-0" />,
-  failed: <X aria-hidden="true" className="text-red-text size-3.5 shrink-0" />,
-  active: <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center"><span className="bg-yellow-text size-1.5 rounded-full" /></span>,
-  pending: <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center"><span className="bg-border3 size-1.5 rounded-full" /></span>,
-};
-const STEP_TEXT: Record<"done" | "failed" | "active" | "pending", string> = {
-  done: "text-fg2", failed: "text-red-text", active: "text-fg1", pending: "text-fg3",
+  done: <CircleCheck aria-hidden="true" className="text-green-text size-3.5 shrink-0" />,
+  failed: <CircleAlert aria-hidden="true" className="text-red-text size-3.5 shrink-0" />,
+  active: <RefreshCw aria-hidden="true" className="text-accent-text size-3.5 shrink-0 animate-spin motion-reduce:animate-none" />,
+  pending: <Ban aria-hidden="true" className="text-fg3 size-3.5 shrink-0" />,
 };
 const STEPS_CARD_CLS = "bg-bg1-raised border-border1 flex flex-col gap-2 rounded-lg border px-4 py-3";
+/** The command and its output, or a failed check's request, as a code block. */
+const LOG_CLS = "bg-bg2 text-fg2 m-0 max-h-40 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 break-all whitespace-pre-wrap";
+
+/** One warning in place of the drawer's cards (Cust-MCP-Signin-2): its
+ * sentence beside the warning mark, and its buttons under it. */
+function WarningCallout({ label, children, actions, ...data }: { label: string; children: ReactNode; actions?: ReactNode } & Record<`data-${string}`, string>) {
+  return (
+    <div role="group" aria-label={label} className={STEPS_CARD_CLS} {...data}>
+      <div className="flex items-start gap-2">
+        <TriangleAlert aria-hidden="true" className="text-yellow-text mt-0.5 size-3.5 shrink-0" />
+        <p className="text-fg1 m-0 text-xs leading-4.5">{children}</p>
+      </div>
+      {actions ? <div className="flex items-center justify-end gap-2">{actions}</div> : null}
+    </div>
+  );
+}
 const TOOL_SEARCH_FROM = 12;
 /** The drawer opens on this many tools, then "Show N more" (Cust-MCP-States #1). */
 export const TOOL_FIRST = 6;
 /** Long catalogs show this many more at a time. */
 export const TOOL_PAGE = 50;
+const SIGN_IN_OPTIONS = [
+  { value: "oauth", label: "Sign in" },
+  { value: "header", label: "API key" },
+  { value: "none", label: "None" },
+] as const;
 const OFF_ALLOW = [
   { value: "off", label: "Off" },
   { value: "allow", label: "Allow" },
@@ -130,15 +151,18 @@ function draftSignature(value: ConnectionDraft): string {
 
 /** A titled group: the title with an optional note on the right and an
  * optional hint under it, then its card. */
-function Section({ title, meta, hint, children, className }: { title: string; meta?: string; hint?: string; children: ReactNode; className?: string }) {
+function Section({ title, meta, action, hint, children, className }: { title: string; meta?: string; action?: ReactNode; hint?: string; children: ReactNode; className?: string }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className={cn("flex flex-col gap-2", className)}>
       <div className="flex flex-col gap-0.5 px-0.5">
-        <h3 id={id} className="text-fg1 m-0 flex items-center gap-1.5 text-xs leading-4.5 font-medium">
-          {title}
-          {meta ? <span className="text-fg3 ml-auto text-3xxs leading-4 font-normal">{meta}</span> : null}
-        </h3>
+        <div className="flex min-h-6 items-center gap-1.5">
+          <h3 id={id} className="text-fg1 m-0 flex min-w-0 flex-1 items-center gap-1.5 text-xs leading-4.5 font-medium">
+            {title}
+            {meta ? <span className="text-fg3 ml-auto text-3xxs leading-4 font-normal">{meta}</span> : null}
+          </h3>
+          {action}
+        </div>
         {hint ? <p className="text-fg3 m-0 text-3xxs leading-4">{hint}</p> : null}
       </div>
       {children}
@@ -200,12 +224,11 @@ export interface McpDrawerRepositories {
 
 /** D33 in place (Cust-MCP-Signin-2 #1): the server takes neither Zeros'
  * published identity nor registration, so it asks for its own OAuth app here,
- * with the callback URL to paste into it. Sign in saves the identity, then
- * signs in once the saved server comes back. Members ask an admin. */
-function ClientIdentityFix({ row, name, organizationName, callbackUrl, disabled, onSave }: {
+ * with the callback URL to paste into it, each field beside its label. Sign
+ * in saves the identity, then signs in once the saved server comes back.
+ * Members get only the warning above, which tells them to ask an admin. */
+function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
   row: McpRow;
-  name: string;
-  organizationName: string | null;
   callbackUrl: string | null;
   disabled: boolean;
   onSave: (draft: Draft) => Promise<boolean>;
@@ -217,16 +240,6 @@ function ClientIdentityFix({ row, name, organizationName, callbackUrl, disabled,
   const [scopes, setScopes] = useState(initial.oauthScopes);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const hint = `${name} needs an OAuth app you create on its site.`;
-  if (!row.canEdit) {
-    return (
-      <Section title="Advanced client identity" hint={hint}>
-        <SettingsList>
-          <SettingsRow label={<span className="text-fg2">{`Ask an admin of ${organizationName ?? "your organization"} to add its client ID.`}</span>} />
-        </SettingsList>
-      </Section>
-    );
-  }
   const save = async () => {
     const draft: Draft = { ...initial, oauthMode: "custom", oauthClientId: clientId.trim(), oauthClientSecret: secret, clearOAuthClientSecret: false, oauthScopes: scopes };
     const problem = mcpDraftError(draft);
@@ -235,25 +248,37 @@ function ClientIdentityFix({ row, name, organizationName, callbackUrl, disabled,
     setSaving(true);
     try { await onSave(draft); } finally { setSaving(false); }
   };
-  const fieldCls = "text-fg1 font-sans text-xs";
+  const copyCallback = async () => {
+    if (!callbackUrl) return;
+    if (await copyToClipboardWithFallback(callbackUrl)) toast.success("Callback URL copied");
+    else toast.error("Couldn’t copy the callback URL. Select it and copy it.");
+  };
+  const fieldCls = "text-fg1 w-48 font-sans text-xs";
   return (
-    <Section title="Advanced client identity" hint={`${hint} Add its client ID to sign in.`}>
-      <fieldset disabled={disabled || saving} className={cn("m-0 flex min-w-0 flex-col", SETTINGS_CARD_LIST_CLS)}>
-        <SettingsField label="Client ID" htmlFor={`${id}-client`}>
+    <Section title="Advanced client identity">
+      <fieldset disabled={disabled || saving} className={cn("m-0 flex min-w-0 flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
+        <SettingsRow label="Client ID" htmlFor={`${id}-client`}>
           <Input id={`${id}-client`} aria-label="Client ID" value={clientId} onChange={(event) => setClientId(event.target.value)}
-            placeholder="Registered client ID" className={fieldCls} spellCheck={false} autoComplete="off" />
-        </SettingsField>
-        <SettingsField label="Client secret" htmlFor={`${id}-secret`} hint={row.storage === "cloud" ? "Saved on Zeros, encrypted" : "Saved on this computer, encrypted"}>
+            className={fieldCls} spellCheck={false} autoComplete="off" />
+        </SettingsRow>
+        <SettingsRow label="Client secret" htmlFor={`${id}-secret`} hint={row.storage === "cloud" ? "Saved on Zeros, encrypted" : "Saved on this computer, encrypted"}>
           <Input id={`${id}-secret`} aria-label="Client secret" type="password" autoComplete="new-password" value={secret}
-            onChange={(event) => setSecret(event.target.value)} placeholder="Optional" className={fieldCls} />
-        </SettingsField>
-        {callbackUrl ? <McpCallbackUrlField url={callbackUrl} /> : null}
-        <SettingsField label="Scopes" htmlFor={`${id}-scopes`} hint="Optional, space-separated">
+            onChange={(event) => setSecret(event.target.value)} className={fieldCls} />
+        </SettingsRow>
+        {callbackUrl ? (
+          <SettingsRow label="Callback URL" hint="Paste this into the OAuth app">
+            <span className="text-fg2 max-w-48 truncate font-mono text-3xxs leading-4" title={callbackUrl} data-mcp-callback-url="">
+              {callbackUrl.replace(/^https?:\/\//, "")}
+            </span>
+            <Button variant="secondary" size="compact" onClick={() => void copyCallback()}><Copy aria-hidden="true" />Copy</Button>
+          </SettingsRow>
+        ) : null}
+        <SettingsRow label="Scopes" htmlFor={`${id}-scopes`} hint="Optional">
           <Input id={`${id}-scopes`} aria-label="Scopes" value={scopes} onChange={(event) => setScopes(event.target.value)}
-            placeholder="Service defaults" className={fieldCls} spellCheck={false} />
-        </SettingsField>
+            placeholder="read write" className={fieldCls} spellCheck={false} />
+        </SettingsRow>
         {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
-        <div className="flex justify-end py-3">
+        <div className="flex justify-end">
           <Button variant="primary" size="compact" loading={saving} disabled={!clientId.trim()} onClick={() => void save()}>Sign in</Button>
         </div>
       </fieldset>
@@ -520,8 +545,34 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3), replace the status card.
   const steps = connectionSteps({ result: lastCheck, oauth, signingIn, waitingForCode });
   const retry = actions.onCheck ?? actions.onRetry;
+  // A failed check's Server card (Cust-MCP-Signin #4): its address and sign-in
+  // fixed in place. Retry saves a change first, then checks the saved server.
+  const serverFix = !!steps && !signingIn && !command && editable && !removed;
+  const serverDirty = serverFix && dirty;
+  const [retryWhenSaved, setRetryWhenSaved] = useState<string | null>(null);
+  useEffect(() => {
+    if (retryWhenSaved === null || retryWhenSaved === signature) return;
+    setRetryWhenSaved(null);
+    retry?.();
+  }, [signature, retryWhenSaved, retry]);
+  const retryConnection = async () => {
+    if (!serverDirty) { retry?.(); return; }
+    const draft = usableConnectionDraft(connection);
+    const error = mcpDraftError(draft, undefined, { cloud: row.storage === "cloud", previous: row.server });
+    if (error) { setFormError(error); return; }
+    setFormError(null);
+    setSaving(true);
+    try { if (await actions.onSaveConnection(draft)) setRetryWhenSaved(signature); }
+    finally { setSaving(false); }
+  };
+  // While it connects, can't connect, needs a client identity or can't sign in
+  // from Zeros cloud, the drawer holds only that and Metadata
+  // (Cust-MCP-Signin #4, Signin-2 #1–#2, Cust-MCP-Add-flows #3).
+  const clientFix = needsClient && !readOnly && !signingIn;
+  const refusal = cloudSignInRefused && !refusalDismissed;
+  const focused = !!steps || clientFix || refusal;
   // A command server's state is its header pill; the card says only a problem.
-  const showStatus = !steps && (signingIn || (command ? problem : row.tone !== "success" || !!statusAction));
+  const showStatus = !focused && (signingIn || (command ? problem : row.tone !== "success" || !!statusAction));
   const accountText = signingIn ? "Finish signing in in your browser." : row.status.label === "Connected" ? "Signed in"
     : signInWaiting ? "Waiting for another sign-in" : row.status.signIn === "expired" ? "Sign-in expired" : "Not signed in";
 
@@ -595,7 +646,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         status={(
           <Badge variant="neutral" className="font-normal" data-mcp-status="">
             {STATUS_DOT[signingIn ? "warning" : row.tone] ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[signingIn ? "warning" : row.tone])} /> : null}
-            {signingIn ? "Signing in" : shared && row.canEdit && row.tone === "success" ? "Shared" : statusPill(row)}
+            {signingIn ? "Connecting" : shared && row.canEdit && row.tone === "success" ? "Shared" : statusPill(row)}
           </Badge>
         )}
         actions={readOnly ? undefined : (
@@ -628,7 +679,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               </SettingsRow>
               {row.startFailure && !signingIn ? (
                 // The command and its last output before it stopped (Cust-MCP-States #4).
-                <pre data-mcp-log="" className="bg-bg2 text-fg2 m-0 mb-3 max-h-40 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 break-all whitespace-pre-wrap">
+                <pre data-mcp-log="" className={cn(LOG_CLS, "mb-3")}>
                   {[`$ ${endpointSummary(row.server)}`, ...row.startFailure.lines].join("\n")}
                 </pre>
               ) : null}
@@ -637,54 +688,82 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         ) : null}
 
         {steps ? (
-          <Section title={signingIn ? "Connecting" : "Connection"}>
+          // Retry sits beside the title (Cust-MCP-Signin #4).
+          <Section title={signingIn ? "Connecting" : "Connection"}
+            action={!signingIn && retry ? (
+              <Button variant="secondary" size="compact" loading={checking || saving} disabled={busy || !enabled} onClick={() => void retryConnection()}>
+                <RefreshCw aria-hidden="true" />Retry
+              </Button>
+            ) : undefined}>
             <div className={STEPS_CARD_CLS}>
               <ol className="m-0 flex list-none flex-col p-0">
                 {steps.map((step) => (
-                  <li key={step.id} data-step={step.state}
-                    className={cn("flex min-h-7 items-center gap-2 text-xs leading-4.5", STEP_TEXT[step.state])}>
+                  <li key={step.id} data-step={step.state} className="text-fg2 flex min-h-7 items-center gap-2.5 text-xs leading-4.5">
                     {STEP_ICON[step.state]}{step.label}
                   </li>
                 ))}
               </ol>
-              {!signingIn && lastCheck?.message ? <p className="text-fg3 m-0 font-mono text-3xxs leading-4 break-all">{lastCheck.message}</p> : null}
-              <div className="flex items-center justify-end gap-2">
-                {signingIn ? (
-                  <>
-                    <Button variant="ghost" size="compact" onClick={actions.onCancelSignIn}>Cancel</Button>
-                    {actions.onOpenBrowserAgain ? <Button variant="secondary" size="compact" onClick={actions.onOpenBrowserAgain}>Open browser again</Button> : null}
-                  </>
-                ) : retry ? (
-                  <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={retry}>Retry</Button>
-                ) : null}
-              </div>
+              {!signingIn && lastCheck?.message ? <p data-mcp-check-log="" className={LOG_CLS}>{lastCheck.message}</p> : null}
+              {signingIn ? (
+                <div className="flex items-center justify-end gap-2">
+                  <Button variant="ghost" size="compact" onClick={actions.onCancelSignIn}>Cancel</Button>
+                  {actions.onOpenBrowserAgain ? (
+                    <Button variant="secondary" size="compact" onClick={actions.onOpenBrowserAgain}><ExternalLink aria-hidden="true" />Open browser again</Button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
+          </Section>
+        ) : null}
+
+        {serverFix ? (
+          // The address and sign-in, fixed in place; Retry saves them.
+          <Section title="Server">
+            <SettingsList>
+              <SettingsRow label="URL" htmlFor={`server-url-${row.key}`} hint={serverUrlHint(lastCheck) ?? undefined}>
+                <Input id={`server-url-${row.key}`} value={connection.draft.url} disabled={saving || busy} spellCheck={false} autoComplete="off"
+                  onChange={(event) => setConnection({ ...connection, draft: { ...connection.draft, url: event.target.value } })}
+                  className="text-fg1 w-60 font-mono text-xs" />
+              </SettingsRow>
+              <SettingsRow label="Sign-in">
+                <SegmentedControl aria-label="Sign-in" value={connection.draft.auth} options={SIGN_IN_OPTIONS} disabled={saving || busy}
+                  onValueChange={(auth) => setConnection({ ...connection, draft: { ...connection.draft, auth } })} />
+              </SettingsRow>
+            </SettingsList>
+            {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
           </Section>
         ) : null}
 
         {locked && row.storage === "cloud" ? <MessageRow tone="neutral" flush>{locked}</MessageRow> : null}
 
-        {cloudSignInRefused && !refusalDismissed ? (
-          <div role="group" aria-label="Sign-in not allowed from Zeros cloud" className="flex flex-col gap-2" data-mcp-cloud-sign-in="">
-            <p className="text-fg2 m-0 text-xs leading-4.5">{`${name} only allows sign-in on this computer, so cloud chats can’t use it.`}</p>
-            {canKeepHere ? (
-              <>
-                {placement?.lock ? <p className="text-fg3 m-0 text-3xxs leading-4">{placement.lock}</p> : null}
-                <div className="flex items-center justify-end gap-2">
-                  <Button variant="ghost" size="compact" disabled={moving} onClick={() => setRefusalDismissed(true)}>Cancel</Button>
-                  <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement?.lock} onClick={keepHere}>Keep on this computer</Button>
-                </div>
-              </>
+        {refusal ? (
+          // D34 (Cust-MCP-Signin-2 #2): one warning, and staying on this computer where a Myself server can.
+          <WarningCallout label="Sign-in not allowed from Zeros cloud" data-mcp-cloud-sign-in="" actions={canKeepHere ? (
+            <>
+              <Button variant="ghost" size="compact" disabled={moving} onClick={() => setRefusalDismissed(true)}>Cancel</Button>
+              <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement?.lock} onClick={keepHere}>Keep on this computer</Button>
+            </>
+          ) : undefined}>
+            {`${name} only allows sign-in on this computer, so cloud chats can’t use it.`}
+            {canKeepHere && placement?.lock ? <span className="text-fg3 block text-3xxs leading-4">{placement.lock}</span> : null}
+          </WarningCallout>
+        ) : null}
+
+        {clientFix ? (
+          // D33 (Cust-MCP-Signin-2 #1): one warning in place of the status.
+          <>
+            <WarningCallout label="Needs a client identity" data-mcp-client-identity="">
+              {row.canEdit ? `${name} needs an OAuth app you create on its site. Add its client ID to sign in.`
+                : `${name} needs an OAuth app. Ask an admin of ${organizationName ?? "your organization"} to add its client ID.`}
+            </WarningCallout>
+            {row.canEdit ? (
+              <ClientIdentityFix row={row} callbackUrl={callbackUrl}
+                disabled={!!locked || busy || signInWaiting || !enabled} onSave={saveClientIdentity} />
             ) : null}
-          </div>
+          </>
         ) : null}
 
-        {needsClient && !readOnly && !signingIn ? (
-          <ClientIdentityFix row={row} name={name} organizationName={organizationName} callbackUrl={callbackUrl}
-            disabled={!!locked || busy || signInWaiting || !enabled} onSave={saveClientIdentity} />
-        ) : null}
-
-        {readOnly ? (
+        {focused ? null : readOnly ? (
           <Section title="Read-only">
             <SettingsList>
               <SettingsRow label={row.source}>
@@ -783,7 +862,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </section>
         )}
 
-        {oauth && !readOnly && !(needsClient && row.canEdit && !signingIn) ? (
+        {oauth && !readOnly && !focused ? (
           // An organization server: each member signs in with their own
           // account. Admins read that (Cust-MCP-Roles #1) and sign in only
           // while they aren't; members manage theirs (Cust-MCP-Roles #2).
@@ -835,7 +914,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {usedIn && !usedInFirst ? (
+        {usedIn && !usedInFirst && !focused ? (
           <Section title="Repositories">
             <SettingsList>
               {usedInRow}
@@ -843,7 +922,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {command ? (
+        {command && !focused ? (
           <Section title="Command">
             <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
               {command.map((fact) => (
@@ -856,7 +935,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {!readOnly ? (
+        {!readOnly && !focused ? (
           // Tools (Cust-MCP-States #1): what it offers once connected; until
           // then the section says when they appear. A server that needs
           // sign-in shows none, even from an earlier check.
