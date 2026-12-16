@@ -372,13 +372,17 @@ export class McpOAuth {
     // No account is the Default, read once here: the request keeps that
     // account even if another becomes the Default meanwhile (D86), and joins
     // the refresh of a request that names it. Only that account's grant is returned.
-    account ??= await this.defaultAccount(user, id);
+    return this.accountAuthorization(org, user, id, force, account ?? await this.defaultAccount(user, id));
+  }
+  /** `account`: already resolved, the Default included; null only when the
+   * member has no account yet. */
+  private async accountAuthorization(org: string, user: string, id: string, force: boolean, account: string | null): Promise<McpAuthorization> {
     const key = `${uuid(org)}:${uuid(user)}:${uuid(id)}:${account ?? "default"}`;
     const active = this.refreshes.get(key);
     if (active) {
       // A 401 must not join a simultaneous cached read and return the token
       // that was just rejected. Join an actual refresh, or refresh after read.
-      if (force && !active.force) { await active.promise; return this.authorization(org, user, id, true, account); }
+      if (force && !active.force) { await active.promise; return this.accountAuthorization(org, user, id, true, account); }
       return active.promise;
     }
     if (this.refreshes.size >= 128) throw authBusy();
@@ -407,10 +411,11 @@ export class McpOAuth {
     };
     // The account itself, never "the Default": the grant returned is that
     // account's, and a repository that follows the Default must still follow
-    // it afterwards. None: the member has no account yet, so the only grant is
-    // one an older replica saved, which is the Default's whatever it becomes.
-    const account = await selected() ?? await this.defaultAccount(user, id);
-    const result = await this.authorization(org, user, id, force, account);
+    // it afterwards (the resolution names the Default when nothing else is
+    // chosen). None: the member had no account at that read, so the only grant
+    // is one an older replica saved, and the grant read decides whose it is.
+    const account = await selected();
+    const result = await this.accountAuthorization(org, user, id, force, account);
     // Always recheck: a server without an account must still be the repository's.
     const after = await selected();
     if (account !== null && (after ?? await this.defaultAccount(user, id)) !== account) throw mcpConflict();
