@@ -162,6 +162,10 @@
                     "githubPullRequests": {
                       "type": "number",
                       "const": 1
+                    },
+                    "githubDeleteBranch": {
+                      "type": "number",
+                      "const": 1
                     }
                   },
                   "required": [
@@ -595,6 +599,10 @@
                     "const": 1
                   },
                   "githubPullRequests": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "githubDeleteBranch": {
                     "type": "number",
                     "const": 1
                   }
