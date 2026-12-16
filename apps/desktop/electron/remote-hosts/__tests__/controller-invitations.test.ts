@@ -1,0 +1,206 @@
+import { rmSync } from "node:fs";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { FULL, HOST } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { RemoteHostController, type PairCodeView, type RelayPairInput } from "../controller";
+import { DevControllerRelay } from "../controller-relay";
+import { profileText, socketCarrier, testController } from "./controller-fixtures";
+import { relayFixture } from "./relay-fixture";
+
+async function setup() {
+  const { h, port, authority, cert } = await relayFixture();
+  const open = socketCarrier(() => h.socketPath);
+  const c = await testController(open);
+  const { profile, keys, store, notices, sealing } = c;
+  const boot = (enabled = true) => {
+    const relay = new DevControllerRelay({ enabled, port, keys, store, sealing });
+    const controller = new RemoteHostController({ profile, store, keys, notices, open, relay });
+    onTestFinished(() => controller.shutdown());
+    return controller;
+  };
+  const controller = boot();
+  onTestFinished(() => {
+    rmSync(c.dir, { recursive: true, force: true });
+    expect(open.opened).toBe(0);
+  });
+  const invitation = await authority.invite(cert);
+  const views: PairCodeView[] = [];
+  const input: RelayPairInput = {
+    invitation, source: "qr", label: "Studio", controllerName: "Controller",
+    confirmCode: async view => { views.push(view); return true; },
+  };
+  const confirm = async () => {
+    await expect.poll(() => authority.review()).toMatchObject({ state: "connected", confirmed: true });
+    const request = authority.review();
+    if (request?.state !== "connected") throw new Error("no offer");
+    expect(request.controllerKey).toBe(views.at(-1)?.controllerKey);
+    return request;
+  };
+  const approve = async () => {
+    const request = await confirm();
+    authority.approve(request.pairingId, views.at(-1)!.code, { repositories: { web: FULL } });
+  };
+  return { ...c, controller, input, invitation, confirm, approve, views, h, authority, boot, cert };
+}
+
+it("confirms the code on the host, seals both generations of credentials and connects without SSH", async () => {
+  const c = await setup();
+  const pending = c.controller.pairRelay(c.input);
+  const offer = await c.confirm();
+  const [{ alias }] = c.controller.pendingRelayPairings();
+  expect(c.controller.pendingPairings()).toEqual([]);
+  expect(await c.controller.recoverPairing(alias, HOST)).toMatchObject({ reason: "not-pending" });
+  expect(await c.controller.resumeRelay(alias, c.input)).toMatchObject({ reason: "pairing-busy" });
+  expect(profileText(c.dir).includes(c.invitation.secret)).toBe(false);
+  expect(profileText(c.dir).includes(c.invitation.pass.signature)).toBe(false);
+  expect(() => c.authority.approve(offer.pairingId, "wrong", { repositories: { web: FULL } })).toThrow();
+  await c.approve();
+  expect(await pending).toMatchObject({ ok: true, host: { carrier: "relay", pairingAlias: alias } });
+  expect(c.controller.pendingRelayPairings()).toEqual([]);
+  expect((await c.controller.connect(HOST)).ok).toBe(true);
+  const host = c.store.get(HOST)!;
+  const secrets = await c.store.relayCredentials(host, c.sealing, () => true);
+  if (!("session" in secrets)) throw new Error("missing passes");
+  expect(profileText(c.dir).includes(secrets.session.signature)).toBe(false);
+  expect(await c.controller.pairRelay(c.input)).toMatchObject({ reason: "already-paired" });
+  expect(c.controller.selectCarrier(HOST, alias, "ssh")).toBe(false);
+});
+
+it("suspends before approval and requires another confirmation from the original key with the same deadline", async () => {
+  const c = await setup();
+  const first = c.controller.pairRelay(c.input);
+  const previous = await c.confirm();
+  c.controller.shutdown();
+  expect(await first).toMatchObject({ reason: "approval-unknown" });
+  await expect.poll(() => c.authority.review()).toMatchObject({ state: "suspended" });
+  const next = c.boot();
+  const [{ alias }] = next.pendingRelayPairings();
+  const second = next.resumeRelay(alias, c.input);
+  const current = await c.confirm();
+  expect(current.pairingId).not.toBe(previous.pairingId);
+  expect(current.deadline).toBe(previous.deadline);
+  expect(current.controllerKey).toBe(previous.controllerKey);
+  expect(c.views.length).toBe(2);
+  expect(() => c.authority.approve(previous.pairingId, c.views[0].code, { repositories: { web: FULL } })).toThrow();
+  await c.approve();
+  expect((await second).ok).toBe(true);
+});
+
+it.each([false, true])("recovers a committed approval after a failed credential write, fresh invitation %s", async fresh => {
+  const c = await setup();
+  const pairing = c.controller.pairRelay(c.input);
+  await c.confirm();
+  vi.spyOn(c.sealing, "seal").mockRejectedValueOnce(new Error("locked"));
+  await c.approve();
+  expect(await pairing).toMatchObject({ reason: "approval-unknown" });
+  const principal = c.h.controllers.byDeviceKey(c.views[0].controllerKey)!;
+  c.controller.shutdown();
+  const next = c.boot();
+  const [{ alias }] = next.pendingRelayPairings();
+  if (fresh) {
+    c.authority.cancel(c.invitation.invitationId);
+    await c.authority.flush();
+  }
+  const result = fresh
+    ? await next.pairRelay({ ...c.input, invitation: await c.authority.invite(c.cert, "reentry"), pendingAlias: alias })
+    : await next.resumeRelay(alias, c.input);
+  expect(result).toMatchObject({ ok: true, host: { controllerId: principal.controllerId, pairingAlias: alias } });
+  expect(c.views.length).toBe(1);
+  expect((await next.connect(HOST)).ok).toBe(true);
+});
+
+it("binds a re-entry invitation to the existing controller and leaves the grant and carrier alone", async () => {
+  const c = await setup();
+  const first = c.controller.pairRelay(c.input);
+  await c.approve();
+  expect((await first).ok).toBe(true);
+  const before = c.store.get(HOST)!;
+  const invitation = await c.authority.invite(c.cert, "reentry");
+  expect(await c.controller.pairRelay({ ...c.input, invitation: { ...invitation, profileId: HOST } }))
+    .toMatchObject({ reason: "invalid-invitation" });
+  expect((await c.controller.pairRelay({ ...c.input, invitation })).ok).toBe(true);
+  const after = c.store.get(HOST)!;
+  expect({ ...after, carriers: before.carriers }).toEqual(before);
+  expect(after.carriers.relay?.session.passId).not.toBe(before.carriers.relay?.session.passId);
+  expect(c.views.length).toBe(1);
+  expect((await c.controller.connect(HOST)).ok).toBe(true);
+});
+
+it("requires an explicit trusted source, valid host identity and enabled development carrier", async () => {
+  const c = await setup();
+  expect((await c.boot(false).pairRelay(c.input)).ok).toBe(false);
+  expect((await c.controller.pairRelay({ ...c.input, source: "link" as "qr" })).ok).toBe(false);
+  expect((await c.controller.pairRelay({ ...c.input, invitation: { ...c.invitation, environment: "production" } })).ok).toBe(false);
+  expect((await c.controller.pairRelay({ ...c.input, invitation: { ...c.invitation, profileId: HOST } })).ok).toBe(false);
+  expect(c.controller.pendingRelayPairings()).toEqual([]);
+  expect(c.views).toEqual([]);
+  expect(c.authority.review()).toBeUndefined();
+});
+
+it("does not silently confirm when the owner changes during comparison", async () => {
+  const c = await setup();
+  let active = true;
+  const outcome = await c.controller.pairRelay({ ...c.input, mayAct: () => active,
+    confirmCode: async () => { active = false; return true; } });
+  expect(outcome.ok).toBe(false);
+  await expect.poll(() => c.authority.review()).toMatchObject({ state: "suspended" });
+  const [{ alias }] = c.controller.pendingRelayPairings();
+  expect(c.controller.abandonPairing(alias)).toBe(true);
+  expect(await c.controller.resumeRelay(alias, c.input)).toMatchObject({ reason: "not-pending" });
+  await expect(c.keys.load(alias)).rejects.toThrow();
+});
+
+it("cancels a declined comparison without leaving a registration or a recoverable key", async () => {
+  const c = await setup();
+  const outcome = await c.controller.pairRelay({ ...c.input, confirmCode: async () => false });
+  expect(outcome).toMatchObject({ ok: false, reason: "cancelled" });
+  expect(c.controller.pendingRelayPairings()).toEqual([]);
+  expect(c.authority.review()).toBeUndefined();
+});
+
+it("ends a held comparison on shutdown and never signs a stale answer", async () => {
+  const c = await setup();
+  let answer!: (ok: boolean) => void;
+  const pending = c.controller.pairRelay({ ...c.input, confirmCode: () => new Promise(resolve => { answer = resolve; }) });
+  await expect.poll(() => typeof answer).toBe("function");
+  const count = c.keys.signatures;
+  c.controller.shutdown();
+  expect(await pending).toMatchObject({ reason: "approval-unknown" });
+  answer(true);
+  await expect.poll(() => c.authority.review()).toMatchObject({ state: "suspended" });
+  expect(c.keys.signatures).toBe(count);
+  const restarted = c.boot();
+  const retry = restarted.resumeRelay(restarted.pendingRelayPairings()[0].alias, c.input);
+  await c.approve();
+  expect((await retry).ok).toBe(true);
+});
+
+it("abandon during verdict sealing cannot revive the forgotten pairing", async () => {
+  const c = await setup();
+  const outcome = c.controller.pairRelay(c.input);
+  await c.confirm();
+  const [{ alias }] = c.controller.pendingRelayPairings();
+  const seal = c.sealing.seal.bind(c.sealing);
+  vi.spyOn(c.sealing, "seal").mockImplementationOnce(async text => {
+    const sealed = await seal(text);
+    c.controller.abandonPairing(alias);
+    return sealed;
+  });
+  await c.approve();
+  expect((await outcome).ok).toBe(false);
+  expect(c.store.get(HOST)).toBeUndefined();
+  expect(c.store.pending()).toEqual([]);
+  await expect(c.keys.load(alias)).rejects.toThrow();
+});
+
+it("withholds the device signature and comparison when the pairing pass lacks the matching secret", async () => {
+  const c = await setup();
+  const second = await c.authority.invite(c.cert);
+  const result = await c.controller.pairRelay({
+    ...c.input, invitation: { ...c.invitation, secret: second.secret },
+  });
+  expect(result.ok).toBe(false);
+  expect(c.keys.signatures).toBe(0);
+  expect(c.views).toEqual([]);
+  expect(c.controller.pendingRelayPairings()).toEqual([]);
+  expect(c.authority.review()).toBeUndefined();
+});

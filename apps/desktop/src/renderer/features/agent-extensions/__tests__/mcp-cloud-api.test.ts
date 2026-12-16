@@ -36,6 +36,7 @@ import {
   setCloudMcpAccountRepository,
   setCloudMcpRequired,
   setCloudMcpUse,
+  signOutCloudMcp,
   setCloudMcpUsedIn,
   startCloudMcpAuth,
   type CloudMcpExtension,
@@ -220,6 +221,12 @@ describe("MCP member choices", () => {
       [`${base}/account-repositories`, "PUT", { repository: "acme/app", accountId: null }],
       [`${base}/account-repositories`, "PUT", { repository: "acme/app", accountId: account }],
     ]);
+  });
+  it("signs out of the caller's own sign-in on its route (Cust-MCP-Accounts #2)", async () => {
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ ok: true }));
+    await signOutCloudMcp(cloudMcpKey(organization), server);
+    const [path, , input] = mocks.request.mock.calls[0]!;
+    expect([path, (input as { method: string }).method]).toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/authorization`, "DELETE"]);
   });
   it("gives the listed server the saved choices without another read", async () => {
     const key = cloudMcpKey(organization);

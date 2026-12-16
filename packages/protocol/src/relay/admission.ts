@@ -189,6 +189,7 @@ export function transcriptIdentity(transcript: string, pin: RemotePinnedHost) {
     throw new Error("identity-changed");
   return {
     mode: fields[1] as string,
+    bootId: uuid.parse(fields[7]),
     controllerId: fields[12] as string | null,
     roomId: fields[16] as string,
   };

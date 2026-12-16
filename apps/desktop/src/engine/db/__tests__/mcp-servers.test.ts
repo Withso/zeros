@@ -355,17 +355,18 @@ describe("MCP rows of a moved repository", () => {
 });
 
 describe("MCP chat notices", () => {
-  it("records each (chat, server, reason) once and keeps it after it is shown", () => {
+  it("records one notice per server per chat and keeps it after it is shown", () => {
     freshDb();
     const notice = { chatId: "chat-1", serverKey: "srv-1", reason: "sign-in-needed" as const };
     expect(recordMcpChatNotice({ ...notice, payload: { serverName: "Linear" } })).toBe(true);
     expect(recordMcpChatNotice(notice)).toBe(false);
-    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(true);
+    // At most once per server per chat, whatever the reason.
+    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(false);
+    expect(recordMcpChatNotice({ ...notice, serverKey: "srv-2", reason: "failed" })).toBe(true);
     expect(recordMcpChatNotice({ ...notice, chatId: "chat-2" })).toBe(true);
     // The two notices may straddle a second boundary, so compare without order.
-    const pending = [...listPendingMcpChatNotices("chat-1")].sort((a, b) => a.reason.localeCompare(b.reason));
+    const pending = [...listPendingMcpChatNotices("chat-1")].sort((a, b) => a.serverKey.localeCompare(b.serverKey));
     expect(pending).toEqual([
-      { chatId: "chat-1", serverKey: "srv-1", reason: "failed", payload: null, createdAt: expect.any(String) },
       {
         chatId: "chat-1",
         serverKey: "srv-1",
@@ -373,13 +374,14 @@ describe("MCP chat notices", () => {
         payload: { serverName: "Linear" },
         createdAt: expect.any(String),
       },
+      { chatId: "chat-1", serverKey: "srv-2", reason: "failed", payload: null, createdAt: expect.any(String) },
     ]);
-    expect(ackMcpChatNotices("chat-1", [{ serverKey: "srv-1", reason: "failed" }])).toBe(1);
-    expect(listPendingMcpChatNotices("chat-1").map((n) => n.reason)).toEqual(["sign-in-needed"]);
+    expect(ackMcpChatNotices("chat-1", [{ serverKey: "srv-2", reason: "failed" }])).toBe(1);
+    expect(listPendingMcpChatNotices("chat-1").map((n) => n.serverKey)).toEqual(["srv-1"]);
     expect(ackMcpChatNotices("chat-1")).toBe(1);
     expect(listPendingMcpChatNotices("chat-1")).toEqual([]);
     // Shown stays shown: the same failure later in the chat makes no second toast.
-    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(false);
+    expect(recordMcpChatNotice({ ...notice, serverKey: "srv-2", reason: "failed" })).toBe(false);
     expect(listPendingMcpChatNotices("chat-2")).toHaveLength(1);
   });
 

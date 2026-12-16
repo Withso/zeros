@@ -2,7 +2,7 @@
 // Remote host controller transport: a private Unix socket
 // ──────────────────────────────────────────────────────────
 //
-// The only way a controller reaches a host profile. It listens on a Unix
+// The direct controller connection to a host profile listens on a Unix
 // socket in an owner-only directory inside the profile's runtime directory;
 // it never opens a TCP port. A connection's first frame must be an
 // authenticated hello. Anything else, or a credential the host did not issue,
@@ -93,6 +93,10 @@ const HelloFrameSchema = z.object({
 
 /** Every frame a controller may send once admitted. There is deliberately no administration frame. */
 const ControllerFrameSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("relay-pass"), id: requestId,
+    nonce: z.string().regex(/^[A-Za-z0-9_-]{22}$/), signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
+  }),
   z.object({ type: z.literal("operate"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
   /** Read-only: what the host recorded for an operation already sent. Never claims or starts it. */
   z.object({ type: z.literal("status"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
@@ -221,6 +225,8 @@ export interface RemoteHostTransportDeps {
 }
 
 export interface DeviceAdmission {
+  /** Only the development harness supplies this second, v4-only listener. */
+  relay?: ControllerListener;
   kind: "device";
   signer: RemoteDeviceSigner;
   pairings: Pick<HostPairings, "open" | "confirm" | "cancel">;
@@ -240,8 +246,40 @@ type Entry = {
 
 type Stream = { grantEpoch: number; next: number; entries: Entry[] };
 
+interface ControlEndpoint {
+  readonly writableLength: number;
+  readonly writableEnded: boolean;
+  readonly destroyed: boolean;
+  write(frame: Buffer): void;
+  writeControl(frame: Buffer): void;
+  end(last?: Buffer): void;
+  destroy(): void;
+  once(event: "close", notify: () => void): void;
+}
+
+type Endpoint = Socket | ControlEndpoint;
+type SignedEnd = (reason: RemoteAccessEndedReason) => RemoteAccessEnded | { body: object; signature: string };
+
+/** The direct host owns sessions and replay. An optional private listener
+ * authenticates devices and supplies the channel-bound termination proof. */
+export interface ControllerSessionHost {
+  hostId: string;
+  profileId: string;
+  bootId: string;
+  runtimeDir: string;
+  signer: RemoteDeviceSigner;
+  now(): number;
+  admitted(socket: ControlEndpoint, principal: RemotePrincipal, end: SignedEnd): (frame: unknown) => void;
+}
+
+export interface ControllerListener {
+  listen(host: ControllerSessionHost): Promise<void>;
+  offer(principal: RemotePrincipal, transcript: string, proof: { nonce: string; signature: string }, current: () => boolean): Promise<unknown>;
+  stop(): Promise<void>;
+}
+
 type Session = {
-  socket: Socket;
+  socket: Endpoint;
   principal: RemotePrincipal;
   /** The version this connection negotiated: the fixture hello's, or the signed device-key challenge's. */
   version: number;
@@ -257,7 +295,9 @@ type Session = {
   /** Fires at the grant's expiry, so an idle session is told without sending another request. */
   expiryTimer: ReturnType<typeof setTimeout> | null;
   /** Device sessions only: a signed access-ended bound to this connection's handshake. */
-  accessEnded?: (reason: RemoteAccessEndedReason) => RemoteAccessEnded;
+  accessEnded?: SignedEnd;
+  /** Consumed once. Only an authenticated direct connection can add another carrier. */
+  directTranscript?: string;
 };
 
 export type RemoteResumeResult =
@@ -267,10 +307,10 @@ export type RemoteResumeResult =
 export class RemoteHostTransport {
   private server: Server | null = null;
   private location: ControllerSocketLocation | null = null;
-  private readonly pending = new Set<Socket>();
+  private readonly pending = new Set<Endpoint>();
   private readonly sessions = new Map<string, Set<Session>>();
   /** Ended sessions' sockets, tracked until their close event so stop can still destroy them. */
-  private readonly closing = new Map<Socket, ReturnType<typeof setTimeout>>();
+  private readonly closing = new Map<Endpoint, ReturnType<typeof setTimeout>>();
   private readonly streams = new Map<string, Stream>();
   /** Accepted adapter work, tracked apart from the socket that asked for it: a disconnect never cancels it, and stop waits for it. */
   private readonly outstanding = new Set<Promise<void>>();
@@ -312,8 +352,35 @@ export class RemoteHostTransport {
     }
     this.server = server;
     this.location = location;
-    this.admitting = true;
     this.unsubscribe = this.deps.authority.onChange(controllerId => this.grantChanged(controllerId));
+    const device = this.deps.admission;
+    if (device?.kind === "device" && device.relay) {
+      const { hostId, profileId, bootId, runtimeDir } = this.deps;
+      try {
+        await device.relay.listen({
+          hostId, profileId, bootId, runtimeDir, signer: device.signer, now: this.now,
+          admitted: (socket, principal, accessEnded) => {
+            if (!this.admitting || socket.destroyed || principal.hostId !== hostId || principal.profileId !== profileId ||
+                !remoteGrantStanding(this.deps.authority.grant(principal.controllerId), principal, this.now()).ok)
+              throw new Error("relay-not-admitted");
+            const session: Session = {
+              socket, principal, accessEnded, version: 4, structuredRefusals: true, live: false,
+              inFlight: 0, ended: false, expiryTimer: null,
+            };
+            this.register(session);
+            socket.once("close", () => {
+              session.ended = true;
+              this.unregister(session);
+            });
+            return frame => this.dispatch(session, frame);
+          },
+        });
+      } catch (error) {
+        await this.stop();
+        throw error;
+      }
+    }
+    this.admitting = true;
   }
 
   /**
@@ -345,8 +412,12 @@ export class RemoteHostTransport {
     this.server = null;
     this.location = null;
     try {
-      if (server) await new Promise<void>(resolve => server.close(() => resolve()));
-      if (location) removePrivateSocket(location.socketPath);
+      try {
+        if (this.deps.admission?.kind === "device") await this.deps.admission.relay?.stop();
+      } finally {
+        if (server) await new Promise<void>(resolve => server.close(() => resolve()));
+        if (location) removePrivateSocket(location.socketPath);
+      }
     } finally {
       await this.drained();
     }
@@ -590,6 +661,7 @@ export class RemoteHostTransport {
     const session: Session = {
       socket, principal, version: admitted.version, structuredRefusals: speaksStructuredRefusals("device", admitted.version),
       live: false, inFlight: 0, ended: false, expiryTimer: null, accessEnded: admitted.accessEnded,
+      directTranscript: admitted.transcript,
     };
     this.register(session);
     this.send(session, admitted.welcome({ principal, grant: grantSummary(grant) }));
@@ -704,7 +776,9 @@ export class RemoteHostTransport {
       .then(result => {
         session.inFlight -= 1;
         // The work settles whatever became of the session; an ended one hears nothing after its last frame.
-        if (!session.ended) this.send(session, { type: "result", id: request.id, result });
+        const urgent = request.type === "answer" ||
+          (request.type === "operate" && (request.request as { operation?: string } | null)?.operation === "AGENT_CANCEL");
+        if (!session.ended) this.send(session, { type: "result", id: request.id, result }, urgent);
       })
       .finally(() => this.outstanding.delete(work));
     this.outstanding.add(work);
@@ -713,6 +787,16 @@ export class RemoteHostTransport {
   /** Every request reaches the host adapter, which authorizes it again; the session's principal is the authenticated one. */
   private route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" }>): Promise<HostResult> {
     switch (request.type) {
+      case "relay-pass": {
+        const { admission } = this.deps;
+        const transcript = session.directTranscript;
+        if (!transcript || admission?.kind !== "device" || !admission.relay)
+          return Promise.resolve({ ok: false, reason: "not-available" });
+        session.directTranscript = undefined;
+        const current = () => this.admitting && !session.ended && !session.socket.destroyed && this.standing(session);
+        return admission.relay.offer(session.principal, transcript, request, current)
+          .then(result => current() ? { ok: true, result } as const : { ok: false, reason: "not-available" } as const);
+      }
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
       case "operate":
@@ -874,6 +958,10 @@ export class RemoteHostTransport {
     const now = this.now();
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, now).ok) return false;
     if (!this.promptCurrent(entry.event, now)) return false;
+    // A content-free hint can overtake a stalled read. Only the ordered
+    // event carries prompt details or advances the owner's cursor.
+    if (isPrompt(entry.scope) && "writeControl" in session.socket &&
+      !this.send(session, { type: "prompt-pending" }, true)) return false;
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event: eventForSession(entry.event, session.structuredRefusals) });
   }
 
@@ -916,7 +1004,7 @@ export class RemoteHostTransport {
    * finishes the close (half-open, or not reading) is destroyed after a
    * bounded flush.
    */
-  private closeAfter(socket: Socket, frames: readonly unknown[]): void {
+  private closeAfter(socket: Endpoint, frames: readonly unknown[]): void {
     if (socket.destroyed || this.closing.has(socket)) return;
     let encoded: Buffer[];
     try {
@@ -938,7 +1026,7 @@ export class RemoteHostTransport {
     else socket.end();
   }
 
-  private send(session: Session, value: unknown): boolean {
+  private send(session: Session, value: unknown, urgent = false): boolean {
     const { socket } = session;
     if (session.ended || socket.destroyed || socket.writableEnded) return false;
     let frame: Buffer;
@@ -949,18 +1037,19 @@ export class RemoteHostTransport {
       if ((value as { type?: unknown }).type !== "result" || typeof id !== "string") return false;
       frame = encodeRemoteFrame({ type: "result", id, result: { ok: false, reason: "failed" } });
     }
-    return this.write(session, frame);
+    return this.write(session, frame, urgent);
   }
 
   /** Writes one encoded frame, or closes a peer that stopped reading. */
-  private write(session: Session, frame: Buffer): boolean {
+  private write(session: Session, frame: Buffer, urgent = false): boolean {
     const { socket } = session;
     if (session.ended || socket.destroyed || socket.writableEnded) return false;
     if (socket.writableLength + frame.length > MAX_QUEUED_WRITE_BYTES) {
       socket.destroy();
       return false;
     }
-    socket.write(frame);
+    if (urgent && "writeControl" in socket) socket.writeControl(frame);
+    else socket.write(frame);
     return true;
   }
 }

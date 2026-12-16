@@ -14,6 +14,10 @@ import { useWorkspaceDispatch } from "../state/store";
 import { useOpenWorkspace } from "../state/use-open-workspace";
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 import {
+  stepSettingsHistory,
+  useSettingsHistory,
+} from "./settings-navigation-history";
+import {
   getSidebarNavigationHistory,
   sidebarHistoryTarget,
   stepSidebarHistory,
@@ -83,6 +87,32 @@ export const SidebarHistoryButtons = memo(function SidebarHistoryButtons({
     </>
   );
 });
+
+/** Back and Forward on Settings: through the Settings pages opened this
+ * visit, and Back from the first one returns to the app. */
+export const SettingsHistoryButtons = memo(function SettingsHistoryButtons() {
+  const history = useSettingsHistory();
+  return (
+    <>
+      <HistoryButton
+        label="Go back"
+        icon={ArrowLeft}
+        available
+        onStep={() => stepSettingsHistory(-1)}
+        onWarm={noop}
+      />
+      <HistoryButton
+        label="Go forward"
+        icon={ArrowRight}
+        available={history.index < history.entries.length - 1}
+        onStep={() => stepSettingsHistory(1)}
+        onWarm={noop}
+      />
+    </>
+  );
+});
+
+function noop() {}
 
 function HistoryButton({
   label,

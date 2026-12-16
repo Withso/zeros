@@ -54,7 +54,8 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
     const organization = await page.getByRole("button", { name: "Switch organization", exact: true }).boundingBox();
     const home = await page.getByRole("button", { name: "Home", exact: true }).boundingBox();
-    expect(home.y - (organization.y + organization.height)).toBe(4);
+    // Shell-Icon-Rail: 12px between the organization tile and Home.
+    expect(home.y - (organization.y + organization.height)).toBe(12);
   }
   await page.evaluate(() => window.appSidebarSetMemory(3 * 1024 ** 3));
   await expect(resources).toHaveText("3.00 GB", { timeout: 7_000 });
@@ -81,11 +82,12 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
 
 export async function checkSidebarDelayedInternalEligibility({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase, "?delayed-internal-eligibility");
-  await page.evaluate(() => window.appSidebarNavigate("dashboard"));
+  // Create shows the sidebar; Home and Customize have none (Shell-Icon-Rail).
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const sidebar = page.locator("[data-app-sidebar]");
   const resources = page.getByRole("button", { name: "App resources", exact: true });
-  const search = page.getByRole("searchbox", { name: "Search workspaces", exact: true });
-  await expect(search).toBeVisible();
+  await expect(page.locator('main[data-harness-page="create"]')).toBeVisible();
+  await expect(sidebar).toBeVisible();
   await expect(resources).toHaveCount(0);
   await expect.poll(() =>
     page.evaluate(() => window.appSidebarInternalEligibilityPending()),
@@ -100,8 +102,7 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
     };
     return {
       sidebar: rect("[data-app-sidebar]"),
-      body: rect('main[data-harness-page="dashboard"]'),
-      search: rect('input[aria-label="Search workspaces"]'),
+      body: rect('main[data-harness-page="create"]'),
       savedWidth: localStorage.getItem("zeros:home-sidebar-width:v1"),
     };
   });
@@ -113,11 +114,10 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
   await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(280);
   await expect(resources).toBeVisible();
   const after = await measure();
-  const points = ({ sidebar: rail, body, search: input }) => ({
-    sidebarX: rail.x,
-    sidebarWidth: rail.width,
+  const points = ({ sidebar: column, body }) => ({
+    sidebarX: column.x,
+    sidebarWidth: column.width,
     bodyX: body.x,
-    searchX: input.x,
   });
   const beforePoints = points(before);
   const afterPoints = points(after);
@@ -186,7 +186,8 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
       await expect(
         surfaceHeading(page.locator('main[data-harness-page="' + (surface || "dashboard") + '"]'), surface),
       ).toBeVisible();
-      await expect.poll(async () => (await page.locator("[data-app-sidebar]").boundingBox())?.width).toBe(280);
+      // Home and Customize hide the sidebar, so read its column's box directly.
+      await expect.poll(() => page.evaluate(() => document.querySelector("[data-app-sidebar]").getBoundingClientRect().width)).toBe(280);
       const after = await page.evaluate(() => {
         const sidebar = document.querySelector("[data-app-sidebar]");
         const main = document.querySelector("main[data-harness-page]");
@@ -223,7 +224,7 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
 }
 
 export async function checkSidebarHistory({ page, check, harnessBase }) {
-  await resetHarness(page, harnessBase);
+  await resetHarness(page, harnessBase, "?settings");
   const back = page.getByRole("button", { name: "Go back", exact: true });
   const forward = page.getByRole("button", { name: "Go forward", exact: true });
   const shown = async () => {
@@ -250,6 +251,8 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
   await page.getByRole("button", { name: "Customize", exact: true }).click();
   await expectAvailable(back, true);
   await expectAvailable(forward, false);
+  // Customize has no sidebar: the list peeks out of the rail's Workspaces.
+  await page.locator("[data-app-rail]").getByRole("button", { name: "Workspaces", exact: true }).hover();
   await page
     .locator('[data-workspace-id="ws-atlanta"]')
     .getByRole("button", { name: /^Open workspace atlanta/ })
@@ -260,13 +263,34 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     .getByRole("button", { name: "Zeros settings", exact: true })
     .click();
   await page
-    .locator("[data-app-sidebar]")
+    .locator("[data-app-rail]")
     .getByRole("button", { name: "Create workspace", exact: true })
     .click();
   await expect.poll(shown).toBe("create:project-zeros");
-  // Settings replaces the sidebar and is never an entry; its Back opens Home.
+  // Settings is never a sidebar entry. Its own Back and Forward step through
+  // the Settings pages opened this visit (Shell decision 8); Back on the first
+  // page leaves Settings for the page it came from.
   await page.evaluate(() => window.appSidebarNavigate("settings"));
-  await expect(back).toHaveCount(0);
+  const sections = page.getByRole("tablist", { name: "Settings sections" });
+  const selectedSection = () =>
+    sections.locator('[role="tab"][aria-selected="true"]').innerText();
+  await expect(sections).toBeVisible();
+  await expectAvailable(back, true);
+  await expectAvailable(forward, false);
+  const firstSection = (await selectedSection()).trim();
+  const otherSection = firstSection === "Appearance" ? "General" : "Appearance";
+  await sections.getByRole("tab", { name: otherSection, exact: true }).click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
+  await back.click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(firstSection);
+  await expectAvailable(forward, true);
+  await forward.click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
+  await expectAvailable(forward, false);
+  await back.click();
+  await back.click();
+  await expect.poll(shown).toBe("create:project-zeros");
+  await expect(sections).toHaveCount(0);
   await page.evaluate(() => window.appSidebarNavigate("dashboard"));
 
   for (const destination of [
@@ -306,7 +330,7 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     ),
   ).toEqual([]);
   check(
-    "Go back and Go forward retrace Home, Customize, workspaces, repository pages and Create, never Settings",
+    "Go back and Go forward retrace Home, Customize, workspaces, repository pages and Create; on Settings they step through its pages",
     true,
   );
 }
@@ -340,7 +364,8 @@ export async function checkSidebarUnopenedFolder({ page, check, harnessBase }) {
     await expect(removal).toBeVisible();
     await removal.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("tab", { name: "Environment", exact: true }).click();
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    // Leave for a page with the sidebar (Home has none).
+    await page.evaluate(() => window.appSidebarNavigate("create"));
     await page.reload({ waitUntil: "networkidle" });
     await expect(folder).toBeVisible();
   }
@@ -452,7 +477,8 @@ export async function checkSidebarRetiredLocalMain({
 
 export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase);
-  await page.getByRole("button", { name: "Customize", exact: true }).click();
+  // Create shows the sidebar; Home and Customize have none.
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const sidebar = page.locator("[data-app-sidebar]");
   // Step 2 moved the ± counts off the row (the hover card shows them); the
   // row's open button still names them, so its label carries the retained
@@ -498,7 +524,7 @@ export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
     await page.waitForTimeout(150);
     expect(await requestCount("ws-atlanta")).toBe(before);
     if (mode === "collapsed") await show();
-    else await page.evaluate(() => window.appSidebarNavigate("customize"));
+    else await page.evaluate(() => window.appSidebarNavigate("create"));
     await countsShow(value);
   }
 
@@ -737,6 +763,8 @@ export async function checkSidebarCloudRowStop({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase);
   const cloud = await page.evaluate(() => window.appSidebarSeedCloud());
   await page.evaluate((id) => window.appSidebarSelectOwner(id), cloud.organizationId);
+  // Switching owner lands on Home, which has no sidebar; Create shows it.
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const items = async (id) => {
     await page.locator(`[data-workspace-id="${id}"]`).click({ button: "right" });
     await expect(page.getByRole("menuitem").first()).toBeVisible();
@@ -789,8 +817,65 @@ export async function checkSidebarSmallestWindow({ page, check, harnessBase }) {
   check("At the smallest window the sidebar narrows to 220 and the island keeps the chat and side column; wider windows restore 256", true);
 }
 
+export async function checkCommandBWhileTyping({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const sidebar = page.locator("[data-app-sidebar]");
+  const composer = page.locator('[data-pane-focused="true"] .composer-pm:visible');
+  await composer.click();
+  await page.keyboard.type("Rename the helper");
+  // Shell decision 7 (Arun, 16 Dec): ⌘B toggles the sidebar from a text
+  // field too, and the field keeps its focus and text.
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeHidden();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText("Rename the helper");
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeVisible();
+  await expect(composer).toBeFocused();
+  check("⌘B toggles the sidebar while typing in the composer, keeping its focus and draft", true);
+}
+
+export async function checkSeamLineFade({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const seam = page.getByRole("separator", { name: "Resize sidebar", exact: true });
+  const line = seam.locator("[data-seam-line]");
+  const look = () => line.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--border4)";
+    document.body.append(probe);
+    const border4 = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { opacity: style.opacity, mask: style.maskImage || style.webkitMaskImage, fill: style.backgroundColor, border4 };
+  });
+  await expect.poll(async () => (await look()).opacity).toBe("0");
+  const box = await seam.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(async () => (await look()).opacity).toBe("1");
+  const hovered = await look();
+  // Shell-Seam-Fade (Arun, 16 Dec): --border4, fading over a quarter of the seam at each end.
+  expect(hovered.fill).toBe(hovered.border4);
+  expect(hovered.mask).toContain("linear-gradient");
+  expect(hovered.mask).toContain("25%");
+  expect(hovered.mask).toContain("75%");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/seam-hover.png` });
+  // Dragging keeps the same line after the pointer leaves the 7px strip.
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 4 });
+  expect((await look()).opacity).toBe("1");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/seam-drag.png` });
+  await page.mouse.up();
+  await page.mouse.move(box.x + 400, box.y + 200);
+  await expect.poll(async () => (await look()).opacity).toBe("0");
+  check("Seam lines show --border4 on hover and drag and fade out over a quarter of the seam at each end", true);
+}
+
 export const appSidebarRegressionChecks = [
   checkSidebarSmallestWindow,
+  checkCommandBWhileTyping,
+  checkSeamLineFade,
   checkSidebarNarrowHeader,
   checkSidebarDelayedInternalEligibility,
   checkSidebarCachedInternalEligibility,
