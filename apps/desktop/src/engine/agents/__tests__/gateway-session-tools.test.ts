@@ -51,6 +51,23 @@ describe("session tools authority", () => {
     } finally { await f.gateway.dispose(); }
   });
 
+  it("labels the chat's servers that run under a generated name (D21, D49)", async () => {
+    const f = fixture();
+    f.internal.adapters.get("codex")!.capabilityPorts!.sessionTools!.inventory = vi.fn().mockResolvedValue({ state: "ready", entries: [],
+      groups: [{ kind: "mcp", state: "ready", entries: [
+        { id: "a", name: "Linear-acme", status: "connected" },
+        { id: "b", name: "linear_this_computer", status: "connected" },
+        { id: "c", name: "GitHub", status: "connected" },
+      ] }] });
+    (f.gateway as unknown as { executionMcpLabels: Map<string, ReadonlyMap<string, string>> }).executionMcpLabels
+      .set("session-a", new Map([["Linear-acme", "Linear · Acme"], ["linear-this-computer", "linear · This computer"]]));
+    try {
+      const result = await f.gateway.readSessionToolInventory("codex", "session-a", "/fixture/a");
+      expect(result.groups![0]!.entries.map((entry) => [entry.name, entry.label])).toEqual([
+        ["Linear-acme", "Linear · Acme"], ["linear_this_computer", "linear · This computer"], ["GitHub", undefined]]);
+    } finally { await f.gateway.dispose(); }
+  });
+
   it("rejects a grouped snapshot arriving after the session ends", async () => {
     const f = fixture();
     let finish!: (value: SessionToolsInventorySnapshot) => void;

@@ -1449,6 +1449,29 @@ function withUnavailableMcp<T extends SessionToolsSnapshot | SessionToolsInvento
   };
 }
 
+/** How providers may spell a server's name in their tool list. */
+const labelKey = (name: string) => name.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
+
+/** The chat's servers that run under a generated name show their label,
+ * "Linear · Acme" or "Linear · This computer" (D21, D49). */
+function withMcpLabels(
+  snapshot: SessionToolsInventorySnapshot,
+  labels: ReadonlyMap<string, string> | undefined,
+): SessionToolsInventorySnapshot {
+  if (!labels?.size || !snapshot.groups) return snapshot;
+  const byKey = new Map([...labels].map(([name, label]) => [labelKey(name), label]));
+  return {
+    ...snapshot,
+    groups: snapshot.groups.map((group) => group.kind !== "mcp" ? group : {
+      ...group,
+      entries: group.entries.map((entry) => {
+        const label = entry.source === "local" ? undefined : byKey.get(labelKey(entry.name));
+        return label ? { ...entry, label } : entry;
+      }),
+    }),
+  };
+}
+
 /** Cursor reports no MCP connection status. An engine-hosted server that
  * served its tool list to this execution's provider connected. A status the
  * provider reported, and rows from its own settings, stay as they are. */
@@ -1656,6 +1679,8 @@ export class AgentGateway {
   /** Configured MCP servers this execution started without. The provider
    * never saw them, so the chat's tool list adds them from here. */
   private readonly executionUnavailableMcp = new Map<string, readonly UnavailableMcpServer[]>();
+  /** Labels for the execution's servers that run under a generated name (D21, D49). */
+  private readonly executionMcpLabels = new Map<string, ReadonlyMap<string, string>>();
   /** Sessions already given the one-shot cwd hint (see the `selfReportsCwd` trait).
    *  First prompt per session only — the agent's server keeps it in history. */
   private readonly sessionsCwdHinted = new Set<string>();
@@ -4357,6 +4382,10 @@ export class AgentGateway {
       const gateway = delivered.filter((server) => server.name === MCP_GATEWAY_SERVER_NAME);
       const organization = delivered.filter((server) => server.name !== MCP_GATEWAY_SERVER_NAME);
       const renamed = delivery.renamed;
+      if (executionId) {
+        if (delivery.labels?.size) this.executionMcpLabels.set(executionId, delivery.labels);
+        else this.executionMcpLabels.delete(executionId);
+      }
       const localServers = renamed?.size ? local.servers.map((server) => renamed.has(server.name) ? { ...server, name: renamed.get(server.name)! } : server) : local.servers;
       // Off rules follow the server they were set on, renamed with it.
       const localDisabledTools = renamed?.size && local.directDisabledTools
@@ -6429,6 +6458,7 @@ export class AgentGateway {
     this.executionToCwd.delete(sessionId);
     this.executionToMainRepoRoot.delete(sessionId);
     this.executionUnavailableMcp.delete(sessionId);
+    this.executionMcpLabels.delete(sessionId);
     this.mcpCallers?.revoke(sessionId);
     this.mcpApprovalBroker?.cancelExecution(sessionId);
     this.sessionsCwdHinted.delete(sessionId);
@@ -7362,7 +7392,7 @@ export class AgentGateway {
       );
     }
     return withUnavailableMcp(
-      withListedMcp(snapshot, this.sessionTools.listedMcpServers(sessionId)),
+      withMcpLabels(withListedMcp(snapshot, this.sessionTools.listedMcpServers(sessionId)), this.executionMcpLabels.get(sessionId)),
       this.executionUnavailableMcp.get(sessionId),
     );
   }

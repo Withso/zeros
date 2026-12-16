@@ -1,4 +1,4 @@
-import { sessionToolQuerySchema, legacySessionToolInventory, scopedSessionToolInventory, COUNTED_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
+import { sessionToolQuerySchema, countedSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
 import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import { formatCloudWorkspaceLink } from "@zeros/protocol/cloud-workspace-link";
@@ -714,9 +714,9 @@ export class CloudWorker {
         }
         const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
-          if (frame.op === COUNTED_SESSION_INVENTORY_OP || frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
+          if (frame.op === LABELED_SESSION_INVENTORY_OP || frame.op === COUNTED_SESSION_INVENTORY_OP || frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
             const snapshot = await this.agents!.toolsInventory(sessionToolQuerySchema.parse(frame.params));
-            return frame.op === COUNTED_SESSION_INVENTORY_OP ? snapshot
+            return frame.op === LABELED_SESSION_INVENTORY_OP ? snapshot : frame.op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot)
               : frame.op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot) : legacySessionToolInventory(snapshot);
           }
           if (frame.op === "workspace.get" && frame.params?.archiveCheck === true)
