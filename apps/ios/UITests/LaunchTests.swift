@@ -321,6 +321,42 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["view-pr"].firstMatch.exists)
     }
 
+    /// Start of the session and New activity, as on the board: the top of the history says when and where the session
+    /// began, and an answer that lands while you read up there brings a pill instead of moving your place.
+    @MainActor
+    func testChatStartsWithItsSessionAndShowsNewActivityWhileYouRead() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-new-activity")
+        app.launch()
+        openAllAgents(app)
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["List every MCP server and where it is declared"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20))
+        let timeline = app.scrollViews["transcript-timeline"]
+        let start = app.descendants(matching: .any)["session-start"].firstMatch
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<8 where !(start.exists && start.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
+        XCTAssertTrue(start.exists)
+        expect(start, label: "Session started")
+        expect(start, label: "In the cloud")
+        waitUntilStill(start)
+        // The fixture's late answer lands five seconds after the chat is first read; only a refresh brings it here.
+        let pill = app.buttons["new-activity"]
+        let deadline = Date().addingTimeInterval(30)
+        while !pill.exists, Date() < deadline {
+            pullToRefresh(timeline)
+            _ = pill.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(pill.exists, "The late answer never brought the New activity pill")
+        waitUntilStill(start)
+        XCTAssertGreaterThan(start.frame.minY, bar.frame.maxY, "Your place moved when the answer landed")
+        try auditNamingIssues(app)
+        pill.tap()
+        let late = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "a second server")).firstMatch
+        XCTAssertTrue(late.waitForExistence(timeout: 10))
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor
     func testSetAsidePlanIsApprovedThroughTheSendQueue() throws {
         let app = fixtureApp()

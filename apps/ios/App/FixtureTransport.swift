@@ -192,12 +192,22 @@ actor FixtureTransport: ShellTransport {
            let result = fixture["result"] as? [String: Any] {
             chats = result["chats"] as? [[String: Any]] ?? []
         }
+        if Self.newActivity, let index = chats.firstIndex(where: { $0["id"] as? String == Self.newActivityChat }) {
+            let landed = answerReadAt.map { Date().timeIntervalSince($0) >= 5 } ?? false
+            chats[index]["historyCache"] = ["revision": landed ? 2 : 1, "messageCount": landed ? 10 : 9]
+        }
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
             && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
         return try decode(["result": ["chats": started.map { ["id": $0, "title": ""] } + chats, "chatDeletions": []]])
     }
+
+    /// `-fixture-new-activity`: the MCP chat gets one more answer five seconds after it is first read, as when the
+    /// agent writes on the Mac while you read.
+    static let newActivity = ProcessInfo.processInfo.arguments.contains("-fixture-new-activity")
+    private static let newActivityChat = "chat-5"
+    private var answerReadAt: Date?
 
     private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
         guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
@@ -207,6 +217,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+        if Self.newActivity, key.chatID == Self.newActivityChat, answerReadAt == nil { answerReadAt = Date() }
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
@@ -220,6 +231,11 @@ actor FixtureTransport: ShellTransport {
                     "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
+            }
+            if Self.newActivity, key.chatID == Self.newActivityChat, index == sample.count {
+                let payload = try JSONEncoder().encode(["role": "agent", "text": "One more: the Mac's own settings list a second server."])
+                return ["index": index, "msgId": "run-late", "kind": "text", "payload": String(decoding: payload, as: UTF8.self),
+                        "createdAt": (sample.last?.createdAt ?? 0) + 60_000]
             }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
