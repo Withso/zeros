@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   REMOTE_PROTOCOL,
@@ -37,7 +38,7 @@ import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transpor
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
-import { PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
@@ -564,9 +565,9 @@ export class RemoteHostController {
    * both fingerprints, never a key, the SSH user or the identity file's path.
    */
   pendingPairings(): RemotePendingPairingView[] {
-    return this.deps.store.pending().map(entry => ({
-      alias: entry.ssh.hostKeyAlias, hostId: entry.hostId, name: entry.ssh.host,
-      hostKeyFingerprint: deviceKeyFingerprint(entry.hostKey), sshKeyFingerprint: sshKeyFingerprint(entry.sshPin.key),
+    return this.deps.store.pending().filter(entry => entry.carrier === "ssh").map(entry => ({
+      alias: entry.pairingAlias, hostId: entry.hostId, name: entry.label,
+      hostKeyFingerprint: deviceKeyFingerprint(entry.hostKey), sshKeyFingerprint: sshKeyFingerprint(selectedSsh(entry).expectedPin.key),
       startedAt: entry.startedAt, expiresAt: entry.expiresAt,
     }));
   }
@@ -767,7 +768,8 @@ export class RemoteHostController {
     // and this pairing's key must survive to recover a verdict that is lost.
     const pending: PendingPairing = {
       hostId, profileId, hostKey, controllerKey: signer.publicKey, pairingId: offer.pairingId,
-      ssh: { ...input.ssh, hostKeyAlias: alias }, sshPin: { ...input.sshPin }, startedAt: this.now(), expiresAt: offer.expiresAt,
+      pairingAlias: alias, label: input.ssh.host, carrier: "ssh",
+      carriers: { ssh: { ...input.ssh, sshPin: { ...input.sshPin } } }, startedAt: this.now(), expiresAt: offer.expiresAt,
     };
     const pairingGeneration = this.pairingGenerationOf(alias);
     const fenced = () => pairingGeneration !== this.pairingGenerationOf(alias);
@@ -823,8 +825,7 @@ export class RemoteHostController {
       hostId, profileId, hostKey,
       controllerId: verdict.verdict.controllerId,
       controllerKey: signer.publicKey,
-      ssh: pending.ssh,
-      sshPin: pending.sshPin,
+      pairingAlias: alias, label: pending.label, carrier: "ssh", carriers: { ssh: pending.carriers.ssh },
       grant: verdict.verdict.grant,
       pairedAt: now,
       lastSeen: now,
@@ -879,7 +880,9 @@ export class RemoteHostController {
     if (this.recoveries.has(alias)) return { ok: false, reason: "recovery-in-progress", pending: alias };
     // Loading the key is asynchronous: an owner who may no longer act launches nothing, and the pairing stays pending.
     if (!mayAct()) return { ok: false, reason: "revalidating", pending: alias };
-    const opened = this.deps.open({ ...pending.ssh, pinDirectory: this.deps.profile.pins, expectedPin: pending.sshPin });
+    if (pending.carrier !== "ssh" || !isDeepStrictEqual(pending, this.deps.store.getPending(alias)))
+      return { ok: false, reason: "not-available", pending: alias };
+    const opened = this.deps.open({ ...selectedSsh(pending), pinDirectory: this.deps.profile.pins });
     if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }), pending: alias };
     const link = new FrameLink(opened.connection);
     this.recoveries.set(alias, link);
@@ -892,7 +895,8 @@ export class RemoteHostController {
       const now = this.now();
       const host: PairedHost = {
         hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey, controllerId,
-        controllerKey: pending.controllerKey, ssh: pending.ssh, sshPin: pending.sshPin, grant: admitted.grant, pairedAt: now, lastSeen: now,
+        controllerKey: pending.controllerKey, pairingAlias: alias, label: pending.label, carrier: "ssh",
+        carriers: { ssh: pending.carriers.ssh }, grant: admitted.grant, pairedAt: now, lastSeen: now,
       };
       try {
         this.deps.store.completePending(alias, host);
@@ -952,7 +956,7 @@ export class RemoteHostController {
       if (!committed(error)) throw error;
       removed = record;
     }
-    if (removed) this.removePairingFiles(removed.ssh.hostKeyAlias);
+    if (removed) this.removePairingFiles(removed.pairingAlias);
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
@@ -1059,7 +1063,7 @@ export class RemoteHostController {
     const mayAct = () => !options.mayDispatch || options.mayDispatch();
     const host = this.deps.store.get(hostId);
     if (!host) return this.settle(hostId, { state: "not-set-up" }, generation);
-    const alias = host.ssh.hostKeyAlias;
+    const alias = host.pairingAlias;
     let signer: RemoteDeviceSigner;
     try {
       signer = await this.deps.keys.load(alias);
@@ -1070,7 +1074,9 @@ export class RemoteHostController {
     if (!current()) return { ok: false, reading: FORGOTTEN };
     // Loading the key can wait: an owner that may no longer act never opens SSH or introduces itself.
     if (!mayAct()) return { ok: false, reading: REVALIDATING };
-    const opened = this.deps.open({ ...host.ssh, pinDirectory: this.deps.profile.pins, expectedPin: host.sshPin });
+    if (host.carrier !== "ssh" || !isDeepStrictEqual(host, this.deps.store.get(hostId)))
+      return this.settle(hostId, { state: "unreachable", cause: "not-available" }, generation);
+    const opened = this.deps.open({ ...selectedSsh(host), pinDirectory: this.deps.profile.pins });
     if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }), generation);
     const link = new FrameLink(opened.connection);
     this.attempts.set(hostId, link);
@@ -1146,9 +1152,10 @@ export class RemoteHostController {
   }
 
   /** @internal Whether a session's pairing is still this host's current one: same alias and controller. */
-  currentPairing(hostId: string, alias: string, controllerId: string): boolean {
+  currentPairing(hostId: string, alias: string, controllerId: string, carrier?: PairedHost["carrier"]): boolean {
     const paired = this.deps.store.get(hostId);
-    return !!paired && paired.ssh.hostKeyAlias === alias && paired.controllerId === controllerId;
+    return !!paired && paired.pairingAlias === alias && paired.controllerId === controllerId &&
+      (carrier === undefined || paired.carrier === carrier);
   }
 
   // ── Workspaces the host showed ─────────────────────────
@@ -1639,7 +1646,7 @@ export class RemoteHostSession {
    */
   private refusal(): RemoteCallResult | null {
     if (this.closed || !this.options.alive()) return refuse("not-connected");
-    if (!this.controller.currentPairing(this.host.hostId, this.host.ssh.hostKeyAlias, this.principal.controllerId)) return refuse("not-connected");
+    if (!this.controller.currentPairing(this.host.hostId, this.host.pairingAlias, this.principal.controllerId, this.host.carrier)) return refuse("not-connected");
     if (this.options.mayDispatch && !this.options.mayDispatch()) return refuse("revalidating");
     return null;
   }
@@ -1657,7 +1664,7 @@ export class RemoteHostSession {
   private sameIdentity(send: UncertainSend): RemoteCallResult | null {
     const sent = send.request?.principal;
     const { principal } = this;
-    if (send.alias !== this.host.ssh.hostKeyAlias || send.controllerId !== principal.controllerId || !sent ||
+    if (send.alias !== this.host.pairingAlias || send.controllerId !== principal.controllerId || !sent ||
       sent.hostId !== principal.hostId || sent.profileId !== principal.profileId ||
       sent.controllerId !== principal.controllerId || sent.grantEpoch !== principal.grantEpoch)
       return refuse("identity-changed");
@@ -1682,7 +1689,7 @@ export class RemoteHostSession {
     const sentAt = this.controller.clock();
     try {
       await this.controller.noteSend({
-        hostId: this.host.hostId, alias: this.host.ssh.hostKeyAlias, controllerId: this.principal.controllerId,
+        hostId: this.host.hostId, alias: this.host.pairingAlias, controllerId: this.principal.controllerId,
         operationId: request.operationId, operation, sentAt, lastStatus: "sent",
       });
     } catch {
@@ -1695,7 +1702,7 @@ export class RemoteHostSession {
       return again;
     }
     this.controller.uncertain.set(request.operationId, {
-      hostId: this.host.hostId, alias: this.host.ssh.hostKeyAlias, controllerId: this.principal.controllerId,
+      hostId: this.host.hostId, alias: this.host.pairingAlias, controllerId: this.principal.controllerId,
       operationId: request.operationId, operation, sentAt, status: "sent", request, params: frozen, issued: 0, applied: 0,
     });
     return this.deliver(request, operation, frozen);
