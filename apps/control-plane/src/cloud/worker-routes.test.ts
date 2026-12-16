@@ -335,6 +335,17 @@ it("requires exact repository setup support before hello readiness or refreshed 
   }
   expect(f.deps.store.acceptWorkerHello).toHaveBeenCalledTimes(1);
 });
+it("sends repository run actions only to a worker that layers them, on hello and refresh", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const run_actions = [{ id: "dev", name: "Dev", command: "pnpm dev" }];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, behavior: { review: "model", run_actions } } });
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const older = await f.request(path, input, { "x-zeros-worker-features": "repository-behavior-v1" });
+    expect((await older.json()).config.workspace.behavior).toEqual({ review: "model" });
+    const current = await f.request(path, input, { "x-zeros-worker-features": "repository-behavior-v1, repository-run-actions-v1" });
+    expect((await current.json()).config.workspace.behavior).toEqual({ review: "model", run_actions });
+  }
+});
 it("delivers a workspace of several repositories only to a worker that holds them all, each repository as it may parse it", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   const repositories = [

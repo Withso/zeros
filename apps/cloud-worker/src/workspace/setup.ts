@@ -54,6 +54,8 @@ interface SetupOptions {
   recordNoop?: boolean;
   unborn?: boolean;
   startRun?(): Promise<void>;
+  /** Starts the run actions marked Run on create, once this new disk's setup succeeds (or it has none). Best effort. */
+  startRunOnCreate?(): Promise<void>;
   beforeRun?(): Promise<void>;
   /** `setup`: a selected setup (or LFS pull) was durably admitted. `noop`: nothing is selected and the recovery
    * no-op proof is durable; that is not a restored boot's completion (see `selected`). */
@@ -166,10 +168,12 @@ export class WorkspaceSetup {
       // A later configuration should not turn this completed no-op into setup on wake.
       try { rmSync(cloneMarker, { force: true }); }
       catch { this.options.onStorageError?.(); }
+      void this.startRunOnCreate();
       return;
     }
     this.running = true; this.options.activity();
-    this.operation = (this.noop ? this.recordNoop() : this.execute()).finally(() => { this.running = false; this.options.activity(); });
+    this.operation = (this.noop ? this.recordNoop().then(() => this.startRunOnCreate()) : this.execute())
+      .finally(() => { this.running = false; this.options.activity(); });
   }
 
   /** Resume a setup skipped solely because this checkout started unborn. */
@@ -280,6 +284,11 @@ export class WorkspaceSetup {
     this.cancel(); this.options.signal?.removeEventListener("abort", this.cancel);
     await this.deferredStart;
     await this.operation;
+  }
+
+  private async startRunOnCreate(): Promise<void> {
+    if (this.controller.signal.aborted) return;
+    await this.options.startRunOnCreate?.().catch(() => {});
   }
 
   /** A recovery's control plane also holds turns. Persist its no-op proof so
@@ -396,6 +405,7 @@ export class WorkspaceSetup {
       void this.enqueueReport(() => ({ ...status }));
       if (status.state === "succeeded" && workspace.behavior?.auto_run_after_setup && !this.controller.signal.aborted)
         await this.options.startRun?.();
+      if (status.state === "succeeded") await this.startRunOnCreate();
     } catch { this.options.onStorageError?.(); }
     finally { await writes; await source?.close().catch(() => {}); await snapshot?.close().catch(() => {}); await log?.close().catch(() => {}); await statusFile?.close().catch(() => {}); }
   }

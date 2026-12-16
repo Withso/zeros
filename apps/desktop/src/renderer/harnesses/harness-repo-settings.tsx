@@ -34,6 +34,7 @@ import { SettingsPage } from "../features/settings/settings-page";
 import { ShellFrame } from "../shell/shell-frame";
 import { AddProjectFixtureProvider, type AddProjectActions } from "../shell/add-project-provider";
 import { settingsOwnerKey, writeScopedSettingsSelection } from "../features/settings/settings-scope";
+import { cloudRepositoryBehaviorCache, cloudRepositoryBehaviorKey } from "../features/settings/cloud-behavior-settings";
 import { computerKey, computers } from "../features/settings/cloud-computer-store";
 import { cloudProjects, githubLevelConnections, githubLevelsKey } from "../features/settings/cloud-github-levels";
 import { connectionRepositoriesCache, connectionRepositoryPageKey } from "../features/settings/github-connection-drawer";
@@ -145,6 +146,9 @@ async function openProjectState(state: "both-admin" | "both-member" | "cloud-onl
   acceptOrganizationSnapshot({ ...membership, organizations: [next], teams: [next] });
   setActiveOrganizationSelection(organization.id, false);
   seedCloudComputer();
+  // A saved cloud run action, so the cloud side shows its editor (no session here, so nothing is fetched).
+  cloudRepositoryBehaviorCache.setData(cloudRepositoryBehaviorKey(membership.user.id, organization.id, CLOUD_ONLY),
+    { repositoryId: "1", settings: { run_actions: [{ id: "dev", name: "Dev server", command: "pnpm dev", default: true }] } });
   writeScopedSettingsSelection(settingsOwnerKey(membership.user.id, organization.id), "section",
     `project:github:${state === "cloud-only" ? CLOUD_ONLY : BOTH}`);
   // Settings reads its saved selection when it mounts, so leave it for a frame first.

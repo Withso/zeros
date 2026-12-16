@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
+import { LEGACY_RUN_ACTION_ID } from "@zeros/protocol/run-actions";
 import { commandRunner, type CommandRunner } from "./commands";
 import { FileService } from "./files";
 import { AttachmentTransfers } from "./attachments";
@@ -98,6 +99,23 @@ function runActionsPatch(patch: unknown): Record<string, unknown>[] {
   });
 }
 
+/** The person's repository run actions (behavior.run_actions) under the checkout's files: a file's action replaces the
+ * repository one with its id, its own actions follow, and a default it sets wins. */
+export function withRepositoryRunActions(scripts: Record<string, unknown>, repository: readonly Record<string, unknown>[] | undefined): Record<string, unknown> {
+  if (!repository?.length) return scripts;
+  const legacy = typeof scripts.run === "string" && scripts.run.trim();
+  const own = Array.isArray(scripts.run_actions) ? scripts.run_actions.filter(isTable)
+    : legacy ? [{ id: LEGACY_RUN_ACTION_ID, name: "Run", command: legacy, icon: "play", default: true }] : [];
+  const byId = new Map(own.map(action => [action.id, action]));
+  const ids = new Set(repository.map(action => action.id));
+  const ownDefault = own.some(action => action.default === true);
+  const { run: _run, ...rest } = scripts;
+  return { ...rest, run_actions: [
+    ...repository.map(action => byId.get(action.id) ?? (ownDefault ? { ...action, default: false } : { ...action })),
+    ...own.filter(action => !ids.has(action.id)),
+  ] };
+}
+
 export class WorkspaceService {
   readonly git: GitService;
   private resources?: Pick<ResourceSampler, "sample">;
@@ -183,7 +201,9 @@ export class WorkspaceService {
   }
 
   async configure(workspace: WorkerConfig["workspace"], timing?: StartupTimingObserver): Promise<void> {
+    const runActionsChanged = JSON.stringify(this.behavior?.run_actions) !== JSON.stringify(workspace.behavior?.run_actions);
     this.behavior = workspace.behavior;
+    if (runActionsChanged) this.options.publish?.(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"], workspaceIds: [this.scope.workspace.id] }));
     const epoch = ++this.configurationEpoch;
     const metadataStarted = performance.now();
     await this.update(state => state.configuredBase === workspace.baseBranch ? state : { ...state, configuredBase: workspace.baseBranch, baseBranch: workspace.baseBranch });
@@ -227,7 +247,7 @@ export class WorkspaceService {
 
   async runScripts() {
     const { run, run_actions } = await this.settingsTable("scripts");
-    return { run, run_actions };
+    return withRepositoryRunActions({ run, run_actions }, this.behavior?.run_actions);
   }
 
   /** The private settings file, as Local's repo-local layer reads it. */

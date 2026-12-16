@@ -17,7 +17,8 @@ vi.mock("../../../state/use-recovering-read", () => ({
   useRecoveringRead: (_cache: unknown, key: string) => {
     fixture.reads.push(key);
     if (!key.includes("fixtures/repo")) return { data: { connections: [] } };
-    return { data: { settings: { review: key.includes("personal-cloud") ? "legacy-personal" : "legacy-team" },
+    return { data: { settings: { review: key.includes("personal-cloud") ? "legacy-personal" : "legacy-team",
+      run_actions: [{ id: "dev", name: "Dev server", command: "pnpm dev" }] },
       prompts: { create_pr: "Start titles with JIRA-1" } } };
   },
 }));
@@ -54,4 +55,13 @@ it("shows saved cloud action prompts and reads them with the settings document's
   renderToStaticMarkup(createElement(Probe));
   expect(read).toEqual({ create_pr: "Start titles with JIRA-1" });
   expect(fixture.reads.at(-1)).toBe(JSON.stringify([JSON.stringify(["current-user", "team-cloud"]), "fixtures/repo"]));
+});
+
+it("edits the person's cloud run actions for the repository beside auto-run", () => {
+  const html = renderToStaticMarkup(createElement(CloudBehaviorSettings, { repository: "fixtures/repo", part: "actions", active: true }));
+  expect(html).toContain("Private to you, in every cloud workspace you create or open.");
+  expect(html).toContain('value="Dev server"');
+  expect(html).toContain("Auto-run after setup");
+  // No folder of this repository on this Mac, so nothing to copy.
+  expect(html).not.toContain("Copy from this Mac");
 });
