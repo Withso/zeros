@@ -18,6 +18,8 @@ import { useEffect, useMemo, useRef } from "react";
 
 import {
   bridgeMcpScanNative,
+  bridgeMcpSetUsedIn,
+  bridgeMcpUsedIn,
   bridgeSettingsRead,
   workspaceOp,
   type ComposedMcpServerWire,
@@ -25,6 +27,7 @@ import {
   type GatewayBackendStatusWire,
   type McpGatewayStatusWire,
   type McpServerIconWire,
+  type McpUsedInWire,
   type SettingsReadWire,
 } from "../../../platform/bridge/workspace-bridge";
 import { runtimeExecutionKey, type RuntimeClient } from "../../../platform/bridge/ws-client";
@@ -32,7 +35,7 @@ import { KeyedAsyncCache } from "../../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../../state/use-cached-read";
 import { useRecoveringRead } from "../../../state/use-recovering-read";
 import { mcpGatewayStatusCache } from "../../../state/read-caches";
-import { primeSettingsLayer, useSettingsLayer } from "../../settings/use-settings";
+import { primeSettingsLayer, useSettingsChanged, useSettingsLayer } from "../../settings/use-settings";
 import { getMcpSecret } from "../../agent/mcp-secrets";
 import { layerLabel, rawFromComposed, useMcpComposedRead, useMcpGatewayStatusRead } from "../customize-mcp";
 import { mcpConnectionView, type McpConnectionView } from "../mcp-connection-view";
@@ -53,7 +56,7 @@ import {
   type CloudMcpExtension,
 } from "../mcp-cloud-api";
 import { cloudSecretFields, mcpRowIds } from "./mcp-drawer-model";
-import { rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
+import { githubRepositoryOfRemote, rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
   /** Unique across views and stable while the server exists. */
@@ -223,7 +226,15 @@ export function repositoryViewRows(repository: string, cloud: readonly McpRow[],
     ...shared.filter((row) => row.owner !== "organization"),
   ].map((row) => usedInRepository(row, name) ? row : { ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false });
   const listedUsed = (row: McpRow) => placed?.get(row.key) ?? !row.notUsedHere;
-  return { own, also: [...ordered.filter(listedUsed), ...local, ...ordered.filter((row) => !listedUsed(row))] };
+  return {
+    own,
+    also: [
+      ...ordered.filter(listedUsed),
+      ...local.filter(listedUsed),
+      ...ordered.filter((row) => !listedUsed(row)),
+      ...local.filter((row) => !listedUsed(row)),
+    ],
+  };
 }
 
 /** Whether a row's Used in can change from a repository list (D83, D85):
@@ -231,6 +242,85 @@ export function repositoryViewRows(repository: string, cloud: readonly McpRow[],
  * organization's, the owner for their own). Offline only disables it. */
 export function canSwitchUsedIn(row: Pick<McpRow, "storage" | "repository" | "cloud">): boolean {
   return row.storage === "cloud" && !row.repository && !!row.cloud?.canEdit && row.cloud.usedIn !== undefined;
+}
+
+// ── Used in for This computer servers (D45, D85) ─────────
+
+/** Per repository folder, the This computer servers that are off there, by name without case. */
+export type LocalUsedInOff = ReadonlyMap<string, ReadonlySet<string>>;
+
+export function localUsedInOff(wire: McpUsedInWire): LocalUsedInOff {
+  return new Map(wire.repositories.map((entry) => [entry.repoRoot, new Set(entry.off.map((name) => name.trim().toLowerCase()))]));
+}
+
+/** A This computer server for every repository, which can be turned off for single repositories. Repository-only
+ * servers already belong to one repository. */
+export function canSwitchLocalUsedIn(row: Pick<McpRow, "storage" | "canEdit">): boolean {
+  return row.storage === "local" && row.canEdit;
+}
+
+/** Whether a This computer server is used in these folders (a view's checkouts): off in any reads as off. */
+export function localUsedInRepositories(row: Pick<McpRow, "server">, repoRoots: readonly string[], off: LocalUsedInOff): boolean {
+  const name = asString(row.server.name).trim().toLowerCase();
+  return !repoRoots.some((root) => off.get(root)?.has(name));
+}
+
+/** This computer rows in a repository view: those off there are marked, like an organization server whose
+ * Used in leaves the repository out. Rows that can't switch stay as they are. */
+export function markLocalUsedHere(rows: readonly McpRow[], repoRoots: readonly string[], off: LocalUsedInOff | null): McpRow[] {
+  if (!off || repoRoots.length === 0) return [...rows];
+  return rows.map((row) => !canSwitchLocalUsedIn(row) || localUsedInRepositories(row, repoRoots, off)
+    ? row : { ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false });
+}
+
+/** The folders a repository view's This computer switches change: the checkout the view is for, or every
+ * checkout on this Mac whose origin is the GitHub repository the view is for. */
+export function localViewRoots(view: { repoRoot?: string | null; githubRepository?: string | null }, projects: readonly { repoRoot: string; originUrl?: string | null }[]): string[] {
+  if (view.repoRoot) return [view.repoRoot];
+  const name = view.githubRepository?.toLowerCase();
+  if (!name) return [];
+  return projects.filter((project) => githubRepositoryOfRemote(project.originUrl) === name).map((project) => project.repoRoot);
+}
+
+export interface LocalUsedIn {
+  off: LocalUsedInOff;
+  /** Turn a This computer server on or off in these folders; resolves once the new choices are read back. */
+  set: (input: { name: string; repoRoots: readonly string[]; used: boolean }) => Promise<void>;
+}
+
+const localUsedInCache = new KeyedAsyncCache<McpUsedInWire>(4);
+
+/** Used in for This computer servers, read from the Local engine for these folders. Null while unread, through a
+ * cloud connection, or while This computer servers still come from settings files (no Used in there). */
+export function useLocalUsedIn(input: { bridge: RuntimeClient | null; execution: string; repoRoots: readonly string[]; active: boolean }): LocalUsedIn | null {
+  const { bridge, execution, repoRoots, active } = input;
+  const roots = useMemo(() => [...new Set(repoRoots)].sort(), [repoRoots]);
+  const local = !!bridge && bridge.executionIdentity.kind === "local";
+  const key = bridge && local && roots.length ? JSON.stringify([nativeScanOwner(bridge, execution), roots]) : null;
+  const fetcher = useMemo(() => async (requested: string) => {
+    const matches = () => bridge && requested === JSON.stringify([nativeScanOwner(bridge, runtimeExecutionKey(bridge.executionIdentity)), roots]);
+    if (!bridge || !matches()) throw new Error("MCP connection changed.");
+    const wire = await bridgeMcpUsedIn(bridge, roots);
+    if (!matches()) throw new Error("MCP connection changed.");
+    return wire;
+  }, [bridge, roots]);
+  const read = useCachedRead(localUsedInCache, key, fetcher, { enabled: active, maxAgeMs: 60_000 });
+  // Another window, Undo, or the engine moving a folder changes these too.
+  const refresh = read.refresh;
+  useSettingsChanged(useMemo(() => () => { if (active) refresh(); }, [active, refresh]));
+  const data = key && read.data?.available ? read.data : null;
+  const off = useMemo(() => data ? localUsedInOff(data) : null, [data]);
+  return useMemo(() => {
+    if (!off || !bridge || !key) return null;
+    return {
+      off,
+      set: async ({ name, repoRoots: folders, used }) => {
+        if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before changing it.");
+        await bridgeMcpSetUsedIn(bridge, { name, repoRoots: folders, used });
+        await localUsedInCache.load(key, () => fetcher(key), { force: true }).catch(() => undefined);
+      },
+    };
+  }, [off, bridge, key, execution, fetcher]);
 }
 
 // ── This computer ────────────────────────────────────────

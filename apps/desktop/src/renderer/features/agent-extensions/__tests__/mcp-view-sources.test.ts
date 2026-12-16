@@ -10,6 +10,14 @@ const fixture = vi.hoisted(() => ({
   pending: new Map<string, (rows: unknown[]) => void>(),
   reads: [] as string[],
   choice: vi.fn(async (..._args: unknown[]) => ({})),
+  usedInReads: [] as string[][],
+  usedInSets: [] as unknown[],
+  usedInReply: { available: true, repositories: [] } as { available: boolean; repositories: Array<{ repoRoot: string; off: string[] }> },
+}));
+vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
+  ...await original<object>(),
+  bridgeMcpUsedIn: async (_bridge: unknown, repoRoots: string[]) => { fixture.usedInReads.push([...repoRoots]); return fixture.usedInReply; },
+  bridgeMcpSetUsedIn: async (_bridge: unknown, input: unknown) => { fixture.usedInSets.push(input); },
 }));
 vi.mock("../mcp-cloud-api", async () => {
   const { KeyedAsyncCache } = await import("../../../shared/lib/keyed-async-cache");
@@ -30,8 +38,8 @@ vi.mock("../mcp-cloud-api", async () => {
 });
 
 const {
-  canSwitchUsedIn, cloudRows, foundRows, inheritedRows, localRows, localWriteParams, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn,
-  useCloudMcpSource,
+  canSwitchLocalUsedIn, canSwitchUsedIn, cloudRows, foundRows, inheritedRows, localRows, localUsedInRepositories, localViewRoots, localWriteParams,
+  markLocalUsedHere, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn, useCloudMcpSource, useLocalUsedIn,
 } = await import("../customize/mcp-view-sources");
 
 const extension = (id: string, owner: "organization" | "user", name: string, extra: Partial<CloudMcpExtension> = {}): CloudMcpExtension => ({
@@ -246,5 +254,105 @@ describe("the control-plane source", () => {
     expect(fixture.reads).toEqual([]);
     expect(latest!.rows).toEqual([]);
     expect(latest!.key).toBeNull();
+  });
+});
+
+describe("Used in for This computer servers (D45, D85)", () => {
+  const gateway = { running: true, error: null, servers: [] };
+  const local = localRows({ servers: [{ name: "Postgres", command: "pg" }, { name: "files", command: "f" }], gateway, view: "local", storage: "local", canEdit: true });
+  const off = new Map([["/Users/me/app", new Set(["postgres"])]]);
+
+  it("switches only servers for every repository, by name without case, off in any of the view's checkouts", () => {
+    expect(canSwitchLocalUsedIn(local[0]!)).toBe(true);
+    const repoRow = localRows({ servers: [{ name: "docs", command: "d" }], gateway, view: "repo:p1", storage: "repo-local", repoRoot: "/Users/me/app", canEdit: true })[0]!;
+    expect(canSwitchLocalUsedIn(repoRow)).toBe(false);
+    expect(localUsedInRepositories(local[0]!, ["/Users/me/app"], off)).toBe(false);
+    expect(localUsedInRepositories(local[0]!, ["/Users/me/web"], off)).toBe(true);
+    expect(localUsedInRepositories(local[0]!, ["/Users/me/web", "/Users/me/app"], off)).toBe(false);
+    expect(markLocalUsedHere(local, ["/Users/me/app"], off).map((row) => [row.key, !!row.notUsedHere, row.tone])).toEqual([
+      [local[0]!.key, true, "neutral"], [local[1]!.key, false, local[1]!.tone],
+    ]);
+    expect(markLocalUsedHere(local, [], off)).toEqual(local);
+    expect(markLocalUsedHere(local, ["/Users/me/app"], null)).toEqual(local);
+  });
+
+  it("finds a view's checkouts: the checkout itself, or those whose origin is the GitHub repository", () => {
+    const projects = [
+      { repoRoot: "/Users/me/app", originUrl: "git@github.com:Acme/App.git" },
+      { repoRoot: "/Users/me/app-copy", originUrl: "https://github.com/acme/app" },
+      { repoRoot: "/Users/me/web", originUrl: null },
+    ];
+    expect(localViewRoots({ repoRoot: "/Users/me/web" }, projects)).toEqual(["/Users/me/web"]);
+    expect(localViewRoots({ githubRepository: "acme/app" }, projects)).toEqual(["/Users/me/app", "/Users/me/app-copy"]);
+    expect(localViewRoots({ githubRepository: "acme/other" }, projects)).toEqual([]);
+    expect(localViewRoots({}, projects)).toEqual([]);
+  });
+
+  it("lists a This computer server off here after every server used here", () => {
+    const cloud = cloudRows([extension("n", "organization", "notion", { usedIn: { excluded: ["acme/app"] } }), extension("l", "user", "linear", { usedIn: { excluded: [] } })], { editable: true });
+    const marked = markLocalUsedHere(local, ["/Users/me/app"], off);
+    expect(repositoryViewRows("acme/app", cloud, marked).also.map((row) => row.key)).toEqual(["cloud:l", local[1]!.key, "cloud:n", local[0]!.key]);
+  });
+
+  describe("read from the Local engine", () => {
+    let host: HTMLDivElement;
+    let root: Root;
+    let latest: ReturnType<typeof useLocalUsedIn> = null;
+    const localBridge = { executionIdentity: { kind: "local" } } as never;
+    const cloudBridge = { executionIdentity: { kind: "cloud", organizationId: "o", workspaceId: "w", epoch: 1 } } as never;
+    function Probe({ bridge, execution, roots }: { bridge: never; execution: string; roots: string[] }) {
+      latest = useLocalUsedIn({ bridge, execution, repoRoots: roots, active: true });
+      return null;
+    }
+    const render = (bridge: never, execution: string, roots: string[]) => act(async () => root.render(createElement(Probe, { bridge, execution, roots })));
+    const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+
+    beforeEach(() => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      fixture.usedInReads.length = 0;
+      fixture.usedInSets.length = 0;
+      fixture.usedInReply = { available: true, repositories: [{ repoRoot: "/Users/me/app", off: ["Postgres"] }] };
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+    });
+    afterEach(async () => {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.unstubAllGlobals();
+    });
+
+    it("reads the folders once, then sets and reads them again", async () => {
+      await render(localBridge, "local:sidecar", ["/Users/me/web", "/Users/me/app"]);
+      await settle();
+      expect(fixture.usedInReads).toEqual([["/Users/me/app", "/Users/me/web"]]);
+      expect([...latest!.off.get("/Users/me/app")!]).toEqual(["postgres"]);
+      fixture.usedInReply = { available: true, repositories: [{ repoRoot: "/Users/me/app", off: [] }] };
+      await act(async () => latest!.set({ name: "Postgres", repoRoots: ["/Users/me/app"], used: true }));
+      await settle();
+      expect(fixture.usedInSets).toEqual([{ name: "Postgres", repoRoots: ["/Users/me/app"], used: true }]);
+      expect(latest!.off.get("/Users/me/app")!.size).toBe(0);
+    });
+
+    it("refuses a change once the connection changed", async () => {
+      const bridge = { executionIdentity: { kind: "local" } as Record<string, unknown> };
+      await render(bridge as never, "local:sidecar", ["/Users/me/app"]);
+      await settle();
+      const stale = latest!;
+      bridge.executionIdentity = { kind: "cloud", organizationId: "o", workspaceId: "w", epoch: 1 };
+      await expect(stale.set({ name: "Postgres", repoRoots: ["/Users/me/app"], used: false })).rejects.toThrow("connection changed");
+      expect(fixture.usedInSets).toEqual([]);
+    });
+
+    it("has none through a cloud connection, or while This computer servers come from settings files", async () => {
+      await render(cloudBridge, "cloud:o:w:1", ["/Users/me/app"]);
+      await settle();
+      expect(fixture.usedInReads).toEqual([]);
+      expect(latest).toBeNull();
+      fixture.usedInReply = { available: false, repositories: [] };
+      await render(localBridge, "local:sidecar", ["/Users/me/other"]);
+      await settle();
+      expect(latest).toBeNull();
+    });
   });
 });

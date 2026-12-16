@@ -182,7 +182,7 @@ export function moveConfirmText(server: RawServer, toThisComputer: boolean, secr
 // ── Used in and the account per repository (D45, D21, D22) ─
 
 export interface UsedInChoice {
-  /** The name the control plane takes (lowercase `owner/name`). */
+  /** The name the control plane takes (lowercase `owner/name`); for a This computer server, the folder. */
   repository: string;
   label: string;
   used: boolean;
@@ -210,6 +210,31 @@ export function usedInSummary(excluded: readonly string[]): string {
   const names = [...new Set(excluded.map((name) => name.toLowerCase()))].sort();
   if (!names.length) return "All repositories";
   return names.length <= 2 ? `All but ${names.join(" and ")}` : `All but ${names.length} repositories`;
+}
+
+/** Used in for a This computer server (D45, D85): each repository on this Mac, used unless the server is off
+ * there. `off` is the Local engine's answer per folder, names without case. */
+export function localUsedInChoices(
+  serverName: string,
+  projects: readonly { repoRoot: string; name: string }[],
+  off: ReadonlyMap<string, ReadonlySet<string>>,
+): UsedInChoice[] {
+  const name = serverName.trim().toLowerCase();
+  const seen = new Set<string>();
+  const choices: UsedInChoice[] = [];
+  for (const project of projects) {
+    if (seen.has(project.repoRoot)) continue;
+    seen.add(project.repoRoot);
+    choices.push({ repository: project.repoRoot, label: project.name, used: !off.get(project.repoRoot)?.has(name) });
+  }
+  return choices;
+}
+
+/** One line for a checklist's Used in, by the names it shows. */
+export function usedInChoicesSummary(choices: readonly UsedInChoice[]): string {
+  const left = choices.filter((choice) => !choice.used).map((choice) => choice.label);
+  if (!left.length) return "All repositories";
+  return left.length <= 2 ? `All but ${left.join(" and ")}` : `All but ${left.length} repositories`;
 }
 
 export interface RepositoryAccountChoice {

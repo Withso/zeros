@@ -7,7 +7,7 @@ import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpServerDrawerContent, type McpDrawerRepositories, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
-import type { ThisComputerOnly } from "../customize/mcp-drawer-model";
+import type { ThisComputerOnly, UsedInChoice } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
 
 let host: HTMLDivElement;
@@ -18,14 +18,14 @@ const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
-  toolsUpdatedAt?: number; removed?: boolean;
+  toolsUpdatedAt?: number; removed?: boolean; localUsedIn?: UsedInChoice[] | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
       row, organizationName: "Acme", busy: false, signingIn: extra.signingIn ?? false, signInWaiting: false, checking: extra.checking ?? false,
       noBrowser: extra.noBrowser ?? null,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
-      repository: extra.repository ?? null, repositories: extra.repositories,
+      repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
@@ -536,5 +536,41 @@ describe("the server drawer", () => {
     expect(writeText).toHaveBeenCalledOnce();
     const copied = (writeText.mock.calls[0] as unknown as [string])[0];
     expect(JSON.parse(copied)).toEqual({ mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "" } } } });
+  });
+});
+
+describe("Used in for a This computer server (D45, D85)", () => {
+  const boxes = () => [...usedInList()!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  const choices: UsedInChoice[] = [
+    { repository: "/Users/me/app", label: "app", used: true },
+    { repository: "/Users/me/web", label: "web", used: false },
+  ];
+
+  it("lists the repositories on this Mac and turns one off or on by its folder", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices });
+    expect(section("Repositories")!.textContent).toContain("Turn it off for single repositories");
+    expect(section("Repositories")!.querySelector("button[aria-label^='Used in']")!.getAttribute("aria-label")).toBe("Used in: All but web");
+    await openUsedIn();
+    expect(usedInList()!.querySelector("[data-mcp-used-in-title]")!.textContent).toBe("Use postgres in");
+    expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, false], [false, false]]);
+    await act(async () => boxes()[1]!.click());
+    expect(actions.onUsedIn).toHaveBeenCalledExactlyOnceWith("/Users/me/web", true);
+  });
+
+  it("has none while This computer servers still come from settings files, or for a server of one repository", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }));
+    expect(section("Repositories")).toBeUndefined();
+    const repoRow = localRows({
+      servers: [{ name: "docs", command: "docs" }], gateway: { running: true, error: null, servers: [] }, view: "repo:p1", storage: "repo-local", repoRoot: "/Users/me/app", canEdit: true,
+    })[0]!;
+    await render(repoRow, { localUsedIn: choices });
+    expect(section("Repositories")).toBeUndefined();
+  });
+
+  it("says when there are no repositories on this Mac yet", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: [] });
+    expect(section("Repositories")!.textContent).toContain("All repositories");
+    await openUsedIn();
+    expect(usedInList()!.textContent).toContain("No repositories yet.");
   });
 });
