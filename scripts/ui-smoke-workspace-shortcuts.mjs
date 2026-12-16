@@ -130,6 +130,25 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await row(ids[4]).click();
   await expect.poll(activeTab).toBe(0);
   await expect(tabs).toHaveCount(2);
+  // With room to spare, tabs rest at the Shell frame's 184px in 12/500 type.
+  const resting = await tabs.evaluateAll(nodes => nodes.map(node => {
+    const style = getComputedStyle(node);
+    return [Math.round(node.getBoundingClientRect().width), style.fontSize, style.fontWeight];
+  }));
+  expect(resting).toEqual([[184, "12px", "500"], [184, "12px", "500"]]);
+  // A finished, read run marks its tab Done with a check; unread keeps the dot.
+  const doneChat = await page.evaluate(async () => {
+    const sessions = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+    const workspace = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+    const { activeChatId } = workspace.useWorkspaceStore.getState();
+    const state = sessions.useSessionsStore.getState();
+    sessions.useSessionsStore.setState({
+      sessions: { ...state.sessions, [activeChatId]: { ...state.sessions[activeChatId], lastStopReason: "end_turn" } },
+    });
+    return activeChatId;
+  });
+  expect(doneChat).toBeTruthy();
+  await expect(page.locator('[role="tab"][aria-selected="true"] [data-shell-tab-mark="done"]')).toBeVisible();
   // Many tabs in a narrow window: tabs shrink to 120px, the rest go behind
   // a count button, and the active tab stays in view.
   await page.setViewportSize({ width: 1100, height: 1000 });

@@ -1996,6 +1996,12 @@ export function useAnyChatCompacting(chatIds: readonly string[]): boolean {
   return useSessionsStore((state) => chatIds.some((id) => chatCompacting(state.sessions[id])));
 }
 
+/** Whether any of these chats' last turn ran to its end (not stopped, cut
+ *  short or refused). Workspace tabs mark a finished, read workspace Done. */
+export function useAnyChatFinished(chatIds: readonly string[]): boolean {
+  return useSessionsStore((state) => chatIds.some((id) => state.sessions[id]?.lastStopReason === "end_turn"));
+}
+
 /** Whether any of these chats has a cloud send this Mac still holds (cloudSendInFlight). */
 export function useAnyChatCloudSendInFlight(chatIds: readonly string[]): boolean {
   return useSessionsStore((state) => chatIds.some((id) => cloudSendInFlight(state.sessions[id], state.pendingLocalTurns[id])));
