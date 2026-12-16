@@ -115,6 +115,7 @@ import { mergeButtonTooltip, usePrMergeMethods } from "../../platform/pr-merge-m
 import { allChecksHoldReason, getWaitForAllChecks } from "../settings/wait-for-all-checks";
 import { workspacePrTone } from "../../shell/workspace-glyph";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
+import { DashboardOrganizationLine } from "./dashboard-organization-line";
 import {
   DashboardList,
   DashboardListRow,
@@ -498,6 +499,7 @@ export function DashboardPage() {
           </span>
         )}
         <DashboardViewToggle view={preferences.view} />
+        <DashboardOrganizationLine organization={activeOrganization} active={active} />
       </div>
       <DashboardToolbar
         key={owner}
