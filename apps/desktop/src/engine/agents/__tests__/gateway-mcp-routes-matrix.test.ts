@@ -16,6 +16,7 @@ import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 // server names staying the same is what keeps saved tool rules valid (D12).
 
 const CAPABILITY = `Bearer ${"a".repeat(43)}`;
+const route = (n: number) => `http://127.0.0.1:4300/mcp/r/${String(n).padStart(32, "0")}`;
 const ROUTE_CAPABILITY = `Bearer ${"r".repeat(43)}`;
 
 const USER_SETTINGS = `
@@ -85,7 +86,7 @@ const ADAPTERS = {
     acpMcpServers(servers, env, { http: true }, "re2").map((s) => [s.name, s.type ?? "stdio", s.url ?? s.command]),
 } as const;
 
-describe("mcpGatewayAll adapter matrix (task 9, B14)", () => {
+describe("mcpGatewayAll adapter matrix (task 9, B14 and B15)", () => {
   let root: string;
   let repoRoot: string;
   const gateways: AgentGateway[] = [];
@@ -141,17 +142,21 @@ describe("mcpGatewayAll adapter matrix (task 9, B14)", () => {
     expect(env[MCP_ROUTE_CAPABILITY_ENV]).toBeUndefined();
   });
 
-  it("flag on: remote servers that went direct get their own route under the same name", async () => {
+  it("flag on: every server that went direct gets its own route under the same name", async () => {
     const { resolve, routes } = fixture(true);
     const { servers, env } = await resolve("exec-on");
     expect(servers.map((s) => [s.name, s.transport, s.transport === "stdio" ? s.command : s.url])).toEqual([
       ["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"],
-      ["notes", "stdio", "notes-mcp"],
-      ["local docs", "http", `http://127.0.0.1:4300/mcp/r/${"0".repeat(32)}`],
-      ["legacy", "http", `http://127.0.0.1:4300/mcp/r/${"1".padStart(32, "0")}`],
+      ["notes", "http", route(0)],
+      ["local docs", "http", route(1)],
+      ["legacy", "http", route(2)],
     ]);
     // Off rules and the server's own headers move into the route; the agent gets only the capability reference.
-    expect(routes.admitted.get("exec-on")).toEqual([
+    // A command server runs per chat in the chat's workspace with a projected environment (D17).
+    const [notes, ...remote] = routes.admitted.get("exec-on")!;
+    expect(notes).toMatchObject({ name: "notes", upstream: { transport: "stdio", command: "notes-mcp", args: [], cwd: repoRoot, workspaceRoot: repoRoot, repoRoot } });
+    expect(notes!.upstream.transport === "stdio" && Object.keys(notes!.upstream.env)).not.toContain(MCP_ROUTE_CAPABILITY_ENV);
+    expect(remote).toEqual([
       { name: "local docs", upstream: { transport: "http", url: "https://docs.example.test/mcp", headers: { "X-Team": "team-a" } }, disabledTools: ["delete_page"] },
       { name: "legacy", upstream: { transport: "sse", url: "https://legacy.example.test/sse" } },
     ]);
@@ -175,7 +180,7 @@ url = "https://constructor.example.test/mcp"
     const { resolve, routes } = fixture(true);
     await resolve("exec-keys");
     expect(routes.admitted.get("exec-keys")!.map((spec) => [spec.name, spec.disabledTools])).toEqual([
-      ["local docs", ["delete_page"]], ["legacy", undefined], ["__proto__", ["drop"]], ["constructor", undefined],
+      ["notes", undefined], ["local docs", ["delete_page"]], ["legacy", undefined], ["__proto__", ["drop"]], ["constructor", undefined],
     ]);
   });
 
@@ -195,24 +200,23 @@ url = "https://constructor.example.test/mcp"
     const on = await fixture(true).resolve("exec-matrix");
     const off = await fixture(false).resolve("exec-matrix-off");
     const receive = ADAPTERS[adapter];
-    const route = (n: number) => `http://127.0.0.1:4300/mcp/r/${String(n).padStart(32, "0")}`;
     const expected: Record<keyof typeof ADAPTERS, { off: unknown[]; on: unknown[] }> = {
       "claude-sdk": {
         off: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "stdio", "notes-mcp"], ["local docs", "http", "https://docs.example.test/mcp"], ["legacy", "sse", "https://legacy.example.test/sse"]],
-        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "stdio", "notes-mcp"], ["local docs", "http", route(0)], ["legacy", "http", route(1)]],
+        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "http", route(0)], ["local docs", "http", route(1)], ["legacy", "http", route(2)]],
       },
       "cursor-sdk": {
         off: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "stdio", "notes-mcp"], ["local docs", "http", "https://docs.example.test/mcp"], ["legacy", "sse", "https://legacy.example.test/sse"]],
-        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "stdio", "notes-mcp"], ["local docs", "http", route(0)], ["legacy", "http", route(1)]],
+        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "http", route(0)], ["local docs", "http", route(1)], ["legacy", "http", route(2)]],
       },
       codex: {
         off: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "stdio", "notes-mcp"], ["local_docs", "http", "https://docs.example.test/mcp"],
           ["legacy", "unavailable", "Codex can’t connect to SSE servers. Use Streamable HTTP for this server."]],
-        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "stdio", "notes-mcp"], ["local_docs", "http", route(0)], ["legacy", "http", route(1)]],
+        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "http", route(0)], ["local_docs", "http", route(1)], ["legacy", "http", route(2)]],
       },
       "acp-http (OpenCode)": {
         off: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "stdio", "notes-mcp"], ["local docs", "http", "https://docs.example.test/mcp"]],
-        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "stdio", "notes-mcp"], ["local docs", "http", route(0)], ["legacy", "http", route(1)]],
+        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp"], ["notes", "http", route(0)], ["local docs", "http", route(1)], ["legacy", "http", route(2)]],
       },
       "acp-stdio-only": {
         off: [["notes", "stdio", "notes-mcp"]],
@@ -220,7 +224,7 @@ url = "https://constructor.example.test/mcp"
       },
       "acp-re2 (Antigravity)": {
         off: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp?schema=re2"], ["notes", "stdio", "notes-mcp"], ["local docs", "http", "https://docs.example.test/mcp"]],
-        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp?schema=re2"], ["notes", "stdio", "notes-mcp"], ["local docs", "http", `${route(0)}?schema=re2`], ["legacy", "http", `${route(1)}?schema=re2`]],
+        on: [["zeros-gateway", "http", "http://127.0.0.1:4200/mcp?schema=re2"], ["notes", "http", `${route(0)}?schema=re2`], ["local docs", "http", `${route(1)}?schema=re2`], ["legacy", "http", `${route(2)}?schema=re2`]],
       },
     };
     expect(receive(off.servers, off.env)).toEqual(expected[adapter].off);
@@ -240,6 +244,58 @@ url = "https://constructor.example.test/mcp"
     const received = acpMcpServers(on.servers, on.env, { sse: true }, undefined, "OpenCode").map((s) => [s.name, s.type ?? "stdio", s.url ?? s.command]);
     expect(received).toEqual([["notes", "stdio", "notes-mcp"], ["legacy", "sse", "https://legacy.example.test/sse"]]);
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/OpenCode does not accept HTTP MCP servers; "legacy" connects directly/));
+  });
+
+  it("an ACP agent without HTTP keeps launching command servers itself, and says why", async () => {
+    const on = await fixture(true).resolve("exec-stdio-only");
+    expect(acpMcpServers(on.servers, on.env, {}, undefined, "Antigravity")).toEqual([
+      { name: "notes", command: "notes-mcp", args: [], env: [] },
+    ]);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/Antigravity does not accept HTTP MCP servers; "notes" connects directly/));
+  });
+
+  it("fronts a listen_url server Zeros already launched, without launching it again", async () => {
+    writeFileSync(path.join(root, "settings", "settings.toml"), `${USER_SETTINGS}
+[[mcp.servers]]
+name = "browser"
+transport = "stdio"
+command = "browser-mcp"
+listen_url = "http://127.0.0.1:7777/mcp"
+`);
+    const { gateway, resolve, routes } = fixture(true);
+    const launched: string[] = [];
+    gateway.setMcpLauncher(async (servers) => ({
+      servers: servers.map((server) => server.transport === "stdio" && server.listenUrl
+        ? (launched.push(server.name), { name: server.name, transport: "http" as const, url: server.listenUrl }) : server),
+      unavailable: [],
+    }));
+    const { servers } = await resolve("exec-listen");
+    expect(launched).toEqual(["browser"]);
+    expect(servers.find((s) => s.name === "browser")).toMatchObject({ transport: "http", zerosRoute: true });
+    expect(routes.admitted.get("exec-listen")!.find((spec) => spec.name === "browser")).toEqual({
+      name: "browser", upstream: { transport: "http", url: "http://127.0.0.1:7777/mcp" },
+    });
+  });
+
+  it("keeps a listen_url server direct when nothing launched it", async () => {
+    writeFileSync(path.join(root, "settings", "settings.toml"), `${USER_SETTINGS}
+[[mcp.servers]]
+name = "browser"
+transport = "stdio"
+command = "browser-mcp"
+listen_url = "http://127.0.0.1:7777/mcp"
+`);
+    const { resolve, routes } = fixture(true);
+    const { servers } = await resolve("exec-unlaunched");
+    expect(servers.find((s) => s.name === "browser")).toMatchObject({ transport: "stdio", listenUrl: "http://127.0.0.1:7777/mcp" });
+    expect(routes.admitted.get("exec-unlaunched")!.map((spec) => spec.name)).not.toContain("browser");
+  });
+
+  it("releases a chat's routes and processes when the chat ends", async () => {
+    const { gateway, resolve, routes } = fixture(true);
+    await resolve("exec-end");
+    await gateway.endSession("codex", "exec-end").catch(() => {});
+    expect(routes.released).toContain("exec-end");
   });
 
   it("does not route a resolve with no chat to own it (fork probes keep direct servers)", async () => {

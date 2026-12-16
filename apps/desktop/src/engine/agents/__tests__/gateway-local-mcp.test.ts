@@ -358,8 +358,12 @@ disabled_tools = ["wipe"]
       const owned = workspace("ws_both_off_rules", ORG_A);
       const servers = await (gateway as unknown as { resolveSessionMcp: (...args: unknown[]) => Promise<McpServerRegistration[]> })
         .resolveSessionMcp("codex", owned.path, owned.repoRoot, {}, owned.id, undefined, [], "exec-both");
-      expect(admitted.map((spec) => [spec.name, spec.upstream.url, spec.disabledTools])).toEqual([
+      // Command servers get routes too; only the renamed local "deploy" has Off rules.
+      expect(admitted.map((spec) => [spec.name, spec.upstream.transport === "stdio" ? spec.upstream.command : spec.upstream.url, spec.disabledTools])).toEqual([
+        ["notes", "notes-mcp", undefined],
+        ["shared-this-computer", "local-shared", undefined],
         ["deploy-this-computer", "https://deploy.example.test/mcp", ["wipe"]],
+        ["shared", "org-shared", undefined],
       ]);
       // The organization's server of the same name runs through its own gateway, with none of This computer's Off rules.
       expect(servers.map((server) => server.name)).not.toContain("deploy");

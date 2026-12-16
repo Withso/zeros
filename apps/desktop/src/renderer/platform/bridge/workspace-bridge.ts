@@ -2800,6 +2800,22 @@ export async function bridgeMcpGatewayStatus(
   };
 }
 
+/** One This computer server's latest start failure, with the output lines
+ * before it, and the masked tail of output from a server the engine runs
+ * itself (`log.path`: its file on this Mac). */
+export interface McpServerLogWire {
+  name: string;
+  failure?: { at: string; detail: string; lines: string[] };
+  log?: { path: string | null; lines: string[]; updatedAt: string };
+}
+
+/** This computer's MCP start failures and logs. Local-only: a paired or cloud
+ *  client is refused. */
+export async function bridgeMcpServerLogs(bridge: RuntimeClient): Promise<McpServerLogWire[]> {
+  const r = (await workspaceOp(bridge, "mcp.serverLogs", {})) as { servers?: McpServerLogWire[] };
+  return Array.isArray(r.servers) ? r.servers : [];
+}
+
 /** Start the interactive OAuth sign-in for a gateway backend (opens the system
  *  browser). */
 export async function bridgeMcpGatewayAuthorize(
