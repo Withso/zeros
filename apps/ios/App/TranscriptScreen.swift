@@ -315,7 +315,6 @@ struct TranscriptScreen: View {
                         }
                         .buttonStyle(.glass)
                         .buttonBorderShape(.capsule)
-                        .accessibilityIdentifier("new-activity")
                     } else {
                         Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
                             Image("lucide-arrow-down").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)

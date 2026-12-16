@@ -186,7 +186,7 @@ final class ScreenTourTests: XCTestCase {
         let bar = app.navigationBars.firstMatch
         for _ in 0..<8 where !(start.exists && start.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
         shoot(app, "chat-17-start-of-session", settled: start)
-        let pill = app.buttons["new-activity"]
+        let pill = app.buttons["New activity"]
         let deadline = Date().addingTimeInterval(30)
         while !pill.exists, Date() < deadline {
             let top = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
