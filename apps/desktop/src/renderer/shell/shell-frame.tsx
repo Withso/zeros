@@ -29,7 +29,6 @@ import {
 import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
 import { cn } from "../shared/ui/cn";
 import { useAppSidebarWidthCss } from "./app-sidebar-width";
-import { isEditableHotkeyTarget } from "./editable-target";
 import { HOME_SIDEBAR_DEFAULT_PX, setHomeSidebarWidth } from "./home-sidebar-width";
 import { sidebarCollapseAnimates, toggleSidebarCollapsed, useSidebarCollapsed } from "./sidebar-collapsed";
 import { beginContinuousLayoutResize } from "./terminal/continuous-layout-resize";
@@ -106,13 +105,13 @@ export function ShellFrame({
     return end;
   }, [collapsed]);
 
-  // ⌘B toggles the sidebar. A surface that claims the chord first (the Design
+  // ⌘B toggles the sidebar from anywhere, text fields included (Shell
+  // decision 7, 16 Dec). A surface that claims the chord first (the Design
   // canvas bolds selected text) has already prevented its default.
   useEffect(() => {
     const controller = new AbortController();
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
-      if (isEditableHotkeyTarget(e.target)) return;
       handleShortcutLetter(e, "b", toggleSidebarCollapsed, controller.signal);
     };
     window.addEventListener("keydown", handler);

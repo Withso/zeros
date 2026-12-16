@@ -143,7 +143,7 @@ import {
   setRepositoryCollapsed,
   useCollapsedRepositories,
 } from "./sidebar-collapsed-repositories";
-import { SidebarHistoryButtons } from "./sidebar-history-buttons";
+import { SettingsHistoryButtons, SidebarHistoryButtons } from "./sidebar-history-buttons";
 import type { SidebarHistoryScope } from "./sidebar-navigation-history";
 import {
   SidebarRepositoryHeader,
@@ -1218,8 +1218,11 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
             {!hidden && (
               <ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />
             )}
-            {/* Settings is never a history entry and has its own Back. */}
-            {activePage !== "settings" && (
+            {/* Settings is never a sidebar history entry; there the buttons
+                step through the Settings pages instead. */}
+            {activePage === "settings" ? (
+              <SettingsHistoryButtons />
+            ) : (
               <SidebarHistoryButtons
                 scope={historyScope}
                 onPrefetchWorkspace={handlePrefetchWorkspace}

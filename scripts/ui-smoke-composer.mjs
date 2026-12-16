@@ -52,7 +52,8 @@
 //  16. The app sidebar groups workspaces by repository by default, offers only
 //      Grouped/Ungrouped, persists per-repository collapse without hiding the
 //      selection, and routes the repository actions (+, settings, ⋯). Its Go
-//      back / Go forward retrace sidebar destinations, never Settings.
+//      back / Go forward retrace sidebar destinations; on Settings they step
+//      through the Settings pages.
 //
 // Usage: pnpm test:ui-smoke [--shard=k/3]
 //        pnpm test:ui-smoke --scenario=<id> [--scenario=<id> ...]
