@@ -1,94 +1,14 @@
-import { randomBytes } from "node:crypto";
-import { rmSync } from "node:fs";
-import { expect, it, onTestFinished } from "vitest";
-import { signRemoteAdmission, type RemoteChallenge, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
-import { answerChallenge, introduce } from "@zeros/protocol/relay/admission";
+import { expect, it } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
-import { respondToOffer, verifyReply } from "@zeros/protocol/relay/replies";
-import { RelayKeys } from "@zeros/protocol/relay/rotation";
-import { generateDeviceKey, nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { principalOf } from "../../../src/engine/host/controllers";
-import { RelayIngress } from "../../../src/engine/transport/relay-ingress";
-import { decodeRelayFrame } from "../../../src/engine/transport/relay-wire";
 import {
-  Client, FULL, HOST, PROFILE, answerRequest, operation, repoDestination, startHarness, tempDir, workspaceDestination,
+  FULL, answerRequest, operation, repoDestination, workspaceDestination,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import { mf, ticket } from "../../../../../apps/relay/test/harness";
-import { inspect, signed } from "../../../../../apps/relay/test/client";
-import { registerDevRoom, RelayConnector } from "../relay-connector";
-import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
-
-async function fixture() {
-  const dir = tempDir("zrw-");
-  const { headers, slot, pair, roomId } = await ticket();
-  const room = { roomId, environment: "dev" as const };
-  const token = randomToken(32);
-  const host = generateDeviceKey().signer;
-  const device = generateDeviceKey().signer;
-  const roomKey = signed(pair);
-  const keys = new RelayKeys(host, room);
-  const pin = { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey };
-  let ingress!: RelayIngress;
-  const h = await startHarness(dir, { clock: { now: Date.now() }, device: { signer: host, relay(db, controllers) {
-    return ingress = new RelayIngress({
-      enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, keys, invitationKey: randomBytes(32),
-    });
-  } } });
-  const stop = new AbortController();
-  const port = Number((await mf.ready).port);
-  const options = { enabled: true, port, roomId, roomKey, slot, token, runtimeDir: h.runtimeDir, signal: stop.signal };
-  onTestFinished(async () => {
-    stop.abort();
-    await h.transport.stop();
-    h.pairings?.close();
-    h.db.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  await registerDevRoom(options, headers.Authorization.slice(7));
-  const connector = await RelayConnector.connect(options);
-  const cert = await ingress.publish();
-  const opts = (pass: Pass) => ({
-    enabled: true, port, roomId, certificate: cert, pin, pass, signal: stop.signal, mayAct: () => true,
-  });
-
-  async function open(pass: Pass) {
-    const messages: Array<{ frame: unknown; lane: string }> = [];
-    const input = opts(pass);
-    input.certificate = await latestRelayCertificate(input);
-    const link = await openDevRelay(input, (bytes, lane) => messages.push({ frame: decodeRelayFrame(bytes), lane }));
-    const take = async (lane = "control") => {
-      await expect.poll(() => messages.length, { interval: 5, timeout: 3000 }).toBeGreaterThan(0);
-      const entry = messages.shift()!;
-      expect(entry.lane).toBe(lane);
-      return entry.frame;
-    };
-    const send = (frame: unknown) => relaySend(link, frame);
-    const authenticate = async (identity: Parameters<typeof introduce>[2]) => {
-      const intro = introduce(link.channel, device, identity);
-      send(intro);
-      const request = answerChallenge(link.channel, room, cert.generation, pin, device, identity, intro, await take());
-      send(request.frame);
-      return {
-        verify: (reply: unknown) => verifyReply(pin, request.transcript, reply, Date.now()),
-        confirm: (offer: unknown) => respondToOffer(pin, device, request.transcript, offer, "confirm", Date.now()),
-      };
-    };
-    return { take, send, link, messages, authenticate };
-  }
-  async function direct(controllerId: string) {
-    const client = await Client.connect(h.socketPath);
-    const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode: "admit", nonce: randomToken(32), versions: [3] };
-    client.send(intro);
-    const challenge = await client.waitFor(f => f.type === "challenge") as unknown as RemoteChallenge;
-    const answer = signRemoteAdmission(nodeRemoteCrypto, device, intro, challenge, pin, controllerId);
-    if (!answer.ok) throw new Error(answer.reason);
-    client.send(answer.hello);
-    await client.waitFor(f => f.type === "welcome");
-    return client;
-  }
-  return { h, connector, device, pin, cert, authority: ingress.authority, open, opts, direct };
-}
+import { inspect } from "../../../../../apps/relay/test/client";
+import { openDevRelay } from "../relay-carrier";
+import { relayFixture as fixture } from "./relay-fixture";
 
 it("pairs on local workerd, switches to direct SSH admission and back with the same cursor, receipts and grant", async () => {
   const { h, cert, authority, open, direct } = await fixture();

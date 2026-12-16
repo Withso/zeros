@@ -41,3 +41,22 @@ export function mcpSignInAlerts(extensions: readonly CloudMcpExtension[], memory
   const kept = (ids: Set<string>) => [...ids].filter((id) => listed.has(id)).slice(-MAX_REMEMBERED);
   return { alerts, memory: { connected: kept(connected), notified: kept(notified) } };
 }
+
+/** The app-wide sign-in toast's id for one server. */
+export const mcpSignInToastId = (organizationId: string, serverId: string) => `mcp-sign-in:${organizationId}:${serverId}`;
+
+// Servers a chat already announced with its own sign-in toast (B17) during
+// this run: the app-wide toast stands down, so one expiry is one notice.
+const claimedByChat = new Set<string>();
+const MAX_CLAIMED = 256;
+
+export function claimMcpSignInForChat(organizationId: string, serverId: string): void {
+  const key = mcpSignInToastId(organizationId, serverId);
+  claimedByChat.delete(key);
+  claimedByChat.add(key);
+  if (claimedByChat.size > MAX_CLAIMED) claimedByChat.delete(claimedByChat.values().next().value!);
+}
+
+export function mcpSignInClaimedByChat(organizationId: string, serverId: string): boolean {
+  return claimedByChat.has(mcpSignInToastId(organizationId, serverId));
+}

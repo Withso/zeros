@@ -1,10 +1,19 @@
-import { asString, endpointSummary, transportOf, type RawServer } from "../mcp-server-model";
+import { asString, endpointSummary, MCP_SECRET_SENTINEL, transportOf, type RawServer } from "../mcp-server-model";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import type { McpRow } from "./mcp-view-sources";
 import { mcpDisplayName } from "./mcp-logo-catalog";
+import { CONTROL_PLANE_URL } from "../../team/control-plane";
+import { joinBasePath } from "../../../../../shared/base-url";
+
+/** Where a Zeros-saved server's sign-in returns, the address its own OAuth
+ * app allows (D33); This computer's servers use the gateway's loopback one. */
+export function cloudMcpCallbackUrl(controlPlane: string | null = CONTROL_PLANE_URL): string | null {
+  try { return controlPlane ? joinBasePath(controlPlane, "/mcp/oauth/callback").href : null; } catch { return null; }
+}
+import type { McpProbeResult } from "../mcp-server-editor";
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
 
@@ -32,6 +41,52 @@ export function mcpServerMetadata(
       : { label: "URL", value: urlWithoutScheme(endpointSummary(server)), mono: true },
     { label: "Available to", value: availableToLabel(availability, organizationName) },
     { label: "Identifier", value: asString(server.name) || "(unnamed)", mono: true },
+  ];
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** When, as the Source line says it: "just now", "5 min ago", "today", "2 Dec",
+ * or "20 Nov 2025" in another year. Null for a time that can't be read. */
+function sourceDateText(at: string | undefined, now: number): string | null {
+  const time = at ? Date.parse(at) : NaN;
+  if (!Number.isFinite(time)) return null;
+  const minutes = Math.floor(Math.max(0, now - time) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const day = new Date(time), today = new Date(now);
+  if (day.toDateString() === today.toDateString()) return "today";
+  const text = `${day.getDate()} ${MONTHS[day.getMonth()]}`;
+  return day.getFullYear() === today.getFullYear() ? text : `${text} ${day.getFullYear()}`;
+}
+
+/** Who added or removed a server, as the control plane names them. */
+export interface McpSourceAuthor { you: boolean; name: string | null }
+
+/** Metadata › Source (Cust-MCP-Drawer, Roles #1–3): "Added by you · 2 Dec",
+ * "Shared by Ravi (admin) · 3 Dec", "Removed by Ravi (admin) · just now".
+ * Only admins share or remove an organization's server. Without an author
+ * (servers saved before authors were recorded) the words stay as before. */
+export function mcpSourceText(kind: "added" | "shared" | "removed", by: McpSourceAuthor | null | undefined, at: string | undefined, now = Date.now()): string {
+  const who = !by ? null : by.you ? "you" : by.name ? `${by.name} (admin)` : "an admin";
+  const text = kind === "added" ? "Added by you"
+    : kind === "shared" ? `Shared by ${who ?? "organization"}`
+      : `Removed by ${who ?? "an admin"}`;
+  const when = sourceDateText(at, now);
+  return when ? `${text} · ${when}` : text;
+}
+
+/** The Command card of a command server (Cust-MCP-Repos #2, Cust-MCP-RunsIn
+ * #3): the whole command, its environment variables by name (values stay in
+ * secure storage) and where it runs. Null for a server with a URL. */
+export function commandFacts(server: RawServer): McpDrawerFact[] | null {
+  if (transportOf(server) !== "stdio") return null;
+  const env = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? Object.keys(server.env) : [];
+  const cwd = asString(server.cwd);
+  return [
+    { label: "Command", value: endpointSummary(server), mono: true },
+    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true }] : []),
+    cwd ? { label: "Working directory", value: cwd, mono: true } : { label: "Working directory", value: "Workspace folder" },
   ];
 }
 
@@ -157,15 +212,86 @@ export function thisComputerOnly(
   return null;
 }
 
+/** "A", "A and B", "A, B and C". */
+function listText(items: readonly string[]): string {
+  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/** The keys a This computer server takes to Zeros when it moves (D20): its
+ * secret variables and API key headers, by name, as the engine uploads them. */
+export function movedSecretNames(server: RawServer): string[] {
+  const secretKeys = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.entries(value as Record<string, unknown>).filter(([, entry]) => entry === MCP_SECRET_SENTINEL).map(([key]) => key) : [];
+  const names = secretKeys(server.env);
+  if (transportOf(server) !== "stdio") {
+    const headers = server.headers && typeof server.headers === "object" && !Array.isArray(server.headers) ? server.headers as Record<string, unknown> : {};
+    const required = [...(Array.isArray(server.header_names) ? server.header_names : []), ...(server.header_name ? [server.header_name] : [])]
+      .filter((name): name is string => typeof name === "string" && headers[name] === undefined);
+    names.push(...secretKeys(headers), ...required);
+  }
+  return [...new Set(names)];
+}
+
+const FOLDED = (name: string) => name.trim().toLowerCase();
+
+/** Why a server can't move under this name, or null (D29). Names already in
+ * the other place count in any case, as the list shows "github" as GitHub. */
+export function moveNameError(name: string, taken: readonly string[]): string | null {
+  const value = name.trim();
+  if (!value) return "Name is required.";
+  if (value.length > 128 || [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) return "Use a server name of up to 128 characters without control characters.";
+  if (value === "zeros-gateway") return "That server name is reserved. Choose another name.";
+  if (taken.some((other) => FOLDED(other) === FOLDED(value))) return `Another server is already named “${value}”.`;
+  return null;
+}
+
+/** The name, as the list shows it, of a server in the other place that has
+ * this server's name, or null (D29). */
+export function moveNameClash(server: RawServer, others: readonly RawServer[]): string | null {
+  const own = [asString(server.name), mcpDisplayName(server)].filter(Boolean).map(FOLDED);
+  const clash = others.find((other) => [asString(other.name), mcpDisplayName(other)].some((name) => name && own.includes(FOLDED(name))));
+  return clash ? mcpDisplayName(clash) || asString(clash.name) : null;
+}
+
+/** Every name a place's servers go by, as typed and as the list shows them. */
+export function serverNames(servers: readonly RawServer[]): string[] {
+  return servers.flatMap((server) => [asString(server.name), mcpDisplayName(server)]).filter(Boolean);
+}
+
+/** The new name a move offers when the name is taken (D29): "-local" for a
+ * server leaving this computer, "-personal" for one coming from Myself. */
+export function suggestedMoveName(name: string, toThisComputer: boolean, taken: readonly string[]): string {
+  const base = `${name.trim() || "server"}-${toThisComputer ? "personal" : "local"}`;
+  if (!moveNameError(base, taken)) return base;
+  for (let index = 2; ; index++) if (!moveNameError(`${base}-${index}`, taken)) return `${base}-${index}`;
+}
+
 /** The inline confirm for a move. Sign-ins can't move between this Mac and
  * Zeros, so a sign-in server needs a fresh one either way; stored values never
- * come back from Zeros, so they are entered again (D76). */
-export function moveConfirmText(server: RawServer, toThisComputer: boolean, secrets = false): { title: string; body: string; action: string } {
+ * come back from Zeros, so they are entered again, by name (D76). Moving to
+ * Myself names the keys that go with it (D20). A name the other place already
+ * has stops the move for a new one (D29). */
+export function moveConfirmText(
+  server: RawServer,
+  toThisComputer: boolean,
+  options: { secrets?: readonly string[]; rename?: { place: string; taken: string } } = {},
+): { title: string; body: string; action: string } {
   const name = mcpDisplayName(server) || "This server";
   const oauth = transportOf(server) !== "stdio" && server.auth === "oauth";
+  const uploaded = toThisComputer ? [] : movedSecretNames(server);
+  if (options.rename) {
+    const keys = uploaded.length ? ` Its ${listText(uploaded)} will be saved to your Zeros account, encrypted.` : "";
+    // Cust-MCP-Edit-flows #3.
+    return {
+      title: "Rename and move?",
+      body: `${options.rename.place} already has a server named ${options.rename.taken}. Give this one a new name to move it.${keys}`,
+      action: "Rename and move",
+    };
+  }
   // Cust-MCP-RunsIn #1 and #2.
   if (toThisComputer) {
-    const keys = secrets ? " Enter its keys and values again; Zeros never sends them back." : "";
+    const typed = (options.secrets ?? []).map((label) => label === "Client secret" ? "its client secret" : label);
+    const keys = typed.length ? ` Enter ${listText(typed)} again; Zeros never sends ${typed.length === 1 ? "it" : "them"} back.` : "";
     return {
       title: "Keep on this computer only?",
       body: `${name} will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it${oauth ? ", and you’ll sign in again here." : "."}${keys}`,
@@ -174,7 +300,7 @@ export function moveConfirmText(server: RawServer, toThisComputer: boolean, secr
   }
   return {
     title: "Move to Myself?",
-    body: `${name} will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.${oauth ? " Your sign-in here isn’t uploaded, so you’ll sign in once more." : ""}`,
+    body: `${name}${uploaded.length ? ` and its ${listText(uploaded)}` : ""} will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.${oauth ? " Your sign-in here isn’t uploaded, so you’ll sign in once more." : ""}`,
     action: "Move to Myself",
   };
 }
@@ -182,7 +308,7 @@ export function moveConfirmText(server: RawServer, toThisComputer: boolean, secr
 // ── Used in and the account per repository (D45, D21, D22) ─
 
 export interface UsedInChoice {
-  /** The name the control plane takes (lowercase `owner/name`). */
+  /** The name the control plane takes (lowercase `owner/name`); for a This computer server, the folder. */
   repository: string;
   label: string;
   used: boolean;
@@ -210,6 +336,31 @@ export function usedInSummary(excluded: readonly string[]): string {
   const names = [...new Set(excluded.map((name) => name.toLowerCase()))].sort();
   if (!names.length) return "All repositories";
   return names.length <= 2 ? `All but ${names.join(" and ")}` : `All but ${names.length} repositories`;
+}
+
+/** Used in for a This computer server (D45, D85): each repository on this Mac, used unless the server is off
+ * there. `off` is the Local engine's answer per folder, names without case. */
+export function localUsedInChoices(
+  serverName: string,
+  projects: readonly { repoRoot: string; name: string }[],
+  off: ReadonlyMap<string, ReadonlySet<string>>,
+): UsedInChoice[] {
+  const name = serverName.trim().toLowerCase();
+  const seen = new Set<string>();
+  const choices: UsedInChoice[] = [];
+  for (const project of projects) {
+    if (seen.has(project.repoRoot)) continue;
+    seen.add(project.repoRoot);
+    choices.push({ repository: project.repoRoot, label: project.name, used: !off.get(project.repoRoot)?.has(name) });
+  }
+  return choices;
+}
+
+/** One line for a checklist's Used in, by the names it shows. */
+export function usedInChoicesSummary(choices: readonly UsedInChoice[]): string {
+  const left = choices.filter((choice) => !choice.used).map((choice) => choice.label);
+  if (!left.length) return "All repositories";
+  return left.length <= 2 ? `All but ${left.join(" and ")}` : `All but ${left.length} repositories`;
 }
 
 export interface RepositoryAccountChoice {
@@ -277,9 +428,21 @@ export function toolsUpdatedText(updatedAt: number | null | undefined, now: numb
   return days === 1 ? "Updated yesterday" : `Updated ${days} days ago`;
 }
 
-/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
-export function attentionText(row: Pick<McpRow, "status" | "tone"> & { server?: RawServer }): string {
-  if (row.status.action === "connect") return "Sign-in needed";
+/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3).
+ * An organization's server asks each member for their own account (Cust-MCP-Scope
+ * #3, Roles #3); a server just moved to Myself asks once for cloud chats, as
+ * sign-ins made on this computer aren't uploaded (Cust-MCP-RunsIn #4). A known
+ * reason a sign-in can't be used comes first (Cust-MCP-Signin #3, Signin-2 #1
+ * (D33) and #2 (D34)); a server that reports none reads as needing sign-in. */
+export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">> & { server?: RawServer }): string {
+  if (row.status.action === "connect") {
+    if (row.status.signIn === "expired") return "Sign-in expired";
+    if (row.status.signIn === "client") return "Needs a client identity";
+    if (row.status.signIn === "redirect") return "Sign-in not allowed from Zeros cloud";
+    if (row.storage === "cloud" && row.owner === "organization") return "Sign in with your account";
+    if (row.storage === "cloud" && row.movedToCloud) return "Sign in once for cloud chats";
+    return "Sign-in needed";
+  }
   switch (row.status.problem) {
     case "rejected": return "API key rejected";
     case "tools": return "Connected, but tools didn’t load";
@@ -313,4 +476,47 @@ export function toolLabel(name: string): string {
 /** A URL as the drawer shows it: host and path, no scheme (Cust-MCP-Drawer). */
 export function urlWithoutScheme(url: string): string {
   return url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+}
+
+// ── Connection steps (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3) ─
+
+export interface ConnectionStep {
+  id: "validation" | "transport" | "initialize" | "signin" | "tools";
+  label: string;
+  state: "done" | "failed" | "active" | "pending";
+}
+
+const STEP_LABEL: Record<ConnectionStep["id"], string> = {
+  validation: "Details saved", transport: "Server reached", initialize: "MCP connection", signin: "Sign-in", tools: "Load tools",
+};
+/** A failed step names what went wrong in its place. */
+const STEP_FAILED: Record<McpProbeResult["stages"][number]["stage"], string> = {
+  validation: "Check the server details",
+  transport: "Couldn’t reach the server",
+  initialize: "The server didn’t accept the MCP connection",
+  tools: "Connected, but tools didn’t load",
+};
+
+/** The steps of a connection, from the last check: shown while signing in,
+ * or when a check failed; null otherwise, so the status card stays. A step
+ * that answered "sign in" is reached; the Sign-in step carries it. */
+export function connectionSteps(input: { result?: McpProbeResult; oauth: boolean; signingIn: boolean; waitingForCode?: boolean }): ConnectionStep[] | null {
+  const { result, oauth, signingIn } = input;
+  const failed = result?.status === "failed" && result.stages.some((row) => row.status === "failed");
+  if (!signingIn && !failed) return null;
+  const reported = new Map((result?.stages ?? []).map((row) => [row.stage, row.status]));
+  const ids: ConnectionStep["id"][] = ["validation", "transport", "initialize", ...(oauth ? ["signin" as const] : []), "tools"];
+  let stopped = false;
+  return ids.map((id): ConnectionStep => {
+    if (id === "signin") {
+      if (signingIn) { stopped = true; return { id, label: input.waitingForCode ? "Waiting for the code…" : "Waiting for your browser sign-in…", state: "active" }; }
+      return { id, label: STEP_LABEL.signin, state: stopped ? "pending" : "done" };
+    }
+    const status = reported.get(id);
+    // The details are saved before any sign-in starts.
+    if (id === "validation" && !status && signingIn) return { id, label: STEP_LABEL.validation, state: "done" };
+    if (stopped || !status) { stopped = stopped || !status; return { id, label: STEP_LABEL[id], state: "pending" }; }
+    if (status === "failed") { stopped = true; return { id, label: STEP_FAILED[id], state: "failed" }; }
+    return { id, label: STEP_LABEL[id], state: "done" };
+  });
 }

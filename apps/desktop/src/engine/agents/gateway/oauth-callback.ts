@@ -1,5 +1,10 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { SIGN_IN_PAGE_CSP, signInPage } from "./sign-in-outcome";
+
+/** A sign-in that owns a callback: its server's name for the page, and
+ * whether the code was exchanged (D35). */
+export interface McpCallbackClaim { name: string; done: Promise<boolean> }
 
 /** One redirect address per engine/channel. Project gateways share this
  * listener so a saved OAuth client never changes redirect URI with the repo. */
@@ -7,10 +12,11 @@ export class McpOAuthCallback {
   private server?: http.Server;
   private starting?: Promise<void>;
   private closed = false;
-  private readonly handlers = new Set<(query: URLSearchParams) => boolean>();
-  constructor(private port: number) {}
+  private readonly handlers = new Set<(query: URLSearchParams) => McpCallbackClaim | false>();
+  /** `waitMs`: how long the page waits for the exchange before saying Zeros shows the result. */
+  constructor(private port: number, private readonly waitMs = 30_000) {}
   get url(): string { return `http://127.0.0.1:${this.port}/callback`; }
-  register(handler: (query: URLSearchParams) => boolean): () => void {
+  register(handler: (query: URLSearchParams) => McpCallbackClaim | false): () => void {
     if (this.closed) throw new Error("MCP callback is closed.");
     this.handlers.add(handler);
     return () => { this.handlers.delete(handler); };
@@ -21,7 +27,8 @@ export class McpOAuthCallback {
     const server = http.createServer({ maxHeaderSize: 8192 }, (req, res) => {
       res.setHeader("cache-control", "no-store");
       res.setHeader("referrer-policy", "no-referrer");
-      res.setHeader("content-security-policy", "default-src 'none'");
+      res.setHeader("content-security-policy", SIGN_IN_PAGE_CSP);
+      res.setHeader("x-content-type-options", "nosniff");
       const host = `127.0.0.1:${this.port}`;
       if (req.method !== "GET" || req.headers.host !== host || (req.url?.length ?? 0) > 8192) {
         res.writeHead(400).end("Invalid callback."); return;
@@ -32,14 +39,20 @@ export class McpOAuthCallback {
           url.searchParams.getAll("code").length > 1 || url.searchParams.getAll("error").length > 1) {
         res.writeHead(400).end("Invalid callback."); return;
       }
+      const page = (status: number, outcome: Parameters<typeof signInPage>[0]) =>
+        res.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(signInPage(outcome));
       for (const handler of this.handlers) {
-        if (!handler(url.searchParams)) continue;
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
-          "<!doctype html><meta charset=utf-8><title>Zeros</title><h2>Return to Zeros</h2><p>Zeros will show the connection result. You can close this tab.</p>",
-        );
+        const claim = handler(url.searchParams);
+        if (!claim) continue;
+        // The page names the server once the code is exchanged; Zeros updates by itself.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        void Promise.race([
+          claim.done.catch(() => false),
+          new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), this.waitMs); }),
+        ]).then(ok => { clearTimeout(timer); page(ok === false ? 400 : 200, { ok, name: claim.name }); });
         return;
       }
-      res.writeHead(400).end("No matching sign-in. Return to Zeros and start again.");
+      page(400, { ok: false });
     });
     this.server = server;
     this.starting = new Promise<void>((resolve, reject) => {

@@ -19,12 +19,15 @@ import {
   deleteMcpServer,
   listStoredMcpAccounts,
   MCP_ACCOUNT_ONLY_MESSAGE,
+  listStoredMcpUsedIn,
   MCP_RESTORE_WINDOW_MS,
   mcpAccountSignIn,
   moveStoredMcpServerToCloud,
+  mcpMoveToCloudInputSchema,
   purgeExpiredMcpServers,
   restoreStoredMcpServer,
   saveMcpServer,
+  setStoredMcpUsedIn,
   withStoredMcpServers,
   type McpCloudUpload,
   type McpLocalStoreDeps,
@@ -209,6 +212,20 @@ describe("This computer MCP saves with the local store active", () => {
     expect(existsInRepo()).toBe(false);
   });
 
+  it("reads when each stored server was added, by name, beside the layer's servers and a save's result", async () => {
+    const added = (id: string) => `${(openZerosDb().prepare("SELECT created_at FROM mcp_servers WHERE id = ?").get(id) as { created_at: string }).created_at.replace(" ", "T")}Z`;
+    openZerosDb().prepare("UPDATE mcp_servers SET created_at = '2026-12-02 09:30:00' WHERE id = ?").run(FILES_ID);
+    const read = withStoredMcpServers(opSettingsRead("user"), undefined);
+    const tracker = listMcpServers().find((row) => row.name === "tracker")!;
+    expect(read.mcpServersAddedAt).toEqual({ files: "2026-12-02T09:30:00Z", tracker: added(tracker.id) });
+    const server = { name: "Search", transport: "http", url: "https://repo.example.test/search" };
+    const result = await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server }, writers());
+    const row = listMcpServers().find((r) => r.repoId !== null)!;
+    // Names are unique per layer whatever their case; the key is the lowercase name.
+    expect(result.mcpServersAddedAt).toEqual({ search: added(row.id) });
+    expect(withStoredMcpServers(opSettingsRead("repo-local", app), app).mcpServersAddedAt).toEqual({ search: added(row.id) });
+  });
+
   it("saves a worktree's repository server under the main checkout's id, where the registry reads it", async () => {
     const worktree = path.join(root, "app-feature");
     git(app, "worktree", "add", "-q", "-b", "feature", worktree);
@@ -273,6 +290,62 @@ describe("This computer MCP saves with the local store active", () => {
     await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: false })).rejects.toThrow("on this device");
     await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
     await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: true })).resolves.toMatchObject({ id: FILES_ID });
+  });
+});
+
+describe("Used in for This computer servers (D45, D85)", () => {
+  const trackerIn = async (folder: string) => (await resolveMcpServersForRepo(folder)).servers.filter((s) => s.name === "tracker");
+
+  it("turns a server off for one repository only: a Local chat there no longer gets it, everywhere else still does", async () => {
+    const other = path.join(root, "other");
+    mkdirSync(other);
+    git(other, "init", "-q", "-b", "main");
+    expect(await trackerIn(app)).toHaveLength(1);
+    await setStoredMcpUsedIn({ name: "Tracker", repoRoots: [app], used: false }, store());
+    expect(await trackerIn(app)).toEqual([]);
+    expect(await trackerIn(other)).toHaveLength(1);
+    expect(resolveMcpServers().servers.some((s) => s.name === "tracker")).toBe(true);
+    expect(listStoredMcpUsedIn({ repoRoots: [app, other] })).toEqual({
+      available: true,
+      repositories: [{ repoRoot: app, off: ["tracker"] }, { repoRoot: other, off: [] }],
+    });
+    // Gateways and sessions reload, as for any This computer change.
+    expect(reloads).toEqual([{ credentials: false }]);
+
+    await setStoredMcpUsedIn({ name: "tracker", repoRoots: [app], used: true }, store());
+    expect(await trackerIn(app)).toHaveLength(1);
+    expect(listStoredMcpUsedIn({ repoRoots: [app] }).repositories).toEqual([{ repoRoot: app, off: [] }]);
+  });
+
+  it("keys a worktree's choice to its main checkout, where the registry reads it", async () => {
+    const worktree = path.join(root, "app-feature");
+    git(app, "worktree", "add", "-q", "-b", "feature", worktree);
+    await setStoredMcpUsedIn({ name: "tracker", repoRoots: [worktree], used: false }, store());
+    expect(await trackerIn(app)).toEqual([]);
+    expect(await trackerIn(worktree)).toEqual([]);
+    expect(listStoredMcpUsedIn({ repoRoots: [app] }).repositories).toEqual([{ repoRoot: app, off: ["tracker"] }]);
+  });
+
+  it("changes only servers for every repository, and only with the local store on", async () => {
+    await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server: { name: "search", transport: "http", url: "https://repo.example.test/search" } }, writers());
+    await expect(setStoredMcpUsedIn({ name: "search", repoRoots: [app], used: false }, store())).rejects.toThrow("no longer on this computer");
+    // Production keeps This computer servers in settings files, where Used in has nowhere to live.
+    vi.stubEnv("ZEROS_CHANNEL", "stable");
+    expect(listStoredMcpUsedIn({ repoRoots: [app] })).toEqual({ available: false, repositories: [] });
+    await expect(setStoredMcpUsedIn({ name: "tracker", repoRoots: [app], used: false }, store())).rejects.toThrow("new settings storage");
+  });
+
+  it("keeps mcp.setUsedIn and mcp.usedIn on this device", async () => {
+    const service = new WorkspaceService(root);
+    service.setMcpLocalStore(store());
+    const params = { name: "tracker", repoRoots: [app], used: false };
+    await expect(service.handle("mcp.setUsedIn", params, { remote: true, hostLocalResources: true })).rejects.toThrow("on this device");
+    await expect(service.handle("mcp.usedIn", { repoRoots: [app] }, { remote: true, hostLocalResources: true })).rejects.toThrow("on this device");
+    await expect(service.handle("mcp.setUsedIn", params, { hostLocalResources: true })).resolves.toEqual({ ok: true });
+    await expect(service.handle("mcp.usedIn", { repoRoots: [app] }, { hostLocalResources: true })).resolves.toEqual({
+      available: true,
+      repositories: [{ repoRoot: app, off: ["tracker"] }],
+    });
   });
 });
 
@@ -453,6 +526,7 @@ describe("This computer MCP saves with the switch off", () => {
     expect((result.doc.mcp as { servers: Array<{ name: string }> }).servers.map((s) => s.name)).toEqual(["tracker", "files", "plain"]);
     const read = opSettingsRead("user");
     expect(withStoredMcpServers(read, undefined)).toBe(read);
+    expect(read).not.toHaveProperty("mcpServersAddedAt");
     await deleteMcpServer({ layer: "user", previous: server }, writers());
     expect(userToml()).not.toContain("plain.example.test");
     expect(listMcpServers({ includeDeleted: true })).toEqual(rowsBefore);
@@ -489,6 +563,16 @@ describe("moving a This computer server to Zeros with the local store active", (
     expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE, LOG_LEVEL: "info" });
     expect(calls.remove).toEqual([]);
     expect(reloads).toEqual([{ credentials: true }]);
+  });
+
+  it("uploads under a new name when Myself has one by its name (D29)", async () => {
+    const { calls, upload } = cloud();
+    await moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID, name: " files-local " }, store({ cloud: upload }));
+    expect(calls.save[0]!.config).toMatchObject({ name: "files-local", command: "npx" });
+    expect(getMcpServer(FILES_ID)).toBeNull();
+    for (const name of ["", "zeros-gateway", "a\u0007b", "x".repeat(129)]) {
+      expect(() => mcpMoveToCloudInputSchema.parse({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID, name })).toThrow();
+    }
   });
 
   it("carries header values and tools set to Off", async () => {

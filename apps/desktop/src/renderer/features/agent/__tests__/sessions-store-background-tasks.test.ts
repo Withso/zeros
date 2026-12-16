@@ -41,6 +41,19 @@ describe("sessions-store background task snapshots", () => {
     expect(useSessionsStore.getState().sessions["chat-a"]).toBe(previous);
   });
 
+  it("remembers a Codex terminal that left the snapshot as ended", () => {
+    vi.spyOn(Date, "now").mockReturnValue(9_000);
+    const store = useSessionsStore.getState();
+    store.setSession("chat-a", { ...BLANK, agentId: "codex", sessionId: "session-a", status: "ready" });
+    const terminal: BackgroundTask = { ...task("term"), taskType: "codex_terminal", command: "pnpm dev" };
+    store.applyBridgeUpdate(note("session-a", [terminal], true));
+    expect(useSessionsStore.getState().sessions["chat-a"].endedCodexTerminals).toBeUndefined();
+    store.applyBridgeUpdate(note("session-a", []));
+    expect(useSessionsStore.getState().sessions["chat-a"].endedCodexTerminals).toEqual([
+      { taskId: "term", command: "pnpm dev", startedAt: 100, endedAt: 9_000 },
+    ]);
+  });
+
   it("rejects a late snapshot for an old execution even with an authoritative chat id", () => {
     const store = useSessionsStore.getState();
     store.setSession("chat-a", { ...BLANK, agentId: "claude", sessionId: "session-new", executionId: "session-new" });

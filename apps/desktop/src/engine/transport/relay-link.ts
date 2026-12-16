@@ -31,7 +31,7 @@ export const connectorReply = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("refused"), id: uuid }),
 ]);
 export const roomNotice = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive() }),
+  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive(), challenge: uuid }),
   z.strictObject({ kind: z.literal("published"), passId: encoded(16) }),
   z.strictObject({ kind: z.literal("revoked"), passId: encoded(16) }),
   z.strictObject({ kind: z.literal("stored"), generation: z.uint32() }),

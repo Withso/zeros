@@ -373,3 +373,32 @@ nonisolated func plainText(markdown: String) -> String {
     guard let parsed = try? AttributedString(markdown: markdown, options: options) else { return markdown }
     return String(parsed.characters)
 }
+
+/// The words of a chat's start marker, from its summary: the Mac writes `createdAt` in milliseconds, with the agent and
+/// model the session started with.
+nonisolated enum SessionStartText {
+    static func started(_ fields: [String: CloudJSONValue]) -> Date? {
+        let milliseconds: Double? = switch fields["createdAt"] {
+        case .integer(let value): Double(value)
+        case .number(let value): value
+        default: nil
+        }
+        if let milliseconds, milliseconds > 0 { return Date(timeIntervalSince1970: milliseconds / 1000) }
+        guard case .string(let text) = fields["createdAt"] else { return nil }
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text))
+            ?? (try? Date.ISO8601FormatStyle().parse(text))
+    }
+
+    /// "In the cloud · Claude Code · Opus 5.5": the phone only opens cloud workspaces. The agent and model use the
+    /// workspace's own names when it lists them.
+    static func place(_ fields: [String: CloudJSONValue], options: CloudAgentOptions?) -> String {
+        func text(_ key: String) -> String? {
+            guard case .string(let value) = fields[key], !value.isEmpty else { return nil }
+            return value
+        }
+        let agent = text("agentId").flatMap { options?.agent($0) }
+        let name = agent?.name ?? text("agentName")
+        let model = text("model").map { id in agent?.models.first { $0.id == id }?.label ?? id }
+        return ([String(localized: "In the cloud")] + [name, model].compactMap { $0 }).joined(separator: " · ")
+    }
+}

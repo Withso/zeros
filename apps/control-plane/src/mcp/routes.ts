@@ -63,8 +63,20 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     return c.json(await oauth.authorizationForRepository(org, user, input.repository, id, input.force, undefined,
       { bothRun: resolveFeatures(c).has("both-run-v1") }));
   });
+  // Sign out: only the caller's own sign-in to this server.
+  app.delete(`${base}/:id/mcp/authorization`, async c => {
+    await store.signOut(c.req.param("organization"), c.get("user").id, c.req.param("id"));
+    return c.json({ ok: true });
+  });
   app.post(`${base}/:id/mcp/accounts`, async c =>
     c.json({ account: await store.addAccount(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null)) }, 201));
+  // Each answers with the caller's accounts on the server, Default first.
+  app.patch(`${base}/:id/mcp/accounts/:accountId`, async c => c.json({ accounts: await store.updateAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId"), await c.req.json().catch(() => null)) }));
+  app.delete(`${base}/:id/mcp/accounts/:accountId`, async c => c.json({ accounts: await store.removeAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId")) }));
+  app.delete(`${base}/:id/mcp/accounts/:accountId/sign-in`, async c => c.json({ accounts: await store.signOutAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId")) }));
   app.put(`${base}/:id/mcp/use`, async c =>
     c.json(await store.setUse(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/required`, async c =>
@@ -88,6 +100,7 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const removed = await store.remove(c.req.param("organization"), c.get("user").id, c.req.param("id"), input.expectedRevision);
     return c.json({ ok: true, restorableUntil: removed.restorableUntil });
   });
+  app.get(`${base}/:id/mcp/removal`, async c => c.json(await store.removal(c.req.param("organization"), c.get("user").id, c.req.param("id"))));
   app.post(`${base}/:id/mcp/restore`, async c => {
     await body(c, z.object({}).strict());
     return c.json({ extension: await store.restore(c.req.param("organization"), c.get("user").id, c.req.param("id")) });

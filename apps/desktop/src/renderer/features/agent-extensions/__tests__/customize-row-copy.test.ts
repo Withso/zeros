@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { importOfferText, removedToastText, rowStatusText } from "../customize/customize-redesign";
 import { attentionText, statusPill } from "../customize/mcp-drawer-model";
+import { statusLine } from "../customize/mcp-server-drawer";
 import type { McpConnectionView } from "../mcp-connection-view";
 import type { RawServer } from "../mcp-server-model";
 
@@ -18,6 +19,31 @@ describe("row and drawer copy (Cust-MCP-Signin #3, Set-Prop-customize-mcp)", () 
     expect(attentionText(row(view("error", { problem: "tools" })))).toBe("Connected, but tools didn’t load");
     expect(attentionText(row(view("error", { problem: "unreachable" })))).toBe("Couldn’t reach the server");
     expect(attentionText(row(view("error")))).toBe("Couldn’t reach the server");
+  });
+
+  it("names why a sign-in can't be used: expired, needs a client identity (D33), not allowed from the cloud (D34)", () => {
+    expect(attentionText(row(view("warning", { action: "connect", signIn: "expired" })))).toBe("Sign-in expired");
+    expect(attentionText(row(view("warning", { action: "connect", signIn: "client" })))).toBe("Needs a client identity");
+    expect(attentionText(row(view("warning", { action: "connect", signIn: "redirect" })))).toBe("Sign-in not allowed from Zeros cloud");
+    expect(rowStatusText(row(view("warning", { action: "connect", signIn: "expired" })))).toBe("Sign-in expired");
+    expect(statusPill(row(view("warning", { action: "connect", signIn: "client" })))).toBe("Not signed in");
+  });
+
+  it("asks each member to sign in with their own account, and a moved server once for cloud chats (Cust-MCP-Scope #3, Roles #3, RunsIn #4)", () => {
+    const connect = row(view("warning", { action: "connect" }));
+    expect(attentionText({ ...connect, storage: "cloud", owner: "organization" })).toBe("Sign in with your account");
+    expect(attentionText({ ...connect, storage: "cloud", owner: "user", movedToCloud: true })).toBe("Sign in once for cloud chats");
+    // Myself without a move, and This computer, keep the plain words.
+    expect(attentionText({ ...connect, storage: "cloud", owner: "user" })).toBe("Sign-in needed");
+    expect(attentionText({ ...connect, storage: "local" })).toBe("Sign-in needed");
+    expect(rowStatusText({ ...connect, storage: "cloud", owner: "organization" })).toBe("Sign in with your account");
+  });
+
+  it("says a server is off in this repository (Cust-MCP-Repo-view #2, #3)", () => {
+    const off = { ...row(view("success", { label: "Connected" })), notUsedHere: true };
+    expect(statusLine(off)).toBe("Off in this repository");
+    // A repository view's row follows its origin: "Acme · off in this repository".
+    expect(rowStatusText(off)).toBe("off in this repository");
   });
 
   it("gives the drawer header a one or two word pill", () => {
