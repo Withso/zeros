@@ -109,6 +109,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   removeSetting(`customize:view:${ORG}`);
+  removeSetting("customize:moved-to-myself");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -167,6 +168,30 @@ describe("moving a server between This computer and Myself", () => {
     expect(attention.contains(rowButton("sentry")!)).toBe(true);
     expect(rowButton("sentry")!.textContent).toContain("Sign in once for cloud chats");
     expect(rowButton("linear")!.textContent).toContain("Sign-in needed");
+
+    // It keeps asking after the page closes and opens again, until a sign-in lands.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    cloudMcpCache.clear();
+    await render();
+    expect(rowButton("sentry")!.textContent).toContain("Sign in once for cloud chats");
+    expect(rowButton("linear")!.textContent).toContain("Sign-in needed");
+  });
+
+  it("forgets a moved server once it signs in for cloud chats", async () => {
+    setSetting(`customize:view:${ORG}`, "user");
+    setSetting("customize:moved-to-myself", [`cloud:${MOVED}`]);
+    const config = { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" };
+    fixture.rows = [{ ...myself(MOVED, config), oauth: { status: "connected" } }];
+    await render();
+    expect(getSetting("customize:moved-to-myself", null)).toEqual([]);
+    // Signed out later, it reads as any other server.
+    fixture.rows = [{ ...myself(MOVED, config), oauth: { status: "needs-auth" } }];
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    cloudMcpCache.clear();
+    await render();
+    expect(rowButton("sentry")!.textContent).toContain("Sign-in needed");
   });
 
   it("asks for the keys again and follows the server to This computer (D76, D80)", async () => {
