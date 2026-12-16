@@ -124,3 +124,26 @@ it("refuses a pass for a different scope, room, epoch or signer and ends on an u
   await control.done;
   expect(server.connected).toBe(false);
 });
+
+it("leaves an unsent promotion retryable and rejects the ack if the peer closed before it arrived", async () => {
+  const { server, connect, open, peers } = await fixture();
+  const { dataToken, control } = await connect();
+  const client = await open("relay.sock");
+  client.send({ kind: "attach", token: dataToken, scope: "session", stream: randomBytes(8).toString("base64url"), generation: 1, passId: randomToken(16) });
+  await expect.poll(() => peers.length).toBe(1);
+  const peer = peers[0]!;
+  const requests = Array.from({ length: 32 }, () => server.revoke(randomToken(16)));
+  const load = Promise.allSettled(requests);
+  await expect(peer.promote("admitted")).rejects.toThrow();
+  const request = await control.waitFor(f => f.kind === "revoke");
+  control.send({ kind: "ack", id: request.id });
+  await Promise.race(requests);
+  const retry = peer.promote("admitted");
+  const refused = expect(retry).rejects.toThrow();
+  const sent = await control.waitFor(f => f.kind === "admitted");
+  peer.close();
+  control.send({ kind: "ack", id: sent.id });
+  await refused;
+  await control.close();
+  await load;
+});

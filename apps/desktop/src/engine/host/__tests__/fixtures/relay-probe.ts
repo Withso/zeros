@@ -11,9 +11,11 @@ async function start({ dir, token, roomId, roomKey }: { dir: string; token: stri
   const keys = new RelayKeys(h.hostSigner!, { roomId, environment: "dev" });
   const cert = keys.current(Date.now());
   const memory = new ReassemblyBudget();
+  let streams = 0;
   const server = await HostRelaySockets.start({
     enabled: true, runtimeDir: h.runtimeDir, token, roomId, roomKey,
     accept(peer) {
+      streams++;
       const id = { streamId: Buffer.from(peer.info.stream, "base64url").readBigUInt64BE(), generation: peer.info.generation };
       let stream: RelayStream | undefined;
       return {
@@ -30,7 +32,7 @@ async function start({ dir, token, roomId, roomKey }: { dir: string; token: stri
             }
           }
         },
-        closed() { stream?.abort(); },
+        closed() { streams--; stream?.abort(); },
       };
     },
   });
@@ -39,6 +41,8 @@ async function start({ dir, token, roomId, roomKey }: { dir: string; token: stri
       await server.publish(cert);
       const pass = await server.issue("session");
       process.send!({ cert, pass });
+    } else if (command === "detached") {
+      process.send!(!server.connected && streams === 0);
     } else if (command === "stop") {
       await server.stop();
       await h.transport.stop();

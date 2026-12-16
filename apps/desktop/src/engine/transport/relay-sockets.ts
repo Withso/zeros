@@ -33,6 +33,7 @@ type Question = {
   reject(error: Error): void;
   timer: NodeJS.Timeout;
 };
+const MAX_QUESTIONS = 32;
 const offline = () => new Error("relay-connector-offline");
 const matches = (a: string, b: string) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
@@ -40,7 +41,7 @@ const matches = (a: string, b: string) => timingSafeEqual(Buffer.from(a), Buffer
 export class HostRelaySockets {
   private readonly listeners: Server[] = [];
   private readonly sockets = new Set<Socket>();
-  private readonly streams = new Map<string, Socket>();
+  private readonly streams = new Map<string, { socket: Socket; info: StreamInfo }>();
   private readonly questions = new Map<string, Question>();
   private control?: { socket: Socket; dataToken: string; epoch: number };
   private running = false;
@@ -107,7 +108,8 @@ export class HostRelaySockets {
       if (!question) throw offline();
       this.questions.delete(reply.id);
       clearTimeout(question.timer);
-      question.resolve(reply.pass);
+      if (reply.kind === "refused") question.reject(offline());
+      else question.resolve(reply.pass);
     });
   }
 
@@ -118,7 +120,7 @@ export class HostRelaySockets {
     if (!control || control.socket.destroyed) return socket.destroy();
     socket.on("error", () => socket.destroy());
     socket.once("close", () => {
-      if (info && this.streams.get(keyOf(info)) === socket) this.streams.delete(keyOf(info));
+      if (info && this.streams.get(keyOf(info))?.socket === socket) this.streams.delete(keyOf(info));
       handler?.closed();
     });
     const consume = records(socket, packet => {
@@ -126,11 +128,20 @@ export class HostRelaySockets {
         if (packet.length > 512 || control !== this.control || control.socket.destroyed) throw offline();
         const { kind: _kind, token, ...metadata } = dataHello.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(packet)));
         const key = keyOf(metadata);
-        if (!matches(token, control.dataToken) || this.streams.has(key) || this.streams.size >= 9) throw offline();
+        if (!matches(token, control.dataToken) || this.streams.has(key)) throw offline();
+        // A room can replace a session before its old socket has emitted close.
+        for (const [id, prior] of this.streams) {
+          if (prior.info.passId !== metadata.passId) continue;
+          if (metadata.scope !== "session" || prior.info.scope !== "session" || prior.info.generation >= metadata.generation)
+            throw offline();
+          this.streams.delete(id);
+          prior.socket.destroy();
+        }
+        if (this.streams.size >= 9) throw offline();
         clearTimeout(deadline);
         const route = Object.freeze(streamInfo.parse(metadata));
         info = route;
-        this.streams.set(key, socket);
+        this.streams.set(key, { socket, info: route });
         let promoted = false;
         handler = this.options.accept({
           info: route,
@@ -139,9 +150,10 @@ export class HostRelaySockets {
           promote: async stage => {
             if (socket.destroyed || socket.writableEnded || this.control !== control || promoted ||
               (stage === "pairing-verified" ? route.scope !== "pairing" : route.scope !== "session")) throw offline();
+            if (this.questions.size >= MAX_QUESTIONS) throw offline();
             promoted = true;
             await this.ask({ kind: stage, stream: route.stream, generation: route.generation });
-            if (socket.destroyed || this.control !== control) throw offline();
+            if (socket.destroyed || socket.writableEnded || this.control !== control) throw offline();
           },
           close: () => socket.end(),
         });
@@ -155,7 +167,7 @@ export class HostRelaySockets {
 
   private async ask(command: object) {
     const c = this.control;
-    if (!c || c.socket.destroyed || this.questions.size >= 32) throw offline();
+    if (!c || c.socket.destroyed || this.questions.size >= MAX_QUESTIONS) throw offline();
     const id = randomUUID();
     return new Promise<Pass | undefined>((resolve, reject) => {
       const timer = setTimeout(() => {

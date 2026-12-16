@@ -60,7 +60,7 @@ const maxBuffered = 9 * MAX_QUEUED;
  * The supervisor must explicitly authorize a fresh run after any failure. */
 export class RelayConnector {
   private readonly links = new Map<string, Link>();
-  private readonly replies = new Map<string, Reply>();
+  private readonly replies = new Map<string, { command: string; waiting: Reply[] }>();
   private control?: Socket;
   private session?: string;
   private book?: PassBook;
@@ -177,7 +177,9 @@ export class RelayConnector {
         if (command.kind === "connected" || this.stopped) throw unavailable();
         const { id, ...body } = command;
         if (body.kind === "issue") {
-          const pass = this.book!.issue(body.scope, Date.now(), body.until);
+          const now = Date.now();
+          if (body.until !== undefined && body.until <= now) return sendLocal(control, { kind: "refused", id });
+          const pass = this.book!.issue(body.scope, now, body.until);
           this.request("published:" + pass.passId, { id, pass }, { kind: "publish", pass });
         } else if (body.kind === "revoke") {
           this.book!.revoke(body.passId);
@@ -186,6 +188,8 @@ export class RelayConnector {
           this.request("stored:" + body.certificate.generation, { id }, body);
         } else if (this.links.has(keyOf(body))) {
           this.request(body.kind + ":" + keyOf(body), { id }, body);
+        } else {
+          sendLocal(control, { kind: "refused", id });
         }
       });
       return;
@@ -202,7 +206,17 @@ export class RelayConnector {
       return;
     }
     if (notice.kind === "ended") {
-      this.links.get(keyOf(notice))?.socket.end();
+      const key = keyOf(notice);
+      const link = this.links.get(key);
+      this.links.delete(key);
+      link?.socket.destroy();
+      for (const stage of ["admitted", "pairing-verified"]) {
+        const pending = stage + ":" + key;
+        const reply = this.replies.get(pending);
+        if (!reply) continue;
+        this.replies.delete(pending);
+        for (const item of reply.waiting) sendLocal(this.control!, { kind: "refused", id: item.id });
+      }
       return;
     }
     const suffix = "passId" in notice ? notice.passId : notice.kind === "stored" ? notice.generation : keyOf(notice);
@@ -210,18 +224,31 @@ export class RelayConnector {
     const reply = this.replies.get(key);
     if (!reply) throw unavailable();
     this.replies.delete(key);
-    sendLocal(this.control!, { kind: "ack", ...reply });
+    for (const item of reply.waiting) sendLocal(this.control!, { kind: "ack", ...item });
   }
 
   private request(key: string, reply: Reply, command: object) {
-    if (this.replies.size >= 32 || this.replies.has(key)) throw unavailable();
-    this.replies.set(key, reply);
-    this.send(JSON.stringify(command));
+    const wire = JSON.stringify(command);
+    const prior = this.replies.get(key);
+    if (prior) {
+      // Reply keys can coincide even for conflicting certificates. Only
+      // identical commands can share a room acknowledgement.
+      if (prior.command === wire && prior.waiting.length < 32) prior.waiting.push(reply);
+      else sendLocal(this.control!, { kind: "refused", id: reply.id });
+      return;
+    }
+    if (this.replies.size >= 32) return sendLocal(this.control!, { kind: "refused", id: reply.id });
+    this.replies.set(key, { command: wire, waiting: [reply] });
+    this.send(wire);
   }
 
   private attach(info: StreamInfo, token: string) {
     const key = keyOf(info);
-    if (this.links.has(key) || this.links.size >= 9) throw unavailable();
+    if (this.links.has(key)) throw unavailable();
+    if (this.links.size >= 9) {
+      this.send(JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation }));
+      return;
+    }
     const socket = openPrivateLink(this.options.runtimeDir, "relay.sock", s => {
       if (this.stopped || !s.writable) return s.destroy();
       sendLocal(s, { kind: "attach", token, ...info });
@@ -236,6 +263,7 @@ export class RelayConnector {
       this.send(packet);
     }));
     socket.once("close", () => {
+      if (this.links.get(key) !== link) return;
       this.links.delete(key);
       if (!this.stopped) this.send(JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation }));
     });

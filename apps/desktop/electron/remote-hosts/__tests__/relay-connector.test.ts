@@ -160,3 +160,65 @@ it("reconnects with the same certificate and pass without allowing a conflicting
   expect(closed.every(p => p.closed)).toBe(true);
   expect(await (await request("/certificate", pass)).json()).toEqual(cert);
 }, 15_000);
+
+it("refuses a stale issue and coalesces matching writes without dropping other streams", async () => {
+  const { options, server, roomTicket, connect, peers } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const room = { environment: "dev" as const, roomId: options.roomId };
+  const cert = issueCertificate(generateDeviceKey().signer, room, 1, randomToken(32), Date.now());
+  const pass = await server.issue("session");
+  const stream = await open("/stream", pass);
+  await stream.json();
+  await expect.poll(() => peers.length).toBe(1);
+  await expect(server.issue("session", Date.now() - 1)).rejects.toThrow();
+  expect(server.connected).toBe(true);
+  await Promise.all([server.publish(cert), server.publish(cert)]);
+  const revoked = await server.issue("pairing");
+  await Promise.all([server.revoke(revoked.passId), server.revoke(revoked.passId)]);
+  expect((await request("/stream", revoked)).status).toBe(403);
+  expect(server.connected).toBe(true);
+  expect(peers[0]!.closed).toBe(false);
+});
+
+it("replaces a pending stream at capacity and leaves all other controllers connected", async () => {
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const pending = await server.issue("session");
+  for (let index = 0; index < 9; index++) {
+    const pass = index === 5 ? pending : await server.issue(index === 4 ? "pairing" : "session");
+    const client = await open("/stream", pass);
+    const id = await client.json();
+    await expect.poll(() => peers.length).toBe(index + 1);
+    if (index < 5) {
+      client.binary(handshake(id));
+      await expect.poll(() => packets.length).toBe(index + 1);
+      const peer = peers[index]!;
+      peer.send(handshake(id));
+      await client.receive();
+      await peer.promote(index === 4 ? "pairing-verified" : "admitted");
+    }
+  }
+  const replacement = await open("/stream", pending);
+  await replacement.json();
+  await expect.poll(() => peers.length).toBe(10);
+  expect(peers[5]!.closed).toBe(true);
+  expect(peers.filter(p => !p.closed)).toHaveLength(9);
+  expect(server.connected).toBe(true);
+}, 15_000);
+
+it("releases the waiting promotion when the room ends an unverified stream", async () => {
+  const { options, server, roomTicket, connect, peers } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const client = await open("/stream", await server.issue("session"));
+  await client.json();
+  await expect.poll(() => peers.length).toBe(1);
+  // Deliberately ask too early. The room answers ended, never admitted.
+  const refused = peers[0]!.promote("admitted").then(() => false, () => true);
+  await expect.poll(() => peers[0]!.closed).toBe(true);
+  await server.issue("session");
+  expect(await Promise.race([refused, Promise.resolve(false)])).toBe(true);
+  expect(server.connected).toBe(true);
+});

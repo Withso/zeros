@@ -41,9 +41,9 @@ export function procSocketsOf(rootPid: number): { inet: string[]; unixListening:
   }
   const unixListening: string[] = [];
   for (const line of fs.readFileSync("/proc/net/unix", "utf8").trim().split("\n").slice(1)) {
-    const [, , , flags, , , inode, socketPath] = line.trim().split(/\s+/);
+    const [, , , flags, , , inode] = line.trim().split(/\s+/, 7);
     // __SO_ACCEPTCON: a listening socket.
-    if (inodes.has(inode) && (parseInt(flags, 16) & 0x10000) !== 0) unixListening.push(socketPath ?? "");
+    if (inodes.has(inode) && (parseInt(flags, 16) & 0x10000) !== 0) unixListening.push(line.replace(/^(?:\S+\s+){7}/, ""));
   }
   return { inet, unixListening: unixListening.sort() };
 }

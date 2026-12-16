@@ -26,9 +26,10 @@ export const engineCommand = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("certificate"), id: uuid, certificate }),
   stage.extend({ id: uuid }),
 ]);
-export const connectorReply = z.strictObject({
-  kind: z.literal("ack"), id: uuid, pass: passSchema.optional(),
-});
+export const connectorReply = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("ack"), id: uuid, pass: passSchema.optional() }),
+  z.strictObject({ kind: z.literal("refused"), id: uuid }),
+]);
 export const roomNotice = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive() }),
   z.strictObject({ kind: z.literal("published"), passId: encoded(16) }),

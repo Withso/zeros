@@ -2,7 +2,7 @@ import { execFileSync, fork } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { randomToken, relayContext, type RelayCertificate } from "@zeros/protocol/relay/credentials";
 import { beginRelay } from "@zeros/protocol/relay/noise";
 import { handshakeRecord, readHandshake } from "@zeros/protocol/relay/records";
@@ -14,8 +14,10 @@ import { mf, ticket } from "../../../../../apps/relay/test/harness";
 import { open, signed } from "../../../../../apps/relay/test/client";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 
-it("leaves the engine offline while Electron relays encrypted traffic and keeps the SSH endpoint alive after connector loss", async () => {
-  const dir = tempDir("zro-");
+it("leaves the engine offline while Electron relays encrypted traffic and keeps the direct controller socket alive after connector loss", async () => {
+  const dir = tempDir("zr o-");
+  onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const deadline = AbortSignal.timeout(20_000);
   const log = path.join(dir, "network.jsonl");
   fs.writeFileSync(log, "");
   const fixtures = path.resolve(__dirname, "../../../src/engine/host/__tests__/fixtures");
@@ -37,12 +39,17 @@ it("leaves the engine offline while Electron relays encrypted traffic and keeps 
     env: { ...process.env, ZEROS_TEST_NETWORK_LOG: log },
   });
   const exit = once(child, "exit");
+  const timedOut = () => {
+    abort.abort();
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  };
+  deadline.addEventListener("abort", timedOut, { once: true });
   async function exchange(message: object | string) {
-    const answer = once(child, "message");
+    const answer = once(child, "message", { signal: deadline });
     child.send(message);
     return Promise.race([answer.then(([data]) => data), exit.then(() => { throw new Error("probe ended early"); })]);
   }
-  async function sshAvailable() {
+  async function directAvailable() {
     const client = await Client.connect(path.join(runtimeDir, "remote", "controller.sock"));
     try {
       client.send({ type: "introduce", protocol: "zeros.remote", versions: [3], mode: "pair", nonce: randomToken(32) });
@@ -53,7 +60,7 @@ it("leaves the engine offline while Electron relays encrypted traffic and keeps 
   }
   try {
     expect(await exchange({ dir, roomId, token, roomKey: options.roomKey.publicKey })).toBe("ready");
-    await sshAvailable();
+    await directAvailable();
     await registerDevRoom(options, headers.Authorization.slice(7));
     const connector = await RelayConnector.connect(options);
     const { cert, pass } = await exchange("probe") as { cert: RelayCertificate; pass: unknown };
@@ -78,16 +85,16 @@ it("leaves the engine offline while Electron relays encrypted traffic and keeps 
     }
     abort.abort();
     await connector.ended;
-    await sshAvailable();
+    await expect.poll(() => exchange("detached")).toBe(true);
+    await directAvailable();
     child.send("stop");
     expect((await exit)[0]).toBe(0);
     const events = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
     expect(events.every(e => e.kind === "unix-connect" || e.kind === "unix-listen")).toBe(true);
     expect(events.filter(e => e.kind === "unix-listen").map(e => e.path).sort()).toEqual(listeners);
   } finally {
-    abort.abort();
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    deadline.removeEventListener("abort", timedOut);
+    timedOut();
     await exit;
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 }, 25_000);
