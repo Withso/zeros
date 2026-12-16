@@ -32,7 +32,7 @@ export function designSystemAssetKind(name: string): string {
   return extension ? extension.toUpperCase() : "File";
 }
 
-interface AssetRead {
+export interface AssetRead {
   /** A picture the tile and the pane can draw, or null. */
   src: string | null;
   bytes: number | null;
@@ -72,7 +72,7 @@ function svgText(dataUrl: string): string | null {
   }
 }
 
-function assetRead(path: string, result: ReadFileResult | ReadImageThumbnailResult | null): AssetRead {
+export function designSystemAssetRead(path: string, result: ReadFileResult | ReadImageThumbnailResult | null): AssetRead {
   const svg = /\.svg$/i.test(path);
   if (!result) return { src: null, bytes: null, error: "Couldn’t read this file." };
   if (result.kind === "error") return { src: null, bytes: null, error: result.error ?? "Couldn’t read this file." };
@@ -92,6 +92,11 @@ function assetRead(path: string, result: ReadFileResult | ReadImageThumbnailResu
   return { src: null, bytes, error: null };
 }
 
+/** A failed re-read keeps the read it last confirmed; only a first read shows the error. */
+export function designSystemAssetSettle(last: AssetRead | null, next: AssetRead): AssetRead {
+  return next.error && last && !last.error ? last : next;
+}
+
 /** Reads one asset once it is wanted: a tile takes the bounded thumbnail (the
  * whole file where there is none), the pane the whole file. A re-read keeps
  * the last picture until the new one lands. Pictures draw in an img, where an
@@ -108,14 +113,13 @@ function useDesignSystemAsset(folder: string | null, path: string, revision: unk
     load.then(
       (result) => {
         if (!current) return;
-        const next = assetRead(path, result);
-        // A failed re-read keeps the picture it last read; only a first read shows the error.
-        setRead((last) => (next.error && last && !last.error ? last : next));
+        const next = designSystemAssetRead(path, result);
+        setRead((last) => designSystemAssetSettle(last, next));
       },
       (error: unknown) => {
         if (!current) return;
         const next = { src: null, bytes: null, error: error instanceof Error ? error.message : String(error) };
-        setRead((last) => (last && !last.error ? last : next));
+        setRead((last) => designSystemAssetSettle(last, next));
       },
     );
     return () => { current = false; };

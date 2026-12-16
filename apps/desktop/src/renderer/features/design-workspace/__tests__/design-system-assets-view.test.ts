@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { designSystemAssetKind, designSystemAssetPaths, designSystemSvgSize } from "../design-system-assets-view";
+import { designSystemAssetKind, designSystemAssetPaths, designSystemAssetRead, designSystemAssetSettle, designSystemSvgSize } from "../design-system-assets-view";
 
 const ROOT = "North One - Design/design-system";
 
@@ -42,5 +42,42 @@ describe("designSystemSvgSize", () => {
     const started = performance.now();
     expect(designSystemSvgSize("<svg ".repeat(16_000))).toBeNull();
     expect(performance.now() - started).toBeLessThan(50);
+  });
+});
+
+describe("designSystemAssetRead", () => {
+  const png = "data:image/png;base64,AAAA";
+  it("takes a Local native thumbnail's source size, not the preview's", () => {
+    expect(designSystemAssetRead("a/logo.png", { kind: "image", path: "a/logo.png", bytes: 4000, width: 256, height: 128, sourceWidth: 1024, sourceHeight: 512, fullResolution: false, dataUrl: png }))
+      .toEqual({ src: png, bytes: 4000, error: null, size: "1024 × 512" });
+    expect(designSystemAssetRead("a/logo.png", { kind: "image", path: "a/logo.png", bytes: 4000, width: 256, height: 128, fullResolution: false, dataUrl: png }).size).toBeNull();
+  });
+
+  it("lets the img measure a cloud or whole-file read", () => {
+    const cloud = designSystemAssetRead("a/logo.png", { kind: "image", path: "a/logo.png", bytes: 4000, fullResolution: true, dataUrl: png });
+    expect(cloud).toEqual({ src: png, bytes: 4000, error: null, size: undefined });
+    expect(designSystemAssetRead("a/logo.png", { kind: "image", path: "a/logo.png", bytes: 4000, dataUrl: png }).size).toBeUndefined();
+  });
+
+  it("sizes an SVG from its own source, as base64 or text", () => {
+    const svg = '<svg width="64" height="32"></svg>';
+    expect(designSystemAssetRead("a/logo.svg", { kind: "image", path: "a/logo.svg", bytes: 34, dataUrl: `data:image/svg+xml;base64,${btoa(svg)}` }).size).toBe("64 × 32");
+    expect(designSystemAssetRead("a/logo.svg", { kind: "text", path: "a/logo.svg", bytes: 34, content: svg }).size).toBe("64 × 32");
+  });
+
+  it("names a refusal and keeps a font's size", () => {
+    expect(designSystemAssetRead("a/big.png", { kind: "too-large", path: "a/big.png", bytes: 9e7 })).toEqual({ src: null, bytes: 9e7, error: null });
+    expect(designSystemAssetRead("a/x.png", { kind: "error", path: "a/x.png", bytes: 0, error: "gone" }).error).toBe("gone");
+    expect(designSystemAssetRead("a/Inter.woff2", { kind: "binary", path: "a/Inter.woff2", bytes: 2048 })).toEqual({ src: null, bytes: 2048, error: null });
+  });
+});
+
+describe("designSystemAssetSettle", () => {
+  const good = { src: "data:image/png;base64,AAAA", bytes: 4, error: null, size: "1 × 1" };
+  const failed = { src: null, bytes: null, error: "gone" };
+  it("keeps the confirmed read when a re-read fails, and shows a first failure", () => {
+    expect(designSystemAssetSettle(good, failed)).toBe(good);
+    expect(designSystemAssetSettle(null, failed)).toBe(failed);
+    expect(designSystemAssetSettle(failed, good)).toBe(good);
   });
 });
