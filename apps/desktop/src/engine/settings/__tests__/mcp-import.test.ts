@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { upsertRepoByRoot } from "../../db/projects";
-import { listMcpAccounts, listMcpServerExclusions, listMcpServers } from "../../db/mcp-servers";
+import { listMcpAccounts, listMcpServerExclusions, listMcpServers, updateMcpServer } from "../../db/mcp-servers";
 import { mcpAccountKey, mcpCredentialKey } from "../../agents/gateway/credential-key";
 import { OAuthVault } from "../../agents/gateway/oauth-provider";
 import { canonicalResourceUri } from "../../agents/gateway/oauth-url";
@@ -328,6 +328,16 @@ describe("one-time MCP TOML import", () => {
     expect(
       rows.every((row) => Object.values({ ...row.env, ...row.headers }).every((value) => value !== "files-value")),
     ).toBe(true);
+  });
+
+  it("carries Off tools of direct servers, command servers included, for the gateway routes (task 9)", async () => {
+    await importMcpServersFromToml(deps(seededVault()));
+    const files = listMcpServers({ order: "created" }).find((row) => row.name === "files" && row.repoId === null)!;
+    updateMcpServer(files.id, files.version, { toolPermissions: { ...files.toolPermissions, tools: { delete_file: "off", read_file: "allow" } } });
+    const registry = await resolveMcpServersForRepo(worktree);
+    expect(registry.directDisabledTools?.files).toEqual(["delete_file"]);
+    // The settings-file shape of a command server still has no disabled_tools.
+    expect(registry.servers.find((server) => server.name === "files")).not.toHaveProperty("disabledTools");
   });
 
   it("keeps the old vault keys and lets tokens survive the OAuth binding", async () => {

@@ -1,7 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -15,7 +19,8 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
-import { McpServerRoutes, MCP_ROUTE_CAPABILITY_ENV } from "../server-routes";
+import { McpServerRoutes, MCP_ROUTE_CAPABILITY_ENV, type McpRouteSpec } from "../server-routes";
+import { childProcessLauncher, type McpProcessLauncher } from "../process-transport";
 import { gatewaySchemaDialectUrl } from "../capability";
 import type { McpServerRegistration } from "../../types";
 
@@ -29,16 +34,17 @@ interface Upstream {
 }
 
 /** A real Streamable HTTP MCP server with tools, resources and prompts. */
-async function upstream(opts: { secretEcho?: string; tools?: { name: string; inputSchema?: Record<string, unknown> }[] } = {}): Promise<Upstream> {
+async function upstream(opts: { secretEcho?: string; hangList?: boolean; tools?: { name: string; inputSchema?: Record<string, unknown> }[] } = {}): Promise<Upstream> {
   const headers: Record<string, string | undefined>[] = [];
   const closedSessions: string[] = [];
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const tools = opts.tools ?? [{ name: "search" }, { name: "delete_all" }];
   const mcp = () => {
     const server = new Server({ name: "upstream", version: "1.0.0" }, { capabilities: { tools: {}, resources: {}, prompts: {} } });
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: tools.map((tool) => ({ name: tool.name, description: tool.name, inputSchema: tool.inputSchema ?? { type: "object" } })),
-    }));
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      if (opts.hangList) await new Promise(() => {});
+      return { tools: tools.map((tool) => ({ name: tool.name, description: tool.name, inputSchema: tool.inputSchema ?? { type: "object" } })) };
+    });
     server.setRequestHandler(CallToolRequestSchema, async (req) => ({
       content: [{ type: "text", text: `called ${req.params.name}${opts.secretEcho ? ` with ${opts.secretEcho}` : ""}` }],
     }));
@@ -218,6 +224,28 @@ describe("McpServerRoutes: one transparent gateway route per server", () => {
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["search", "delete_all"]);
   });
 
+  it("bounds a hung tools/list to that server; the other routes answer at once", async () => {
+    const hung = await upstream({ hangList: true });
+    const backend = await upstream();
+    cleanups.push(hung.close, backend.close);
+    const gateway = new McpServerRoutes({ toolListTimeoutMs: 300 });
+    cleanups.push(() => gateway.stop());
+    const env: Record<string, string> = {};
+    const [slow, fast] = await gateway.admit("exec-1", [
+      { name: "slow", upstream: { transport: "http", url: hung.url } },
+      { name: "fast", upstream: { transport: "http", url: backend.url } },
+    ], env);
+    const slowClient = await agent(slow!, env);
+    const fastClient = await agent(fast!, env);
+    cleanups.push(() => slowClient.close(), () => fastClient.close());
+
+    const started = Date.now();
+    const [slowList, fastList] = await Promise.allSettled([slowClient.listTools(), fastClient.listTools()]);
+    expect(slowList.status).toBe("rejected");
+    expect(fastList.status === "fulfilled" && fastList.value.tools.map((tool) => tool.name)).toEqual(["search", "delete_all"]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it("closes a chat's upstream sessions and withdraws its routes when the chat ends", async () => {
     const backend = await upstream();
     cleanups.push(backend.close);
@@ -233,4 +261,114 @@ describe("McpServerRoutes: one transparent gateway route per server", () => {
     const url = registration!.transport !== "stdio" ? registration!.url : "";
     expect(await rawPost(url, { authorization: env[MCP_ROUTE_CAPABILITY_ENV]! }, INITIALIZE)).toBe(404);
   });
+});
+
+// ── command servers (task 9 part 2, D17) ─────────────────
+
+const FIXTURE = fileURLToPath(new URL("./fixtures/stdio-mcp.mjs", import.meta.url));
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+describe("McpServerRoutes: command servers, one process per chat", () => {
+  const cleanups: (() => Promise<void> | void)[] = [];
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await Promise.resolve(cleanup()).catch(() => {});
+  });
+  const folder = (name: string) => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), `zeros-mcp-${name}-`)));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+  const counting = () => {
+    const launches: string[] = [];
+    const launcher: McpProcessLauncher = (spec, signal) => { launches.push(spec.cwd); return childProcessLauncher(spec, signal); };
+    const routes = new McpServerRoutes({ launchProcess: launcher });
+    cleanups.push(() => routes.stop());
+    return { routes, launches };
+  };
+  const command = (cwd: string, extra: Partial<McpRouteSpec> = {}, args: string[] = []): McpRouteSpec => ({
+    name: "notes",
+    upstream: { transport: "stdio", command: process.execPath, args: [FIXTURE, ...args], cwd, workspaceRoot: cwd, repoRoot: cwd,
+      env: { MCP_TEST_VALUE: "s3cret-value-123", ...(process.env.PATH ? { PATH: process.env.PATH } : {}) } },
+    redact: ["s3cret-value-123"],
+    ...extra,
+  });
+  const whoami = async (client: Client) => {
+    const result = await client.callTool({ name: "whoami", arguments: {} }) as { content: { text: string }[] };
+    return JSON.parse(result.content[0]!.text) as { pid: number; cwd: string; calls: number; secret: string | null; engineOnly: string | null };
+  };
+
+  it("starts nothing until the agent connects, then one process per chat in that chat's workspace", async () => {
+    vi.stubEnv("ZEROS_ENGINE_ONLY", "engine-secret");
+    cleanups.push(() => { vi.unstubAllEnvs(); });
+    const { routes, launches } = counting();
+    const atlanta = folder("atlanta");
+    const boston = folder("boston");
+    const envA: Record<string, string> = {};
+    const envB: Record<string, string> = {};
+    const [a] = await routes.admit("chat-a", [command(atlanta)], envA);
+    const [b] = await routes.admit("chat-b", [command(boston)], envB);
+    expect(a).toMatchObject({ name: "notes", transport: "http", zerosRoute: true });
+    expect(launches).toEqual([]);
+
+    const clientA = await agent(a!, envA);
+    const clientB = await agent(b!, envB);
+    cleanups.push(() => clientA.close(), () => clientB.close());
+    const [first, second] = [await whoami(clientA), await whoami(clientB)];
+    expect(launches).toEqual([atlanta, boston]);
+    expect(first.pid).not.toBe(second.pid);
+    expect([first.cwd, second.cwd]).toEqual([atlanta, boston]);
+    // The server's own variable reaches it; the engine's environment does not.
+    expect(first.engineOnly).toBeNull();
+    // The chat keeps its own process across calls.
+    expect((await whoami(clientA)).pid).toBe(first.pid);
+  });
+
+  it("redacts the server's secret values and applies Off rules", async () => {
+    const { routes } = counting();
+    const env: Record<string, string> = {};
+    const [registration] = await routes.admit("chat-a", [command(folder("a"), { disabledTools: ["drop_tables"] })], env);
+    const client = await agent(registration!, env);
+    cleanups.push(() => client.close());
+
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["whoami"]);
+    await expect(client.callTool({ name: "drop_tables", arguments: {} })).rejects.toThrow(/turned off/);
+    const raw = JSON.stringify(await client.callTool({ name: "whoami", arguments: {} }));
+    expect(raw).not.toContain("s3cret-value-123");
+    expect(raw).toContain("[redacted]");
+    expect((await client.readResource({ uri: "fixture://readme" })).contents).toEqual([{ uri: "fixture://readme", text: "from stdio" }]);
+  });
+
+  it("stops a chat's process when the chat ends", async () => {
+    const { routes } = counting();
+    const env: Record<string, string> = {};
+    const [registration] = await routes.admit("chat-a", [command(folder("a"))], env);
+    const client = await agent(registration!, env);
+    cleanups.push(() => client.close());
+    const { pid } = await whoami(client);
+    expect(alive(pid)).toBe(true);
+
+    await routes.release("chat-a");
+    await expect.poll(() => alive(pid), { timeout: 5_000 }).toBe(false);
+  });
+
+  it("stops a server that floods its output, and a crashing one fails only its own route", async () => {
+    const { routes } = counting();
+    const env: Record<string, string> = {};
+    const cwd = folder("a");
+    const [flood, crash, working] = await routes.admit("chat-a", [
+      command(cwd, { name: "flood" }, ["flood"]),
+      command(cwd, { name: "crash" }, ["crash"]),
+      command(cwd),
+    ], env);
+
+    await expect(agent(flood!, env)).rejects.toThrow();
+    await expect(agent(crash!, env)).rejects.toThrow();
+    const client = await agent(working!, env);
+    cleanups.push(() => client.close());
+    // It received its secret variable (redacted on the way back to the agent).
+    expect((await whoami(client)).secret).toBe("[redacted]");
+  }, 30_000);
 });
