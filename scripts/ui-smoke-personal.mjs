@@ -65,6 +65,7 @@ export async function runPersonalOrganizationSmoke({ page, check }) {
   await expect(retainedRows).toHaveText(["Unowned local", "A legacy local", "Created local"]);
   await page.evaluate(() => window.__membershipRefresh.finish());
   await expect(page.getByRole("menuitem", { name: "New cloud organization", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "New cloud organization", exact: true })).toHaveAttribute("aria-description", "New");
   await expect(switcher).toHaveText("Local");
   await expect(retainedRows).toHaveText(["Unowned local", "A legacy local", "Created local"]);
   await page.evaluate(async () => {
@@ -140,8 +141,12 @@ export async function runPersonalOrganizationSmoke({ page, check }) {
   const names = Array.from({ length: 20 }, (_, index) => `Membership ${String(index + 1).padStart(2, "0")}`);
   await expect(memberships).toHaveText(names);
   const menu = page.getByRole("menu");
-  expect(await menu.evaluate(node => getComputedStyle(node).overflowY)).toBe("auto");
-  expect(await menu.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+  // Organizations scroll on their own after nine rows; the actions stay in view.
+  const organizationRows = menu.locator("[data-organization-rows]");
+  expect(await organizationRows.evaluate(node => getComputedStyle(node).overflowY)).toBe("auto");
+  expect(await organizationRows.evaluate(node => node.clientHeight)).toBe(9 * 28);
+  expect(await organizationRows.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+  await expect(menu.getByRole("menuitem").last()).toBeInViewport({ ratio: 1 });
   await page.getByRole("menuitem", { name: "Membership 19", exact: true }).click();
   await expect(switcher).toHaveText("Membership 19");
   await expect(page.locator('[role="menu"]')).toHaveCount(0);
@@ -152,12 +157,12 @@ export async function runPersonalOrganizationSmoke({ page, check }) {
   await expect(active).toHaveAttribute("aria-current", "true");
   await expect(active).toBeFocused();
   await expect(active).toBeInViewport();
-  expect(await menu.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  expect(await organizationRows.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("menuitem", { name: "Membership 20", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(switcher).toBeFocused();
-  check("all twenty memberships keep their order in one scroll surface with active-row focus and keyboard navigation", true);
+  check("all twenty memberships keep their order in a nine-row scroll area with active-row focus and keyboard navigation", true);
 
   await page.reload();
   await expect(switcher).toHaveText("Membership 19");

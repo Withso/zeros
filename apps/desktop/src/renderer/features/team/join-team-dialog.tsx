@@ -7,13 +7,12 @@
 // reachable from the create dialog's "Have an invite link?".
 //
 // Accepts a full invite link or a bare token (parseInviteToken). On
-// success: store refresh → active-team switch → engine resync → the
-// caller navigates to the Team tab (the tabs now exist).
+// success: store refresh → engine resync → the "You joined" toast, whose
+// Switch selects the organization; joining never switches by itself.
 // ──────────────────────────────────────────────────────────
 
 import React, { useEffect, useState } from "react";
 import { Button, Input } from "../../shared/ui";
-import { toast } from "../../shared/ui/primitives/elements";
 import {
   Dialog,
   DialogContent,
@@ -26,9 +25,9 @@ import {
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { controlPlane } from "./control-plane";
 import { parseInviteToken } from "./invite-link";
-import { setActiveOrganizationSelection } from "./active-team";
+import { announceOrganizationArrivals } from "./organization-arrivals";
 import { requestTeamResync } from "./team-sync";
-import { refreshTeams } from "./team-store";
+import { getTeamStoreState, refreshTeams } from "./team-store";
 import { errorMessage } from "./team-panel";
 
 export function JoinTeamDialog({
@@ -65,11 +64,12 @@ export function JoinTeamDialog({
     setError(null);
     try {
       const { team } = await controlPlane.acceptInvitation(token);
-      await refreshTeams();
-      setActiveOrganizationSelection(team.id, false);
+      const me = await refreshTeams();
       requestTeamResync();
       onOpenChange(false);
-      toast.success(`Welcome to ${team.name}`);
+      // The refreshed snapshot announces a new organization; this covers one
+      // this Mac had already seen.
+      announceOrganizationArrivals(me?.user.id ?? getTeamStoreState().me?.user.id ?? "", [team]);
       onJoined?.();
     } catch (err) {
       // wrong_account / invalid_invite come back with exact, safe copy
