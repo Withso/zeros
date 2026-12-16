@@ -26,8 +26,12 @@ import type { RawServer } from "../mcp-server-model";
 import type { McpNoBrowserState } from "./mcp-no-browser-sign-in";
 
 export type McpSignInTarget =
-  | { kind: "local"; key: string; name: string; server: RawServer; bridge: RuntimeClient; execution: string; repoRoot?: string; statusKey: string | null }
-  | { kind: "cloud"; key: string; name: string; ownerKey: string; extension: CloudMcpExtension };
+  | { kind: "local"; key: string; name: string; server: RawServer; bridge: RuntimeClient; execution: string; repoRoot?: string; statusKey: string | null;
+    /** One of this server's accounts in the local store; none signs in the one it runs with. */
+    accountId?: string; onSignedIn?: () => void }
+  | { kind: "cloud"; key: string; name: string; ownerKey: string; extension: CloudMcpExtension;
+    /** One of the person's accounts on this server; none signs in the Default. */
+    accountId?: string };
 
 interface Flight {
   target: McpSignInTarget;
@@ -90,7 +94,9 @@ export function useMcpSignIn(active: boolean) {
       });
       mcpGatewayStatusCache.invalidate(target.statusKey);
     }
-    if (result.state === "connected") toast.success(`Signed in to ${target.name}`);
+    target.onSignedIn?.();
+    // Another account's sign-in finished; the status is the running account's.
+    if (result.state === "connected" || target.accountId) toast.success(`Signed in to ${target.name}`);
     else toast.error(`${target.name}: ${result.detail ?? result.state}`);
   };
 
@@ -105,7 +111,7 @@ export function useMcpSignIn(active: boolean) {
         // `engine`: the engine couldn't open a browser, so it falls back to
         // pasting the code (Cust-MCP-Signin #2); otherwise the person chose it.
         const begin = async (engine: boolean) => {
-          const url = await bridgeMcpGatewayBeginAuth(target.bridge, target.name, target.repoRoot);
+          const url = await bridgeMcpGatewayBeginAuth(target.bridge, target.name, target.repoRoot, target.accountId);
           if (!live()) return;
           current.awaitingCode = true;
           current.url = url;
@@ -115,7 +121,7 @@ export function useMcpSignIn(active: boolean) {
         };
         if (options.browser === false) { await begin(false); return; }
         try {
-          const result = await bridgeMcpGatewayAuthorize(target.bridge, target.name, target.repoRoot);
+          const result = await bridgeMcpGatewayAuthorize(target.bridge, target.name, target.repoRoot, target.accountId);
           if (!live()) return;
           localConnected(target, result);
         } catch (error) {
@@ -127,7 +133,7 @@ export function useMcpSignIn(active: boolean) {
         }
         return;
       }
-      const started = await startCloudMcpAuth(target.ownerKey, target.extension, current.abort.signal).catch((error: unknown) => {
+      const started = await startCloudMcpAuth(target.ownerKey, target.extension, current.abort.signal, target.accountId).catch((error: unknown) => {
         // The saved server now says why; its row moves to Needs attention.
         const code = error && typeof error === "object" && "code" in error ? (error as { code?: unknown }).code : null;
         if (typeof code === "string" && CLOUD_SIGN_IN_PROBLEMS.has(code)) cloudMcpCache.invalidate(target.ownerKey);

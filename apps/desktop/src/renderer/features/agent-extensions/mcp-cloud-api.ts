@@ -23,6 +23,9 @@ const choicesSchema = z.object({
    * which keeps this one off for them. Only while both run is on. */
   offByCopy: z.literal(true).optional(),
 });
+const accountSchema = z.object({ id: uuid, label: z.string().nullable(), identity: z.string().nullable(), isDefault: z.boolean(),
+  status: z.enum(["connected", "needs-auth"]) });
+export type CloudMcpAccount = z.infer<typeof accountSchema>;
 /** A person as the control plane names them: you, or a display name (null when they have none). */
 const authorSchema = z.object({ you: z.boolean(), name: z.string().max(512).nullable() });
 const extensionSchema = z.object({
@@ -33,8 +36,7 @@ const extensionSchema = z.object({
   // `reason` (control planes from migration 0322): why the sign-in can't be used.
   oauth: z.object({ status: z.enum(["connected", "needs-auth"]), reason: z.enum(["expired", "client", "redirect"]).optional().catch(undefined) }).optional(),
   // Control planes before member choices (migration 0312) send none of these.
-  accounts: z.array(z.object({ id: uuid, label: z.string().nullable(), identity: z.string().nullable(), isDefault: z.boolean(),
-    status: z.enum(["connected", "needs-auth"]) })).max(64).optional(),
+  accounts: z.array(accountSchema).max(64).optional(),
   ...choicesSchema.partial().shape,
   // The drawer's Source line; control planes before migration 0322 send neither.
   createdAt: z.string().optional(), createdBy: authorSchema.nullable().optional(),
@@ -141,6 +143,59 @@ export const setCloudMcpUsedIn = (key: string, id: string, repository: string, u
 /** The caller's account for one repository; null returns it to the Default. */
 export const setCloudMcpAccountRepository = (key: string, id: string, repository: string, accountId: string | null) =>
   saveCloudMcpChoice(key, id, "account-repositories", { repository, accountId });
+/** The cached rows of this server take the caller's accounts a write answered;
+ * repositories that used a removed account go back to the Default. */
+function cacheCloudMcpAccounts(organizationId: string, id: string, accounts: CloudMcpAccount[]) {
+  const kept = new Set(accounts.map((account) => account.id));
+  for (const listKey of [cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")]) {
+    const listed = cloudMcpCache.getSnapshot(listKey).data;
+    if (!listed?.some((extension) => extension.id === id)) { cloudMcpCache.invalidate(listKey); continue; }
+    cloudMcpCache.setData(listKey, listed.map((extension) => extension.id !== id ? extension : {
+      ...extension, accounts,
+      ...(extension.accountRepositories ? { accountRepositories: extension.accountRepositories.filter((row) => kept.has(row.accountId)) } : {}),
+      // The server's sign-in status is its Default account's.
+      ...(extension.oauth ? { oauth: { status: accounts.find((account) => account.isDefault)?.status ?? "needs-auth" } } : {}),
+    }));
+  }
+}
+const accountsSchema = z.object({ accounts: z.array(accountSchema).max(64) });
+const accountPath = (organizationId: string, id: string, accountId: string) =>
+  `${base(organizationId)}/${uuid.parse(id)}/mcp/accounts/${uuid.parse(accountId)}`;
+/** Adds an account of the caller's on a sign-in server; it needs sign-in. A
+ * control plane before several accounts refuses a second one (`mcp_account_limit`). */
+export async function addCloudMcpAccount(key: string, id: string, label?: string): Promise<CloudMcpAccount> {
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/accounts`, z.object({ account: accountSchema }), {
+    method: "POST", idempotencyKey: crypto.randomUUID(), body: label ? { label } : {},
+  });
+  assertMcpOwnerKey(key);
+  const row = [cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")]
+    .map((listKey) => cloudMcpCache.getSnapshot(listKey).data?.find((extension) => extension.id === id)).find((found) => !!found);
+  cacheCloudMcpAccounts(organizationId, id, [...(row?.accounts ?? []).filter((account) => account.id !== result.account.id), result.account]);
+  return result.account;
+}
+/** Renames an account (`label: null` clears it) or makes it the Default. */
+export async function updateCloudMcpAccount(key: string, id: string, accountId: string, patch: { label?: string | null; isDefault?: true }): Promise<CloudMcpAccount[]> {
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(accountPath(organizationId, id, accountId), accountsSchema, { method: "PATCH", idempotencyKey: crypto.randomUUID(), body: patch });
+  assertMcpOwnerKey(key); cacheCloudMcpAccounts(organizationId, id, result.accounts);
+  return result.accounts;
+}
+/** Removes an account with its sign-in. The only account is refused with
+ * `mcp_account_only`: sign out of it instead (`signOutCloudMcpAccount`). */
+export async function removeCloudMcpAccount(key: string, id: string, accountId: string): Promise<CloudMcpAccount[]> {
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(accountPath(organizationId, id, accountId), accountsSchema, { method: "DELETE", idempotencyKey: crypto.randomUUID(), body: {} });
+  assertMcpOwnerKey(key); cacheCloudMcpAccounts(organizationId, id, result.accounts);
+  return result.accounts;
+}
+/** Signs an account out; it stays, needing sign-in. */
+export async function signOutCloudMcpAccount(key: string, id: string, accountId: string): Promise<CloudMcpAccount[]> {
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(`${accountPath(organizationId, id, accountId)}/sign-in`, accountsSchema, { method: "DELETE", idempotencyKey: crypto.randomUUID(), body: {} });
+  assertMcpOwnerKey(key); cacheCloudMcpAccounts(organizationId, id, result.accounts);
+  return result.accounts;
+}
 const probeSchema = z.object({ status: z.enum(["connected", "needs-auth", "failed"]), stages: z.array(z.object({ stage: z.enum(["validation", "transport", "initialize", "tools"]), status: z.enum(["passed", "failed", "needs-auth"]) })), toolCount: z.number().optional(), tools: z.array(z.string()).max(1024).optional(), message: z.string().optional() });
 export async function probeCloudMcp(key: string, config: RawServer, secrets: McpSecretChanges, initial: CloudMcpExtension | null, signal: AbortSignal) {
   const organizationId = assertMcpOwnerKey(key);
@@ -150,10 +205,12 @@ export async function probeCloudMcp(key: string, config: RawServer, secrets: Mcp
   assertMcpOwnerKey(key);
   return result;
 }
-export async function startCloudMcpAuth(key: string, initial: CloudMcpExtension, signal: AbortSignal) {
+/** `accountId`: one of the caller's accounts on this server to sign in; none is the Default. */
+export async function startCloudMcpAuth(key: string, initial: CloudMcpExtension, signal: AbortSignal, accountId?: string) {
   const organizationId = assertMcpOwnerKey(key);
   const result = await cloudAccountRequest(`${base(organizationId)}/mcp/oauth/start`, z.object({ attemptId: uuid, authorizationUrl: z.string().url(), expiresAt: z.number().int().positive() }), {
-    body: { config: initial.config, extensionId: initial.id, expectedRevision: initial.revision }, idempotencyKey: crypto.randomUUID(),
+    body: { config: initial.config, extensionId: initial.id, expectedRevision: initial.revision, ...(accountId ? { accountId: uuid.parse(accountId) } : {}) },
+    idempotencyKey: crypto.randomUUID(),
   }, { signal });
   assertMcpOwnerKey(key);
   return result;

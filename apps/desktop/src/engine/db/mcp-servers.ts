@@ -428,6 +428,12 @@ export function listMcpAccounts(serverId: string): McpAccountRecord[] {
   ).map(toAccount);
 }
 
+/** The server an account belongs to, or null when there is no such account. */
+export function mcpAccountServerId(accountId: string): string | null {
+  const row = openZerosDb().prepare("SELECT server_id FROM mcp_accounts WHERE id = ?").get(accountId) as { server_id: string } | undefined;
+  return row?.server_id ?? null;
+}
+
 function makeDefault(db: Database.Database, account: AccountRow): void {
   // Clear first: the partial unique index allows one default at any moment.
   db.prepare(

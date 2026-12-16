@@ -41,7 +41,8 @@ import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory 
 import { prefetchExtensions } from "../extensions-cache";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, setCloudMcpRequired } from "../mcp-cloud-api";
+import { addCloudMcpAccount, cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, removeCloudMcpAccount, setCloudMcpRequired, signOutCloudMcpAccount, updateCloudMcpAccount } from "../mcp-cloud-api";
+import type { McpAccountsActions } from "./mcp-accounts-section";
 import { GithubConnectionRequiredError } from "../github-connection-error";
 import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
@@ -77,6 +78,7 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
+import { changeLocalMcpAccount, localAccountServerId, refreshLocalMcpAccounts, useLocalMcpAccounts, type LocalMcpAccountChange } from "./mcp-local-accounts";
 import { attentionText, cloudMcpCallbackUrl, localUsedInChoices, mcpSourceText, moveNameClash, thisComputerOnly, toolText } from "./mcp-drawer-model";
 import {
   canSwitchLocalUsedIn,
@@ -678,6 +680,62 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (!cloud.repositoryKey || !viewRepository) throw new Error("Sign in to change this server.");
     await setRepositoryAccount(cloud.repositoryKey, row, viewRepository, accountId);
   }, "Couldn’t change the account for this repository.");
+  // A Zeros server's own accounts (Cust-MCP-Accounts): add and sign in,
+  // sign in again, Make default, rename, remove or sign the only one out,
+  // and the repositories each one is used for. Each person has their own.
+  const accountActions = (row: McpRow): McpAccountsActions | undefined => {
+    if (row.storage === "local" || row.storage === "repo-local") return localAccountActions(row);
+    const ownerKey = cloud.key, extension = row.cloud;
+    if (row.storage !== "cloud" || !ownerKey || !extension) return undefined;
+    const signInAccount = (accountId: string) => {
+      const target = signInTarget(row);
+      if (target?.kind === "cloud") void signIn.signIn({ ...target, extension, accountId });
+    };
+    const repositoryKey = cloud.repositoryKey;
+    return {
+      onSignIn: signInAccount,
+      onAdd: () => void run(async () => { signInAccount((await addCloudMcpAccount(ownerKey, extension.id)).id); }, "Couldn’t add an account."),
+      onMakeDefault: (accountId) => void run(async () => { await updateCloudMcpAccount(ownerKey, extension.id, accountId, { isDefault: true }); },
+        "Couldn’t change the default account."),
+      onRename: (accountId, label) => void run(async () => { await updateCloudMcpAccount(ownerKey, extension.id, accountId, { label }); }, "Couldn’t rename this account."),
+      onRemove: (accountId) => void run(async () => { await removeCloudMcpAccount(ownerKey, extension.id, accountId); }, "Couldn’t remove this account."),
+      onSignOut: (accountId) => void run(async () => { await signOutCloudMcpAccount(ownerKey, extension.id, accountId); }, "Couldn’t sign out of this account."),
+      // Ticking moves the repository here; clearing returns it to the Default.
+      ...(repositoryKey && !row.repository ? {
+        onRepository: (accountId: string, repository: string, use: boolean) => void run(async () => {
+          const fallback = extension.accounts?.find((account) => account.isDefault)?.id;
+          if (!use && !fallback) return;
+          await setRepositoryAccount(repositoryKey, row, repository, use ? accountId : fallback!);
+        }, "Couldn’t change the account for this repository."),
+      } : {}),
+    };
+  };
+  // A This computer sign-in server's accounts in the local store: the same
+  // list, with this computer's repositories; sign-in runs through the gateway.
+  const localAccountActions = (row: McpRow): McpAccountsActions | undefined => {
+    const source = row.repoRoot ? repoLocal : local;
+    const id = localAccountServerId(row.server, source.inLocalStore), bridge = source.bridge, execution = source.execution;
+    if (!id || !bridge) return undefined;
+    const change = async (input: LocalMcpAccountChange) => {
+      const added = await changeLocalMcpAccount(bridge, execution, id, input);
+      source.refreshGateway();
+      return added;
+    };
+    const signInAccount = (accountId: string) => {
+      const target = signInTarget(row);
+      if (target?.kind === "local") void signIn.signIn({ ...target, accountId, onSignedIn: () => refreshLocalMcpAccounts(execution, id) });
+    };
+    return {
+      onSignIn: signInAccount,
+      onAdd: () => void run(async () => { const added = await change({ action: "add" }); if (added) signInAccount(added); }, "Couldn’t add an account."),
+      onMakeDefault: (accountId) => void run(async () => { await change({ action: "makeDefault", accountId }); }, "Couldn’t change the default account."),
+      onRename: (accountId, label) => void run(async () => { await change({ action: "rename", accountId, label }); }, "Couldn’t rename this account."),
+      onRemove: (accountId) => void run(async () => { await change({ action: "remove", accountId }); }, "Couldn’t remove this account."),
+      onSignOut: (accountId) => void run(async () => { await change({ action: "signOut", accountId }); }, "Couldn’t sign out of this account."),
+      onRepository: (accountId, repoId, use) => void run(async () => { await change({ action: "repository", accountId, repoId, use }); },
+        "Couldn’t change the account for this repository."),
+    };
+  };
   // The switch on a repository list row (D83): Used in for this repository,
   // with Undo. The row keeps its place; the switch moves at once.
   const [switching, setSwitching] = useState<{ key: string; used: boolean } | null>(null);
@@ -809,6 +867,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const openLocalSource = openRow && (openRow.storage === "local" || openRow.storage === "repo-local") ? (openRow.repoRoot ? repoLocal : local) : null;
   // Gateway-managed servers (sign-in, API key) report through the gateway. A
   // check never runs a command (the engine's probe refuses STDIO): a chat starts it.
+  const openLocalAccountsId = openRow && openLocalSource ? localAccountServerId(openRow.server, openLocalSource.inLocalStore) : null;
+  const openLocalAccounts = useLocalMcpAccounts(openLocalSource?.bridge ?? null, openLocalSource?.execution ?? "", mcpActive ? openLocalAccountsId : null);
   const localCheckable = !!openLocalSource && !!openRow && openRow.server.auth !== "oauth" && openRow.server.auth !== "header"
     && transportOf(openRow.server) !== "stdio";
   const localCheckKey = localCheckable && openLocalSource.statusKey ? mcpConnectionKey(openLocalSource.statusKey, openRow.server) : null;
@@ -1335,6 +1395,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             moveDestination={moveDestination(openRow)}
             repository={viewRepository}
             repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
+            localAccounts={openLocalAccountsId ? openLocalAccounts.data ?? null : null}
             localUsedIn={localUsedIn && canSwitchLocalUsedIn(openRow) ? localUsedInChoices(asString(openRow.server.name), projects, localUsedIn.off) : null}
             waitingForCode={noBrowserHere}
             callbackUrl={openRow.storage === "cloud" ? cloudMcpCallbackUrl() : openLocalSource?.callbackUrl ?? null}
@@ -1374,6 +1435,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               ...(openRow.storage === "cloud" && !openRow.repository ? { onUsedIn: (repository: string, used: boolean) => changeUsedIn(openRow, repository, used) }
                 : localUsedIn && canSwitchLocalUsedIn(openRow) ? { onUsedIn: (repoRoot: string, used: boolean) => changeLocalUsedIn(openRow, repoRoot, used) } : {}),
               ...(openRow.storage === "cloud" && viewRepository ? { onRepositoryAccount: (accountId: string) => changeRepositoryAccount(openRow, accountId) } : {}),
+              ...(accountActions(openRow) ? { accounts: accountActions(openRow)! } : {}),
             }}
           />
         ) : addOpen ? (

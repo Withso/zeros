@@ -55,6 +55,8 @@ import {
   type UsedInChoice,
 } from "./mcp-drawer-model";
 import { McpLogo } from "./mcp-logo";
+import { McpAccountsList, type McpAccountsActions } from "./mcp-accounts-section";
+import type { LocalMcpAccounts } from "./mcp-local-accounts";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
 import { toast } from "../../../shared/ui/primitives/elements";
@@ -164,6 +166,10 @@ export interface McpServerDrawerActions {
   onUsedIn?: (repository: string, used: boolean) => void;
   /** A repository view: the account this repository signs in with. */
   onRepositoryAccount?: (accountId: string) => void;
+  /** A Myself or organization server's own accounts, or a This computer
+   * server's (Cust-MCP-Accounts): the list with its ··· menu and Add account,
+   * in place of one sign-in row. */
+  accounts?: McpAccountsActions;
 }
 
 /** The organization's repositories for Used in; `data` is undefined until read. */
@@ -235,7 +241,7 @@ function ClientIdentityFix({ row, name, organizationName, callbackUrl, disabled,
   );
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, waitingForCode = false, lastCheck, callbackUrl = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -261,6 +267,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** The repository view the drawer opened from, if any. */
   repository?: string | null;
   repositories?: McpDrawerRepositories;
+  /** A This computer sign-in server's accounts in the local store, once read. */
+  localAccounts?: LocalMcpAccounts | null;
   /** A This computer server for every repository: Used in over the repositories on this Mac (D45, D85). Null
    * where it doesn't apply, or while This computer servers still come from settings files. */
   localUsedIn?: readonly UsedInChoice[] | null;
@@ -326,6 +334,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const usedInText = thisComputerUsedIn ? usedInChoicesSummary(thisComputerUsedIn) : usedInSummary(cloudUsedIn ?? []);
   const matchingRepos = repoQuery.trim() ? repoChoices.filter((choice) => choice.label.toLowerCase().includes(repoQuery.trim().toLowerCase())) : repoChoices;
   const account = oauth && repository && row.storage === "cloud" ? repositoryAccountChoice(row.cloud, repository) : null;
+  // The person's own accounts on a Zeros server, or a This computer server's in the local store, once there is one.
+  const accountList = !oauth || !actions.accounts ? null : row.storage === "cloud" ? row.cloud?.accounts ?? null : localAccounts?.accounts ?? null;
+  const ownAccounts = accountList?.length ? accountList : null;
+  const accountChoices = row.storage === "cloud" ? row.cloud?.accountRepositories ?? [] : localAccounts?.accountRepositories ?? [];
+  const accountRepositories = row.storage === "cloud" ? repositories : localAccounts ? { data: localAccounts.repositories, error: null } : undefined;
   // The move waits for an inline confirm; null when none is open.
   const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
   const [moving, setMoving] = useState(false);
@@ -742,7 +755,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           // An organization server: each member signs in with their own
           // account. Admins read that (Cust-MCP-Roles #1) and sign in only
           // while they aren't; members manage theirs (Cust-MCP-Roles #2).
-          <Section title={!shared ? "Account" : member ? "Your account" : "Accounts"}
+          <Section title={ownAccounts ? (member ? "Your accounts" : "Accounts") : !shared ? "Account" : member ? "Your account" : "Accounts"}
+            meta={ownAccounts ? String(ownAccounts.length) : undefined}
             hint={member ? "Each member signs in with their own account." : undefined}>
             <SettingsList>
               {shared && !member ? (
@@ -750,7 +764,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   <Badge variant="neutral" className="font-normal" data-mcp-each-member="">Required</Badge>
                 </SettingsRow>
               ) : null}
-              {shared && !member && !signingIn && row.status.label === "Connected" ? null : (
+              {ownAccounts && !signingIn ? null : shared && !member && !signingIn && row.status.label === "Connected" ? null : (
                 <SettingsRow label={accountText}>
                   {!signingIn && actions.onSignInWithoutBrowser && row.status.action === "connect" ? (
                     <Button variant="ghost" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignInWithoutBrowser}>Without a browser</Button>
@@ -758,7 +772,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   {accountAction}
                 </SettingsRow>
               )}
-              {confirmSignOut && actions.onSignOut && row.status.label === "Connected" && !signingIn ? (
+              {ownAccounts && actions.accounts ? (
+                <McpAccountsList name={name} accounts={ownAccounts} chosen={accountChoices}
+                  {...(accountRepositories ? { repositories: accountRepositories } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
+                  actions={actions.accounts} />
+              ) : confirmSignOut && actions.onSignOut && row.status.label === "Connected" && !signingIn ? (
                 <div role="group" aria-label={`Sign out of ${name}?`} className="flex flex-col gap-2 py-3">
                   <p className="text-fg2 m-0 text-xs leading-4.5">
                     {onlyAccount ? `This is ${name}’s only account. ` : ""}Agents lose its tools until you sign in again.

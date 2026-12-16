@@ -25,7 +25,7 @@ const PROJECT_MUTATIONS = new Set([
 ]);
 
 const SETTINGS_MUTATIONS = new Set([
-  "mcp.saveServer", "mcp.deleteServer", "mcp.restoreServer", "mcp.moveToCloud", "mcp.setUsedIn",
+  "mcp.saveServer", "mcp.deleteServer", "mcp.restoreServer", "mcp.moveToCloud", "mcp.account", "mcp.setUsedIn",
   "settings.syncPreferences",
   "settings.syncAgentPreferences",
   "skills.saveZeros",

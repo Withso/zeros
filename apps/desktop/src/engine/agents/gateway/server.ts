@@ -99,6 +99,12 @@ function isUnauthorizedTransport(error: unknown): boolean {
 }
 
 /** Per-backend connection state, for the Settings UI status pill. */
+/** Signs in one account of a This computer server: `credentialKey` is its vault entry, `siblings` the server's accounts. */
+export interface GatewayAccountSignIn {
+  credentialKey: string;
+  siblings: ReadonlySet<string>;
+}
+
 export interface GatewayBackendStatus {
   name: string;
   url: string;
@@ -640,10 +646,16 @@ export class McpGateway {
     } finally { catalog.refreshing = false; }
   }
 
-  private startAuthorization(backendName: string, headless: boolean) {
+  private startAuthorization(backendName: string, headless: boolean, account?: GatewayAccountSignIn) {
     if (this.authFlight) throw new Error("Another MCP sign-in is already in progress.");
-    const backend = this.backendList.find((b) => b.name === backendName);
-    if (!backend || backend.auth !== "oauth" || backend.authorization) throw new Error("Connect this server from its MCP settings page.");
+    const running = this.backendList.find((b) => b.name === backendName);
+    if (!running || running.auth !== "oauth" || running.authorization) throw new Error("Connect this server from its MCP settings page.");
+    // Another account of the same server signs in under its own vault entry; the running backend's key must be one
+    // of that server's accounts, so a name never redirects a sign-in into another server's entry.
+    if (account && (!running.credentialKey || !account.siblings.has(running.credentialKey) || !account.siblings.has(account.credentialKey))) {
+      throw new Error("This account no longer belongs to this server. Reopen its settings and try again.");
+    }
+    const backend = account ? { ...running, credentialKey: account.credentialKey } : running;
     const provider = this.providerFor(backend);
     provider.setInteractive(!headless);
     const abort = new AbortController();
@@ -701,11 +713,16 @@ export class McpGateway {
     };
   }
 
-  async authorize(backendName: string): Promise<GatewayBackendStatus> {
-    const flight = this.startAuthorization(backendName, false);
+  /** Sign-in flights lock their own vault entry: another account's flight runs beside the running backend. */
+  private runOnFlight<T>(flight: NonNullable<McpGateway["authFlight"]>, fn: () => Promise<T>): Promise<T> {
+    return this.vault.exclusive(flight.backend.credentialKey ?? canonicalResourceUri(flight.backend.url), fn);
+  }
+
+  async authorize(backendName: string, account?: GatewayAccountSignIn): Promise<GatewayBackendStatus> {
+    const flight = this.startAuthorization(backendName, false, account);
     let callbackError: string | null = null;
     try {
-      try { await this.runOnBackend(flight.backend.name, () => this.connectBackend(flight.client, flight.transport)); }
+      try { await this.runOnFlight(flight, () => this.connectBackend(flight.client, flight.transport)); }
       catch (error) {
         if (!(error instanceof UnauthorizedError)) throw error;
         const query = await flight.callback;
@@ -714,7 +731,7 @@ export class McpGateway {
         if (callbackError) throw new Error("MCP authorization was denied.");
         const code = query.get("code");
         if (!code || query.get("state") !== flight.provider.expectedState) throw new Error("Invalid MCP authorization callback.");
-        await this.runOnBackend(flight.backend.name, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
+        await this.runOnFlight(flight, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
       }
       // The browser page can say it's signed in while the server reconnects (D35).
       flight.settle(true);
@@ -739,11 +756,11 @@ export class McpGateway {
     await this.connectBackends(this.backendList);
   }
 
-  async beginAuthorize(backendName: string): Promise<{ authorizationUrl: string }> {
-    const flight = this.startAuthorization(backendName, true);
+  async beginAuthorize(backendName: string, account?: GatewayAccountSignIn): Promise<{ authorizationUrl: string }> {
+    const flight = this.startAuthorization(backendName, true, account);
     try {
       try {
-        await this.runOnBackend(flight.backend.name, () => this.connectBackend(flight.client, flight.transport));
+        await this.runOnFlight(flight, () => this.connectBackend(flight.client, flight.transport));
         throw new Error("This server is already authorized.");
       } catch (error) { if (!(error instanceof UnauthorizedError)) throw error; }
       this.assertFlight(flight);
@@ -765,7 +782,7 @@ export class McpGateway {
     try {
       const { code, state } = parseAuthorizationCode(pasted);
       if (state && state !== flight.provider.expectedState) throw new Error("Authorization state mismatch — start sign-in again.");
-      await this.runOnBackend(flight.backend.name, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
+      await this.runOnFlight(flight, async () => { this.assertFlight(flight); await flight.transport.finishAuth(code); });
       this.signInProblems.delete(flight.backend.name);
       return await this.finishAuthorization(flight);
     } catch (error) {

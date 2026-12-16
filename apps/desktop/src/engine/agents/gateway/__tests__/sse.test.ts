@@ -270,6 +270,23 @@ describe("MCP gateway explicit SSE", () => {
     expect(resumed.getStatuses()[0]?.state).toBe("connected");
   });
 
+  it("signs another account in under its own vault entry and refuses a key outside the server's accounts (Cust-MCP-Accounts)", async () => {
+    const backend = await sseBackend(true);
+    const vault = new OAuthVault();
+    const gw = gateway(vault);
+    const running = JSON.stringify(["mcp-account", "first"]), other = JSON.stringify(["mcp-account", "second"]);
+    await gw.start([{ name: "reports", transport: "sse", url: backend.url, auth: "oauth", clientId: "public-client", source: "user", credentialKey: running }]);
+    await expect(gw.beginAuthorize("reports", { credentialKey: other, siblings: new Set([other]) })).rejects.toThrow(/no longer belongs/);
+    await expect(gw.beginAuthorize("reports", { credentialKey: JSON.stringify(["mcp-account", "stranger"]), siblings: new Set([running, other]) }))
+      .rejects.toThrow(/no longer belongs/);
+    await gw.beginAuthorize("reports", { credentialKey: other, siblings: new Set([running, other]) });
+    await gw.completeAuthorize("reports", "fixture-code");
+    expect(vault.readEntry(other)?.tokens?.access_token).toBeTruthy();
+    expect(vault.readEntry(running)?.tokens).toBeUndefined();
+    // The running account was not signed in.
+    expect(gw.getStatuses()[0]?.state).toBe("needs-auth");
+  });
+
   it("aborts cancellation during a token exchange and keeps the vault empty", async () => {
     const backend = await sseBackend(true);
     const vault = new OAuthVault();
