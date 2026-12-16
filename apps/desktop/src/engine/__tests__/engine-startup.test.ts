@@ -61,7 +61,7 @@ function fixture() {
     startGateway: vi.fn(), writePortFile: vi.fn(), gatewayReloadChain: Promise.resolve(),
     scopedMcpGateways: { stop: vi.fn() }, mcpCallback: { stop: vi.fn() },
     mcpHost: { close: vi.fn() }, vaultConfirmation: { close: vi.fn() },
-    launchedMcp: { stop: vi.fn() }, organizationMcp: { reset: vi.fn() },
+    launchedMcp: { stop: vi.fn() }, mcpServerRoutes: { stop: vi.fn() }, organizationMcp: { reset: vi.fn() },
     mcpProbes: new Map<string, AbortController>(),
     pendingPermissionRequests: new Map(),
     agents: { revokeSessionTools: vi.fn(), dispose: vi.fn() },

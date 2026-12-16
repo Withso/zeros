@@ -2,6 +2,7 @@ import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
+import { McpServerRoutes } from "./agents/gateway/server-routes";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
@@ -858,6 +859,8 @@ export class ZerosEngine {
   });
   private vaultTransactionCount = 0;
   private readonly launchedMcp: LaunchedMcpServers;
+  /** Task 9 per-server gateway routes; listens only once a chat is routed. */
+  private readonly mcpServerRoutes = new McpServerRoutes();
   private readonly mcpProbes = new Map<string, AbortController>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
@@ -2284,6 +2287,7 @@ export class ZerosEngine {
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
     });
     this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
+    this.agents.setMcpServerRoutes(this.mcpServerRoutes);
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
@@ -3239,6 +3243,7 @@ export class ZerosEngine {
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
     this.vaultConfirmation.close();
+    await settle(() => this.mcpServerRoutes.stop());
     await settle(() => this.launchedMcp.stop());
     await settle(() => this.organizationMcp.reset());
     for (const abort of this.mcpProbes.values()) abort.abort();
