@@ -23,6 +23,7 @@ import {
 
 import { McpServerRoutes, MCP_ROUTE_CAPABILITY_ENV, type McpRouteSpec } from "../server-routes";
 import { childProcessLauncher, type McpProcessLauncher } from "../process-transport";
+import { McpServerLogs } from "../server-logs";
 import { gatewaySchemaDialectUrl } from "../capability";
 import type { McpServerRegistration } from "../../types";
 
@@ -363,10 +364,10 @@ describe("McpServerRoutes: command servers, one process per chat", () => {
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
   };
-  const counting = () => {
+  const counting = (logs?: McpServerLogs) => {
     const launches: string[] = [];
     const launcher: McpProcessLauncher = (spec, signal) => { launches.push(spec.cwd); return childProcessLauncher(spec, signal); };
-    const routes = new McpServerRoutes({ launchProcess: launcher });
+    const routes = new McpServerRoutes({ launchProcess: launcher, ...(logs ? { logs } : {}) });
     cleanups.push(() => routes.stop());
     return { routes, launches };
   };
@@ -434,6 +435,29 @@ describe("McpServerRoutes: command servers, one process per chat", () => {
 
     await routes.release("chat-a");
     await expect.poll(() => alive(pid), { timeout: 5_000 }).toBe(false);
+  });
+
+  it("keeps a command server's output and why it couldn't start for Customize, masked", async () => {
+    const logs = new McpServerLogs(null);
+    const { routes } = counting(logs);
+    const env: Record<string, string> = {};
+    const cwd = folder("a");
+    const [crash, working] = await routes.admit("chat-a", [command(cwd, { name: "crash" }, ["crash"]), command(cwd)], env);
+    logs.recordFailure("notes", "An earlier start failed.");
+
+    await expect(agent(crash!, env)).rejects.toThrow();
+    const client = await agent(working!, env);
+    cleanups.push(() => client.close());
+    await whoami(client);
+    await expect.poll(() => logs.list().find((entry) => entry.name === "notes")?.log?.lines).toEqual(["notes ready"]);
+    const entries = Object.fromEntries(logs.list().map((entry) => [entry.name, entry]));
+    expect(entries.crash).toMatchObject({
+      failure: { detail: "The command exited with code 1.", lines: ["npm ERR! auth •••• rejected"] },
+      log: { lines: ["npm ERR! auth •••• rejected"] },
+    });
+    // A server that started since no longer shows its earlier failure.
+    expect(entries.notes?.failure).toBeUndefined();
+    expect(JSON.stringify(logs.list())).not.toContain("s3cret-value-123");
   });
 
   it("stops a server that floods its output, and a crashing one fails only its own route", async () => {
