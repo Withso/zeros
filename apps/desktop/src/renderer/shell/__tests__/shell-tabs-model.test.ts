@@ -56,6 +56,18 @@ describe("followShellDestination", () => {
     expect(state.activeId).toBe("n");
   });
 
+  it("opens cloud workspace tabs and Settings at the end, the same as Local ones", () => {
+    const cloudA = ws("cloud://org-1/ws-a");
+    const cloudB = ws("cloud://org-1/ws-b");
+    let state = open(cloudA, ws("/local"));
+    state = { ...state, activeId: "t1" };
+    state = followShellDestination(state, cloudB, { newTab: true, layout, makeId: () => "n" });
+    expect(kinds(state)).toEqual(["cloud://org-1/ws-a", "/local", "cloud://org-1/ws-b"]);
+    state = { ...state, activeId: "t1" };
+    state = followShellDestination(state, { kind: "settings" }, { layout, makeId: () => "s" });
+    expect(kinds(state)).toEqual(["cloud://org-1/ws-a", "/local", "cloud://org-1/ws-b", "settings"]);
+  });
+
   it("gives Settings its own tab and returns to the tab it came from", () => {
     let state = open(ws("/a"), ws("/b"));
     state = { ...state, activeId: "t1" };

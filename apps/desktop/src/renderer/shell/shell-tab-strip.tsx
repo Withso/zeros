@@ -76,52 +76,89 @@ const TAB_MOVE_MS = 200;
 const TAB_REORDER_MS = 150;
 const TAB_EASE_MOVE = "cubic-bezier(0.4, 0, 0.2, 1)";
 
+/** Tags the strip's own animations so a later change can settle them. */
+const TAB_MOTION_ID = "shell-tab-motion";
+
+/** Each shown tab's left edge against the list, with no motion running. */
+function measureTabs(node: HTMLElement): Map<string, number> {
+  const origin = node.getBoundingClientRect().left;
+  const positions = new Map<string, number>();
+  for (const element of node.querySelectorAll<HTMLElement>("[data-shell-tab-id]")) {
+    positions.set(element.dataset.shellTabId!, element.getBoundingClientRect().left - origin);
+  }
+  return positions;
+}
+
+function tabMotions(node: HTMLElement): Animation[] {
+  return node.getAnimations({ subtree: true }).filter((animation) => animation.id === TAB_MOTION_ID);
+}
+
 /** Animates the tab list when its tabs change: new tabs grow in, the rest
  * slide from where they were (FLIP, measured against the list so a sidebar
- * slide or a window resize never reads as a move). The first paint, an
- * organization switch and Reduce Motion stay instant. */
-function useTabStripMotion(list: { current: HTMLDivElement | null }, ids: readonly string[], dragging: string | null): void {
+ * slide never reads as a move). Only a change to the tabs themselves moves
+ * anything: a tab that comes out of the overflow on a resize just appears.
+ * The first paint, an organization switch and Reduce Motion stay instant. */
+function useTabStripMotion(
+  list: { current: HTMLDivElement | null },
+  shownIds: readonly string[],
+  tabIds: readonly string[],
+  dragging: string | null,
+): void {
   const positions = useRef<Map<string, number> | null>(null);
-  const key = ids.join("\n");
+  const tabs = useRef<string | null>(null);
+  const shownKey = shownIds.join("\n");
+  const tabsKey = tabIds.join("\n");
+  // A resize moves tabs without changing them: keep the baseline current so
+  // the next change slides from where the tabs really sat.
   useLayoutEffect(() => {
     const node = list.current;
     if (!node) return;
-    const origin = node.getBoundingClientRect().left;
-    const next = new Map<string, number>();
-    const elements = new Map<string, HTMLElement>();
-    for (const element of node.querySelectorAll<HTMLElement>("[data-shell-tab-id]")) {
-      const id = element.dataset.shellTabId!;
-      next.set(id, element.getBoundingClientRect().left - origin);
-      elements.set(id, element);
-    }
+    const observer = new ResizeObserver(() => {
+      if (positions.current && tabMotions(node).length === 0) positions.current = measureTabs(node);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [list]);
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (!node) return;
+    // Settle motion still running, so every position is a resting one rather
+    // than a point partway through a transform.
+    for (const animation of tabMotions(node)) animation.finish();
+    const next = measureTabs(node);
     const before = positions.current;
+    const beforeTabs = tabs.current;
     positions.current = next;
-    if (!before || prefersReducedMotion()) return;
+    tabs.current = tabsKey;
+    if (!before || beforeTabs === null || beforeTabs === tabsKey || prefersReducedMotion()) return;
+    const known = new Set(beforeTabs.split("\n"));
     const kept = [...next.keys()].filter((id) => before.has(id));
     if (kept.length === 0) return;
-    const reordered = kept.length === before.size && kept.length === next.size;
+    const reordered = tabIds.length === known.size && tabIds.every((id) => known.has(id));
     const duration = reordered ? TAB_REORDER_MS : TAB_MOVE_MS;
-    const easing = TAB_EASE_MOVE;
-    for (const [id, element] of elements) {
+    const options = { duration, easing: TAB_EASE_MOVE, id: TAB_MOTION_ID };
+    for (const element of node.querySelectorAll<HTMLElement>("[data-shell-tab-id]")) {
+      const id = element.dataset.shellTabId!;
       if (id === dragging) continue;
       const was = before.get(id);
       if (was === undefined) {
+        if (known.has(id)) continue;
         element.animate(
           [
             { opacity: 0, maxWidth: "0px", minWidth: "0px", paddingLeft: "0px", paddingRight: "0px" },
             { opacity: 1, maxWidth: `${element.getBoundingClientRect().width}px`, minWidth: "0px" },
           ],
-          { duration, easing },
+          options,
         );
         continue;
       }
       const delta = was - next.get(id)!;
       if (Math.abs(delta) < 0.5) continue;
-      element.animate([{ transform: `translateX(${delta}px)` }, { transform: "translateX(0)" }], { duration, easing });
+      element.animate([{ transform: `translateX(${delta}px)` }, { transform: "translateX(0)" }], options);
     }
     // Keys only: a re-render with the same tabs measures nothing new.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [shownKey, tabsKey]);
 }
 
 const TAB_CLS =
@@ -188,7 +225,8 @@ export function ShellTabStrip() {
   const drag = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const shownIds = useMemo(() => shown.map((tab) => tab.id), [shown]);
-  useTabStripMotion(listRef, shownIds, dragging);
+  const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs]);
+  useTabStripMotion(listRef, shownIds, tabIds, dragging);
   const onPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>, id: string) => {
     if (event.button !== 0 || (event.target as Element).closest("button")) return;
     drag.current = { id, startX: event.clientX, moved: false };
