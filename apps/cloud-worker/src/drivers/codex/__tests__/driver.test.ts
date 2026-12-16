@@ -36,6 +36,17 @@ describe("Codex driver with an offline app-server process", () => {
     expect(JSON.parse(prose(events))).toEqual({ config: 'review_model="repo-review"', target: { type: "uncommittedChanges" } });
   });
 
+  it("runs a native review at the repository's review effort, then restores the chat's", async () => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, effort: "low", reviewModel: "repo-review", reviewEffort: "high" });
+    await driver.prompt(content("/review"));
+    expect(JSON.parse(prose(events)).settings).toEqual([{ threadId: expect.any(String), effort: "high" }]);
+    events.length = 0;
+    await driver.prompt(content("/review"));
+    expect(JSON.parse(prose(events)).settings.slice(1)).toEqual([
+      { threadId: expect.any(String), effort: "low", serviceTier: null }, { threadId: expect.any(String), effort: "high" }]);
+  });
+
   it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
     const { driver, events } = setup({ modelListUnavailable: true });
     const onLog = vi.fn();

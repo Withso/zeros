@@ -572,6 +572,26 @@ describe("Claude fallback model persistence", () => {
       expect(mock.control.models).toEqual(["claude-opus-5", "claude-sonnet-5"]);
     } finally { await adapter.dispose(); }
   });
+  it("runs a repository Claude review at its review effort and Fast, then restores the chat's", async () => {
+    const mock = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        ANTHROPIC_MODEL: "claude-sonnet-5", ZEROS_THINKING_EFFORT: "low",
+        ZEROS_REVIEW_MODEL: "claude-opus-5", ZEROS_REVIEW_EFFORT: "high", ZEROS_REVIEW_FAST: "1",
+      } });
+      for (const [index, text] of ["/review", "Continue"].entries()) {
+        const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock(text)] });
+        await vi.waitFor(() => expect(mock.inputsSeen).toHaveLength(index + 1));
+        mock.push({ type: "result", subtype: "success", result: "Done", uuid: "result-" + index });
+        await turn;
+      }
+      expect(mock.control.flags.map(({ effortLevel, fastMode }) => ({ effortLevel, fastMode }))).toEqual([
+        { effortLevel: "high", fastMode: true },
+        { effortLevel: "low", fastMode: false },
+      ]);
+    } finally { await adapter.dispose(); }
+  });
   it("ignores retired app fallback and budget settings, including legacy config updates", async () => {
     const mock = makePushableQuery();
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
@@ -1247,7 +1267,7 @@ function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: u
   const inputsSeen: Msg[] = [];
   const output: Msg[] = [];
   const captured: Array<Record<string, unknown>> = [];
-  const control = { closes: 0, models: [] as string[], modes: [] as string[] };
+  const control = { closes: 0, models: [] as string[], modes: [] as string[], flags: [] as Array<Record<string, unknown>> };
   let wakeOutput: (() => void) | null = null;
   let open = true;
   let streamFailure: unknown;
@@ -1300,7 +1320,7 @@ function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: u
     query.stopTask = async () => {};
     query.setPermissionMode = async (mode: string) => { control.modes.push(mode); await opts?.setPermissionMode?.(mode); };
     query.setModel = async (model: string) => { control.models.push(model); await opts?.setModel?.(model); };
-    query.applyFlagSettings = async () => {};
+    query.applyFlagSettings = async (settings: Record<string, unknown>) => { control.flags.push(settings); };
     query.supportedModels = async () => [];
     query.supportedCommands = async () => [];
     if (opts?.getContextUsage) query.getContextUsage = opts.getContextUsage;

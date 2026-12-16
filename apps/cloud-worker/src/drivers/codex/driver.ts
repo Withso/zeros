@@ -206,13 +206,31 @@ export class CodexDriver implements Driver {
     const turn: Turn = { review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
       fastTier: this.selectedFastTier(this.model), stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn; this.prompting = true;
+    const reviewSettings = review ? this.reviewSettings() : undefined;
     try {
+      // An older native without the method reviews at the chat's settings.
+      if (reviewSettings) await this.rpc!.request("thread/settings/update", reviewSettings).catch(() => {});
       this.dispatchTurn(turn, true);
       const response = await promise;
       // Native cancellation can leave independent work. Stop closes inventory before interrupting.
       await this.inventory?.afterTurn();
       return response;
-    } finally { this.prompting = false; }
+    } finally {
+      this.prompting = false;
+      // Every turn/start also sends the chat's effort and tier, so a failed restore is corrected next turn.
+      if (reviewSettings) await this.rpc?.request("thread/settings/update",
+        { threadId: this.nativeSessionId, effort: this.effort ?? null, serviceTier: null }).catch(() => {});
+    }
+  }
+
+  /** The repository's review effort and Fast, applied only with its own Codex review model. */
+  private reviewSettings(): { threadId: string; effort?: string; serviceTier?: string } | undefined {
+    const model = this.input?.reviewModel;
+    if (!model || model.startsWith("claude-")) return undefined;
+    const effort = codexEffort(this.input?.reviewEffort);
+    const serviceTier = this.input?.reviewFast ? serviceTierForSpeed("fast", this.fastModels.get(model)) : null;
+    if (!effort && !serviceTier) return undefined;
+    return { threadId: this.nativeSessionId!, ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) };
   }
 
   /** Local's compactContext: the contextCompaction item becomes the standalone

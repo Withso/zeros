@@ -1118,7 +1118,8 @@ export class Agents {
         const catalogRevision = this.config.loginRevision;
         const instructions = await this.instructions?.().catch(() => undefined);
         this.assertCurrent(route);
-        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
+        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
+          ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
@@ -1888,4 +1889,10 @@ function claudeOutputStyle(env: Readonly<Record<string, string>> | undefined): C
 function modelContext(env: Readonly<Record<string, string>> | undefined): string | undefined {
   const value = env?.ZEROS_MODEL_CONTEXT?.trim();
   return value && value.length <= 64 && !/\s/.test(value) ? value : undefined;
+}
+
+/** The review effort and Fast travel only with a review model. */
+function reviewOptions(behavior: { review?: string; review_effort?: string; review_fast?: boolean } | undefined) {
+  if (!behavior?.review) return {};
+  return { ...(behavior.review_effort ? { reviewEffort: behavior.review_effort } : {}), ...(behavior.review_fast ? { reviewFast: true } : {}) };
 }

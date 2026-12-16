@@ -85,7 +85,14 @@ export async function runRepoSettingsSmoke({ page, check }) {
       await archive.click();
       await expect(archive).toBeChecked();
     }
-    await expect(page.getByRole("combobox", { name: "Review model" })).toBeVisible();
+    // One dropdown holds the review agent, model, effort and Fast.
+    const review = page.getByRole("button", { name: "Review model" });
+    await expect(review).toHaveText(/Agent default/);
+    await review.click();
+    await expect(page.getByRole("menuitem", { name: /^Agent/ })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /^Model/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
     // Auto-run and Run mode sit with the run actions, on the Environment tab.
     await tab("Environment").click();
     await expect(page.getByRole("switch", { name: "Auto-run after setup" })).toBeVisible();

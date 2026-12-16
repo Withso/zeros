@@ -22,6 +22,9 @@ interface DriverSession {
   instructions?: string;
   model?: string;
   reviewModel?: string;
+  /** The repository's effort and Fast for a review with reviewModel; absent, the chat's. */
+  reviewEffort?: string;
+  reviewFast?: boolean;
   /** Persisted chat selection. Each driver maps only its supported native values. */
   effort?: string;
   fast?: boolean;
