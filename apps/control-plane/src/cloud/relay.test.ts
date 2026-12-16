@@ -2194,6 +2194,24 @@ describe("cloud v2 relay", () => {
     }
   });
 
+  it.each([false, true])("sends the review effort only to a worker that parses it (review-effort=%s)", async supportsEffort => {
+    workerServer.on("headers", headers => {
+      headers.push("X-Zeros-Worker-Features: repository-behavior-v1" + (supportsEffort ? ",review-effort-v1" : ""));
+    });
+    const original = deps.config;
+    const behavior = { review: "gpt-5.6-terra", review_effort: "high", review_fast: true };
+    deps.config = async workspace => {
+      const config = await original(workspace);
+      return { ...config, workspace: { ...config.workspace, behavior } };
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    expect(frames.find(frame => frame.t === "config").workspace.behavior)
+      .toEqual(supportsEffort ? behavior : { review: "gpt-5.6-terra" });
+  });
+
   it.each(["", "agent-interactions-v10", "mcp-v1, agent-interactions-v1"])("gates interaction config on the actual worker handshake: %s", async features => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;

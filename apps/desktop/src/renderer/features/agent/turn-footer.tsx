@@ -31,6 +31,7 @@ import {
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogContent,
   DialogBody,
@@ -66,6 +67,7 @@ import { ContextFullCard } from "./context-full-card";
 import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
+import { filesFromTurnOnward } from "./turn-reset-files";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import type { AgentMessage } from "./use-agent-session";
@@ -554,6 +556,9 @@ export const TurnFooter = memo(function TurnFooter({
   const [copied, setCopied] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Resetting rewinds the chat only, unless files are asked for each time.
+  const [resetFiles, setResetFiles] = useState(false);
+  const [resetFileCount, setResetFileCount] = useState(0);
   const forkSelectedRef = useRef(false);
   const changesId = useId();
   const changesKey = JSON.stringify([chatId, folder, turnId, threadTailKey]);
@@ -648,7 +653,12 @@ export const TurnFooter = memo(function TurnFooter({
           kept > 0
             ? ` ${kept} file${kept === 1 ? "" : "s"} left as-is (edited after the reset).`
             : "";
-        if (res.transcriptRestored) {
+        if (res.transcriptRestored && n === 0 && kept === 0) {
+          await sessions.hydrateChat(chatId);
+          toast.success("Undid reset — conversation restored", {
+            description: `${res.messagesRestored} message${res.messagesRestored === 1 ? "" : "s"} brought back.`,
+          });
+        } else if (res.transcriptRestored) {
           await sessions.hydrateChat(chatId);
           toast.success("Undid reset — files + conversation restored", {
             description: `${n} file${n === 1 ? "" : "s"} restored, ${res.messagesRestored} message${res.messagesRestored === 1 ? "" : "s"} brought back.${keptNote}`,
@@ -695,7 +705,7 @@ export const TurnFooter = memo(function TurnFooter({
           /* best-effort — proceed with the reset regardless */
         }
       }
-      const res = await turnReset({ chatId, turnId });
+      const res = await turnReset({ chatId, turnId, mode: resetFiles ? "filesAndTranscript" : "transcriptOnly" });
       if (!action.isCurrent()) return;
       if (!res) {
         toast.error("Couldn’t reset — engine unavailable.");
@@ -735,21 +745,21 @@ export const TurnFooter = memo(function TurnFooter({
       } else {
         toast.success(
           restored > 0
-            ? `Reset changes — ${restored} file${restored === 1 ? "" : "s"} restored`
-            : "Reset changes",
+            ? `Reset chat — ${restored} file${restored === 1 ? "" : "s"} restored`
+            : "Reset chat",
           { action: undo },
         );
       }
     } catch (err) {
       if (!action.isCurrent()) return;
-      toast.error("Couldn’t reset changes", {
+      toast.error("Couldn’t reset the chat", {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
       action.dispose();
       setResetting(false);
     }
-  }, [chatId, turnId, folder, resetting, readOnly, doUndo, sessions]);
+  }, [chatId, turnId, folder, resetting, readOnly, resetFiles, doUndo, sessions]);
 
   // While the turn is still streaming, render nothing: the working group's
   // ActivityShimmer already shows the live elapsed timer (grey, text-fg2) at the
@@ -909,11 +919,16 @@ export const TurnFooter = memo(function TurnFooter({
                       // Defer so the menu finishes closing (and returns focus) before
                       // the dialog mounts and traps focus — avoids the Radix
                       // menu→dialog race that would otherwise dismiss the dialog.
-                      window.setTimeout(() => setConfirmOpen(true), 0);
+                      window.setTimeout(() => {
+                        setResetFiles(false);
+                        setResetFileCount(filesFromTurnOnward(chatId, turnId,
+                          useSessionsStore.getState().sessions[chatId]?.messages ?? []));
+                        setConfirmOpen(true);
+                      }, 0);
                     }}
                   >
                     <RotateCcw className="size-3.5" />
-                    Reset changes
+                    Reset chat
                   </DropdownMenuItem>
                 )}
               </DropdownMenuContent>
@@ -985,12 +1000,19 @@ export const TurnFooter = memo(function TurnFooter({
             submitDisabled={resetting}
           >
             <DialogHeader>
-              <DialogTitle>Reset changes?</DialogTitle>
+              <DialogTitle>Reset chat?</DialogTitle>
             </DialogHeader>
             <DialogBody>
               <DialogDescription>
-                Resets changes and removes this turn onward. You can undo.
+                Removes this turn onward. You can undo.
               </DialogDescription>
+              <Checkbox
+                className="mt-3"
+                checked={resetFiles}
+                disabled={resetting}
+                onChange={() => setResetFiles((on) => !on)}
+                label={resetFileCount > 0 ? `Also reset files (${resetFileCount})` : "Also reset files"}
+              />
             </DialogBody>
             <DialogFooter>
               <Button
@@ -1000,14 +1022,14 @@ export const TurnFooter = memo(function TurnFooter({
               >
                 Cancel
               </Button>
-              <Tooltip label="Reset changes" shortcut="⌘↩">
+              <Tooltip label="Reset chat" shortcut="⌘↩">
                 <Button
                   variant="destructive"
                   onClick={runReset}
                   disabled={resetting}
                   aria-keyshortcuts="Meta+Enter Control+Enter"
                 >
-                  Reset changes
+                  Reset chat
                 </Button>
               </Tooltip>
             </DialogFooter>

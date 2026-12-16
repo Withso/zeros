@@ -137,6 +137,33 @@ const STAGED_RELEASE_BINARIES = [
 // fixed upstream release whose reviewed terms sit under third_party/.
 const COPIED_SOURCE_ASSETS = [
   {
+    name: "@libp2p/noise",
+    version: "17.0.13",
+    license: "Apache-2.0 OR MIT",
+    repository: "https://github.com/libp2p/js-libp2p",
+    termsDirectory: "packages/protocol/src/crypto/noise/vendor",
+    surface: "protocol (adapted source)",
+    pinFile: "THIRD-PARTY-NOTICES.md",
+  },
+  {
+    name: "Cacophony",
+    version: "8ee9d41e",
+    license: "Unlicense",
+    repository: "https://github.com/haskell-cryptography/cacophony",
+    termsDirectory: "third_party/noise-cacophony",
+    surface: "protocol tests (published vectors)",
+    pinFile: "THIRD-PARTY-NOTICES.md",
+  },
+  {
+    name: "Snow",
+    version: "043f45f2",
+    license: "Apache-2.0",
+    repository: "https://github.com/mcginty/snow",
+    termsDirectory: "third_party/noise-snow",
+    surface: "protocol tests (published vectors)",
+    pinFile: "THIRD-PARTY-NOTICES.md",
+  },
+  {
     name: "OpenCode",
     version: "2.4.4",
     license: "MIT",

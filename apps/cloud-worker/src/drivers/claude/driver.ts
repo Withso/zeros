@@ -378,12 +378,15 @@ export class ClaudeDriver implements Driver {
     const fullAccessQuestions = this.modeId === "bypass" && !!session.onQuestion;
     let process: Process | undefined;
     const model = reviewModel ?? this.model;
+    // A review process runs at the repository's review effort and Fast; the chat's process at its own.
+    const effort = reviewModel ? session.reviewEffort ?? this.effort : this.effort;
+    const fast = reviewModel && session.reviewFast ? true : this.fast;
     const options: Options = {
       cwd: session.cwd, ...(model ? { model } : {}),
       ...(session.mcpServers ? { mcpServers: session.mcpServers } : {}),
-      settings: { ...claudeSettings(this.effort, this.fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}),
+      settings: { ...claudeSettings(effort, fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}),
         ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) },
-      ...(this.effort?.trim() === "max" ? { effort: "max" as const } : {}),
+      ...(effort?.trim() === "max" ? { effort: "max" as const } : {}),
       ...(this.resumed ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       env: this.childEnvironment(session),
       permissionMode: claudePermissionMode(this.modeId),

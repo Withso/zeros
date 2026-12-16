@@ -34,6 +34,7 @@ const ROOT = path.resolve(import.meta.dirname, "../..");
 const PART_ONE_GUARDS = [
   "Fetch origin/main (for the migration forward-only guard)",
   "Check preload allowlist is in sync",
+  "Verify Noise sources and independent peer",
   "Real OpenSSH loopback carrier (remote hosts)",
   "Migration ladder is forward-only",
   "Secret scan (tracked files)",

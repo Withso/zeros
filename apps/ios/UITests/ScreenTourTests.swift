@@ -146,6 +146,20 @@ final class ScreenTourTests: XCTestCase {
         if plan.waitForExistence(timeout: 10) { shoot(app, "chat-13-plan-review", settled: plan) }
     }
 
+    @MainActor func testFinished() {
+        let app = launch()
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        let run = app.buttons["List every MCP server and where it is declared"]
+        guard run.waitForExistence(timeout: 10) else { return }
+        run.tap()
+        if app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20) {
+            shoot(app, "chat-16-finished")
+        }
+    }
+
     @MainActor func testLiveAsks() throws {
         let app = launch()
         try writable(app)

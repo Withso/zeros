@@ -84,6 +84,8 @@ const SPECS: readonly Spec[] = [
   ["models.default", "string", PERSONAL, "account", "models"],
   ["models.default_agent", "string", PERSONAL, "account", "models"],
   ["models.review", "string", REPOSITORY, "account", "models"],
+  ["models.review_effort", "string", REPOSITORY, "account", "models"],
+  ["models.review_fast", "boolean", REPOSITORY, "account", "models"],
   ["models.default_fast_mode", "boolean", PERSONAL, "account", "models"],
   ["models.default_plan_mode", "boolean", PERSONAL, "account", "models"],
   ["models.favorites", "json", PERSONAL, "account", "models"],
@@ -195,6 +197,8 @@ export const FILE_HELD_UNTIL_SCREEN: Readonly<Record<string, readonly StoredSett
   "design.style_builds": ["user", "repo-local", "workspace-local"],
 
   "models.review": ["user", "workspace-local"],
+  "models.review_effort": ["user", "workspace-local"],
+  "models.review_fast": ["user", "workspace-local"],
   "workspaces.path": ["user"],
   "env_files": ["user"],
   "file_include_globs": ["user"],

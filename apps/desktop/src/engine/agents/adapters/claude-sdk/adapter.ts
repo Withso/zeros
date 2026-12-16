@@ -648,6 +648,8 @@ interface SdkSession {
   modelSelection: FallbackModelSelection;
   pendingModelReapply: { model: string } | null;
   reviewModelActive?: boolean;
+  /** The repository's review effort or Fast is live on the query for a /review turn. */
+  reviewFlagsActive?: boolean;
   pendingModelControlStop: (() => void) | null;
   /** The SDK's own session id, captured from `system/init`. Used for
    *  `resume`; null until the first turn has started. Persisted to the
@@ -1671,11 +1673,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       if (review?.startsWith("claude-")) {
         state.pendingModelReapply = { model: review };
         state.reviewModelActive = true;
+        await this.applyReviewFlags(state, true);
       } else if (state.reviewModelActive) {
         const previous = state.model ?? state.env?.ANTHROPIC_MODEL?.trim();
         if (previous) state.pendingModelReapply = { model: previous };
         else if (state.query) await this.setQueryModelWithinDeadline(state.query);
         state.reviewModelActive = false;
+        await this.applyReviewFlags(state, false);
       }
 
       while (state.pendingModelReapply && state.query) {
@@ -4449,6 +4453,26 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       });
     }
     return state;
+  }
+
+  /** A /review turn with the repository's review model takes its review effort
+   *  and Fast; the next turn puts the chat's back. Only live-mutable efforts
+   *  apply ("max" is creation-time), so the settings screen offers only those. */
+  private async applyReviewFlags(state: SdkSession, review: boolean): Promise<void> {
+    const effort = state.env?.ZEROS_REVIEW_EFFORT?.trim();
+    const effortLevel = effort && ["low", "medium", "high", "xhigh"].includes(effort) ? effort as Settings["effortLevel"] : undefined;
+    const fast = state.env?.ZEROS_REVIEW_FAST === "1";
+    if (review ? !effortLevel && !fast : !state.reviewFlagsActive) return;
+    state.reviewFlagsActive = review;
+    const chat = this.buildFlagSettings(state);
+    try {
+      await state.query?.applyFlagSettings(review
+        ? { ...chat, ...(effortLevel ? { effortLevel } : {}), ...(fast ? { fastMode: true } : {}) }
+        // Explicit null clears a review effort the chat itself does not set.
+        : { ...chat, effortLevel: chat.effortLevel ?? null });
+    } catch {
+      /* older CLI: the review runs with the chat's settings */
+    }
   }
 
   /** Derive the live-mutable knobs (effort ≤ xhigh, fast, ultracode, and the

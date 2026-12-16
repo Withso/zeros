@@ -1,7 +1,7 @@
-import { createElement, type ReactNode } from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
-import { CloudBehaviorSettings, useCloudRepositoryPrompts } from "../cloud-behavior-settings";
+import { CloudBehaviorSettings, cloudReviewProviders, useCloudRepositoryPrompts } from "../cloud-behavior-settings";
 import { modelsForAgent } from "../../agent/model-catalog";
 
 const fixture = vi.hoisted(() => ({ personal: false, reads: [] as string[] }));
@@ -21,13 +21,6 @@ vi.mock("../../../state/use-recovering-read", () => ({
       prompts: { create_pr: "Start titles with JIRA-1" } } };
   },
 }));
-vi.mock("../../../shared/ui/primitives/select", () => ({
-  Select: ({ value, children }: { value: string; children: ReactNode }) => createElement("div", { "data-selected": value }, children),
-  SelectTrigger: () => null, SelectValue: () => null,
-  SelectContent: ({ children }: { children: ReactNode }) => children,
-  SelectItem: ({ value, disabled, children }: { value: string; disabled?: boolean; children: ReactNode }) =>
-    createElement("option", { value, disabled }, children),
-}));
 beforeEach(() => { fixture.personal = false; fixture.reads.length = 0; });
 it("retains each Cloud owner's unavailable review model and scopes the common catalog to its connections", () => {
   const render = () => renderToStaticMarkup(createElement(CloudBehaviorSettings, { repository: "fixtures/repo", part: "git", active: true }));
@@ -35,15 +28,18 @@ it("retains each Cloud owner's unavailable review model and scopes the common ca
     fixture.personal = personal;
     const owner = personal ? "personal-cloud" : "team-cloud", id = personal ? "legacy-personal" : "legacy-team";
     const html = render();
-    expect(html).toContain('data-selected="' + id + '"');
-    expect(html).toContain('<option value="' + id + '" disabled=""');
+    expect(html).toContain(">" + id + "</span>");
     expect(html).not.toContain(personal ? "legacy-team" : "legacy-personal");
-    for (const agent of ["claude", "codex"]) {
-      const first = modelsForAgent(agent, null)[0]!;
-      expect(html).toContain('<option value="' + first.value + '" disabled=""');
-    }
+    for (const { models } of cloudReviewProviders([])) expect(models.every(model => model.selectable === false)).toBe(true);
     expect(fixture.reads.at(-2)).toBe(JSON.stringify([JSON.stringify(["current-user", owner]), "fixtures/repo"]));
   }
+});
+
+it("scopes the review catalog to the owner's connected models", () => {
+  const allowed = modelsForAgent("codex", null)[0]!.value;
+  const [claude, codex] = cloudReviewProviders([{ provider: "codex", connected: true, models: [allowed] }]);
+  expect(claude!.models.every(model => model.selectable === false)).toBe(true);
+  expect(codex!.models.filter(model => model.selectable !== false).map(model => model.value)).toEqual([allowed]);
 });
 
 it("shows saved cloud action prompts and reads them with the settings document's key", () => {

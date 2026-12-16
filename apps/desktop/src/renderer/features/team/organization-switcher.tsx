@@ -4,7 +4,6 @@ import {
   Building2,
   Check,
   ChevronDown,
-  LaptopMinimal,
   LogIn,
   LogOut,
   Plus,
@@ -13,6 +12,7 @@ import {
   UserPlus,
   UserRound,
 } from "lucide-react";
+import { Badge } from "../../shared/ui/primitives/badge";
 import { Button } from "../../shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -28,8 +28,10 @@ import { isLocalDevelopment } from "../../platform/runtime";
 import { useAuth, type AuthStatus } from "../auth";
 import { setActiveOrganizationSelection } from "./active-team";
 import { localWorkShowsEverywhere } from "./organization-capabilities";
+import { OrganizationIcon } from "./organization-icon";
 import { APP_BASE_URL, organizationDashboardUrl } from "./organization-links";
 import { useActiveOrganization, useOrganizations } from "./team-store";
+import { acknowledgeOrganizations, useFreshOrganizationIds } from "./organization-arrivals";
 import type { OrganizationSummary } from "./control-plane";
 import { organizationInvitationsOpen } from "./organization-summary";
 import { canUpgradeToPro, openUpgradeToPro, organizationPlanLabel } from "./organization-plan";
@@ -89,20 +91,6 @@ export function organizationDisplayName(
   return organization.name.trim() || (organization.isPersonal ? personalName?.trim() || "Personal" : "Organization");
 }
 
-/** The device entry is a person (or this Mac); every organization, a default
- * one included, is a building. */
-function OrganizationIcon({
-  organization,
-}: {
-  organization: Pick<OrganizationSummary, "id"> | null;
-}) {
-  return !organization || isDeviceOrganizationEntry(organization) ? (
-    localWorkShowsEverywhere() ? <UserRound strokeWidth={1.5} /> : <LaptopMinimal strokeWidth={1.5} />
-  ) : (
-    <Building2 strokeWidth={1.5} />
-  );
-}
-
 /** Where "Manage" leads: the account for the device entry; Settings for an
  * organization whose members are listed there (it takes no invitations yet,
  * D58, and the web dashboard does not show it); the web dashboard otherwise. */
@@ -111,6 +99,24 @@ export function organizationManagement(
 ): "account" | "settings" | "web" {
   if (!organization || isDeviceOrganizationEntry(organization)) return "account";
   return organizationInvitationsOpen(organization) ? "web" : "settings";
+}
+
+/** Opens where an organization is managed, as the switcher's Manage item
+ * does: its Members in Settings, or the web dashboard's `section`. */
+export function openOrganizationManagement(
+  organization: Pick<OrganizationSummary, "id" | "isPersonal" | "invitations"> | null | undefined,
+  section: "general" | "members",
+  openSettings: (() => void) | undefined,
+): void {
+  const manage = organizationManagement(organization);
+  if (manage === "settings") {
+    requestUserSettingsSection("org-members");
+    openSettings?.();
+  } else if (manage === "web" && organization) {
+    openDashboard({ organizationId: organization.id, section });
+  } else {
+    openDashboard({ section: "profile" });
+  }
 }
 
 export function OrganizationSwitcher({
@@ -165,6 +171,9 @@ export function OrganizationSwitcher({
     ? availableOrganizations
     : desktopOrganizationChoices(null);
   const personalName = me?.user.displayName;
+  const userId = showMemberships ? me?.user.id : null;
+  const fresh = useFreshOrganizationIds(userId);
+  const isNew = (id: string) => id !== active?.id && fresh.includes(id);
   const manage = organizationManagement(active);
   const plan = showMemberships ? organizationPlanLabel(active) : null;
   const label = active
@@ -187,6 +196,8 @@ export function OrganizationSwitcher({
   return (
     <DropdownMenu open={open} onOpenChange={(next) => {
       setOpen(next);
+      // Seen once in the open list, a new organization stops being New.
+      if (!next) acknowledgeOrganizations(userId, fresh);
       // New memberships can arrive after sign-in from another device or Dev
       // provisioning. Open immediately with the account's retained snapshot;
       // the shared store deduplicates refreshes and fences account changes.
@@ -213,26 +224,33 @@ export function OrganizationSwitcher({
           <span className="min-w-0 flex-1 truncate">{email ?? "Organizations"}</span>
           {plan && <span className="shrink-0" aria-label={`Plan: ${plan}`}>{plan}</span>}
         </DropdownMenuLabel>
-        {organizations.map((organization) => (
-          <DropdownMenuItem
-            key={organization.id}
-            className="gap-2"
-            aria-current={organization.id === active?.id ? "true" : undefined}
-            onSelect={() => {
-              setActiveOrganizationSelection(
-                organization.id,
-                organization.isPersonal,
-              );
-              onOrganizationChanged?.();
-            }}
-          >
-            <OrganizationIcon organization={organization} />
-            <span className="min-w-0 flex-1 truncate">
-              {organizationDisplayName(organization, personalName)}
-            </span>
-            {organization.id === active?.id && <Check aria-hidden="true" />}
-          </DropdownMenuItem>
-        ))}
+        {/* Nine 28px rows, then the organizations scroll on their own so
+            the account and Settings items stay in view. */}
+        <div data-organization-rows="" className="max-h-63 overflow-y-auto overscroll-contain">
+          {organizations.map((organization) => (
+            <DropdownMenuItem
+              key={organization.id}
+              className="gap-2"
+              aria-current={organization.id === active?.id ? "true" : undefined}
+              aria-description={isNew(organization.id) ? "New" : undefined}
+              onSelect={() => {
+                acknowledgeOrganizations(userId, [organization.id]);
+                setActiveOrganizationSelection(
+                  organization.id,
+                  organization.isPersonal,
+                );
+                onOrganizationChanged?.();
+              }}
+            >
+              <OrganizationIcon organization={organization} />
+              <span className="min-w-0 flex-1 truncate">
+                {organizationDisplayName(organization, personalName)}
+              </span>
+              {isNew(organization.id) && <Badge variant="info" aria-hidden="true">New</Badge>}
+              {organization.id === active?.id && <Check aria-hidden="true" />}
+            </DropdownMenuItem>
+          ))}
+        </div>
         {sessionActions.showManagement && (
           <>
             <DropdownMenuSeparator />
@@ -248,16 +266,7 @@ export function OrganizationSwitcher({
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
-              onSelect={() => {
-                if (manage === "settings") {
-                  requestUserSettingsSection("org-members");
-                  onOpenSettings?.();
-                } else if (manage === "web" && active) {
-                  openDashboard({ organizationId: active.id, section: "general" });
-                } else {
-                  openDashboard({ section: "profile" });
-                }
-              }}
+              onSelect={() => openOrganizationManagement(active, "general", onOpenSettings)}
             >
               <Building2 />
               <span>

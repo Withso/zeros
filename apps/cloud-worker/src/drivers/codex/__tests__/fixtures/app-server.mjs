@@ -29,6 +29,7 @@ const text = (value, thread = threadId, turn = turnId) => {
   notify("item/agentMessage/delta", { threadId: thread, turnId: turn, itemId: "answer", delta: value });
 };
 
+const threadSettings = [];
 input.on("line", async (line) => {
   const frame = JSON.parse(line);
   if (!frame.method) {
@@ -112,9 +113,14 @@ input.on("line", async (line) => {
       turnId = `review-${++nextTurn}`;
       reply(frame.id, { turn: { id: turnId, status: "inProgress" } });
       notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
-      text(JSON.stringify({ config: process.argv.find(arg => arg.startsWith("review_model=")), target: params.target }));
+      text(JSON.stringify({ config: process.argv.find(arg => arg.startsWith("review_model=")), target: params.target,
+        ...(threadSettings.length ? { settings: threadSettings } : {}) }));
       complete(); return;
     }
+    case "thread/settings/update":
+      threadSettings.push(params);
+      reply(frame.id, {});
+      return;
     case "turn/start": {
       // turn/start overrides persist on the native thread. Local clears them
       // through the complete default collaboration settings on the next turn.

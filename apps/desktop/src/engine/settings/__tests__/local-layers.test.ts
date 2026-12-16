@@ -657,6 +657,8 @@ describe("settings that have no screen yet stay in the file (D62)", () => {
     "git.fetch_submodules": ["repo-local"],
     "prompts.general": ["repo-local"],
     "models.review": ["repo-local"],
+    "models.review_effort": ["repo-local"],
+    "models.review_fast": ["repo-local"],
     "workspaces.path": ["repo-local"],
     "file_include_globs": ["repo-local"],
     // Git defaults (git-defaults-section.tsx) write the user layer.
