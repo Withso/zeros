@@ -24,7 +24,7 @@ import { changeCloudV2Workspace, cloudV2Document, createCloudV2WorkspaceReply, g
 import { getTeamStoreState } from "../features/team/team-store";
 import { CloudResponseBodyError, isFetchNetworkError, parseRetryAfter, retryableCloudStatus } from "./cloud-request-retry";
 
-async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024): Promise<unknown> {
+async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024, raw = false): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Cloud returned an empty response");
   const decoder = new TextDecoder();
@@ -46,7 +46,8 @@ async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024): Pr
       }
       text += decoder.decode(chunk.value, { stream: true });
     }
-    return JSON.parse(text + decoder.decode());
+    text += decoder.decode();
+    return raw ? text : JSON.parse(text);
   } finally {
     reader.releaseLock();
   }
@@ -89,7 +90,9 @@ export async function cloudAccountRequest<T>(
     /** Renewal requires a bearer that outlives the previous one's expiry. */
     notExpiringBefore?: number;
     /** Report only expiry so a retry can request a newer bearer without seeing the token. */
-    presentedTokenExpiry?: (expiresAt: number | null) => void },
+    presentedTokenExpiry?: (expiresAt: number | null) => void;
+    /** A successful reply is plain text (a build log), given to the schema as a string. Errors stay JSON. */
+    text?: true },
 ): Promise<T> {
   if (!isFeatureEnabled("cloud-workspaces"))
     throw new Error("Cloud workspaces are not available in this release channel.");
@@ -144,7 +147,7 @@ export async function cloudAccountRequest<T>(
   }
   // Only prompt recovery needs the larger budget for bounded attachment pages.
   const body = await readCloudJson(response, options?.promptRecovery && /^\/v1\/cloud-v2\/workspaces\/[^/]+\/prompts\?/.test(path)
-    ? 16 * 1024 * 1024 : 4 * 1024 * 1024).catch(error => {
+    ? 16 * 1024 * 1024 : 4 * 1024 * 1024, !!options?.text && response.ok).catch(error => {
     // A gateway can return a retryable status with an empty or HTML body.
     if (!retryableCloudStatus(response.status) || options?.signal?.aborted) throw error;
     return null;

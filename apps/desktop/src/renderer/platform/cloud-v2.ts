@@ -539,6 +539,12 @@ export async function saveCloudV2InstallScript(organizationId: string, installSc
     InstallScriptSchema, { body: { installScript, revision }, idempotencyKey: key(), method: "PUT" });
 }
 
+/** Owners and admins: a build's log as the control plane saved it, kept to its newest part. */
+export async function getCloudV2BuildLog(organizationId: string, buildId: string) {
+  return cloudAccountRequest(`/v1/cloud-v2/organizations/${uuid.parse(organizationId)}/computer/builds/${uuid.parse(buildId)}/log`,
+    z.string(), undefined, { text: true });
+}
+
 export async function activateCloudV2Build(organizationId: string, buildId: string) {
   return (await cloudAccountRequest(`/v1/cloud-v2/organizations/${uuid.parse(organizationId)}/computer/builds/${uuid.parse(buildId)}/activate`,
     z.object({ build: CloudV2BuildSchema }), { body: {}, idempotencyKey: key() })).build;
