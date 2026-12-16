@@ -158,6 +158,8 @@ export const providerSubscriptionStatusSchema = z
     organization: z.string().max(320).optional(),
     expiresAtMs: z.number().finite().positive().optional(),
     error: z.string().max(500).optional(),
+    /** The provider's own short reason, with links and tokens removed. */
+    errorReason: z.string().max(200).optional(),
     accounts: z.array(subscriptionAccountSchema).max(20).optional(),
     activeAccountId: z.string().uuid().optional(),
     method: z.enum(["account", "cli", "apiKey"]).optional(),
