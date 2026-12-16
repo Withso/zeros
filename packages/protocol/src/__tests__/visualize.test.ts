@@ -160,7 +160,7 @@ describe("visualize", () => {
       expect(tools.call("artifact_present", { title: "Game map", path })!.isError, path).toBe(true);
     }
     expect(tools.call("artifact_present", { title: "Game map", path: "map.html", html: "<h1>Map</h1>" })!.isError).toBe(true);
-    expect(expandVisualize([{ type: "text", text: "/visualize a game" }])[0].text).toMatch(/artifact_present \{title,path\}.*Write the \.html file in the workspace/);
+    expect(expandVisualize([{ type: "text", text: "/visualize a game" }])[0].text).toMatch(/artifact_present \{title,path\}.*Write the \.html file under \.context\/<task>\//);
   });
 
   it.each(Object.keys(starters))("replays a %s after the execution ends", template => {

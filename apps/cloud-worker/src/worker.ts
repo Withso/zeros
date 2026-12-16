@@ -36,6 +36,7 @@ import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
+import { FileService } from "./workspace/files";
 import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, workspaceStateNames, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubPullRequestCreated, type GithubToken } from "./credentials/github";
@@ -169,6 +170,7 @@ export class CloudWorker {
   private runtimePublished = false;
   private configurations = 0;
   private scope?: WorkspaceScope;
+  private projectFiles?: FileService;
   private archiveConfirmation?: { keepBranch: true } | { keepBranch: false; expires: number; heads: Map<WorkspaceService, string> };
 
   private async archiveRead(params: Record<string, unknown>) {
@@ -1324,6 +1326,7 @@ export class CloudWorker {
 
   /** The service a request is for: its repository's, named or by folder; the first repository's otherwise. */
   private workspaceFor(params: Record<string, unknown>): Pick<WorkspaceService, "handle"> {
+    if (params.project === true && this.scope?.several) return { handle: (op, input) => this.readProjectContext(op, input) };
     const entry = this.scope?.repositoryFor(params);
     if (!entry || entry === this.scope!.repositories[0]) return {
       handle: (op, input) => this.handleRepositoryGit(this.workspace!, this.setup, op, input),
@@ -1332,6 +1335,16 @@ export class CloudWorker {
     if (!runtime?.service) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", `${entry.repository} is not available in this workspace yet.`);
     const { repository: _repository, ...rest } = params;
     return { handle: (op: string) => this.handleRepositoryGit(runtime.service!, runtime.setup, op, rest) };
+  }
+
+  /** A workspace of several repositories keeps its .context folder in the project folder, outside every checkout. */
+  private readProjectContext(op: string, params: Record<string, unknown>): Promise<unknown> {
+    const { project: _project, ...rest } = params;
+    const path = typeof rest.path === "string" ? rest.path.split("/") : [];
+    if ((op !== "file.read" && op !== "file.readRange") || path[0] !== ".context" || path.length < 2 || path.some(part => !part || part === "." || part === ".."))
+      throw new WorkspaceError("VALIDATION_FAILED", "Choose a file inside one of the workspace's repositories.");
+    this.projectFiles ??= new FileService(this.scope!.atRoot());
+    return this.projectFiles.handle(op, rest);
   }
 
   private async startRepositoryRun(service: WorkspaceService, actionId?: string) {

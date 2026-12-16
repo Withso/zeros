@@ -9,6 +9,7 @@ import { useAppThemeRevision, useThemeVariant } from "../../../shared/theme/use-
 import { Button, Dialog, DialogCloseButton, DialogContent, DialogTitle, DialogTrigger } from "../../../shared/ui/primitives";
 import { isNativeRuntime, nativeInvoke } from "../../../platform/runtime";
 import { loadWorkspaceFileRead, useWorkspaceFileReadSnapshot } from "../../../shell/workspace-file-data-cache";
+import { useCloudWorkspaceStatus } from "../../../shell/sidebar-cloud-mark";
 import type { AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "./types";
 import { visualizationSnapshot } from "./visualization-result";
@@ -209,9 +210,13 @@ function Artifact({ title, source }: { title: string; source: string }) {
 
 function FileArtifact({ title, cwd, path }: { title: string; cwd: string; path: string }) {
   const snapshot = useWorkspaceFileReadSnapshot({ cwd, path });
-  useEffect(() => { void loadWorkspaceFileRead({ cwd, path }, { maxAgeMs: 0 }).catch(() => {}); }, [cwd, path]);
+  // A passive read never wakes a stopped Cloud machine; it reads again as the workspace starts.
+  const status = useCloudWorkspaceStatus(cwd);
+  const asleep = status === "stopped" || status === "failed";
+  useEffect(() => { if (!asleep) void loadWorkspaceFileRead({ cwd, path }, { maxAgeMs: 0 }).catch(() => {}); }, [cwd, path, status, asleep]);
   const file = snapshot.data;
   if (file?.kind === "text" && file.content) return <Artifact title={title} source={file.content} />;
+  if (asleep) return <p className="text-fg3">Start the workspace to show {path}.</p>;
   if (!file && !snapshot.error) return <div aria-busy="true" aria-label="Loading artifact" className="h-64 rounded-lg bg-bg1-raised" />;
   return <p className="text-red-text">{file?.kind === "too-large" ? `${path} is larger than 2 MB, so it cannot be shown as an artifact.`
     : `Unable to read ${path}. Ask the agent to write the file and present it again.`}</p>;

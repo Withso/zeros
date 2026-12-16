@@ -11,6 +11,8 @@ vi.mock("../../../shared/theme/use-theme-variant", () => ({ useThemeVariant: () 
 const native = vi.hoisted(() => ({ active: false, invoke: vi.fn(), read: vi.fn() }));
 vi.mock("../../../platform/runtime", async original => ({ ...await original<object>(), isNativeRuntime: () => native.active, nativeInvoke: native.invoke }));
 vi.mock("../../../platform/files", () => ({ readWorkspaceFile: native.read }));
+const cloud = vi.hoisted(() => ({ status: null as string | null }));
+vi.mock("../../../shell/sidebar-cloud-mark", () => ({ useCloudWorkspaceStatus: () => cloud.status }));
 vi.mock("../../../shared/visualize/html", () => ({
   htmlArtifactHtml: (html: string) => html.replace("Map", "Custom"),
   visualizationHtml: async () => "<p></p>",
@@ -116,4 +118,21 @@ it("explains a file artifact that is missing, too large, or has no workspace", a
   const big = await artifact({ path: "big.html" }, "/Users/me/other");
   await vi.waitFor(() => expect(big.host.textContent).toContain("larger than 2 MB"));
   expect((await artifact({ path: "map.html" })).host.textContent).toContain("Open the workspace to show map.html");
+});
+
+it("asks to start a stopped Cloud workspace instead of waking it, and reads the file once it runs", async () => {
+  native.read.mockReset();
+  native.read.mockImplementation(async (_cwd: string, path: string) => ({ kind: "text", path, bytes: 12, content: "<h1>Map</h1>" }));
+  cloud.status = "stopped";
+  try {
+    const { host, root } = await artifact({ path: ".context/demo/sleep.html" }, "cloud://org/asleep");
+    expect(host.textContent).toContain("Start the workspace to show .context/demo/sleep.html");
+    expect(native.read).not.toHaveBeenCalled();
+    cloud.status = "running";
+    await act(async () => root.render(createElement(HtmlArtifactCard, {
+      message: { id: "tool", rawOutput: htmlArtifactPrefix + JSON.stringify({ version: 1, title: "Map", path: ".context/demo/sleep.html" }) } as AgentToolMessage,
+      ctx: { chatId: "chat", attachmentCwd: "cloud://org/asleep" } as RendererContext,
+    })));
+    await vi.waitFor(() => expect(host.querySelector("iframe")?.srcdoc).toBe("<h1>Custom</h1>"));
+  } finally { cloud.status = null; }
 });
