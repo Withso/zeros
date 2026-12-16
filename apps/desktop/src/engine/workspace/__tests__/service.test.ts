@@ -5952,6 +5952,18 @@ describe("WorkspaceService", () => {
     },
   );
 
+  it("sends MCP labels only to the labeled inventory (D21)", async () => {
+    const entry = { id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 3, label: "Linear · Acme" };
+    svc.setSessionToolAccess({ list: vi.fn(), authenticate: vi.fn(),
+      inventory: vi.fn().mockResolvedValue({ state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [entry] }] }) });
+    vi.spyOn(svc, "resolveReadCwd").mockReturnValue("/fixture/a");
+    const query = { workspaceId: "a", sessionId: "session-a", agentId: "codex" };
+    expect(svc.isRemoteAllowed("tools.session.labeledInventory")).toBe(true);
+    expect(await svc.handle("tools.session.labeledInventory", query)).toMatchObject({ groups: [{ entries: [entry] }] });
+    const counted = await svc.handle("tools.session.countedInventory", query) as { groups: { entries: object[] }[] };
+    expect(counted.groups[0]!.entries[0]).toEqual({ id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 3 });
+  });
+
   it("opts into grouped inventory while retaining the legacy list and removing remote authentication actions", async () => {
     const list = vi.fn().mockResolvedValue({ state: "ready", entries: [] });
     const inventory = vi.fn().mockResolvedValue({
