@@ -5267,8 +5267,12 @@ export class WorkspaceService {
           ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
           commitTitle: optStr(params, "commitTitle"),
           commitMessage: optStr(params, "commitMessage"),
+          ...(optBool(params, "deleteBranch") === true ? { deleteBranch: true } : {}),
         });
-        return { sha: result.resultGitObject.hex };
+        return {
+          sha: result.resultGitObject.hex,
+          ...(result.branchDeletion ? { branchDeletion: result.branchDeletion } : {}),
+        };
       }
       case "gh.prComment": {
         if (params.kind === "line") {

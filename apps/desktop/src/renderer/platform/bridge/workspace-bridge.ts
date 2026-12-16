@@ -1826,8 +1826,9 @@ export async function bridgeGhPrMerge(
     expectedHeadSha?: string;
     commitTitle?: string;
     commitMessage?: string;
+    deleteBranch?: boolean;
   },
-): Promise<{ sha: string }> {
+): Promise<{ sha: string; branchDeletion?: { status: "deleted" | "skipped" | "failed"; branch?: string; reason?: string } }> {
   return (await workspaceOp(
     bridge,
     "gh.prMerge",
@@ -1838,9 +1839,11 @@ export async function bridgeGhPrMerge(
       ...(args.expectedHeadSha ? { expectedHeadSha: args.expectedHeadSha } : {}),
       commitTitle: args.commitTitle,
       commitMessage: args.commitMessage,
+      // An older engine ignores it and leaves the branch.
+      ...(args.deleteBranch ? { deleteBranch: true } : {}),
     },
     NETWORK_GIT_TIMEOUT_MS,
-  )) as { sha: string };
+  )) as { sha: string; branchDeletion?: { status: "deleted" | "skipped" | "failed"; branch?: string; reason?: string } };
 }
 
 export async function bridgeGhPrComment(

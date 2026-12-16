@@ -32,7 +32,7 @@ import { createHash } from "node:crypto";
 import { ensureLocalSettingsIgnored } from "../settings/personal-repo";
 import { GitError, isGitError, type GitErrorCode } from "./errors";
 import { getWorkspace } from "./worktree";
-import { advanceLifecycle, updateWorkspace } from "./state";
+import { advanceLifecycle, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import { isRepo } from "./repo";
 import {
   assertSafeGitRef,
@@ -44,7 +44,7 @@ import { refExists } from "./default-branch";
 import { resolveRepoGit } from "../settings/repo-git";
 import { githubRemoteIdentity, type GithubRemoteIdentity } from "../db/projects";
 import { push } from "./ops";
-import type { PR, PrLabel, PrPerson, PrState } from "./types";
+import type { PR, PrBranchDeletion, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
 import { projectPrMergeState } from "./pr-merge-state";
@@ -2851,12 +2851,14 @@ export interface MergePrOptions {
   expectedHeadSha?: string;
   commitTitle?: string;
   commitMessage?: string;
+  /** Delete the remote head branch once merged (Settings › Git & PR › Merging). Never fails the merge. */
+  deleteBranch?: boolean;
 }
 
 export async function mergePr(
   opts: MergePrOptions,
   repository?: { owner: string; repo: string },
-): Promise<{ sha: string }> {
+): Promise<{ sha: string; branchDeletion?: PrBranchDeletion }> {
   const { owner, repo } = await githubRepositoryFor(
     opts.workspaceId,
     repository,
@@ -2878,5 +2880,63 @@ export async function mergePr(
   );
   updateWorkspace(opts.workspaceId, { prState: "merged" });
   advanceLifecycle(opts.workspaceId, "done");
-  return { sha: result.data.sha };
+  if (!opts.deleteBranch) return { sha: result.data.sha };
+  const branchDeletion = await deleteMergedHeadBranch(owner, repo, opts.prNumber).catch(
+    (error: unknown): PrBranchDeletion => ({
+      status: "failed",
+      reason: isGitError(error) ? error.message : "GitHub didn't delete the branch.",
+    }),
+  );
+  if (branchDeletion.status === "deleted") forgetPublishedBranch(opts.workspaceId, branchDeletion.branch);
+  return { sha: result.data.sha, branchDeletion };
+}
+
+/** Deletes a merged PR's head branch on GitHub, as GitHub's own Delete branch button does. Leaves it when the
+ *  repository deletes head branches itself, the head is a fork, the default or a protected branch, has moved since the
+ *  merge, or is still the head or base of another open PR. */
+async function deleteMergedHeadBranch(owner: string, repo: string, prNumber: number): Promise<PrBranchDeletion> {
+  const [{ data: pull }, settings] = await Promise.all([
+    withAuthRetry((oct) => oct.pulls.get({ owner, repo, pull_number: prNumber })),
+    readRepositorySettings(owner, repo),
+  ]);
+  const branch = pull.head.ref;
+  const skipped = (reason: string): PrBranchDeletion => ({ status: "skipped", branch, reason });
+  if (!pull.merged_at) return skipped("not-merged");
+  if (pull.head.repo?.full_name?.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) return skipped("fork");
+  if (settings?.delete_branch_on_merge === true) return skipped("repository");
+  if (branch === (settings?.default_branch ?? pull.base.repo?.default_branch)) return skipped("default");
+  const head = await withAuthRetry((oct) =>
+    oct.repos.getBranch({ owner, repo, branch }).then(
+      ({ data }) => ({ protected: data.protected === true, sha: data.commit?.sha }),
+      (error: unknown) => {
+        if (githubStatus(error) === 404) return null;
+        throw error;
+      },
+    ),
+  );
+  if (!head) return skipped("gone");
+  if (head.protected) return skipped("protected");
+  if (head.sha !== pull.head.sha) return skipped("moved");
+  for (const filter of [{ head: `${owner}:${branch}` }, { base: branch }]) {
+    const open = await withAuthRetry((oct) => oct.pulls.list({ owner, repo, state: "open", per_page: 1, ...filter }));
+    if (open.data.length > 0) return skipped("open-pull-requests");
+  }
+  await withAuthRetry((oct) =>
+    oct.git.deleteRef({ owner, repo, ref: `heads/${branch}` }).catch((error: unknown) => {
+      // GitHub deleted it first (the repository's own setting, or another client).
+      if (githubStatus(error) !== 422 && githubStatus(error) !== 404) throw error;
+    }),
+  );
+  return { status: "deleted", branch };
+}
+
+/** Archive's own remote cleanup has nothing left to delete once the merged branch is gone. */
+function forgetPublishedBranch(workspaceId: string, branch: string | undefined): void {
+  try {
+    const record = getWorkspaceMeta(workspaceId, "published_branch");
+    if (record && (JSON.parse(record) as { branch?: unknown }).branch === branch)
+      setWorkspaceMeta(workspaceId, "published_branch", "");
+  } catch {
+    // A missing workspace row or unreadable record leaves archive to try, and tolerate, the deletion.
+  }
 }

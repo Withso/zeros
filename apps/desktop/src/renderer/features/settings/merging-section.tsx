@@ -9,13 +9,16 @@ import {
   usePreferredGithubMergeMethod,
 } from "../../platform/pr-merge-method";
 import { setWaitForAllChecks, useWaitForAllChecks } from "./wait-for-all-checks";
+import { deleteBranchAfterMerge } from "../../platform/merge-preferences";
 
 const WAIT_LABEL = "Wait for every check";
+const DELETE_LABEL = "Delete branch after merge";
 
 /** Personal merge defaults: the method one-click Merge uses and which checks hold it. */
 export function MergingSection() {
   const method = usePreferredGithubMergeMethod();
   const waitForAll = useWaitForAllChecks();
+  const deleteBranch = deleteBranchAfterMerge.use();
   return (
     <SettingsSection title="Merging">
       <SettingsList className={SETTINGS_CARD_LIST_CLS}>
@@ -39,6 +42,12 @@ export function MergingSection() {
           hint="Merge stays off until optional checks finish and pass too, not only required ones."
         >
           <Switch aria-label={WAIT_LABEL} checked={waitForAll} onCheckedChange={setWaitForAllChecks} />
+        </SettingsRow>
+        <SettingsRow
+          label={DELETE_LABEL}
+          hint="Deletes the PR's branch on GitHub after Zeros merges it, unless the repository already does."
+        >
+          <Switch aria-label={DELETE_LABEL} checked={deleteBranch} onCheckedChange={deleteBranchAfterMerge.set} />
         </SettingsRow>
       </SettingsList>
     </SettingsSection>

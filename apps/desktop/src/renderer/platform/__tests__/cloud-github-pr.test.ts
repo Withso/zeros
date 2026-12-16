@@ -3,6 +3,7 @@ const f = vi.hoisted(() => ({
   request: vi.fn(),
   generation: 1,
   enabled: true,
+  deleteBranch: false,
   branch: "work",
   refresh: vi.fn(),
   forget: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock("../../features/team/team-store", () => ({
 }));
 vi.mock("../cloud-github-pr-capability", () => ({
   hasCloudGithubPrCapability: () => f.enabled,
+  cloudGithubPrAcceptsDeleteBranch: () => f.deleteBranch,
   // One catalog lifetime per branch pin, as the capability module publishes them.
   cloudGithubPrCatalogContext: () => (f.enabled ? (f.contexts[f.branch] ??= { version: ++f.versions }) : undefined),
   cloudGithubPrCatalogKeys: () => [],
@@ -59,6 +61,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   f.generation = 1;
   f.enabled = true;
+  f.deleteBranch = false;
   f.branch = "work";
   f.refresh.mockResolvedValue(undefined);
   f.request.mockResolvedValue({ authority, result: pr });
@@ -105,6 +108,15 @@ describe("cloud PR transport", () => {
     expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
       op: "gh.prMerge", expected: authority, params: { headSha: pr.headSha, baseSha: pr.baseSha },
     });
+  });
+
+  it("asks to delete the head branch only of a control plane that accepts it", async () => {
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    await requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash", deleteBranch: true });
+    expect(f.request.mock.calls[1]?.[2].body.params).not.toHaveProperty("deleteBranch");
+    f.deleteBranch = true;
+    await requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash", deleteBranch: true });
+    expect(f.request.mock.calls[2]?.[2].body).toMatchObject({ op: "gh.prMerge", params: { deleteBranch: true } });
   });
 
   it("lets GitHub validate the default method when the backend lacks merge settings", async () => {

@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { announceMergedArchive } from "./merged-archive";
 import { mergeFailureToast } from "./merge-failure-toast";
+import { noticeBranchDeletion } from "./branch-deletion-notice";
 import { githubSettingsToastAction } from "./pr-github-access";
 import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 import { mergeButtonTooltip } from "../../platform/pr-merge-method";
@@ -696,6 +697,7 @@ export function PrStatusIsland({
             }));
             notifyWorkspacesChanged(workspace.repoSlug);
             toast.success(`PR #${prNumber} merged`);
+            noticeBranchDeletion(merged);
             break;
           }
           case "continue": {
