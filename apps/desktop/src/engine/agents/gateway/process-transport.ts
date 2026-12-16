@@ -6,8 +6,9 @@
 // (lazily) and stopped with that connection or the chat. Messages are
 // newline-delimited JSON-RPC on stdin/stdout with a size bound, so a server
 // that floods stdout is stopped instead of growing the engine's memory. Its
-// stderr is drained and dropped: servers may log credentials, and nothing
-// from the process reaches logs or the renderer.
+// stderr goes only to the route's `output` (McpServerLogs: masked, bounded,
+// private to this Mac, PR 2366), else it is drained and dropped; nothing from
+// the process reaches application logs.
 // ──────────────────────────────────────────────────────────
 
 import { spawn } from "node:child_process";
@@ -37,7 +38,8 @@ export interface McpProcessHandle {
   stdin: Writable | null;
   stdout: Readable | null;
   stderr: Readable | null;
-  wait(): Promise<unknown>;
+  /** Resolves when the process exits, with its exit code when known. */
+  wait(): Promise<{ code: number | null } | void>;
   stop(): Promise<void>;
 }
 
@@ -50,9 +52,9 @@ const KILL_AFTER_MS = 2_000;
 export const childProcessLauncher: McpProcessLauncher = async (spec, signal) => {
   signal.throwIfAborted();
   const child = spawn(spec.command, [...spec.args], { cwd: spec.cwd, env: { ...spec.env }, stdio: ["pipe", "pipe", "pipe"], shell: false });
-  const exited = new Promise<void>((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) resolve();
-    else child.once("exit", () => resolve());
+  const exited = new Promise<{ code: number | null }>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) resolve({ code: child.exitCode });
+    else child.once("exit", (code) => resolve({ code }));
   });
   await new Promise<void>((resolve, reject) => {
     child.once("spawn", () => resolve());
@@ -97,14 +99,29 @@ export class McpProcessTransport implements Transport {
   private handle?: McpProcessHandle;
   private readonly buffer = new ReadBuffer({ maxBufferSize: MAX_MCP_RESPONSE_BYTES });
   private closing?: Promise<void>;
+  private outputEnded: Promise<void> = Promise.resolve();
+  /** Why the process stopped answering, once it has: for Customize's "Couldn't start". */
+  failure?: string;
 
-  constructor(private readonly launch: () => Promise<McpProcessHandle>) {}
+  /** `output` takes the process's stderr (McpServerLogs.capture). */
+  constructor(private readonly launch: () => Promise<McpProcessHandle>, private readonly output?: (stderr: Readable) => void) {}
 
   async start(): Promise<void> {
     if (this.handle) throw new Error("This MCP process already started.");
-    const handle = await this.launch();
+    let handle: McpProcessHandle;
+    try {
+      handle = await this.launch();
+    } catch (error) {
+      this.failure = (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" ? "The command was not found." : "The command could not start.";
+      throw error;
+    }
     this.handle = handle;
-    handle.stderr?.resume();
+    const stderr = handle.stderr;
+    if (stderr) {
+      this.outputEnded = new Promise((resolve) => { stderr.once("close", () => resolve()); stderr.once("end", () => resolve()); stderr.once("error", () => resolve()); });
+      this.output?.(stderr);
+      stderr.resume();
+    }
     handle.stdin?.on("error", (error) => this.onerror?.(error));
     handle.stdout?.on("data", (chunk: Buffer) => {
       try {
@@ -112,12 +129,16 @@ export class McpProcessTransport implements Transport {
         for (let message = this.buffer.readMessage(); message; message = this.buffer.readMessage()) this.onmessage?.(message);
       } catch {
         // Too much output without a message boundary, or not JSON-RPC.
-        this.onerror?.(new Error("The MCP server wrote output that is not a valid MCP message."));
+        this.failure ??= "The server wrote output that is not a valid MCP message.";
+        this.onerror?.(new Error(this.failure));
         void this.close();
       }
     });
     handle.stdout?.on("error", (error) => this.onerror?.(error));
-    void handle.wait().then(() => { void this.close(); }, () => { void this.close(); });
+    void handle.wait().then((exit) => {
+      if (!this.closing) this.failure ??= typeof exit?.code === "number" ? `The command exited with code ${exit.code}.` : "The command exited before it answered.";
+      void this.close();
+    }, () => { void this.close(); });
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
@@ -127,6 +148,13 @@ export class McpProcessTransport implements Transport {
       if (stdin.write(serializeMessage(message))) resolve();
       else stdin.once("drain", resolve).once("error", reject);
     });
+  }
+
+  /** Resolves once the process's last output was read, or after `ms`. */
+  async drained(ms: number): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.outputEnded, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+    clearTimeout(timer);
   }
 
   close(): Promise<void> {
