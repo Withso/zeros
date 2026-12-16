@@ -482,6 +482,16 @@
   transition-timing-function: var(--ease-move);
 }
 
+/* ── SEAM LINES ──
+   A panel seam's resize line fades out over a quarter of the seam at each
+   end (Shell-Seam-Fade), so it never cuts into the island's rounded corners. */
+@utility seam-fade-y {
+  mask-image: linear-gradient(to bottom, transparent, #000 25%, #000 75%, transparent);
+}
+@utility seam-fade-x {
+  mask-image: linear-gradient(to right, transparent, #000 25%, #000 75%, transparent);
+}
+
 /* ──────────────────────────────────────────────────────────
    2. PRIMITIVE TOKENS — neutral dark (the default dark theme)
    ──────────────────────────────────────────────────────────
