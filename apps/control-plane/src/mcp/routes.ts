@@ -21,6 +21,10 @@ const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted
  * run (McpRuntimeDelivery.bothRun); without it the own server hides the
  * organization's, as released desktops expect. */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
+/** `tool-permissions-v1`, on resolve: the desktop asks before a tool set to
+ * Ask runs, so it gets `tool_permissions` and Ask is left out of
+ * `disabled_tools`. Without it Ask arrives as Off. */
+export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
 const resolveFeatures = (c: Context) => new Set((c.req.header(MCP_RESOLVE_FEATURES_HEADER) ?? "").split(",").map(value => value.trim()).filter(Boolean));
 const githubPlacement = (c: Context) => {
   const placement = z.enum(["local", "cloud"]).default("local").safeParse(c.req.query("githubPlacement"));
@@ -48,7 +52,7 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const input = await body(c, z.object({ repository: McpRepositorySchema, runtime }).strict());
     const features = resolveFeatures(c);
     const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository, undefined, undefined,
-      { bothRun: features.has("both-run-v1") });
+      { bothRun: features.has("both-run-v1"), toolPermissions: features.has(MCP_TOOL_PERMISSIONS_FEATURE) });
     return c.json({ servers: resolution.servers, ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}) });
   });
   app.post(`${base}/mcp/probe`, rateLimit("mcp-probe", 10, 60_000), async c =>

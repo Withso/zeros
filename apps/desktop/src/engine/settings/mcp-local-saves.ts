@@ -527,3 +527,14 @@ export async function moveStoredMcpServerToCloud(
   store.afterWrite?.({ credentials });
   return { ...result, extension: uploaded };
 }
+
+/** "Always allow" from an Ask card: the tool becomes Allow on this This
+ *  computer server everywhere. Leaves any other rule as it is; a server that
+ *  is gone or since set to Off for that tool is left alone. */
+export function allowStoredMcpTool(id: string, tool: string): McpServerRecord | null {
+  const row = getMcpServer(id);
+  if (!row || tool === "__proto__") return null;
+  const tools = row.toolPermissions.tools ?? {};
+  if (Object.hasOwn(tools, tool) && tools[tool] !== "ask") return null;
+  return updateMcpServer(row.id, row.version, { toolPermissions: { ...row.toolPermissions, tools: { ...tools, [tool]: "allow" } } });
+}

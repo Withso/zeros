@@ -41,8 +41,11 @@ export const MCP_BOTH_RUN_FEATURE = "both-run-v1";
 /** Both run ships with the Customize redesign: the same channels as the
  * renderer's `customize-redesign` flag (release-channel.ts), kept in step. */
 const BOTH_RUN_CHANNELS: readonly Channel[] = ["dev", "alpha"];
+/** This desktop's gateway asks before a tool set to Ask runs, so it takes
+ * Ask as `tool_permissions` instead of as Off in `disabled_tools`. */
+export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
 export function mcpResolveFeatures(channel: Channel): string[] {
-  return BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE] : [];
+  return [...(BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE] : []), MCP_TOOL_PERMISSIONS_FEATURE];
 }
 const account = z.string().min(1).max(256).refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
 const common = { type: z.literal("mcp.request"), requestId: z.string().uuid(), organizationId: z.string().uuid(),

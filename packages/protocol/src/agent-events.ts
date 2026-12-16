@@ -955,6 +955,15 @@ export interface PermissionOption {
   kind: PermissionOptionKind;
 }
 
+export interface McpToolApproval {
+  /** The server's name as the person sees it. */
+  server: string;
+  /** The tool's name, or its title when the server gives one. */
+  tool: string;
+  /** The server marks this tool read-only; otherwise it can make changes. */
+  readOnly: boolean;
+}
+
 export interface RequestPermissionRequest {
   sessionId: SessionId;
   /** Exact native resolver owner, preserved across cloud conversation aliases. */
@@ -987,6 +996,10 @@ export interface RequestPermissionRequest {
    * and grants nothing further, so the card labels it "Approve once". Older
    * clients ignore it and show their explicit Yes/No gate. */
   approveOnce?: boolean;
+  /** A tool set to Ask in Customize, asked by Zeros rather than the agent.
+   * The card names the server and tool and shows the call's arguments
+   * (`toolCall.rawInput`). Older clients show the ordinary card. */
+  mcpTool?: McpToolApproval;
   /** Vendor correlation id (SDK control request_id / Codex RequestId).
    *  Used by the renderer to dedupe a replayed request on reconnect — the
    *  SDK re-arms in-flight requests on initialize and the adapter mints a

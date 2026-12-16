@@ -12,7 +12,8 @@ import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
-import { purgeExpiredMcpServers } from "./settings/mcp-local-saves";
+import { allowStoredMcpTool, purgeExpiredMcpServers } from "./settings/mcp-local-saves";
+import { McpGatewayCallers } from "./agents/gateway/callers";
 import { probeMcpServer } from "./agents/gateway/probe";
 import { claudeOrganizationStartupCode } from "@zeros/protocol/claude-startup-notice";
 import { conversationModePort } from "./design/conversation-mode";
@@ -825,7 +826,17 @@ export class ZerosEngine {
   /** The local MCP gateway (auth:"oauth" backends fronted on localhost). Lazily
    *  started when the user-level settings declare a gateway-managed server. */
   private mcpGateway: McpGateway | null = null;
-  private readonly scopedMcpGateways = new ScopedMcpGateways(() => this.ensureMcpVault(), () => this.mcpClientOrigin(), () => this.ensureMcpCallback());
+  /** Per-chat gateway capabilities and the Ask approver, shared by every gateway. */
+  private readonly mcpCallers = new McpGatewayCallers();
+  private readonly mcpGatewayOptions = () => ({
+    callers: this.mcpCallers,
+    saveAlwaysAllow: async (backend: GatewayBackend, tool: string) => {
+      if (!backend.storeId || !allowStoredMcpTool(backend.storeId, tool)) return;
+      this.loadMcpRegistry();
+      this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"] }));
+    },
+  });
+  private readonly scopedMcpGateways = new ScopedMcpGateways(() => this.ensureMcpVault(), () => this.mcpClientOrigin(), () => this.ensureMcpCallback(), this.mcpGatewayOptions);
   private mcpCallback?: McpOAuthCallback;
   private ensureMcpCallback(): McpOAuthCallback { return this.mcpCallback ??= new McpOAuthCallback(this.port + ENGINE_PORT_SPAN + 1); }
   private readonly mcpHost = new McpHostControl(line => {
@@ -2278,6 +2289,7 @@ export class ZerosEngine {
     };
 
     this.agents = new AgentGateway(backendOpts);
+    this.agents.setMcpCallers(this.mcpCallers);
     this.agents.setMcpLauncher((servers, cwd, env, workspaceId, signal) => {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
@@ -2355,6 +2367,7 @@ export class ZerosEngine {
         callback: this.ensureMcpCallback(),
         vault: this.ensureMcpVault(),
         clientMetadataOrigin: this.mcpClientOrigin(),
+        ...this.mcpGatewayOptions(),
       });
       this.startingMcpGateway = gw;
       try {
