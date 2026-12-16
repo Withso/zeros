@@ -58,7 +58,7 @@ type Client = Base & {
   stage: "pending" | "pairing" | "admitted";
 };
 type Attachment = Host | Client;
-type Certificate = { generation: number; notAfter: number };
+type Certificate = Record<string, unknown> & { generation: number; notAfter: number };
 const minute = 60_000;
 const recent = (times: number[], now: number, span = minute) =>
   times.filter((t) => t > now - span);
@@ -526,10 +526,15 @@ export class Room extends DurableObject<Bindings> {
         notBefore > now ||
         notAfter <= now ||
         notAfter - notBefore > 120 * day ||
-        (previous && generation <= previous.generation)
+        (previous && generation < previous.generation)
       )
         throw new Error("invalid");
-      this.kv.put("certificate", c);
+      // A restarted connector may have missed the original acknowledgement.
+      // Accept the exact same signed fields without another write.
+      if (previous && previous.generation === generation) {
+        if (Object.keys(c).some((key) => c[key] !== previous[key]))
+          throw new Error("conflicting certificate");
+      } else this.kv.put("certificate", c);
       send(ws, { kind: "stored", generation });
     } else throw new Error("invalid");
   }
