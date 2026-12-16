@@ -106,6 +106,13 @@ struct WorkspaceShell: View {
         .task(id: scope.generation) {
             await scope.chats.resumeSaved()
             #if DEBUG
+            if FixtureTransport.lists {
+                // Two agents at work, as the account stream would say.
+                let working = Dictionary(uniqueKeysWithValues: FixtureTransport.listWorkingIDs.map {
+                    ($0, ["chat": AccountStreamLiveState.working])
+                })
+                scope.apply(.live(working), visibleChat: nil)
+            }
             if ProcessInfo.processInfo.arguments.contains("-fixture-offline") {
                 scope.chats.connectivity(online: false)
                 return

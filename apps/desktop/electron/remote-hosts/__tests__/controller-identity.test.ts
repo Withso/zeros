@@ -7,7 +7,7 @@ import {
   accountControllerProfile, controllerProfile, createPairingKey, forgetPairingKey, loadPairingKey, pairingKeyAliases, readPrivateFile, safeStorageSealing,
   writeNewPrivateFile, ControllerIdentityError,
 } from "../controller-identity";
-import { PAIRED_HOSTS_LIMIT, PairedHostStore, PairedHostStoreError, type PairedHost, type PendingPairing } from "../paired-hosts";
+import { PAIRED_HOSTS_BYTE_LIMIT, PAIRED_HOSTS_LIMIT, PairedHostStore, PairedHostStoreError, type PairedHost, type PendingPairing } from "../paired-hosts";
 import { UncertainSendStore, type UncertainNotice } from "../uncertain-sends";
 import { fixtureSealing, SSH, SSH_PIN } from "./controller-fixtures";
 
@@ -267,8 +267,7 @@ const record = (n: number, change: Partial<PairedHost> = {}): PairedHost => ({
   hostKey: "A".repeat(43),
   controllerId: id("2", n),
   controllerKey: "B".repeat(43),
-  ssh: { ...SSH, hostKeyAlias: alias(n) },
-  sshPin: SSH_PIN,
+  label: SSH.host, carrier: "ssh", pairingAlias: alias(n), carriers: { ssh: { ...SSH, sshPin: SSH_PIN } },
   grant: { grantEpoch: 1, repositories: { web: ["read"] } },
   pairedAt: 1_800_000_000_000,
   lastSeen: null,
@@ -287,7 +286,7 @@ describe("the paired-host records", () => {
     expect(fs.statSync(profile.hosts).mode & 0o777).toBe(0o600);
     expect(fs.readdirSync(profile.root).filter(name => name.endsWith(".tmp"))).toEqual([]);
     expect(() => store.add(record(1))).toThrow(PairedHostStoreError);
-    expect(() => store.add(record(3, { ssh: { ...SSH, hostKeyAlias: alias(2) } }))).toThrow(PairedHostStoreError);
+    expect(() => store.add(record(3, { pairingAlias: alias(2) }))).toThrow(PairedHostStoreError);
     expect(store.forget(record(2).hostId)?.hostId).toBe(record(2).hostId);
     expect(store.list().map(host => host.hostId)).toEqual([record(1).hostId]);
   });
@@ -300,10 +299,10 @@ describe("the paired-host records", () => {
     const parsed = JSON.parse(good);
     const cases = [
       { ...parsed, hosts: [{ ...parsed.hosts[0], transcript: ["hello"] }] },
-      { ...parsed, hosts: [{ ...parsed.hosts[0], ssh: { ...parsed.hosts[0].ssh, proxyCommand: "nc" } }] },
+      { ...parsed, hosts: [{ ...parsed.hosts[0], carriers: { ssh: { ...parsed.hosts[0].carriers.ssh, proxyCommand: "nc" } } }] },
       { ...parsed, hosts: [{ ...parsed.hosts[0], hostId: "00000000-0000-4000-8000-00000000000A" }] },
       { ...parsed, hosts: [parsed.hosts[0], parsed.hosts[0]] },
-      { ...parsed, version: 2 },
+      { ...parsed, version: 3 },
       { ...parsed, hosts: [{ ...parsed.hosts[0], grant: { grantEpoch: 1, repositories: { web: ["read", "admin"] } } }] },
     ];
     for (const tampered of cases) {
@@ -322,7 +321,7 @@ describe("the paired-host records", () => {
 
 const pending = (n: number, change: Partial<PendingPairing> = {}): PendingPairing => ({
   hostId: id("3", n), profileId: "00000000-0000-4000-8000-000000000100", hostKey: "A".repeat(43), controllerKey: "C".repeat(43),
-  pairingId: id("4", n), ssh: { ...SSH, hostKeyAlias: alias(100 + n) }, sshPin: SSH_PIN, startedAt: 1, expiresAt: 2, ...change,
+  pairingId: id("4", n), label: SSH.host, carrier: "ssh", pairingAlias: alias(100 + n), carriers: { ssh: { ...SSH, sshPin: SSH_PIN } }, startedAt: 1, expiresAt: 2, ...change,
 });
 
 describe("the paired-host records: limits and pending pairings", () => {
@@ -343,12 +342,12 @@ describe("the paired-host records: limits and pending pairings", () => {
     const repositories: PairedHost["grant"]["repositories"] = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [
       `repository-${"r".repeat(200)}-${i}`, ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"],
     ]));
-    const large = (n: number) => record(n, { ssh: { ...SSH, identityFile: long, hostKeyAlias: alias(n) }, grant: { grantEpoch: 1, repositories: { ...repositories } } });
+    const large = (n: number) => record(n, { carriers: { ssh: { ...SSH, identityFile: long, sshPin: SSH_PIN } }, grant: { grantEpoch: 1, repositories: { ...repositories } } });
     let written = 0;
     let error: unknown = null;
     let before: string | null = null;
     for (let n = 1; n <= PAIRED_HOSTS_LIMIT; n += 1) {
-      before = readPrivateFile(big.hosts);
+      before = readPrivateFile(big.hosts, PAIRED_HOSTS_BYTE_LIMIT);
       try {
         bigStore.add(large(n));
         written += 1;
@@ -362,7 +361,7 @@ describe("the paired-host records: limits and pending pairings", () => {
     expect(written).toBeLessThan(PAIRED_HOSTS_LIMIT);
     expect(error).toBeInstanceOf(PairedHostStoreError);
     expect((error as Error).message).toMatch(/too large/);
-    expect(readPrivateFile(big.hosts)).toBe(before);
+    expect(readPrivateFile(big.hosts, PAIRED_HOSTS_BYTE_LIMIT)).toBe(before);
     expect(bigStore.list()).toHaveLength(written);
   });
 
@@ -375,7 +374,7 @@ describe("the paired-host records: limits and pending pairings", () => {
     // 63 hosts and one pending pairing fill every slot.
     expect(() => store.addPending(pending(2))).toThrow(PairedHostStoreError);
     expect(readPrivateFile(profile.hosts)).toBe(before);
-    store.completePending(alias(101), record(PAIRED_HOSTS_LIMIT, { ssh: pending(1).ssh }));
+    store.completePending(alias(101), record(PAIRED_HOSTS_LIMIT, { pairingAlias: pending(1).pairingAlias }));
     expect(store.list()).toHaveLength(PAIRED_HOSTS_LIMIT);
     expect(() => store.addPending(pending(2))).toThrow(PairedHostStoreError);
   });
@@ -416,8 +415,8 @@ describe("the paired-host records: limits and pending pairings", () => {
     const store = new PairedHostStore(profile.hosts);
     store.addPending(pending(1));
     expect(store.pending()).toEqual([pending(1)]);
-    expect(() => store.addPending(pending(2, { ssh: pending(1).ssh }))).toThrow(PairedHostStoreError);
-    const host = record(7, { ssh: pending(1).ssh });
+    expect(() => store.addPending(pending(2, { pairingAlias: pending(1).pairingAlias }))).toThrow(PairedHostStoreError);
+    const host = record(7, { pairingAlias: pending(1).pairingAlias });
     store.completePending(alias(101), host);
     expect(store.pending()).toEqual([]);
     expect(store.list()).toEqual([host]);
@@ -471,5 +470,61 @@ describe("the sealed notices of sends that may have run", () => {
     }
     // The earlier notice stays; the refused one never reads as a send that may have run.
     expect(await store.list()).toEqual([{ ok: true, notice: notice(1) }]);
+  });
+});
+describe("v1 SSH pairing migration", () => {
+  const legacy = (n: number) => ({
+    hostId: id("1", n), profileId: id("3", n), hostKey: "A".repeat(43), controllerKey: "B".repeat(43),
+    ssh: { ...SSH, hostKeyAlias: alias(n) }, sshPin: SSH_PIN,
+  });
+
+  it.each([0, 1, 16])("migrates a full profile with %i pending pairings exactly once", count => {
+    const profile = controllerProfile(fresh());
+    const hosts = Array.from({ length: 64 - count }, (_, i) => ({
+      ...legacy(i), controllerId: id("2", i), grant: record(1).grant, pairedAt: 10, lastSeen: 20,
+    }));
+    const waiting = Array.from({ length: count }, (_, i) => ({
+      ...legacy(i + 64), pairingId: id("4", i), startedAt: 100, expiresAt: 200,
+    }));
+    writeNewPrivateFile(profile.hosts, JSON.stringify({ version: 1, hosts, pending: waiting }));
+    const migrate = ({ ssh, sshPin, ...rest }: ReturnType<typeof legacy>) => ({
+      ...rest, pairingAlias: ssh.hostKeyAlias, label: SSH.host, carrier: "ssh", carriers: { ssh: { ...SSH, sshPin } },
+    });
+    const store = new PairedHostStore(profile.hosts);
+    expect(store.list()).toEqual(hosts.map(migrate));
+    const after = fileRecord(profile.hosts);
+    expect(store.pending()).toEqual(waiting.map(migrate));
+    expect(JSON.parse(readPrivateFile(profile.hosts)!)).toEqual({ version: 2, hosts: hosts.map(migrate), pending: waiting.map(migrate) });
+    expect(fileRecord(profile.hosts)).toEqual(after);
+  });
+
+  it("can reopen a v1 store that reaches the old byte limit before adding the carrier fields", () => {
+    const profile = controllerProfile(fresh());
+    const repositories: Record<string, string[]> = {};
+    const host = { ...legacy(1), controllerId: id("2", 1), grant: { grantEpoch: 1, repositories }, pairedAt: 1, lastSeen: 1 };
+    const encoded = () => JSON.stringify({ version: 1, hosts: [host], pending: [] });
+    const limit = 1024 * 1024;
+    const cost = (key: string) => JSON.stringify({ [key]: ["read"] }).length - 1;
+    let remaining = limit - encoded().length + 1;
+    while (remaining > cost("x".repeat(240))) {
+      const key = String(remaining).padEnd(200, "x");
+      repositories[key] = ["read"];
+      remaining -= cost(key);
+    }
+    repositories["y".repeat(remaining - cost(""))] = ["read"];
+    expect(encoded().length).toBe(limit);
+    writeNewPrivateFile(profile.hosts, encoded());
+    const store = new PairedHostStore(profile.hosts);
+    expect(store.list()).toHaveLength(1);
+    expect(store.list()[0]?.grant).toEqual(host.grant);
+  });
+
+  it("leaves an invalid v1 store untouched, including unknown fields that migration would drop", () => {
+    const profile = controllerProfile(fresh());
+    const bad = { ...legacy(1), pairingId: id("4", 1), startedAt: 1, expiresAt: 2, label: "conflict" };
+    writeNewPrivateFile(profile.hosts, JSON.stringify({ version: 1, hosts: [], pending: [bad] }));
+    const before = fileRecord(profile.hosts);
+    expect(() => new PairedHostStore(profile.hosts).list()).toThrow(PairedHostStoreError);
+    expect(fileRecord(profile.hosts)).toEqual(before);
   });
 });

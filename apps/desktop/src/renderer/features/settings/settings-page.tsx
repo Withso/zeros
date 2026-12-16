@@ -198,6 +198,7 @@ import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
 import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
 import { ProjectPage, settingsProjects, type SettingsProject } from "./project-page";
+import { connectSettingsHistory, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
 import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
@@ -513,6 +514,22 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   }, [owner]);
   const selection = parseSelection(active, local ? "general" : "providers", unified);
   useInstantViewSwitch(`settings:${owner}:${active}`, pageSurfaceRef);
+
+  // The title bar's Back/Forward step through the pages opened this visit.
+  const shownPage = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pageActive) {
+      shownPage.current = null;
+      return;
+    }
+    if (shownPage.current === null) startSettingsHistory(active);
+    else showSettingsPage(active);
+    shownPage.current = active;
+  }, [pageActive, active]);
+  useEffect(() => connectSettingsHistory({
+    open: setActive,
+    leave: () => dispatch({ type: "RETURN_FROM_SETTINGS" }),
+  }), [setActive, dispatch]);
 
   // A retained page will not reread persisted selection when a deep link opens it.
   useEffect(

@@ -5,6 +5,7 @@ import {
   cloudSecretFieldId,
   cloudSecretFields,
   commandFacts,
+  localUsedInChoices,
   macOnlyUrl,
   mcpConfigurationText,
   mcpRowIds,
@@ -14,6 +15,7 @@ import {
   thisComputerOnly,
   toolsUpdatedText,
   usedInChoices,
+  usedInChoicesSummary,
   usedInSummary,
   type ThisComputerOnlyContext,
 } from "../customize/mcp-drawer-model";
@@ -205,5 +207,24 @@ describe("the tools' read time (Cust-MCP-States #1)", () => {
     expect(toolsUpdatedText(0, now)).toBeNull();
     expect(toolsUpdatedText(undefined, now)).toBeNull();
     expect(toolsUpdatedText(null, now)).toBeNull();
+  });
+});
+
+describe("Used in for a This computer server (D45, D85)", () => {
+  const projects = [{ repoRoot: "/Users/me/app", name: "app" }, { repoRoot: "/Users/me/web", name: "web" }, { repoRoot: "/Users/me/app", name: "app" }];
+
+  it("lists each repository on this Mac once, used unless the server is off there", () => {
+    const off = new Map([["/Users/me/web", new Set(["postgres"])]]);
+    expect(localUsedInChoices("Postgres", projects, off)).toEqual([
+      { repository: "/Users/me/app", label: "app", used: true },
+      { repository: "/Users/me/web", label: "web", used: false },
+    ]);
+  });
+
+  it("sums the choices up by the names it shows", () => {
+    const choice = (label: string, used: boolean) => ({ repository: `/r/${label}`, label, used });
+    expect(usedInChoicesSummary([choice("app", true)])).toBe("All repositories");
+    expect(usedInChoicesSummary([choice("To-do app", false), choice("web", false)])).toBe("All but To-do app and web");
+    expect(usedInChoicesSummary([choice("a", false), choice("b", false), choice("c", false)])).toBe("All but 3 repositories");
   });
 });

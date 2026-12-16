@@ -7,7 +7,7 @@ import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpServerDrawerContent, type McpDrawerRepositories, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
-import type { ThisComputerOnly } from "../customize/mcp-drawer-model";
+import type { ThisComputerOnly, UsedInChoice } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
 
 let host: HTMLDivElement;
@@ -18,14 +18,14 @@ const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; waitingForCode?: boolean;
-  toolsUpdatedAt?: number; removed?: boolean;
+  toolsUpdatedAt?: number; removed?: boolean; localUsedIn?: UsedInChoice[] | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
       row, organizationName: "Acme", busy: false, signingIn: extra.signingIn ?? false, signInWaiting: false, checking: extra.checking ?? false,
       waitingForCode: extra.waitingForCode ?? false,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
-      repository: extra.repository ?? null, repositories: extra.repositories,
+      repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
@@ -90,6 +90,8 @@ describe("the server drawer", () => {
     await menu("Edit");
     const url = section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!;
     expect(url.value).toBe("https://docs.example/mcp");
+    // Editing says what a new URL or sign-in costs (Cust-MCP-Edit-flows #1).
+    expect(section("Connection")!.textContent).toContain("Changing the URL or sign-in asks every account to sign in again.");
     expect(button("Save")!.disabled).toBe(true);
     await type(url, "https://docs.example/v2");
     await act(async () => button("Cancel")!.click());
@@ -273,6 +275,24 @@ describe("the server drawer", () => {
     expect(actions.onCancelSignIn).toHaveBeenCalled();
   });
 
+  it("edits with the logo in Name and where the keys are kept (Cust-MCP-Edit-flows #1, States #3)", async () => {
+    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}" } }));
+    await menu("Edit");
+    expect(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!.closest("[data-slot='input-group']")).not.toBeNull();
+    expect(host.textContent).toContain("Logo found from the package.");
+    expect(host.textContent).toContain("Values stay in this computer’s Keychain.");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}" } },
+      secrets: { env: ["DATABASE_URL"], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!);
+    await menu("Edit");
+    expect(host.textContent).toContain("Stored securely.");
+    expect(host.textContent).not.toContain("Keychain");
+  });
+
   it("keeps a saved OAuth client secret unless it is removed", async () => {
     await render(localRow({ name: "crm", transport: "http", url: "https://crm.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client" }));
     await menu("Edit");
@@ -432,7 +452,7 @@ describe("the server drawer", () => {
       // A fixed On with a lock, not a switch that never moves (Cust-MCP-Roles #2).
       expect(switches()).toHaveLength(0);
       expect(section("Use")!.querySelector("[data-mcp-required]")!.textContent).toBe("On");
-      expect(section("Use")!.textContent).toContain("Required by Acme admins");
+      expect(section("Use")!.textContent).toContain("Required by admins");
       await render(shared({ required: false }), { repositories });
       expect(switches()[0]!.disabled).toBe(false);
       expect(section("Use")!.textContent).not.toContain("Required by");
@@ -555,5 +575,41 @@ describe("the server drawer", () => {
     expect(writeText).toHaveBeenCalledOnce();
     const copied = (writeText.mock.calls[0] as unknown as [string])[0];
     expect(JSON.parse(copied)).toEqual({ mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "" } } } });
+  });
+});
+
+describe("Used in for a This computer server (D45, D85)", () => {
+  const boxes = () => [...usedInList()!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  const choices: UsedInChoice[] = [
+    { repository: "/Users/me/app", label: "app", used: true },
+    { repository: "/Users/me/web", label: "web", used: false },
+  ];
+
+  it("lists the repositories on this Mac and turns one off or on by its folder", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices });
+    expect(section("Repositories")!.textContent).toContain("Turn it off for single repositories");
+    expect(section("Repositories")!.querySelector("button[aria-label^='Used in']")!.getAttribute("aria-label")).toBe("Used in: All but web");
+    await openUsedIn();
+    expect(usedInList()!.querySelector("[data-mcp-used-in-title]")!.textContent).toBe("Use postgres in");
+    expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, false], [false, false]]);
+    await act(async () => boxes()[1]!.click());
+    expect(actions.onUsedIn).toHaveBeenCalledExactlyOnceWith("/Users/me/web", true);
+  });
+
+  it("has none while This computer servers still come from settings files, or for a server of one repository", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }));
+    expect(section("Repositories")).toBeUndefined();
+    const repoRow = localRows({
+      servers: [{ name: "docs", command: "docs" }], gateway: { running: true, error: null, servers: [] }, view: "repo:p1", storage: "repo-local", repoRoot: "/Users/me/app", canEdit: true,
+    })[0]!;
+    await render(repoRow, { localUsedIn: choices });
+    expect(section("Repositories")).toBeUndefined();
+  });
+
+  it("says when there are no repositories on this Mac yet", async () => {
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: [] });
+    expect(section("Repositories")!.textContent).toContain("All repositories");
+    await openUsedIn();
+    expect(usedInList()!.textContent).toContain("No repositories yet.");
   });
 });

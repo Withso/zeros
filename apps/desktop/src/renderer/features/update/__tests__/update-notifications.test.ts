@@ -20,6 +20,7 @@ const fixture = vi.hoisted(() => ({
   dismissToast: vi.fn(),
   info: vi.fn(),
   warning: vi.fn(),
+  error: vi.fn(),
   menuCheck: undefined as (() => void) | undefined,
   states: [] as unknown[],
   effects: [] as Effect[],
@@ -118,7 +119,7 @@ vi.mock("../../../shared/ui/primitives/elements", () => ({
     info: fixture.info,
     warning: fixture.warning,
     success: vi.fn(),
-    error: vi.fn(),
+    error: fixture.error,
   },
 }));
 vi.mock("../required-update-screen", () => ({
@@ -717,5 +718,71 @@ describe("optional automatic update restarts", () => {
     fixture.effects = [];
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fixture.install).not.toHaveBeenCalled();
+  });
+});
+
+describe("download progress after a manual check", () => {
+  function status(next: Partial<UpdaterStatus> & { kind: UpdaterStatus["kind"] }) {
+    fixture.status = { ...next, revision: fixture.status.revision + 1 } as UpdaterStatus;
+    render();
+  }
+  async function checkFinds(version: string) {
+    fixture.invoke.mockImplementation(async (command: string) =>
+      command === "updater_check" ? { version } : fixture.idleSeconds,
+    );
+    fixture.menuCheck!();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+  }
+  const last = () => fixture.showToast.mock.lastCall![0];
+
+  it("counts up in the update toast, then turns it into the ready toast", async () => {
+    render();
+    status({ kind: "available", version: "1.2.4" });
+    await checkFinds("1.2.4");
+    expect(last()).toMatchObject({ title: "Downloading update", description: "Version 1.2.4", progress: null });
+    expect(last().onRestart).toBeUndefined();
+    status({ kind: "downloading", version: "1.2.4", downloaded: 40, total: 100 });
+    expect(last()).toMatchObject({ title: "Downloading update", description: "Version 1.2.4 · 40%", progress: 40 });
+    status({ kind: "downloading", version: "1.2.4", downloaded: 250, total: 100 });
+    expect(last()).toMatchObject({ description: "Version 1.2.4 · 100%", progress: 100 });
+    ready("1.2.4");
+    expect(last()).toMatchObject({ title: "New update available", description: "Version 1.2.4 is ready." });
+    expect(last().onRestart).toBeTypeOf("function");
+    expect(last().progress).toBeUndefined();
+  });
+
+  it("keeps a background download silent", () => {
+    render();
+    status({ kind: "available", version: "1.2.4" });
+    status({ kind: "downloading", version: "1.2.4", downloaded: 40, total: 100 });
+    expect(fixture.showToast).not.toHaveBeenCalled();
+  });
+
+  it("stops following when dismissed, and still offers the ready update", async () => {
+    render();
+    status({ kind: "downloading", version: "1.2.4", downloaded: 10, total: 100 });
+    await checkFinds("1.2.4");
+    expect(last().title).toBe("Downloading update");
+    last().onDismiss();
+    render();
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    const shown = fixture.showToast.mock.calls.length;
+    status({ kind: "downloading", version: "1.2.4", downloaded: 60, total: 100 });
+    expect(fixture.showToast).toHaveBeenCalledTimes(shown);
+    ready("1.2.4");
+    expect(last().title).toBe("New update available");
+  });
+
+  it("says once when the followed download fails", async () => {
+    render();
+    status({ kind: "downloading", version: "1.2.4", downloaded: 10, total: 100 });
+    await checkFinds("1.2.4");
+    status({ kind: "idle" });
+    expect(fixture.error).toHaveBeenCalledExactlyOnceWith("Couldn't download the update — try again in a bit.");
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    const shown = fixture.showToast.mock.calls.length;
+    status({ kind: "downloading", version: "1.2.4", downloaded: 20, total: 100 });
+    expect(fixture.showToast).toHaveBeenCalledTimes(shown);
   });
 });

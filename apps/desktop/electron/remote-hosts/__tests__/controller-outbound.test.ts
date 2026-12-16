@@ -484,18 +484,27 @@ describe("pairing lifecycles never cross", () => {
     expect(c.store.pending()).toEqual([]);
   });
 
-  it("shows a restored notice only under the pairing that sent it", async () => {
+  it("restores the SSH identity and only its own notices across v1 migration", async () => {
     const h = await deviceHarness();
     const c = await testController(socketCarrier(() => h.socketPath));
     const host = await pairWithHarness(h, c, { web: FULL });
-    const current = { hostId: HOST, alias: host.ssh.hostKeyAlias, controllerId: host.controllerId, operation: "workspace.create", sentAt: 1, lastStatus: "sent" as const };
+    const current = { hostId: HOST, alias: host.pairingAlias, controllerId: host.controllerId, operation: "workspace.create", sentAt: 1, lastStatus: "sent" as const };
     const mine = randomUUID();
     const earlier = randomUUID();
     await c.notices.record({ ...current, operationId: mine });
     // A notice left by an earlier pairing of the same host: another alias and controller.
     await c.notices.record({ ...current, operationId: earlier, alias: `zeros-${randomUUID()}`, controllerId: randomUUID() });
+    const { pairingAlias, carriers, hostId, profileId, hostKey, controllerKey, controllerId, grant, pairedAt, lastSeen } = host;
+    const { sshPin, ...target } = carriers.ssh!;
+    const old = { hostId, profileId, hostKey, controllerKey, controllerId, grant, pairedAt, lastSeen, ssh: { ...target, hostKeyAlias: pairingAlias }, sshPin };
+    fs.writeFileSync(c.profile.hosts, JSON.stringify({ version: 1, hosts: [old], pending: [] }));
     const restarted = await testController(socketCarrier(() => h.socketPath), { dir: c.dir, sealing: c.sealing });
     expect(restarted.controller.uncertainSends(HOST)).toEqual([expect.objectContaining({ operationId: mine, status: "may-have-run" })]);
+    const connected = await restarted.controller.connect(hostId);
+    if (!connected.ok) throw new Error("migration lost SSH admission");
+    expect(connected.session.principal.controllerId).toBe(controllerId);
+    connected.session.close();
+    await connected.session.ended;
     // Never lost: the owner can still dismiss it.
     expect(restarted.controller.dismissUncertain(earlier)).toBe(true);
   });
@@ -599,7 +608,7 @@ describe("pairing records the store replaced but could not sync", () => {
     const h = await deviceHarness();
     const c = await testController(socketCarrier(() => h.socketPath));
     const host = await pairWithHarness(h, c, { web: FULL });
-    const pinFile = path.join(c.profile.pins, `${host.ssh.hostKeyAlias}.pin`);
+    const pinFile = path.join(c.profile.pins, `${host.pairingAlias}.pin`);
     // A pin name unlink refuses: a folder with something in it.
     fs.rmSync(pinFile);
     fs.mkdirSync(pinFile, { mode: 0o700 });
@@ -607,7 +616,7 @@ describe("pairing records the store replaced but could not sync", () => {
     c.controller.forget(HOST);
     expect(c.store.list()).toEqual([]);
     expect(fs.readdirSync(c.profile.keys)).toEqual([]);
-    expect(fs.readdirSync(c.profile.pins)).toEqual([`${host.ssh.hostKeyAlias}.pin`]);
+    expect(fs.readdirSync(c.profile.pins)).toEqual([`${host.pairingAlias}.pin`]);
 
     fs.rmSync(pinFile, { recursive: true });
     fs.writeFileSync(pinFile, "pin", { mode: 0o600, flag: "wx" });

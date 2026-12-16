@@ -337,6 +337,17 @@ export function softDeleteMcpServer(id: string, expectedVersion?: number): McpSe
   })();
 }
 
+/** `name` when no other live server in the scope uses it, otherwise the first free `name-2`, `name-3`… (as the
+ *  MCP import renames a clash). Case-insensitive, like the store's unique index. */
+export function freeMcpServerName(name: string, repoId: string | null, exceptId = ""): string {
+  const db = openZerosDb();
+  const base = name.trim();
+  if (!nameTaken(db, base, repoId, exceptId)) return base;
+  let n = 2;
+  while (nameTaken(db, `${base}-${n}`, repoId, exceptId)) n += 1;
+  return `${base}-${n}`;
+}
+
 /** Undo a soft delete. When a live server took the name meanwhile, pass a new one. */
 export function restoreMcpServer(id: string, options: { name?: string } = {}): McpServerRecord {
   const db = openZerosDb();
@@ -351,6 +362,12 @@ export function restoreMcpServer(id: string, options: { name?: string } = {}): M
     ).run(name, id);
     return toRecord(selectServer(db, id)!);
   })();
+}
+
+/** Delete a removed server for good, with its accounts, repository choices and exclusions. Only while it is
+ *  still the removal read at `deletedAt`: a server restored or removed again since is left alone. */
+export function purgeRemovedMcpServer(id: string, deletedAt: string): boolean {
+  return openZerosDb().prepare("DELETE FROM mcp_servers WHERE id = ? AND deleted_at = ?").run(id, deletedAt).changes > 0;
 }
 
 // ── Accounts ────────────────────────────────────────────────────────────────

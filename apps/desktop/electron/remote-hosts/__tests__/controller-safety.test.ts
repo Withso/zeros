@@ -114,7 +114,7 @@ describe("Forget and publishing", () => {
     // Paired again (through a run that holds nothing): a fresh alias and a fresh key.
     const again = await pairWithHarness(h, await testController(socketCarrier(() => h.socketPath), { dir: c.dir, sealing: c.sealing }), { web: ["read"] });
     expect(again.controllerKey).not.toBe(first.controllerKey);
-    expect(again.ssh.hostKeyAlias).not.toBe(first.ssh.hostKeyAlias);
+    expect(again.pairingAlias).not.toBe(first.pairingAlias);
     const recordBefore = c.store.get(HOST);
     carrier.release();
     expect(await stale).toEqual({ ok: false, reading: { state: "not-set-up", cause: "forgotten" } });
@@ -527,11 +527,11 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     const carrier = socketCarrier(() => pairingWith);
     const c = await testController(carrier);
     const first = await pairWithHarness(one, c, { web: FULL });
-    carrier.routes.set(first.ssh.hostKeyAlias, one.socketPath);
+    carrier.routes.set(first.pairingAlias, one.socketPath);
     pairingWith = two.socketPath;
     const other = await pairWithHarness(two, c, { web: FULL });
-    carrier.routes.set(other.ssh.hostKeyAlias, two.socketPath);
-    const otherKey = readPrivateFile(`${c.profile.keys}/${other.ssh.hostKeyAlias}.json`);
+    carrier.routes.set(other.pairingAlias, two.socketPath);
+    const otherKey = readPrivateFile(`${c.profile.keys}/${other.pairingAlias}.json`);
     expect(otherKey).not.toBeNull();
 
     one.controllers.revoke(first.controllerId);
@@ -541,11 +541,11 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     const again = await pairWithHarness(one, c, { web: FULL });
     expect(again.controllerKey).not.toBe(first.controllerKey);
     expect(one.controllers.deviceKey(again.controllerId)).toBe(again.controllerKey);
-    carrier.routes.set(again.ssh.hostKeyAlias, one.socketPath);
+    carrier.routes.set(again.pairingAlias, one.socketPath);
     expect((await connected(c, HOST)).principal.controllerId).toBe(again.controllerId);
 
     // The other host's pairing is untouched and still admitted.
-    expect(readPrivateFile(`${c.profile.keys}/${other.ssh.hostKeyAlias}.json`)).toBe(otherKey);
+    expect(readPrivateFile(`${c.profile.keys}/${other.pairingAlias}.json`)).toBe(otherKey);
     expect(c.store.get(uuid(9))).toMatchObject({ controllerKey: other.controllerKey });
     expect((await connected(c, uuid(9))).principal.controllerId).toBe(other.controllerId);
   });

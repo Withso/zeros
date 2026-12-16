@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   selected: new Set<string>(),
   names: {} as Record<string, string>,
   existing: new Set<string>(),
+  existingServers: [] as Record<string, unknown>[],
   handleImport: (() => {}) as () => void,
 }));
 
@@ -31,6 +32,7 @@ vi.mock("../mcp-import-dialog", () => ({
     toggle: (key: string) => { if (state.selected.has(key)) state.selected.delete(key); else state.selected.add(key); rerender(); },
     imported: new Set<string>(),
     existingNames: state.existing,
+    existingServers: state.existingServers,
     nameErrors: new Map<string, string>(),
     names: state.names,
     setNames: (next: (prior: Record<string, string>) => Record<string, string>) => { state.names = next(state.names); rerender(); },
@@ -64,6 +66,7 @@ beforeEach(() => {
   state.selected = new Set();
   state.names = {};
   state.existing = new Set(["files"]);
+  state.existingServers = [{ name: "files", transport: "stdio", command: "npx" }];
   onBack.mockClear(); onDone.mockClear();
   host = document.createElement("div");
   document.body.append(host);
@@ -85,7 +88,20 @@ describe("the import step", () => {
     expect(host.querySelector("section[aria-label='Claude Code']")).toBeNull();
     expect(group.textContent).toContain("mcp.linear.app/sse · Sign in");
     expect(group.textContent).toContain("Already added");
-    expect(host.textContent).toContain("Imported servers go to This computer");
+    expect(host.textContent).toContain("Imported servers go to This computer; API keys stay in this computer’s Keychain.");
+  });
+
+  it("says when a server by that name here points at another URL, and why it gets a new name (Cust-MCP-Add-flows #4)", async () => {
+    state.existing = new Set(["files", "linear"]);
+    state.existingServers = [...state.existingServers, { name: "linear", transport: "http", url: "https://linear.example.dev/mcp", auth: "oauth" }];
+    await render();
+    const group = host.querySelector("section[aria-label='Cursor']")!;
+    expect(group.textContent).toContain("mcp.linear.app/sse · other URL");
+    expect(group.textContent).toContain("Already added");
+    await act(async () => box("Import linear from Cursor")!.click());
+    expect(host.querySelector<HTMLInputElement>("input[aria-label='Import name for linear from Cursor']")!.value).toBe("linear-2");
+    expect(host.textContent).toContain("This Linear points at another URL and its name is in use, so it gets a new name. Imported servers go to This computer; API keys stay in this computer’s Keychain.");
+    expect(host.textContent).not.toContain("A name already in use gets a new one.");
   });
 
   it("gives a clashing server a free name when ticked, and counts the pick", async () => {
