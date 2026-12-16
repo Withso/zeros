@@ -57,6 +57,19 @@ describe("signing in without a browser (Cust-MCP-Signin #2)", () => {
     expect(dialog()!.textContent).toContain("Open this link on any device, then paste the code or the page’s address.");
   });
 
+  it("returns focus to where sign-in started when it closes", async () => {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    await render({ server: "figma", url: "https://figma.example/authorize", engine: false });
+    expect(document.activeElement).not.toBe(opener);
+    await render(null);
+    // Radix moves focus on close after a task.
+    await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
   it("shows nothing without a sign-in", async () => {
     await render(null);
     expect(dialog()).toBeNull();

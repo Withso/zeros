@@ -389,8 +389,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   }, [view, local.rows, extras.inherited, extras.found, cloudRows, githubRepo, repoProject, repoLocal.rows, checkoutRepo, placedRows, lostAccess, localHere, localRoots]);
   // The rows under "Only in this repository" in a repository view.
   const ownKeys = useMemo(() => new Set(lists.own.map((row) => row.key)), [lists.own]);
-  const attention = useMemo(() => viewsNeedingAttention([...local.rows, ...cloudRows, ...(repoProject ? repoLocal.rows : [])]),
-    [local.rows, cloudRows, repoProject, repoLocal.rows]);
+  // A repository you lost access to keeps its servers, not running: they need nothing (Cust-MCP-Repo-view #5).
+  const attention = useMemo(() => viewsNeedingAttention([...local.rows, ...(repoProject ? repoLocal.rows : []),
+    ...cloudRows.filter((row) => !row.repository || !githubRepos || githubRepos.has(row.repository.toLowerCase()))]),
+  [local.rows, cloudRows, repoProject, repoLocal.rows, githubRepos]);
   const allRows = useMemo(() => [...local.rows, ...extras.inherited, ...extras.found, ...(repoProject ? repoLocal.rows : []), ...cloudRows],
     [local.rows, extras.inherited, extras.found, repoProject, repoLocal.rows, cloudRows]);
 
@@ -412,8 +414,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     : view === "local" || !!repoProject;
 
   // ── Drawer, tied to its owner ──
+  // The row as this view lists it, such as not running after lost access, else as saved.
   const openRow = opened?.kind === "server"
-    ? allRows.find((row) => row.key === opened.key && ownerOf(row) === opened.owner)
+    ? lists.own.find((row) => row.key === opened.key && ownerOf(row) === opened.owner)
+      ?? allRows.find((row) => row.key === opened.key && ownerOf(row) === opened.owner)
       ?? (moving?.owner === opened.owner && moving.key === opened.key ? moving.row : undefined)
     : undefined;
   // Same owner key openAdd records, so Add opens before the engine connects (it says so on Add).

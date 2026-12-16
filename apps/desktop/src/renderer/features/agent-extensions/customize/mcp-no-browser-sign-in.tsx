@@ -25,6 +25,13 @@ export function McpNoBrowserSignInDialog({ state, busy, onCancel, onComplete }: 
 }) {
   const id = useId();
   const [code, setCode] = useState("");
+  // The dialog has no trigger, so it returns focus itself to where sign-in
+  // started, noted as it opens (before its code field takes focus).
+  const open = state !== null;
+  const [opened, setOpened] = useState<{ open: boolean; returnTo: HTMLElement | null }>({ open: false, returnTo: null });
+  if (opened.open !== open) {
+    setOpened({ open, returnTo: open && document.activeElement instanceof HTMLElement ? document.activeElement : opened.returnTo });
+  }
   const url = state?.url ?? "";
   useEffect(() => { setCode(""); }, [url]);
   const finish = () => { if (!busy && code.trim()) onComplete(code.trim()); };
@@ -33,8 +40,13 @@ export function McpNoBrowserSignInDialog({ state, busy, onCancel, onComplete }: 
     else toast.error("Couldn’t copy the link. Select it and copy it.");
   };
   return (
-    <Dialog open={state !== null} onOpenChange={(open) => { if (!open) onCancel(); }}>
-      <DialogContent className="max-w-lg" data-mcp-no-browser-dialog="">
+    <Dialog open={open} onOpenChange={(open) => { if (!open) onCancel(); }}>
+      <DialogContent className="max-w-lg" data-mcp-no-browser-dialog=""
+        onCloseAutoFocus={(event) => {
+          if (!opened.returnTo?.isConnected) return;
+          event.preventDefault();
+          opened.returnTo.focus();
+        }}>
         <DialogHeader>
           <DialogTitle>{`Sign in to ${state?.server ?? ""}`}</DialogTitle>
           <DialogDescription>

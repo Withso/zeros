@@ -485,7 +485,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                         <Lock aria-hidden="true" className="size-3.5" />On
                       </span>
                     ) : (
-                      <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
+                      <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || !!row.notRunning || busy || signingIn || !enabled || required}
                         onCheckedChange={actions.onUse} />
                     )}
                   </SettingsRow>
@@ -506,7 +506,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                 </>
               ) : (
                 <SettingsRow htmlFor={`use-${row.key}`} label={`Use ${name}`} hint={enabled ? "Agents get its tools in new chats" : "Off"}>
-                  <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={enabled} disabled={!editable || busy || signingIn}
+                  {/* Lost access to its repository: kept, not running, its switch greyed (Cust-MCP-Repo-view #5). */}
+                  <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={enabled} disabled={!editable || !!row.notRunning || busy || signingIn}
                     onCheckedChange={actions.onToggle} />
                 </SettingsRow>
               )}

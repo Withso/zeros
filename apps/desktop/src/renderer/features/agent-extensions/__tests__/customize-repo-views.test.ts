@@ -289,6 +289,17 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
     expect(group("Only in this repository").querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
   });
 
+  it("opens such a server not running, its Use switch greyed", async () => {
+    fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    await act(async () => group("Only in this repository").querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")!.click());
+    await flush();
+    const drawer = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((node) => node.querySelector('[role="switch"][aria-label="Use repo-docs"]'))!;
+    expect(drawer.textContent).toContain("not running");
+    expect(drawer.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use repo-docs"]')!.disabled).toBe(true);
+  });
+
 
   it("says so and keeps its servers", async () => {
     fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
