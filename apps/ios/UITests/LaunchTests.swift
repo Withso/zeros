@@ -33,6 +33,37 @@ final class LaunchTests: XCTestCase {
         if !all.waitForNonExistence(timeout: 10), all.isHittable { all.tap() }
     }
 
+    /// Working, as on the board: repository chips narrow the list, and the agents that stopped within the day follow
+    /// under "Recently finished".
+    @MainActor
+    func testWorkingListFiltersByRepositoryAndListsRecentlyFinished() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-lists")
+        app.launch()
+        let list = app.buttons["list-working"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        list.tap()
+        func row(_ index: Int) -> XCUIElement { app.buttons[String(format: "workspace-70000000-0000-4000-8000-%012d", index)] }
+        XCTAssertTrue(row(1).waitForExistence(timeout: 10))
+        XCTAssertTrue(row(2).exists)
+        XCTAssertTrue(app.staticTexts["Recently finished"].exists)
+        XCTAssertTrue(row(3).exists)
+        // The other fixture rows were last active months ago: they are not recent.
+        XCTAssertFalse(app.buttons["workspace-44444444-4444-4444-8444-444444444444"].exists)
+        try auditNamingIssues(app)
+        let notes = app.buttons["chip-example/notes"]
+        XCTAssertTrue(notes.exists)
+        notes.tap()
+        XCTAssertTrue(row(1).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row(2).exists)
+        XCTAssertTrue(row(4).exists)
+        XCTAssertFalse(row(3).exists)
+        XCTAssertTrue(notes.isSelected)
+        app.buttons["chip-all"].tap()
+        XCTAssertTrue(row(1).waitForExistence(timeout: 5))
+        XCTAssertTrue(row(3).exists)
+    }
+
     /// Offline, Home keeps what it read and says how old it is; the fixture's reads still answer, as a saved copy would.
     @MainActor
     func testOfflineHomeSaysHowOldItsCopyIs() throws {
