@@ -3,7 +3,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import {
   PassBook,
   type Pass,
-} from "../../../packages/protocol/src/relay/passes";
+} from "@zeros/protocol/relay/passes";
 
 import { id, mf, ticket, register } from "./harness";
 import { encode } from "../src/ticket";
