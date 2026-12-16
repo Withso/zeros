@@ -17,13 +17,13 @@ let actions: { [K in keyof McpServerDrawerActions]-?: ReturnType<typeof vi.fn> }
 const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
-  signingIn?: boolean; noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
+  signingIn?: boolean; waitingForCode?: boolean;
   toolsUpdatedAt?: number; removed?: boolean; localUsedIn?: UsedInChoice[] | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
       row, organizationName: "Acme", busy: false, signingIn: extra.signingIn ?? false, signInWaiting: false, checking: extra.checking ?? false,
-      noBrowser: extra.noBrowser ?? null,
+      waitingForCode: extra.waitingForCode ?? false,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed,
@@ -185,7 +185,7 @@ describe("the server drawer", () => {
   });
 
   it("checks a This computer server on demand, and Retry stays for gateway servers", async () => {
-    const row = localRow({ name: "files", transport: "stdio", command: "npx", args: ["files-mcp"] });
+    const row = localRow({ name: "files", transport: "http", url: "https://files.example/mcp" });
     await render(row);
     await act(async () => button("Check connection")!.click());
     expect(actions.onCheck).toHaveBeenCalledTimes(1);
@@ -249,23 +249,28 @@ describe("the server drawer", () => {
     expect(section("Tools")!.querySelector("h3")!.textContent).toBe("Tools7 tools");
   });
 
+  it("shows a command server's Command card, with no status card or Check connection (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", async () => {
+    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret" } }));
+    expect(section("Status")).toBeUndefined();
+    expect(button("Check connection")).toBeUndefined();
+    const facts = [...section("Command")!.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling!.textContent]);
+    expect(facts).toEqual([["Command", "uvx mcp-postgres --readonly"], ["Environment", "DATABASE_URL"], ["Working directory", "Workspace folder"]]);
+    // The command is not repeated under Metadata.
+    expect([...section("Metadata")!.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Source", "Transport", "Available to", "Identifier"]);
+    // A check never runs a command, so nothing offers one.
+    expect(section("Tools")!.textContent).toBe("ToolsIts tools load when a chat starts it.");
+    expect(section("Tools")!.querySelector("button")).toBeNull();
+  });
+
   it("says when tools appear for a server with none yet", async () => {
     await render(localRow({ name: "fresh", transport: "http", url: "https://fresh.example/mcp" }));
     expect(section("Tools")!.textContent).toBe("ToolsTools appear after it connects.");
   });
 
-  it("signs in without a browser inside the drawer (Cust-MCP-Signin #2)", async () => {
-    const onComplete = vi.fn();
-    await render(localRow({ name: "figma", transport: "http", url: "https://figma.example/mcp", auth: "oauth" }),
-      { signingIn: true, noBrowser: { url: "https://figma.example/authorize?x=1", busy: false, onComplete } });
-    const panel = host.querySelector<HTMLElement>("[data-mcp-no-browser]")!;
-    expect(panel.textContent).toContain("Sign in to figma");
-    expect(panel.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("https://figma.example/authorize?x=1");
+  it("waits for the code while signing in without a browser; the dialog takes it, not the drawer (Cust-MCP-Signin #2)", async () => {
+    await render(localRow({ name: "figma", transport: "http", url: "https://figma.example/mcp", auth: "oauth" }), { signingIn: true, waitingForCode: true });
+    expect(host.querySelector("[data-mcp-no-browser]")).toBeNull();
     expect(section("Status")!.textContent).toContain("Waiting for the code…");
-    expect(button("Finish sign-in")!.disabled).toBe(true);
-    await type(panel.querySelector<HTMLInputElement>("input[type=password]")!, " code=abc ");
-    await act(async () => button("Finish sign-in")!.click());
-    expect(onComplete).toHaveBeenCalledExactlyOnceWith("code=abc");
     await act(async () => button("Cancel")!.click());
     expect(actions.onCancelSignIn).toHaveBeenCalled();
   });

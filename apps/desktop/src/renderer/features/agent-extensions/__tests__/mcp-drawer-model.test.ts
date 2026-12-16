@@ -4,6 +4,7 @@ import {
   cloudSecretChanges,
   cloudSecretFieldId,
   cloudSecretFields,
+  commandFacts,
   localUsedInChoices,
   macOnlyUrl,
   mcpConfigurationText,
@@ -34,6 +35,21 @@ describe("the MCP drawer's metadata", () => {
     const facts = mcpServerMetadata({ name: "fs", command: "npx", args: ["server", "--root", "."] }, "Managed");
     expect(facts[1]).toEqual({ label: "Transport", value: "STDIO" });
     expect(facts[2]).toEqual({ label: "Command", value: "npx server --root .", mono: true });
+  });
+});
+
+describe("the Command card (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", () => {
+  it("shows the whole command, its variables by name and the working directory", () => {
+    expect(commandFacts({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret", MODE: "ro" } })).toEqual([
+      { label: "Command", value: "uvx mcp-postgres --readonly", mono: true },
+      { label: "Environment", value: "DATABASE_URL, MODE", mono: true },
+      { label: "Working directory", value: "Workspace folder" },
+    ]);
+    expect(commandFacts({ name: "docs", command: "node", args: ["./tools/docs-mcp.js"], cwd: "/Users/me/0kit" })).toEqual([
+      { label: "Command", value: "node ./tools/docs-mcp.js", mono: true },
+      { label: "Working directory", value: "/Users/me/0kit", mono: true },
+    ]);
+    expect(commandFacts({ name: "docs", transport: "http", url: "https://docs.example/mcp" })).toBeNull();
   });
 });
 

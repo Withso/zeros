@@ -35,6 +35,20 @@ export function mcpServerMetadata(
   ];
 }
 
+/** The Command card of a command server (Cust-MCP-Repos #2, Cust-MCP-RunsIn
+ * #3): the whole command, its environment variables by name (values stay in
+ * secure storage) and where it runs. Null for a server with a URL. */
+export function commandFacts(server: RawServer): McpDrawerFact[] | null {
+  if (transportOf(server) !== "stdio") return null;
+  const env = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? Object.keys(server.env) : [];
+  const cwd = asString(server.cwd);
+  return [
+    { label: "Command", value: endpointSummary(server), mono: true },
+    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true }] : []),
+    cwd ? { label: "Working directory", value: cwd, mono: true } : { label: "Working directory", value: "Workspace folder" },
+  ];
+}
+
 /** Stable row ids: the name, disambiguated by occurrence for hand-written
  * duplicates, so an open drawer follows its server when rows above change. */
 export function mcpRowIds(servers: readonly RawServer[], prefix: string): string[] {

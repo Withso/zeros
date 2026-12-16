@@ -1,7 +1,8 @@
 // The server drawer (Cust-MCP-Drawer, Cust-MCP-Roles): a header with the
 // status and a ··· menu (Edit, Remove), then cards: Use and "This computer
-// only", the account, Used in for servers in every repository, Tools (Off /
-// Allow where the runtime enforces it, otherwise a list), and Metadata last.
+// only", the account, Used in for servers in every repository, a command
+// server's Command card, Tools (Off / Allow where the runtime enforces it,
+// otherwise a list), and Metadata last.
 // Changes save as you go; Edit is its own step with Cancel and Save. A server
 // an admin removed keeps only its notice and Metadata (Cust-MCP-Roles #3).
 
@@ -32,6 +33,7 @@ import {
   cloudSecretFieldId,
   attentionText,
   cloudSecretFields,
+  commandFacts,
   mcpConfigurationText,
   mcpServerMetadata,
   moveConfirmText,
@@ -48,7 +50,6 @@ import {
   type UsedInChoice,
 } from "./mcp-drawer-model";
 import { McpLogo } from "./mcp-logo";
-import { McpNoBrowserSignIn } from "./mcp-no-browser-sign-in";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
 import { toast } from "../../../shared/ui/primitives/elements";
@@ -77,7 +78,8 @@ const TOOL_OPTIONS = [
   { value: "allow", label: "Allow" },
 ] as const;
 
-export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+  if (row.notRunning) return "not running";
   if (row.notUsedHere) return "Off in this repository";
   if (row.memberOff && isEnabled(row.server)) return "Off for you";
   if (row.tone === "warning" || row.tone === "error") return attentionText(row);
@@ -150,7 +152,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, localUsedIn = null, noBrowser = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, localUsedIn = null, waitingForCode = false, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -176,13 +178,17 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** A This computer server for every repository: Used in over the repositories on this Mac (D45, D85). Null
    * where it doesn't apply, or while This computer servers still come from settings files. */
   localUsedIn?: readonly UsedInChoice[] | null;
-  /** Signing this server in without a browser: the link, and whether the code is being checked. */
-  noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
+  /** Signing this server in without a browser: the code is pasted in the
+   * dialog over the page (Cust-MCP-Signin #2). */
+  waitingForCode?: boolean;
   actions: McpServerDrawerActions;
 }) {
   const name = mcpDisplayName(row.server) || "(unnamed)";
   const editable = row.canEdit && !locked;
   const oauth = transportOf(row.server) !== "stdio" && row.server.auth === "oauth";
+  // A command server shows its Command card in place of a status card
+  // (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3).
+  const command = commandFacts(row.server);
   const enabled = isEnabled(row.server);
   const signature = JSON.stringify(row.server);
   const initial = useMemo(() => connectionDraftFrom(secureDraftFromServer(row.server)), [signature]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -334,15 +340,17 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     if (await copyToClipboardWithFallback(mcpConfigurationText(row.server))) toast.success("Configuration copied");
     else toast.error("Couldn’t copy the configuration.");
   };
-  const statusText = signingIn ? noBrowser ? "Waiting for the code…" : "Waiting for the browser…" : statusLine(row);
-  const statusAction = actions.onCheck ? (
+  const statusText = signingIn ? waitingForCode ? "Waiting for the code…" : "Waiting for the browser…" : statusLine(row);
+  const problem = row.tone === "warning" || row.tone === "error";
+  const statusAction = actions.onCheck && (!command || problem) ? (
     <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
       {row.status.tone === "error" ? "Check again" : "Check connection"}
     </Button>
   ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
     <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onRetry}>Retry</Button>
   ) : null;
-  const showStatus = signingIn || row.tone !== "success" || !!statusAction;
+  // A command server's state is its header pill; the card says only a problem.
+  const showStatus = signingIn || (command ? problem : row.tone !== "success" || !!statusAction);
   const accountText = signingIn ? "Finish signing in in your browser." : row.status.label === "Connected" ? "Signed in"
     : signInWaiting ? "Waiting for another sign-in" : "Not signed in";
 
@@ -380,6 +388,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     <Section title="Metadata">
       <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
         {mcpServerMetadata(row.server, row.source, row, organizationName)
+          // The Command card shows the command already.
+          .filter((fact) => !(command && !removed && fact.label === "Command"))
           .map((fact) => removed && fact.label === "Available to" ? { ...fact, value: "Nobody" } : fact)
           .map((fact) => (
             <div key={fact.label} className="flex min-h-10 min-w-0 items-center justify-between gap-4">
@@ -475,7 +485,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                         <Lock aria-hidden="true" className="size-3.5" />On
                       </span>
                     ) : (
-                      <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
+                      <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || !!row.notRunning || busy || signingIn || !enabled || required}
                         onCheckedChange={actions.onUse} />
                     )}
                   </SettingsRow>
@@ -496,7 +506,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                 </>
               ) : (
                 <SettingsRow htmlFor={`use-${row.key}`} label={`Use ${name}`} hint={enabled ? "Agents get its tools in new chats" : "Off"}>
-                  <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={enabled} disabled={!editable || busy || signingIn}
+                  {/* Lost access to its repository: kept, not running, its switch greyed (Cust-MCP-Repo-view #5). */}
+                  <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={enabled} disabled={!editable || !!row.notRunning || busy || signingIn}
                     onCheckedChange={actions.onToggle} />
                 </SettingsRow>
               )}
@@ -550,11 +561,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   <Badge variant="neutral" className="font-normal" data-mcp-each-member="">Required</Badge>
                 </SettingsRow>
               ) : null}
-              {shared && !member && !signingIn && row.status.label === "Connected" ? null : noBrowser && signingIn ? (
-                <div className="py-3">
-                  <McpNoBrowserSignIn name={name} url={noBrowser.url} busy={noBrowser.busy} onCancel={actions.onCancelSignIn} onComplete={noBrowser.onComplete} />
-                </div>
-              ) : (
+              {shared && !member && !signingIn && row.status.label === "Connected" ? null : (
                 <SettingsRow label={accountText}>
                   {!signingIn && actions.onSignInWithoutBrowser && row.status.action === "connect" ? (
                     <Button variant="ghost" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignInWithoutBrowser}>Without a browser</Button>
@@ -585,6 +592,19 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
+        {command ? (
+          <Section title="Command">
+            <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
+              {command.map((fact) => (
+                <div key={fact.label} className="flex min-h-10 min-w-0 items-center justify-between gap-4">
+                  <dt className="text-fg3 shrink-0 text-xs leading-4.5">{fact.label}</dt>
+                  <dd className={cn("text-fg2 m-0 min-w-0 text-right text-xs leading-4.5 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </Section>
+        ) : null}
+
         {!readOnly ? (
           // Tools (Cust-MCP-States #1): what it offers once connected; until
           // then the section says when they appear. A server that needs
@@ -594,7 +614,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             hint={toolsShown && toolNote && member ? toolNote : undefined}>
             {!toolsShown ? (
               <SettingsList>
-                <SettingsRow label={<span className="text-fg3">{enabled ? "Tools appear after it connects." : "Tools appear when it’s on and connected."}</span>} />
+                <SettingsRow label={<span className="text-fg3">{!enabled ? "Tools appear when it’s on and connected."
+                  // A connection check never runs a command: a chat starts it.
+                  : command ? "Its tools load when a chat starts it." : "Tools appear after it connects."}</span>} />
               </SettingsList>
             ) : (
               <>
