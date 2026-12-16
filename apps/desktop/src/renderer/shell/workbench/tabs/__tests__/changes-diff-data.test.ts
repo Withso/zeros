@@ -31,6 +31,7 @@ import {
   placeholderFileContents,
   resetChangesDiffDataForTests,
   withChangesDiffCopyText,
+  withoutListPatches,
 } from "../changes-diff-data";
 import type { ChangedFile } from "../changes-parse";
 import {
@@ -453,6 +454,39 @@ describe("Changes complete diff data", () => {
         },
       }),
     );
+  });
+
+  it("reads a whitespace-blind patch with Hide whitespace and names a whitespace-only file", async () => {
+    const file: ChangedFile = { path: "a.ts", status: "modified", additions: 1, deletions: 1, patch: "", binary: false };
+    const query = { workspaceId: "workspace", path: file.path, diffScope: "uncommitted" as const, ignoreWhitespace: true };
+    vi.mocked(gitDiff).mockResolvedValue({ hunks: [], patch: "" });
+    const value = await loadChangesDiffData(changesDiffDataKey(query, file, 0), query, file, "/repo");
+    expect(value).toEqual({ message: "Only whitespace changed" });
+    expect(gitDiff).toHaveBeenCalledWith(expect.objectContaining({ ignoreWhitespace: true, mode: "worktree-vs-head" }));
+    expect(changesDiffDataKey(query, file, 0)).not.toBe(changesDiffDataKey({ ...query, ignoreWhitespace: undefined }, file, 0));
+  });
+
+  it("reads a turn through its snapshot range when hiding whitespace, at the first-draw depth", async () => {
+    const file: ChangedFile = { path: "a.ts", status: "modified", additions: 1, deletions: 1, patch: "", binary: false };
+    const query = { workspaceId: "workspace", path: file.path, diffScope: "turn" as const, turnChatId: "chat", turnId: "turn", ignoreWhitespace: true };
+    vi.mocked(gitDiff).mockResolvedValue({ hunks: [], patch: completePatch("a\n", "b\n") });
+    await loadChangesDiffData(changesDiffDataKey(query, file, 0, "patch"), query, file, "/repo", "patch");
+    const args = vi.mocked(gitDiff).mock.calls[0][0];
+    expect(args).toMatchObject({ ignoreWhitespace: true, history: { kind: "turn-range" } });
+    expect(args.fullContext).toBeUndefined();
+  });
+
+  it("drops list patches for Hide whitespace but keeps each file's content hash", () => {
+    const text: ChangedFile = { path: "a.ts", status: "modified", additions: 1, deletions: 1, patch: "diff --git a/a.ts b/a.ts\n", binary: false };
+    const hashed: ChangedFile = { ...text, path: "b.ts", hash: "h" };
+    const binary: ChangedFile = { ...text, path: "c.png", binary: true };
+    const conflict: ChangedFile = { ...text, path: "d.ts", status: "conflicted" };
+    const [a, b, c, d] = withoutListPatches([text, hashed, binary, conflict]);
+    expect(a).toMatchObject({ patch: "", hash: expect.any(String) });
+    expect(a.hash).not.toBe("");
+    expect(b).toMatchObject({ patch: "", hash: "h" });
+    expect(c).toBe(binary);
+    expect(d).toBe(conflict);
   });
 
   it("keeps the size cap as a last resort when a first-draw patch exceeds the display limit", async () => {

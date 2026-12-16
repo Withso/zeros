@@ -57,6 +57,19 @@ describe("cloud recorded turn changes", () => {
     expect(await gitService.handle("git.diff", { history: { kind: "turn-range", from: identity, to: identity }, rawPatch: true })).toMatchObject({ patch: result.patch });
   });
 
+  it("leaves a turn's whitespace-only edits out of its patch when asked", async () => {
+    const { root, begin, tool, finish, gitService } = await setup();
+    await begin();
+    await writeFile(join(root, "readme.txt"), "  initial\n");
+    await tool("chat", "edit", "edit", { changes: [{ path: "readme.txt" }] });
+    await finish();
+    const identity = { chatId: "chat", turnId: "opening" };
+    const read = (extra: Record<string, unknown> = {}) =>
+      gitService.handle("git.diff", { history: { kind: "turn-range", from: identity, to: identity }, filePath: "readme.txt", rawPatch: true, ...extra }) as Promise<{ patch: string }>;
+    expect((await read()).patch).toContain("+  initial");
+    expect((await read({ ignoreWhitespace: true })).patch).toBe("");
+  });
+
   it("excludes denied, no-op, read-only and other-chat edits while retaining partial shell mutations", async () => {
     const { root, git, store, begin, tool, finish } = await setup();
     for (const name of ["denied.txt", "noop.txt", "read.txt", "removed.txt"]) await writeFile(join(root, name), "before\n");

@@ -163,6 +163,17 @@ export function initialChangesDiff(file: ChangedFile): ChangesDiffData {
   }
 }
 
+/** With Hide whitespace on, each card reads its own whitespace-blind patch
+ * instead of drawing the list's. The hash stays the list patch's, so Viewed
+ * marks and retained cards still follow the file's real content. */
+export function withoutListPatches(files: readonly ChangedFile[]): ChangedFile[] {
+  return files.map((file) =>
+    file.patch && !file.binary && file.status !== "conflicted"
+      ? { ...file, hash: file.hash ?? hashString(file.patch), patch: "" }
+      : file,
+  );
+}
+
 /** A card that arrived without a list patch draws from its own -U3 patch, as
  * the list would have; hidden lines expand later from the complete read. */
 export function partialChangesDiff(
@@ -380,7 +391,7 @@ export function loadChangesDiffData(
             return { message: "This file is too large to display." };
           return { message: "Binary file changed" };
         }
-        return { message: "No textual changes" };
+        return { message: query.ignoreWhitespace ? "Only whitespace changed" : "No textual changes" };
       }),
     { maxAgeMs: 15_000 },
   );

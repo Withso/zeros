@@ -81,6 +81,8 @@ import { sumLineCounts, type ChangedFile } from "./changes-parse";
 import { DiscardDialog } from "./discard-file";
 import { FileViewer } from "./file-viewer";
 import { ChangesDiffViewer } from "./changes-diff-viewer";
+import { withoutListPatches } from "./changes-diff-data";
+import { useHideWhitespace } from "./hide-whitespace-store";
 import { useFilesSidebarFraction } from "./files-sidebar-width";
 import { useSidebarResizeDrag } from "./use-sidebar-drag";
 import { useResizeHint } from "../../use-resize-hint";
@@ -394,6 +396,12 @@ export function ChangesSurface({
     () => model.effectiveSections.flatMap((section) => section.files),
     [model.effectiveSections],
   );
+  const hideWhitespace = useHideWhitespace();
+  const viewerFiles = useMemo(
+    () => (hideWhitespace ? withoutListPatches(diffFiles) : diffFiles),
+    [hideWhitespace, diffFiles],
+  );
+  // Hide whitespace changes every card's patch, so its cards start fresh.
   const diffOwnerKey = JSON.stringify([
     workspaceId,
     tab.id,
@@ -401,6 +409,7 @@ export function ChangesSurface({
     model.turnFilter?.chatId,
     model.turnFilter?.turnId,
     baseBranch,
+    ...(hideWhitespace ? ["hide-whitespace"] : []),
   ]);
   const queryForFile = useCallback(
     (file: ChangedFile): WorkspaceFileDiffQuery => {
@@ -417,9 +426,10 @@ export function ChangesSurface({
         ...(intent.diffScope === "all" || intent.diffHistory?.kind === "commits"
           ? { baseBranch }
           : {}),
+        ...(hideWhitespace ? { ignoreWhitespace: true } : {}),
       };
     },
-    [workspaceId, model.scope, model.turnFilter, baseBranch],
+    [workspaceId, model.scope, model.turnFilter, baseBranch, hideWhitespace],
   );
   const orderedPaths = useMemo(
     () =>
@@ -929,7 +939,7 @@ export function ChangesSurface({
               <ChangesDiffViewer
                 key={diffOwnerKey}
                 active={active}
-                files={diffFiles}
+                files={viewerFiles}
                 selected={selected}
                 selectionRequest={selectionRequest}
                 requestedFile={tab.changesRequestedFile}
