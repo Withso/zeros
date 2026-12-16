@@ -1,4 +1,4 @@
-import { issueHostTicket, type ReservationResult } from "../src/issuer";
+import { issueHostTicket } from "../src/issuer";
 import {
   authenticate,
   encode,
@@ -8,95 +8,17 @@ import {
   ticketMessage,
 } from "../src/ticket";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { build } from "esbuild";
-import { Miniflare } from "miniflare";
-import { afterAll, beforeAll, it, expect } from "vitest";
-import { randomBytes } from "node:crypto";
-import { fileURLToPath } from "node:url";
-
-const id = () => randomBytes(16).toString("base64url");
-const issuer = ed25519.keygen();
-const key = () => Buffer.from(ed25519.keygen().publicKey).toString("base64url");
-let mf: Miniflare;
-type Owner = {
-  reserve: (
-    owner: string,
-    roomId: string,
-    roomKey: string,
-  ) => Promise<ReservationResult>;
-  remove: (owner: string, roomId: string, slot: string) => Promise<boolean>;
-};
-async function ownerRooms(owner: string) {
-  const ns = await mf.getDurableObjectNamespace("OWNERS");
-  return ns.get(ns.idFromName(owner)) as unknown as Owner;
-}
-const root = mkdtempSync(join(tmpdir(), "zeros-room-"));
-async function start(enabled = "1") {
-  const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL("../src/index.ts", import.meta.url))],
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "browser",
-    external: ["cloudflare:workers"],
-  });
-  mf = new Miniflare({
-    resourcePersistencePath: root,
-    host: "127.0.0.1",
-    unsafeInspectDurableObjects: true,
-    logRequests: false,
-    telemetry: { enabled: false },
-    enableDevRegistry: false,
-    workers: [
-      {
-        config: {
-          name: "relay",
-          compatibilityDate: "2026-10-23",
-          manifest: {
-            mainModule: "worker.mjs",
-            modules: {
-              "worker.mjs": { type: "esm", contents: outputFiles[0].text },
-            },
-          },
-          env: {
-            ENABLED: { type: "text", value: enabled },
-            ENVIRONMENT: { type: "text", value: "dev" },
-            TICKET_PUBLIC_KEY: {
-              type: "text",
-              value: Buffer.from(issuer.publicKey).toString("base64url"),
-            },
-            OWNERS: {
-              type: "durable-object",
-              worker: "relay",
-              exportName: "OwnerRooms",
-            },
-            ROOMS: {
-              type: "durable-object",
-              worker: "relay",
-              exportName: "Room",
-            },
-          },
-          exports: {
-            OwnerRooms: { type: "durable-object", storage: "sqlite" },
-            Room: { type: "durable-object", storage: "sqlite" },
-          },
-        },
-      },
-    ],
-  });
-  await mf.ready;
-}
-beforeAll(() => start());
-afterAll(async () => {
-  try {
-    await mf?.dispose();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+import { it, expect } from "vitest";
+import {
+  id,
+  key,
+  mf,
+  start,
+  issuer,
+  ownerRooms,
+  ticket,
+  register,
+} from "./harness";
 it("reserves at most three room slots atomically per host owner", async () => {
   const owner = key(),
     other = key();
@@ -114,39 +36,6 @@ it("reserves at most three room slots atomically per host owner", async () => {
     (await (await ownerRooms(other)).reserve(other, id(), key())).status,
   ).toBe("issued");
 });
-
-async function ticket(owner = key(), roomId = id(), pair = ed25519.keygen()) {
-  const ledger = await ownerRooms(owner);
-  const roomKey = encode(pair.publicKey);
-  const result = await issueHostTicket(
-    {
-      environment: "dev",
-      currentHost: () => ({ owner, session: "session" }),
-      reserve: (...args) => ledger.reserve(...args),
-      sign: (message) => ed25519.sign(message, issuer.secretKey),
-    },
-    roomId,
-    roomKey,
-  );
-  if (result.status !== "issued") throw new Error(result.status);
-  const proof = encode(
-    ed25519.sign(registrationMessage(result.ticket), pair.secretKey),
-  );
-  const headers = {
-    Authorization: "Bearer " + result.ticket,
-    "X-Zeros-Room-Proof": proof,
-  };
-  return { headers, slot: result.slot, ledger, owner, roomId, roomKey, pair };
-}
-
-async function register(headers: Record<string, string>, path = "/register") {
-  const result = await mf.dispatchFetch("http://relay.invalid" + path, {
-    method: "POST",
-    headers,
-  });
-  expect((await result.text()).length).toBe(0);
-  return result.status;
-}
 
 it("does not issue for a controller, an anonymous caller or a switched host session", async () => {
   const owner = key();
