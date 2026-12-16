@@ -196,6 +196,22 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "chat-18-new-activity", settled: pill)
     }
 
+    @MainActor func testVoice() throws {
+        let app = launch(["-fixture-voice"])
+        try writable(app)
+        let session = app.buttons["Planning session"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        let mic = app.buttons["voice"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 10))
+        mic.tap()
+        let words = app.descendants(matching: .any)["voice-transcript"].firstMatch
+        _ = words.waitForExistence(timeout: 5)
+        let midway = NSPredicate(format: "label CONTAINS %@", "make the")
+        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: midway, object: words)], timeout: 5)
+        shoot(app, "chat-19-voice")
+    }
+
     @MainActor func testLiveAsks() throws {
         let app = launch()
         try writable(app)
