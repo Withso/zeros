@@ -13,6 +13,20 @@ lockfiles; `pnpm check:licenses` rejects graph or bundle drift in CI and release
 workflows. The web assembler publishes this notice, the repository license, and
 the generated bundle with the Cloudflare Pages artifact.
 
+## Noise protocol
+
+The protocol package adapts the TypeScript cipher, nonce, symmetric state,
+handshake helpers and JavaScript primitives from [@libp2p/noise 17.0.13](https://github.com/libp2p/js-libp2p/tree/63d7793a20736215101ecf0449e9cc721844826b/packages/connection-encrypter-noise)
+(Apache-2.0 OR MIT). The [vendored files](packages/protocol/src/crypto/noise/vendor)
+include both license texts and a source manifest. The NK pattern and relay
+policy are maintained separately.
+
+The conformance tests extract the public NK test vectors from
+[Snow 043f45f2](https://github.com/mcginty/snow/tree/043f45f2c68194f9ff03b7bf940e60c3b7df44c1/tests/vectors)
+([Apache-2.0](third_party/noise-snow/LICENSE-APACHE)) and
+[Cacophony 8ee9d41e](https://github.com/haskell-cryptography/cacophony/tree/8ee9d41e34a1a596cfa3ab12aa4069ff87dc1247/vectors)
+([Unlicense](third_party/noise-cacophony/LICENSE)).
+
 ## iOS chat cache
 
 The iOS app uses [GRDB.swift](https://github.com/groue/GRDB.swift) under the MIT
