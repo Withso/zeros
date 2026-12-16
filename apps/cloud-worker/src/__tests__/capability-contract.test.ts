@@ -49,3 +49,17 @@ it("every capability on ENGINE_READY has a request path the worker answers", asy
     }
   }
 });
+
+it("answers the Setup tab's setup output request instead of refusing it", async () => {
+  const f = await repositoryFixture();
+  const relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: f.state, homeDirectory: f.directory, transport: relay, prepareCheckout: async () => {}, drivers: {}, workspaceServices: { watch: false } });
+  cleanups.push(() => worker.dispose());
+  worker.start();
+  await relay.receive({ ...config, agents: {}, workspace: f.scope.workspace });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const frame = browserFrame("WORKSPACE_REQUEST", { op: "workspace.setupInfo", params: { workspaceId: f.scope.workspace.id } });
+  await relay.request(CLIENT_A, frame);
+  expect(relay.response(frame.id)).toMatchObject({ type: "WORKSPACE_RESPONSE",
+    result: { hasCommand: expect.any(Boolean), state: null, log: "", truncated: false } });
+});

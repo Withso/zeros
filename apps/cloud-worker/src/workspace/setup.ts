@@ -126,6 +126,27 @@ export async function readSetupOutput(directory: string, workspaceId: string, ma
   } finally { await file.close(); }
 }
 
+/** The Setup tab's view of a workspace's setup (workspace.setupInfo, as Local's engine answers it). */
+export interface SetupInfo {
+  hasCommand: boolean; command: string | null; state: "running" | "passed" | "failed" | "stopped" | null;
+  log: string; truncated: boolean;
+}
+
+/** The whole saved setup log, already redacted and capped at MAX_LOG_BYTES as it was written. Line ends become CRLF
+ * for the tab's terminal, which does not convert them. */
+async function readSetupLog(directory: string, workspaceId: string): Promise<{ log: string; truncated: boolean }> {
+  let file: FileHandle;
+  try { file = await open(join(directory, "workspace-setup", `${workspaceId}.log`), constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch { return { log: "", truncated: false }; }
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) return { log: "", truncated: false };
+    const length = Math.min(stat.size, MAX_LOG_BYTES), buffer = Buffer.alloc(length);
+    const { bytesRead } = await file.read(buffer, 0, length, 0);
+    return { log: buffer.subarray(0, bytesRead).toString("utf8").replace(/\r?\n/g, "\r\n"), truncated: stat.size >= MAX_LOG_BYTES };
+  } finally { await file.close(); }
+}
+
 export class WorkspaceSetup {
   private readonly controller = new AbortController();
   private operation?: Promise<void>;
@@ -225,6 +246,19 @@ export class WorkspaceSetup {
     const status = await this.readStatus();
     if (!status) return "unknown";
     return status.state === "running" ? "interrupted" : status.state;
+  }
+
+  /** What the Setup tab shows. A run a hard stop interrupted reads as stopped; it has no result. */
+  async info(options: { statusOnly?: boolean; omitLog?: boolean } = {}): Promise<SetupInfo> {
+    const selection = this.options.unborn ? null
+      : selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
+    const status = await this.readStatus();
+    const state = this.running ? "running" : !status ? null
+      : status.state === "succeeded" ? "passed" : status.state === "failed" ? "failed" : "stopped";
+    const saved = options.statusOnly || options.omitLog ? { log: "", truncated: false }
+      : await readSetupLog(this.options.directory, this.options.workspace.id);
+    return { hasCommand: this.selected(), command: selection?.kind === "script" ? selection.path : selection?.command ?? null,
+      state, ...saved };
   }
 
   private environment(): NodeJS.ProcessEnv {
