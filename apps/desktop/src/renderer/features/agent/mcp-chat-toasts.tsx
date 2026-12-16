@@ -10,7 +10,7 @@ import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { mcpGatewayServerKey } from "../../../../shared/mcp-tool-identity";
 import { useBridge } from "../../platform/bridge/use-bridge";
-import { bridgeMcpGatewayReconnect, workspaceOp } from "../../platform/bridge/workspace-bridge";
+import { workspaceOp } from "../../platform/bridge/workspace-bridge";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { shellOpenUrl } from "../../platform/app";
 import { toast } from "../../shared/ui/primitives/elements";
@@ -27,6 +27,7 @@ import {
   localMcpChatToasts,
   markCloudMcpToastsShown,
   mcpChatToastsSnapshot,
+  retryLocalMcpChatServer,
   showMcpChatToasts,
   subscribeMcpChatToasts,
   type McpChatToast,
@@ -135,7 +136,9 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
       if (target.reason === "sign-in-needed" || target.reason === "sign-in-expired") return signInLocally(target);
       if (target.reason === "failed") {
         if (!bridge) throw new Error("Connect to the local engine to retry.");
-        await bridgeMcpGatewayReconnect(bridge);
+        const retried = await retryLocalMcpChatServer((name, params) => workspaceOp(bridge, name, params, 120_000), target.serverKey);
+        // Nothing runs it now (a server the agent starts itself): check it in Customize.
+        if (!retried) openCustomize();
         return;
       }
       if (target.restoreId) {
@@ -151,7 +154,7 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
       toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
     };
     void run().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t finish that for ${target.serverName}.`)));
-  }, [chatId, bridge, openMcpConnection, signInLocally]);
+  }, [chatId, bridge, openMcpConnection, openCustomize, signInLocally]);
 
   const canAct = useCallback((target: McpChatToast) => {
     if (target.source === "cloud") return !!openMcpConnection && !!target.cloud;

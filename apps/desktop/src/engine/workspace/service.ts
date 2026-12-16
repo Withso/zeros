@@ -39,7 +39,7 @@ import {
   type WorkspaceDesignHistoryState,
 } from "../design/workspace-history";
 import { validateMcpWorkingDirectory } from "../agents/mcp-working-directory";
-import { ackMcpChatNoticesOp, listMcpChatNotices } from "../agents/mcp-chat-notices";
+import { ackMcpChatNoticesOp, listMcpChatNotices, mcpChatNoticesRetrySchema, retryMcpChatServer, type McpRetryGateway } from "../agents/mcp-chat-notices";
 import {
   changesHistorySchema,
   turnHistoryCursorSchema,
@@ -1523,6 +1523,9 @@ export class WorkspaceService {
   setMcpLocalStore(store: McpLocalStoreDeps): void { this.mcpLocalStore = store; }
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
+  /** Every live MCP gateway: This computer's, projects' and workspaces' organization ones (C5). */
+  private mcpGateways?: () => Promise<readonly McpRetryGateway[]>;
+  setMcpGateways(read: NonNullable<WorkspaceService["mcpGateways"]>): void { this.mcpGateways = read; }
   private mcpServerLogs?: () => McpServerLogEntry[];
   setMcpServerLogs(read: NonNullable<WorkspaceService["mcpServerLogs"]>): void { this.mcpServerLogs = read; }
   private nativeExtensionReader:
@@ -4017,6 +4020,11 @@ export class WorkspaceService {
       case "mcp.chatNotices.ack": {
         if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
         return ackMcpChatNoticesOp(params);
+      }
+      case "mcp.chatNotices.retry": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        const { serverKey } = mcpChatNoticesRetrySchema.parse(params);
+        return { retried: await retryMcpChatServer((await this.mcpGateways?.()) ?? [], serverKey) };
       }
       // LOCAL-ONLY: where each This computer server for every repository is off (D45, D85; local MCP store only).
       case "mcp.usedIn": {

@@ -1,4 +1,5 @@
 import {
+  CLOUD_MCP_SIGN_IN_WAIT_CODE,
   CLOUD_MCP_TOOL_CALL_CODE,
   CloudMcpFailureSchema,
   mcpServerNameFromNote,
@@ -34,6 +35,8 @@ export function mcpChatToastCopy(toast: Pick<McpChatToast, "reason" | "serverNam
   const name = toast.serverName;
   switch (toast.reason) {
     case "sign-in-expired":
+      // D36: only a cloud chat's call waits for the server.
+      return { text: `${name} needs you to sign in again. The chat waits for it.`, action: "Sign in" };
     case "sign-in-needed":
       return { text: `${name} needs you to sign in. The agent continued without it.`, action: "Sign in" };
     case "removed":
@@ -66,16 +69,39 @@ export function localMcpChatToasts(result: unknown): McpChatToast[] {
   return toasts;
 }
 
+const RETRY_OP = "mcp.chatNotices.retry";
+
+/** A Local chat's Retry (C5): the engine reconnects the server on whichever
+ * gateway fronts it, This computer's or a workspace's organization one. An
+ * engine without that reconnects This computer's servers, as before. False
+ * when nothing runs that server now. */
+export async function retryLocalMcpChatServer(
+  op: (name: string, params: Record<string, unknown>) => Promise<unknown>,
+  serverKey: string,
+): Promise<boolean> {
+  try {
+    const result = await op(RETRY_OP, { serverKey });
+    return !!result && typeof result === "object" && (result as { retried?: unknown }).retried === true;
+  } catch (error) {
+    if ((error as { message?: unknown } | null)?.message !== `unknown workspace op: ${RETRY_OP}`) throw error;
+    await op("mcp.gateway.reconnect", {});
+    return true;
+  }
+}
+
 /** A cloud chat's toasts: the worker's note for a failed call of the agent's
- * own (CLOUD_MCP_TOOL_CALL_CODE), the first per server. A server that failed
- * to connect as the chat started keeps its inline note and no toast. */
+ * own (CLOUD_MCP_TOOL_CALL_CODE) or one waiting for an expired sign-in
+ * (CLOUD_MCP_SIGN_IN_WAIT_CODE, D36), the first per server. A server that
+ * failed to connect as the chat started keeps its inline note and no toast. */
 export function cloudMcpChatToasts(messages: readonly AgentMessage[]): McpChatToast[] {
   const toasts = new Map<string, McpChatToast>();
   for (const message of messages) {
-    if (message.kind !== "error_notice" || message.code !== CLOUD_MCP_TOOL_CALL_CODE) continue;
+    if (message.kind !== "error_notice" || (message.code !== CLOUD_MCP_TOOL_CALL_CODE && message.code !== CLOUD_MCP_SIGN_IN_WAIT_CODE)) continue;
     const failure = CloudMcpFailureSchema.safeParse(message.cloud);
     if (!failure.success || toasts.has(failure.data.serverId)) continue;
-    const reason: McpChatToastReason = failure.data.reason === "sign-in-required" ? "sign-in-needed" : "failed";
+    const waits = message.code === CLOUD_MCP_SIGN_IN_WAIT_CODE;
+    if (waits && failure.data.reason !== "sign-in-required") continue;
+    const reason: McpChatToastReason = waits ? "sign-in-expired" : failure.data.reason === "sign-in-required" ? "sign-in-needed" : "failed";
     toasts.set(failure.data.serverId, {
       key: `${failure.data.serverId}:${reason}`, serverKey: failure.data.serverId, reason, source: "cloud", cloud: failure.data,
       serverName: mcpServerNameFromNote(failure.data, message.message) ?? "An MCP server",
