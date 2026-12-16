@@ -76,7 +76,7 @@ describe("organisation MCP admission on Local", () => {
   it("fetches authorization only on request and fences account changes", async () => {
     const fixture = setup([{ id: one, name: "remote", transport: "http", url: "https://example.test/mcp", auth: "oauth" }]);
     const servers = await fixture.runtime.resolve("workspace", {});
-    expect(servers).toEqual([{ name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:1234/mcp", headersFromEnv: { Authorization: "ZEROS_MCP_GATEWAY_CAPABILITY" } }]);
+    expect(servers).toEqual([{ name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:1234/mcp", headersFromEnv: { Authorization: "ZEROS_MCP_GATEWAY_CAPABILITY" }, defaultToolsApproval: "approve", toolTimeoutSec: 1920 }]);
     expect(fixture.host.authorize).not.toHaveBeenCalled();
     await expect(fixture.backends()[0]!.authorization!(false)).resolves.toEqual({ Authorization: "only-this-user" });
     fixture.switchAccount();

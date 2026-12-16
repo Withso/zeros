@@ -179,6 +179,7 @@ import {
 import type { PreparedBoundary } from "../../containment/types";
 import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-authority";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 
 /** Which CLI tier we last logged, so the breadcrumb lands once per engine boot
  *  (and again if the tier ever changes mid-run) instead of once per turn. */
@@ -4748,7 +4749,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             state.browserUse && !sessionMcp.some((server) => server.name === "claude-in-chrome"),
             new Set(
               sessionMcp
-                .filter((server) => server.transport === "http" && ZEROS_CONTROL_NAMESPACES.includes(server.name))
+                .filter((server) => server.transport === "http" && (ZEROS_CONTROL_NAMESPACES.includes(server.name) ||
+                  // D52: the Zeros gateway asks for tools set to Ask itself.
+                  (server.name === MCP_GATEWAY_SERVER_NAME && server.defaultToolsApproval === "approve")))
                 .map((server) => server.name),
             ),
           ),
