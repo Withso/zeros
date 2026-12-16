@@ -22,6 +22,7 @@
 //     chats: Record<chatId, ComposerDraft>,
 //     edits: Record<chatId:messageId, EditDraftStash>,
 //     autoSend: Record<chatId, queuedAtMs>,
+//     parked: Record<chatId, ComposerDraft>,
 //   }
 //
 // 2026-08-24: `autoSend` joined the document. A send pressed while a workspace
@@ -34,6 +35,13 @@
 // composer that was never going to send it. The intent belongs in the SAME
 // document as the draft that is its payload, written in the same snapshot, so
 // recovery can never pair an armed intent with a draft that is gone.
+//
+// 2026-12-16: `parked` joined the document. A parked first turn no longer sits
+// in the composer: it is a row in the queue card, and the composer is free for
+// the next message. Its payload moved from `chats[chatId]` to
+// `parked[chatId]`. Documents written before that still pair an `autoSend` arm
+// with its `chats` draft; loading moves that draft into `parked`, so a reload
+// across the upgrade still sends it.
 //
 // Per-field type guards on read. Debounced 500 ms writes with a
 // `beforeunload` flush. Best-effort —
@@ -71,8 +79,8 @@ const DEBOUNCE_MS = 500;
  *  as soon as the chat's session lands, with nobody necessarily watching.
  *  Covering a crash/reload/immediate relaunch is the point; silently
  *  dispatching yesterday's half-thought prompt into an agent on tomorrow's
- *  launch is not. Past the bound the draft simply stays in the composer, in
- *  view, where sending it is one keystroke and a deliberate one. */
+ *  launch is not. Past the bound the turn stays in its queue row, in view,
+ *  where sending it is one Retry and a deliberate one. */
 export const PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS = 10 * 60_000;
 
 interface PersistedDrafts {
@@ -80,6 +88,9 @@ interface PersistedDrafts {
   edits: Record<string, EditDraftStash>;
   /** chatId → when its first turn was parked (epoch ms). */
   autoSend: Record<string, number>;
+  /** chatId → the parked first turn itself, shown as a queue row. Kept when
+   *  its arm is gone, so a turn that didn't send is never lost. */
+  parked: Record<string, ComposerDraft>;
 }
 
 // ── Type guards ──────────────────────────────────────────
@@ -135,10 +146,9 @@ function parseAutoSendRecord(raw: unknown): Record<string, number> {
  *  the store keeps them (chatId → queuedAt).
  *
  *  Every drop here is a park that CANNOT be honoured, not one we would rather
- *  not honour: no draft left to send, or an arm older than the recovery bound.
- *  Both leave the text where the user can see it, which is what the in-memory
- *  version accidentally did to every park — the difference is that a recovered
- *  intent now actually sends. */
+ *  not honour: no parked turn left to send, or an arm older than the recovery
+ *  bound. An expired park keeps its queue row, unarmed, where sending it is a
+ *  deliberate Retry. */
 export function recoverPendingAutoSend(
   persisted: PersistedDrafts,
   now: number,
@@ -151,7 +161,7 @@ export function recoverPendingAutoSend(
     if (Math.abs(now - queuedAt) > PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS) {
       continue;
     }
-    if (!composerDraftHasPayload(persisted.chats[chatId])) continue;
+    if (!composerDraftHasPayload(persisted.parked?.[chatId])) continue;
     armed[chatId] = queuedAt;
   }
   return armed;
@@ -170,7 +180,26 @@ function withoutRemoteDrafts(snapshot: PersistedDrafts, remoteChatIds: ReadonlyS
     chats: keep(snapshot.chats, remoteChat),
     edits: keep(snapshot.edits, remoteEdit),
     autoSend: keep(snapshot.autoSend, remoteChat),
+    parked: keep(snapshot.parked, remoteChat),
   };
+}
+
+/** Documents written before `parked` kept a parked turn's payload as the
+ *  chat's composer draft. Move it out for every arm still within the recovery
+ *  bound; an older arm's draft stays in the composer, as it always did. */
+function migrateLegacyParks(snapshot: PersistedDrafts, now: number): PersistedDrafts {
+  let chats = snapshot.chats;
+  let parked = snapshot.parked;
+  for (const [chatId, queuedAt] of Object.entries(snapshot.autoSend)) {
+    if (parked[chatId] || Math.abs(now - queuedAt) > PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS) continue;
+    const draft = chats[chatId];
+    if (!composerDraftHasPayload(draft)) continue;
+    if (chats === snapshot.chats) chats = { ...chats };
+    if (parked === snapshot.parked) parked = { ...parked };
+    parked[chatId] = draft!;
+    delete chats[chatId];
+  }
+  return chats === snapshot.chats ? snapshot : { ...snapshot, chats, parked };
 }
 
 // ── Read / write ─────────────────────────────────────────
@@ -180,19 +209,22 @@ function withoutRemoteDrafts(snapshot: PersistedDrafts, remoteChatIds: ReadonlyS
 export function loadPersistedDrafts(): PersistedDrafts {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { chats: {}, edits: {}, autoSend: {} };
+    if (!raw) return { chats: {}, edits: {}, autoSend: {}, parked: {} };
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object") {
-      return { chats: {}, edits: {}, autoSend: {} };
+      return { chats: {}, edits: {}, autoSend: {}, parked: {} };
     }
-    return withoutRemoteDrafts({
+    const drafts = withoutRemoteDrafts({
       chats: parseChatsRecord(parsed.chats),
       edits: parseEditsRecord(parsed.edits),
       // Absent in documents written before parked first turns were durable.
       autoSend: parseAutoSendRecord(parsed.autoSend),
+      parked: parseChatsRecord(parsed.parked),
     });
+    // Only a writer from before parked turns left the composer omits `parked`.
+    return "parked" in parsed ? drafts : migrateLegacyParks(drafts, Date.now());
   } catch {
-    return { chats: {}, edits: {}, autoSend: {} };
+    return { chats: {}, edits: {}, autoSend: {}, parked: {} };
   }
 }
 
@@ -219,13 +251,14 @@ export function loadPersistedDrafts(): PersistedDrafts {
  *    the store already maintains, so a degraded chat draft is exactly "what
  *    you typed, no chips": lossy, but never a lie. */
 function withoutAttachments(snapshot: PersistedDrafts): PersistedDrafts {
-  const chats: PersistedDrafts["chats"] = {};
-  for (const [id, d] of Object.entries(snapshot.chats)) {
-    chats[id] =
-      d.attachments.length === 0
-        ? d
-        : { ...d, attachments: [], json: null };
-  }
+  const withoutPayload = (record: PersistedDrafts["chats"] = {}) => {
+    const out: PersistedDrafts["chats"] = {};
+    for (const [id, d] of Object.entries(record)) {
+      out[id] = d.attachments.length === 0 ? d : { ...d, attachments: [], json: null };
+    }
+    return out;
+  };
+  const chats = withoutPayload(snapshot.chats);
   const edits: PersistedDrafts["edits"] = {};
   for (const [id, d] of Object.entries(snapshot.edits)) {
     edits[id] =
@@ -236,7 +269,7 @@ function withoutAttachments(snapshot: PersistedDrafts): PersistedDrafts {
   // The intents are a handful of numbers — they are never what overflowed, and
   // dropping them would turn "your message is queued" into a silent no-op for
   // exactly the drafts that cost the most to retype.
-  return { chats, edits, autoSend: snapshot.autoSend };
+  return { chats, edits, autoSend: snapshot.autoSend, parked: withoutPayload(snapshot.parked) };
 }
 
 function writeNow(snapshot: PersistedDrafts): boolean {
@@ -332,5 +365,6 @@ function snapshotOf(state: WorkspaceState): PersistedDrafts {
     chats,
     edits,
     autoSend: state.pendingAutoSend,
+    parked: state.parkedFirstTurns ?? {},
   }, remoteChatIds);
 }

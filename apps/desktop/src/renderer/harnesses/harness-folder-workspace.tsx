@@ -558,6 +558,7 @@ function Harness() {
   const activeChatId = useWorkspaceStore((state) => state.activeChatId);
   const drafts = useWorkspaceStore((state) => state.chatComposerDrafts);
   const pendingAutoSend = useWorkspaceStore((state) => state.pendingAutoSend);
+  const parked = useWorkspaceStore((state) => state.parkedFirstTurns);
   const pendingValidation = useWorkspaceStore(
     (state) => state.pendingWorkspaceValidationFolder,
   );
@@ -654,6 +655,7 @@ function Harness() {
                 fullChats: chats,
                 drafts,
                 pendingAutoSend,
+                parked,
                 pendingValidation,
               }
             : {}),

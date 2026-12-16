@@ -576,8 +576,8 @@ export const QUEUED_FIRST_TURN_MAX_WAIT_MS = 10 * 60_000;
 /** What to do with a first turn parked before its chat could run it
  *  (REQUEST_AUTO_SEND). Its only drain was status ready, so a park whose spawn
  *  failed or never settled stayed armed silently. "send" when ready; "release"
- *  hands the text back and says so, at once for terminal statuses and after the
- *  bound otherwise; "wait" for real pre-ready states. During provisioning a
+ *  keeps the turn's queue row, unarmed, and says so, at once for terminal
+ *  statuses and after the bound otherwise; "wait" for real pre-ready states. During provisioning a
  *  failed status belongs to an earlier attempt, so only the bound releases. */
 export function queuedFirstTurnAction(input: {
   status: SessionStatus;
@@ -585,14 +585,14 @@ export function queuedFirstTurnAction(input: {
   provisioning: boolean;
   cloudWorkspaceExists?: boolean;
   hasPermissionGate: boolean;
-  composerEmpty: boolean;
+  /** The parked turn has nothing to send. */
+  payloadEmpty: boolean;
   /** A send is already being prepared for this chat. */
   sendInFlight: boolean;
   armedForMs: number;
 }): "wait" | "send" | "release" {
-  // Nothing to send and nothing to report: the user cleared the composer, and
-  // the cancel effect retires that intent silently.
-  if (input.composerEmpty) return "wait";
+  // Nothing to send and nothing to report; the drain retires that arm silently.
+  if (input.payloadEmpty) return "wait";
   if (input.cloudWorkspaceExists)
     return input.hasPermissionGate || input.sendInFlight ? "wait" : "send";
   if (

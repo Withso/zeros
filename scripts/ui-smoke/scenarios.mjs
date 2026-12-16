@@ -118,6 +118,8 @@ export const scenarioRegistry = [
   fresh("shared-default-model", "shared-default-model", "runSharedDefaultModelSmoke", 1280, 950),
   fresh("composer-send-failures", "composer-send-failures", "runComposerSendFailuresSmoke", 1100, 760),
   fresh("cloud-create-first-turn", "cloud-create-first-turn", "runCloudCreateFirstTurnSmoke", 1100, 760),
+  fresh("parked-first-turn", "parked-first-turn", "runParkedFirstTurnSmoke", 1100, 760),
+  fresh("parked-first-turn-send", "parked-first-turn", "runParkedFirstTurnSendSmoke", 1100, 760),
   fresh("question-card-scroll", "question-card", "runQuestionCardScrollSmoke", 860, 900),
   fresh("permission-hints", "permission-hints", "runPermissionHintsSmoke"),
   fresh(
