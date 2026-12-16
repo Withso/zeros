@@ -1065,6 +1065,16 @@ export async function bridgeFileRead(
   })) as ReadFileResult;
 }
 
+/** An image as Git stored it, by blob id: one side of a Changes comparison. */
+export async function bridgeFileBlobRead(
+  bridge: RuntimeClient,
+  workspaceId: string,
+  path: string,
+  blob: string,
+): Promise<ReadFileResult> {
+  return (await workspaceOp(bridge, "file.read", { workspaceId, path, blob })) as ReadFileResult;
+}
+
 /** Write one file's content under a workspace (bounded; secret paths refused for
  *  remote clients). Mirrors bridgeFileRead. */
 export async function bridgeFileWrite(

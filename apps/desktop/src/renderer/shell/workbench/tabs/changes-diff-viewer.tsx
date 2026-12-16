@@ -65,6 +65,8 @@ import {
 } from "../../workspace-file-data-cache";
 import { useOpenFileInWorkbench, useOpenLinkedFileInWorkbench } from "../use-open-file";
 import { MarkdownPreview } from "./markdown-preview";
+import { ChangesImageCompare } from "./changes-image-compare";
+import { newSideIsWorktree, type ChangesImages } from "./changes-image-diff";
 import {
   canPreviewChangedMarkdown,
   changedMarkdownPreviewShown,
@@ -197,6 +199,7 @@ interface Props {
 type ChangesAnnotationPayload = ReviewAnnotationPayload & {
   conflict?: ConflictAnnotation;
   markdown?: { path: string; text: string };
+  images?: { path: string; images: ChangesImages };
 };
 
 /** A Markdown card in Preview is an empty file whose one file-level
@@ -226,6 +229,40 @@ function markdownPreviewItem(
       text,
       file: placeholderFileContents(path, "", `markdown-preview:${hashString(text)}`),
       annotations: [{ lineNumber: 0, metadata: { id: "markdown-preview", threads: [], markdown: { path, text } } }],
+      versions: [diffViewVersion(version, "open"), diffViewVersion(version, "collapsed")],
+    };
+    markdownPreviewItems.delete(key);
+    markdownPreviewItems.set(key, entry);
+    while (markdownPreviewItems.size > 64) markdownPreviewItems.delete(markdownPreviewItems.keys().next().value!);
+  }
+  return {
+    id: path,
+    type: "file",
+    file: entry.file,
+    annotations: entry.annotations,
+    collapsed,
+    version: entry.versions[collapsed ? 1 : 0],
+  };
+}
+
+/** A changed image is, like a Markdown page, an empty file whose one
+ *  file-level annotation is its pictures. `identity` is its read's cache key. */
+function imagePreviewItem(
+  ownerKey: string,
+  path: string,
+  identity: string,
+  images: ChangesImages,
+  collapsed: boolean,
+): Extract<CodeViewItem<ChangesAnnotationPayload>, { type: "file" }> {
+  const key = markdownPreviewKey(ownerKey, path);
+  const text = `\0image:${identity}`;
+  let entry = markdownPreviewItems.get(key);
+  if (entry?.text !== text) {
+    const version = `image-preview:${identity}`;
+    entry = {
+      text,
+      file: placeholderFileContents(path, "", `image-preview:${hashString(identity)}`),
+      annotations: [{ lineNumber: 0, metadata: { id: "image-preview", threads: [], images: { path, images } } }],
       versions: [diffViewVersion(version, "open"), diffViewVersion(version, "collapsed")],
     };
     markdownPreviewItems.delete(key);
@@ -991,6 +1028,11 @@ export function ChangesDiffViewer({
           : undefined;
         const cached = key ? peekChangesDiffData(key) : undefined;
         const value = cached ?? current?.value;
+        if (value?.images)
+          return retainReviewCodeViewItem(
+            retainedReviewItems,
+            imagePreviewItem(ownerKey, file.path, key ?? current?.key ?? file.path, value.images, collapsed(file.path)),
+          );
         if (value?.conflictFile) {
           const sourceFile = value.conflictFile;
           const card = conflictCard(sourceFile, !!value.conflictReadOnly);
@@ -1365,6 +1407,18 @@ export function ChangesDiffViewer({
             />
           </div>
         );
+      const images = annotation.metadata.images;
+      if (images) {
+        const file = byPath.get(images.path);
+        const current = file && file.status !== "deleted" && newSideIsWorktree(queryForFile(file));
+        return (
+          <ChangesImageCompare
+            path={images.path}
+            images={images.images}
+            onOpen={current ? () => openFile.current(images.path) : undefined}
+          />
+        );
+      }
       const conflict = annotation.metadata.conflict;
       if (!conflict) return inlineReview.renderAnnotation(annotation);
       return (
@@ -1383,7 +1437,7 @@ export function ChangesDiffViewer({
         />
       );
     },
-    [inlineReview, active, accepting, acceptConflict, openPreviewLink, warmFile],
+    [inlineReview, active, accepting, acceptConflict, openPreviewLink, warmFile, byPath, queryForFile],
   );
   useEffect(() => {
     const paths = new Set(shown.map((file) => file.path));
@@ -1958,7 +2012,7 @@ function ChangesDiffHeader({
     return full.copyText;
   }, [load, depth, refreshKey]);
   useEffect(() => {
-    if (!active || collapsed || file.binary || !hydrateOnMount) return;
+    if (!active || collapsed || !hydrateOnMount) return;
     let cancelled = false;
     setError(null);
     void load().catch((error) => {
@@ -1968,7 +2022,7 @@ function ChangesDiffHeader({
     return () => {
       cancelled = true;
     };
-  }, [active, collapsed, file.binary, hydrateOnMount, load, setError]);
+  }, [active, collapsed, hydrateOnMount, load, setError]);
   const previewRef = useRef(preview);
   previewRef.current = preview;
   const needsPreviewText = preview?.needsText === true;
