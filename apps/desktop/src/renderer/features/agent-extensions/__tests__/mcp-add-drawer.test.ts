@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
-import { McpAddDrawerContent } from "../customize/mcp-add-drawer";
+import { McpAddDrawerContent, sharedServerName } from "../customize/mcp-add-drawer";
 import type { Draft } from "../mcp-server-model";
 
 // The import step scans other tools over the bridge; here it is a marker with its two exits.
@@ -200,35 +200,59 @@ describe("the Add drawer", () => {
   });
 
   it("shares a server with the organization from its own form (Cust-MCP-Edit-flows #2)", async () => {
-    await render(false, undefined, false, { targetLabel: "Acme", shareWith: "Acme" });
+    const repositories = { data: [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }], error: null };
+    await render(false, undefined, false, { targetLabel: "Acme", shareWith: "Acme", takenNames: new Set(["notion"]), repositories });
     expect(title()).toBe("Share a server with Acme");
     expect(paste()).toBeNull();
     expect(host.textContent).toContain("Each member signs in");
     expect(host.textContent).toContain("Shared API key");
-    expect(host.textContent).toContain("All repositories");
+    // No None, no Name and no client identity of its own.
+    expect([...host.querySelectorAll("[role='radio']")].map((node) => node.textContent)).not.toContain("None");
+    expect(host.querySelector("input[placeholder='e.g. context7']")).toBeNull();
+    expect(host.textContent).not.toContain("Advanced client identity");
     const members = host.querySelector<HTMLInputElement>("input[type='checkbox']")!;
     expect(members.checked).toBe(true);
     await type(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://mcp.notion.com/mcp");
-    await type(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    // Used in can leave repositories out before it's shared.
+    const usedIn = host.querySelector<HTMLButtonElement>("button[aria-label^='Used in']")!;
+    expect(usedIn.disabled).toBe(false);
+    expect(usedIn.textContent).toBe("All repositories");
+    await act(async () => usedIn.click());
+    const web = [...document.querySelectorAll<HTMLElement>("[data-mcp-share-used-in] label")].find((node) => node.textContent === "acme/web")!;
+    await act(async () => web.click());
+    expect(usedIn.textContent).toBe("All but acme/web");
     await act(async () => exact("Share")!.click());
-    expect(onAdd).toHaveBeenLastCalledWith(expect.objectContaining({ url: "https://mcp.notion.com/mcp", auth: "oauth" }), { thisComputer: false, required: false });
+    // Named for its address, after the name the organization already has.
+    expect(onAdd).toHaveBeenLastCalledWith(expect.objectContaining({ name: "notion-2", url: "https://mcp.notion.com/mcp", auth: "oauth" }),
+      { thisComputer: false, required: false, excluded: ["acme/web"] });
   });
 
   it("requires a shared server when members can't turn it off", async () => {
     onAdd.mockResolvedValueOnce(false);
     await render(false, undefined, false, { targetLabel: "Acme", shareWith: "Acme" });
     await type(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://mcp.notion.com/mcp");
-    await type(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
     const box = [...host.querySelectorAll("label")].find((node) => node.textContent?.includes("Members can turn it off"))!;
     await act(async () => box.click());
     await act(async () => exact("Share")!.click());
-    expect(onAdd).toHaveBeenLastCalledWith(expect.anything(), { thisComputer: false, required: true });
+    expect(onAdd).toHaveBeenLastCalledWith(expect.objectContaining({ name: "notion" }), { thisComputer: false, required: true, excluded: [] });
+  });
+
+  it("shows This computer only ticked and fixed in the This computer view (Cust-MCP-States #3)", async () => {
+    await render(false, undefined, false, { targetLabel: "This computer", thisComputerFixed: true, secretsStayHere: true });
+    await act(async () => button("Custom server")!.click());
+    const box = [...host.querySelectorAll("label")].find((node) => node.textContent?.includes("This computer only"))!;
+    const input = box.querySelector<HTMLInputElement>("input[type=checkbox]") ?? host.querySelector<HTMLInputElement>(`#${box.getAttribute("for")}`)!;
+    expect(input.checked).toBe(true);
+    expect(input.disabled).toBe(true);
+    expect(host.textContent).toContain("Install for");
   });
 
   const commandForm = async (line: string) => {
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>("[role='radio'], button")].find((node) => node.textContent === "Command")!.click());
     await type(host.querySelector<HTMLInputElement>("input[placeholder='npx -y @acme/mcp']")!, line);
-    await type(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "db");
+    // The Share form names a command for its package.
+    const name = host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']");
+    if (name) await type(name, "db");
   };
 
   it("keeps a command that is a file on this Mac on This computer from Myself, ticked and locked with the reason (D19, D77)", async () => {
@@ -276,5 +300,16 @@ describe("the Add drawer", () => {
     await act(async () => button("Custom server")!.click());
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>("[role='radio'], button")].find((node) => node.textContent === "Command")!.click());
     expect(host.textContent).toContain("Values stay in this computer’s Keychain.");
+  });
+});
+
+describe("a shared server's name (Cust-MCP-Edit-flows #2)", () => {
+  const draft = (extra: Partial<Parameters<typeof sharedServerName>[0]>) => ({ transport: "http" as const, url: "", command: "", args: [] as string[], ...extra });
+  it("names it for its product, address or package, numbered when the name is taken", () => {
+    expect(sharedServerName(draft({ url: "https://mcp.linear.app/mcp" }), new Set())).toBe("linear");
+    expect(sharedServerName(draft({ url: "https://tools.acme.dev/mcp" }), new Set(["tools", "tools-2"]))).toBe("tools-3");
+    expect(sharedServerName(draft({ transport: "stdio", command: "npx", args: ["-y", "@acme/db-mcp"] }), new Set())).toBe("db-mcp");
+    expect(sharedServerName(draft({ transport: "stdio", command: "/usr/local/bin/tool" }), new Set())).toBe("tool");
+    expect(sharedServerName(draft({ url: "not a url" }), new Set())).toBe("server");
   });
 });

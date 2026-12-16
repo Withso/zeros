@@ -42,7 +42,7 @@ import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory 
 import { prefetchExtensions } from "../extensions-cache";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { addCloudMcpAccount, cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, removeCloudMcpAccount, setCloudMcpRequired, signOutCloudMcpAccount, updateCloudMcpAccount } from "../mcp-cloud-api";
+import { addCloudMcpAccount, cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, removeCloudMcpAccount, setCloudMcpRequired, setCloudMcpUsedIn, signOutCloudMcpAccount, updateCloudMcpAccount } from "../mcp-cloud-api";
 import type { McpAccountsActions } from "./mcp-accounts-section";
 import { GithubConnectionRequiredError } from "../github-connection-error";
 import { mcpConnectionView } from "../mcp-connection-view";
@@ -289,7 +289,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const checkoutOnGithub = !!githubRepositoryOfRemote(rawCheckout?.originUrl);
   // An open server for every repository lists its Used in repositories (D45, D85).
   const usedInOpen = opened?.kind === "server" && cloud.rows.some((row) => row.key === opened.key && !row.repository);
-  const repositories = useCloudRepositories(cloud.repositoryKey, mcpActive && (warmRepos || rawGithub || usedInOpen || checkoutOnGithub));
+  // Sharing with the organization lists its repositories for Used in (Cust-MCP-Edit-flows #2).
+  const sharingOpen = opened?.kind === "add" && opened.view === "org";
+  const repositories = useCloudRepositories(cloud.repositoryKey, mcpActive && (warmRepos || rawGithub || usedInOpen || checkoutOnGithub || sharingOpen));
   const githubRepos = useMemo(() => repositories.data ? new Set(repositories.data.map((row) => row.value.toLowerCase())) : null, [repositories.data]);
   const localRepoIds = useMemo(() => new Set(projects.map((project) => project.id)), [projects]);
   const sawProjects = useRef(allProjects.length > 0);
@@ -603,9 +605,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   }, "Couldn’t remove this MCP server.");
   // This computer ↔ Myself (D18–D20): the new copy is written before the old
   // one is removed, and a failed removal takes the new copy back out. The view
-  // and drawer then follow the server (D80), unless its destination is no
-  // longer this page's (another account, organization or engine) or the
-  // drawer moved on; then the drawer closes as the server leaves, as before.
+  // then follows the server (D80) and the drawer closes on the list, unless
+  // its destination is no longer this page's (another account, organization
+  // or engine) or the drawer moved on; then it closes as the server leaves.
   const latest = useRef({ opened, cloudKey: cloud.key, localOwner, viewOwner, signedIn });
   latest.current = { opened, cloudKey: cloud.key, localOwner, viewOwner, signedIn };
   // Where a move puts the open server, and what is there already (D29).
@@ -645,9 +647,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         const stillOpen = !!held && now.opened?.kind === "server" && now.opened.owner === held.owner && now.opened.key === held.key;
         const sameOwners = now.viewOwner === viewOwner && now.cloudKey === cloudKey && now.localOwner === localOwner && now.signedIn;
         if (!mounted.current || !arrived || !stillOpen || !sameOwners) return;
-        chooseView(toThisComputer ? "local" : "user");
+        // The view follows the server and its drawer closes, leaving the list
+        // and the toast (D80, Cust-MCP-RunsIn #4); focus returns to its row.
         lastOpenKey.current = key;
-        setOpened({ kind: "server", owner: toThisComputer ? localOwner : cloudKey, key });
+        chooseView(toThisComputer ? "local" : "user");
       } finally {
         if (mounted.current) setMoving(null);
       }
@@ -828,7 +831,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       return { view: target, viewLabel: row.repository ?? viewLabel(target, { organization: organizationName }), server: row.server };
     }),
   ], [local.rows, repoProject, repoLocal.rows, view, cloudRows, organizationName]);
-  const addServer = (draft: Draft, where: { thisComputer: boolean; required?: boolean } = { thisComputer: false }) => run(async () => {
+  const addServer = (draft: Draft, where: { thisComputer: boolean; required?: boolean; excluded?: string[] } = { thisComputer: false }) => run(async () => {
     // "This computer only": Myself writes where the This computer view does;
     // a checkout keeps it in the checkout.
     const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
@@ -848,6 +851,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         if (where.required && addTargetOwner === "organization") {
           await setCloudMcpRequired(cloud.key, saved.id, true).catch(() => {
             toast.error("Shared, but members can still turn it off. Try again in its drawer.");
+          });
+        }
+        // Share's Used in: the repositories it leaves out, the same way.
+        if (where.excluded?.length && addTargetOwner === "organization") {
+          const repositoryKey = cloud.repositoryKey;
+          await Promise.all(where.excluded.map((repository) => setCloudMcpUsedIn(repositoryKey, saved.id, repository, false))).catch(() => {
+            toast.error("Shared, but in every repository. Choose them again in its drawer.");
           });
         }
         cloud.refresh();
@@ -1475,6 +1485,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             {...(view === "org" && canAdmin && organizationName ? { shareWith: organizationName } : {})}
             canImport={view === "local"}
             thisComputerOption={view === "user" || checkoutAdd}
+            thisComputerFixed={view === "local"}
+            repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
             inCloud={cloudView || checkoutAdd}
             secretsStayHere={!cloudView && !checkoutAdd}
             {...(checkoutAdd && repoProject ? { thisComputerNote: `Adds to ${repoProject.name} on this computer only.` } : {})}

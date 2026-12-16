@@ -103,8 +103,13 @@ describe("the server drawer", () => {
     expect(url.value).toBe("https://docs.example/mcp");
     // Editing says what a new URL or sign-in costs (Cust-MCP-Edit-flows #1).
     expect(section("Connection")!.textContent).toContain("Changing the URL or sign-in asks every account to sign in again.");
-    expect(button("Save")!.disabled).toBe(true);
-    await type(url, "https://docs.example/v2");
+    // Save is offered from the start; with nothing changed it only returns (Cust-MCP-Edit-flows #1).
+    expect(button("Save")!.disabled).toBe(false);
+    await act(async () => button("Save")!.click());
+    expect(actions.onSaveConnection).not.toHaveBeenCalled();
+    expect(section("Connection")).toBeUndefined();
+    await menu("Edit");
+    await type(section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://docs.example/v2");
     await act(async () => button("Cancel")!.click());
     expect(section("Connection")).toBeUndefined();
     await menu("Edit");
@@ -150,6 +155,10 @@ describe("the server drawer", () => {
     { tools: ["drop", "list", "publish", "update"], readOnlyTools: ["list"] });
     const groupList = host.querySelector('[aria-label="Tool groups"]')!;
     const groupControls = [...groupList.querySelectorAll('[role="radiogroup"]')];
+    // Each group sits in the one Tools card with its count (Cust-MCP-Drawer G3).
+    expect(section("Tools")!.contains(groupList)).toBe(true);
+    expect(groupList.textContent).toContain("1 tool");
+    expect(groupList.textContent).toContain("3 tools");
     expect(groupControls.map((group) => [group.getAttribute("aria-label"), group.textContent, group.querySelector('[aria-checked="true"]')!.textContent]))
       .toEqual([["Read-only", "OffAskAllow", "Allow"], ["Can make changes", "OffAskAllow", "Ask"]]);
     // A tool's own rule wins; the rest follow their group.
@@ -298,6 +307,8 @@ describe("the server drawer", () => {
     await render(localRow({ name: "big", transport: "http", url: "https://big.example/mcp" }), { tools });
     const listed = () => section("Tools")!.querySelectorAll("li").length;
     expect(listed()).toBe(6);
+    // "Show more" sits inside the one Tools card, under the list.
+    expect(section("Tools")!.querySelector("ul")!.parentElement!.contains(button("Show 50 more")!)).toBe(true);
     expect(host.querySelector<HTMLInputElement>("input[aria-label='Search tools']")!.placeholder).toBe("Search 120 tools");
     await act(async () => button("Show 50 more")!.click());
     expect(listed()).toBe(56);
@@ -344,12 +355,13 @@ describe("the server drawer", () => {
     expect(section("Status")).toBeUndefined();
     expect(button("Check connection")).toBeUndefined();
     const facts = [...section("Command")!.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling!.textContent]);
-    expect(facts).toEqual([["Command", "uvx mcp-postgres --readonly"], ["Environment", "DATABASE_URL"], ["Working directory", "Workspace folder"]]);
+    // Environment says how many and where their values stay (Cust-MCP-RunsIn #3).
+    expect(facts).toEqual([["Command", "uvx mcp-postgres --readonly"], ["Environment1 variable · Keychain", "DATABASE_URL"], ["Working directory", "Workspace folder"]]);
     // The command is not repeated under Metadata.
     expect([...section("Metadata")!.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Source", "Transport", "Available to", "Identifier"]);
-    // A check never runs a command, so nothing offers one.
-    expect(section("Tools")!.textContent).toBe("ToolsIts tools load when a chat starts it.");
-    expect(section("Tools")!.querySelector("button")).toBeNull();
+    // A check never runs a command, so nothing offers one, and until a chat
+    // starts it there is no Tools card (Cust-MCP-States #4, Repos #2).
+    expect(section("Tools")).toBeUndefined();
   });
 
   it("says when tools appear for a server with none yet", async () => {
@@ -369,7 +381,8 @@ describe("the server drawer", () => {
     await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}" } }));
     await menu("Edit");
     expect(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!.closest("[data-slot='input-group']")).not.toBeNull();
-    expect(host.textContent).toContain("Logo found from the package.");
+    // Edit shows the logo without saying where it comes from (Cust-MCP-Edit-flows #1).
+    expect(host.textContent).not.toContain("Logo found from the package.");
     expect(host.textContent).toContain("Values stay in this computer’s Keychain.");
     await act(async () => root.unmount());
     root = createRoot(host);
@@ -552,7 +565,11 @@ describe("the server drawer", () => {
       // Members read the limits but can't change them.
       await render(shared({ config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", tool_permissions: { v: 1, defaults: { changes: "ask" } } } }),
         { repositories, tools: ["search"] });
-      expect([...host.querySelectorAll<HTMLButtonElement>('[aria-label="Tool groups"] [role="radio"]')].every((node) => node.disabled)).toBe(true);
+      // Members read the limits as locked modes (Cust-MCP-Roles #2).
+      expect(host.querySelector('[aria-label="Tool groups"] [role="radiogroup"]')).toBeNull();
+      expect(section("Tools")!.querySelector("li [role='radiogroup']")).toBeNull();
+      expect([...host.querySelectorAll('[aria-label="Tool groups"] [data-mcp-tool-locked]')].map((node) => node.textContent)).toEqual(["Allow", "Ask"]);
+      expect([...section("Tools")!.querySelectorAll("li [data-mcp-tool-locked]")].map((node) => node.textContent)).toEqual(["Ask"]);
     });
 
     it("shows Off for you while the member's own copy is off, and says why (D57)", async () => {
@@ -660,6 +677,7 @@ describe("the server drawer", () => {
       expect(host.querySelector('[role="switch"]')).toBeNull();
       const facts = Object.fromEntries([...host.querySelectorAll("dl > div")].map((fact) => [fact.querySelector("dt")!.textContent, fact.querySelector("dd")!.textContent]));
       expect(facts["Available to"]).toBe("Nobody");
+      expect(facts.URL).toBeUndefined();
     });
 
     it("waits for the repositories quietly, and says when they can't load", async () => {

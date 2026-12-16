@@ -6,7 +6,7 @@
 // (Cust-MCP-Edit-flows #2).
 
 import { useId, useState, type ReactNode } from "react";
-import { Download, Globe, Plus, Search } from "lucide-react";
+import { ChevronDown, Download, Globe, Plus, Search } from "lucide-react";
 
 import { Input } from "../../../shared/ui";
 
@@ -17,12 +17,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { SettingsField, SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
-import { parseMcpConfiguration } from "../mcp-configuration-import";
+import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
+import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
+import { parseMcpConfiguration, serverNameFromUrl } from "../mcp-configuration-import";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type AuthOption } from "./mcp-connection-form";
-import { catalogForHost, type McpCatalogEntry } from "./mcp-logo-catalog";
+import { catalogForHost, mcpLogoIdentity, stdioPackage, type McpCatalogEntry } from "./mcp-logo-catalog";
+import { usedInChoices, usedInSummary } from "./mcp-drawer-model";
 import { McpImportStep } from "./mcp-import-step";
 import { McpLogo } from "./mcp-logo";
 import type { McpAddressEntry } from "./customize-view-model";
@@ -38,15 +41,32 @@ type AddOwner = "organization" | "user";
 const SHARE_AUTH: readonly AuthOption[] = [
   { value: "oauth", label: "Each member signs in" },
   { value: "header", label: "Shared API key" },
-  { value: "none", label: "None" },
 ];
+
+/** The Share form has no Name (Cust-MCP-Edit-flows #2): a shared server is
+ * named for its product, its address or its package, with a number when the
+ * organization already has that name. */
+export function sharedServerName(draft: Pick<Draft, "transport" | "url" | "command" | "args">, taken: ReadonlySet<string>): string {
+  let base = "server";
+  if (draft.transport === "stdio") {
+    const server = { name: "", transport: "stdio", command: draft.command, args: draft.args ?? [] };
+    const packaged = stdioPackage(server);
+    base = mcpLogoIdentity(server).catalog?.id ?? packaged?.split("/").pop() ?? (draft.command.trim().split(/[\\/]/).pop() || "server");
+  } else {
+    try { base = serverNameFromUrl(draft.url.trim()); } catch { /* the URL's own error shows */ }
+  }
+  if (!taken.has(base)) return base;
+  let number = 2;
+  while (taken.has(`${base}-${number}`)) number += 1;
+  return `${base}-${number}`;
+}
 
 /** A row's 28px icon tile, as the server rows draw their logos. */
 function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
 }
 
-export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, inCloud = false, secretsStayHere = false, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange, repository, shareWith }: {
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerFixed = false, thisComputerNote, inCloud = false, secretsStayHere = false, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange, repository, shareWith, repositories }: {
   /** The view the server is added to. */
   targetLabel: string;
   /** Who gets it there, after "Adds to <view>:". */
@@ -60,6 +80,8 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   repository?: string;
   /** The organization view, for an admin: opens "Share a server with <Org>". */
   shareWith?: string;
+  /** The organization's repositories, for the Share form's Used in; `data` is undefined until read. */
+  repositories?: { data: readonly { value: string; label: string }[] | undefined; error: string | null };
   takenNames: ReadonlySet<string>;
   canImport: boolean;
   /** Opens on Import from other tools (the first-run offer). */
@@ -67,6 +89,9 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   findDuplicate: (server: RawServer) => McpAddressEntry | null;
   /** Myself: "Install for: This computer only" (Cust-MCP-Add-flows #2). */
   thisComputerOption?: boolean;
+  /** The This computer view: "Install for" shows This computer only, ticked
+   * and fixed, since it adds here (Cust-MCP-States #3). */
+  thisComputerFixed?: boolean;
   /** The note when This computer only is ticked, if not the This computer view's. */
   thisComputerNote?: string;
   /** It adds to Myself or the organization, where cloud chats get it, unless
@@ -77,8 +102,9 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   secretsStayHere?: boolean;
   /** Resolves true once the server is saved; `thisComputer` when it goes to
    * This computer instead; `required` when a shared server is on for every
-   * member (members can't turn it off). */
-  onAdd: (draft: Draft, where: { thisComputer: boolean; required?: boolean }) => Promise<boolean>;
+   * member (members can't turn it off); `excluded` the repositories a shared
+   * server is not used in. */
+  onAdd: (draft: Draft, where: { thisComputer: boolean; required?: boolean; excluded?: string[] }) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const id = useId();
@@ -91,6 +117,8 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   const [saving, setSaving] = useState(false);
   const [thisComputer, setThisComputer] = useState(false);
   const [membersCanTurnOff, setMembersCanTurnOff] = useState(true);
+  // The Share form's Used in: every repository until some are unticked.
+  const [excluded, setExcluded] = useState<string[]>([]);
   // A pasted address waits on the first step: a known product first, then
   // "Add as a custom server" (Cust-MCP-Add-flows #1).
   const [found, setFound] = useState<{ server: RawServer; entry: McpCatalogEntry | null } | null>(null);
@@ -127,9 +155,13 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   const macOnly = inCloud && step === "custom" && connection.draft.transport === "stdio"
     ? mcpMacOnlyCommand({ transport: "stdio", command: connection.draft.command, cwd: connection.draft.cwd }) : null;
   const keptHere = !!thisComputerOption && (thisComputer || !!macOnly);
+  // The This computer view says why a command can only run here, where it can tell.
+  const hereOnly = thisComputerFixed && step === "custom" && connection.draft.transport === "stdio"
+    ? mcpMacOnlyCommand({ transport: "stdio", command: connection.draft.command, cwd: connection.draft.cwd }) : null;
 
   const submit = async (force: boolean) => {
-    const draft = usableConnectionDraft(connection);
+    const typed = usableConnectionDraft(connection);
+    const draft = step === "share" ? { ...typed, name: sharedServerName(typed, takenNames) } : typed;
     const problem = mcpDraftError(draft, new Set(takenNames), { cloud: inCloud && !keptHere });
     if (problem) { setError(problem); return; }
     setError(null);
@@ -141,7 +173,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     setSaving(true);
     // Saved: the drawer stays busy until it turns into the new server's.
     let saved = false;
-    try { saved = await onAdd(draft, step === "share" ? { thisComputer: false, required: !membersCanTurnOff } : { thisComputer: keptHere }); }
+    try { saved = await onAdd(draft, step === "share" ? { thisComputer: false, required: !membersCanTurnOff, excluded } : { thisComputer: keptHere }); }
     finally { if (!saved) setSaving(false); }
   };
 
@@ -248,20 +280,24 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
               Advanced; the step has no footnote (Cust-MCP-Add-flows #2). */}
           <McpConnectionForm value={connection} onChange={(next) => { setConnection(next); setDuplicate(null); }} disabled={saving}
             secretsHere={!sharing && (secretsStayHere || (!!thisComputerOption && thisComputer))}
-            {...(sharing ? { authOptions: SHARE_AUTH } : {})}>
+            // Sharing names the server itself and keeps no client identity of its own (Cust-MCP-Edit-flows #2).
+            {...(sharing ? { authOptions: SHARE_AUTH, showName: false, clientIdentity: false } : {})}>
             {sharing ? (
               <>
                 <SettingsField label="Members">
                   <Checkbox checked={membersCanTurnOff} disabled={saving} onChange={() => setMembersCanTurnOff((value) => !value)}
                     label="Members can turn it off" hint={membersCanTurnOff ? undefined : `On for everyone in ${shareWith}`} />
                 </SettingsField>
-                <SettingsField label="Used in" hint="Choose repositories once it’s shared.">
-                  <Select value="all" disabled>
-                    <SelectTrigger aria-label="Used in" className="w-fit min-w-40"><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem value="all">All repositories</SelectItem></SelectContent>
-                  </Select>
+                <SettingsField label="Used in">
+                  <SharedUsedIn name={shareWith ?? ""} repositories={repositories} excluded={excluded} disabled={saving}
+                    onChange={(repository, used) => setExcluded((list) => used ? list.filter((name) => name !== repository) : [...list, repository])} />
                 </SettingsField>
               </>
+            ) : thisComputerFixed ? (
+              // Adding here keeps it on this computer (Cust-MCP-States #3).
+              <SettingsField label="Install for">
+                <Checkbox checked disabled onChange={() => undefined} label="This computer only" hint={hereOnly ? MCP_MAC_ONLY_COMMAND_HINT[hereOnly] : "Cloud chats and your other computers don’t get it"} />
+              </SettingsField>
             ) : thisComputerOption ? (
               <SettingsField label="Install for">
                 <Checkbox checked={keptHere} disabled={saving || !!macOnly} onChange={() => setThisComputer((value) => !value)}
@@ -297,5 +333,48 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
         </div>
       </SideDrawerFooter>
     </>
+  );
+}
+
+/** The Share form's Used in (Cust-MCP-Edit-flows #2): every repository of the
+ * organization, ticked unless the new server is left out of it. */
+function SharedUsedIn({ name, repositories, excluded, disabled, onChange }: {
+  name: string;
+  repositories?: { data: readonly { value: string; label: string }[] | undefined; error: string | null };
+  excluded: readonly string[];
+  disabled: boolean;
+  onChange: (repository: string, used: boolean) => void;
+}) {
+  const choices = repositories?.data ? usedInChoices(repositories.data, excluded) : [];
+  const summary = usedInSummary(excluded);
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="secondary" aria-label={`Used in: ${summary}`} disabled={disabled} className="w-fit min-w-40 justify-between">
+          <span className="min-w-0 truncate">{summary}</span>
+          <ChevronDown aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" size="md" className="flex max-h-96 flex-col gap-2" data-mcp-share-used-in="">
+        <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{`Repositories in ${name}`}</p>
+        {repositories?.error && !repositories.data ? <MessageRow tone="error" role="alert" flush>{repositories.error}</MessageRow>
+          : !repositories?.data ? (
+            <div aria-busy="true" className="flex flex-col">
+              {["46%", "34%"].map((width) => (
+                <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
+              ))}
+            </div>
+          ) : (
+            <ul aria-label="Used in" className="m-0 flex list-none flex-col overflow-y-auto p-0">
+              {choices.map((choice) => (
+                <li key={choice.repository} className="flex min-h-8 items-center">
+                  <Checkbox checked={choice.used} onChange={() => onChange(choice.repository, !choice.used)} label={choice.label} />
+                </li>
+              ))}
+              {choices.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories yet.</li> : null}
+            </ul>
+          )}
+      </PopoverContent>
+    </Popover>
   );
 }

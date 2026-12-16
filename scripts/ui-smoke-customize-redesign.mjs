@@ -372,9 +372,10 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(page.getByRole("menuitem")).toHaveText(["Reconnect", "Copy configuration"]);
     await page.keyboard.press("Escape");
     await expect(shared.getByText("Connection", { exact: true })).toHaveCount(0);
-    await expect(shared.getByRole("radiogroup", { name: "search" })).toBeVisible();
-    await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio")).toHaveText(["Off", "Ask", "Allow"]);
-    await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio", { name: "Off" })).toBeDisabled();
+    // A member reads each tool's limit as a locked mode, not controls (Cust-MCP-Roles #2).
+    const searchTool = shared.getByRole("list", { name: "Tools" }).getByRole("listitem").filter({ hasText: "Search" });
+    await expect(searchTool.locator("[data-mcp-tool-locked]")).toHaveText(/^(Off|Ask|Allow)$/);
+    await expect(searchTool.getByRole("radiogroup")).toHaveCount(0);
     await expect(shared.locator("dl")).toContainText("Everyone in Acme");
     await expect(shared.locator("[data-mcp-status]")).toHaveText("Connected");
     // The tools say when they were read, and what a member's limits mean (Cust-MCP-States #1, Roles #2).

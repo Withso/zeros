@@ -117,9 +117,12 @@ describe("the Command card (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", () => {
   it("shows the whole command, its variables by name and the working directory", () => {
     expect(commandFacts({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret", MODE: "ro" } })).toEqual([
       { label: "Command", value: "uvx mcp-postgres --readonly", mono: true },
-      { label: "Environment", value: "DATABASE_URL, MODE", mono: true },
+      { label: "Environment", value: "DATABASE_URL, MODE", mono: true, hint: "2 variables · Keychain" },
       { label: "Working directory", value: "Workspace folder" },
     ]);
+    // A Zeros server keeps the values on Zeros.
+    expect(commandFacts({ name: "db", command: "uvx", env: { DATABASE_URL: "secret" } }, "cloud")![1]).toEqual(
+      { label: "Environment", value: "DATABASE_URL", mono: true, hint: "1 variable · Zeros" });
     expect(commandFacts({ name: "docs", command: "node", args: ["./tools/docs-mcp.js"], cwd: "/Users/me/0kit" })).toEqual([
       { label: "Command", value: "node ./tools/docs-mcp.js", mono: true },
       { label: "Working directory", value: "/Users/me/0kit", mono: true },

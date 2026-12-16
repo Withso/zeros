@@ -186,11 +186,13 @@ describe("cloud MCP failure recovery in the redesign", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://notion.example/mcp");
-    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    // Share has no Name: the server is named for its address (Cust-MCP-Edit-flows #2).
+    expect(dialog.querySelector("input[placeholder='e.g. context7']")).toBeNull();
     await act(async () => [...dialog.querySelectorAll("label")].find((label) => label.textContent?.includes("Members can turn it off"))!.click());
     await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
     await flush();
     expect(fixture.saved).toEqual([expect.objectContaining({ owner: "organization", repository: null })]);
+    expect(JSON.stringify(fixture.saved[0])).toContain('"name":"notion"');
     const id = (fixture.saved[0] as { id: string }).id;
     expect(fixture.choices).toContainEqual(["required", KEY, id, true]);
   });
@@ -212,7 +214,8 @@ describe("cloud MCP failure recovery in the redesign", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://notion.example/mcp");
-    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    // Share has no Name: the server is named for its address (Cust-MCP-Edit-flows #2).
+    expect(dialog.querySelector("input[placeholder='e.g. context7']")).toBeNull();
     await act(async () => [...dialog.querySelectorAll("label")].find((label) => label.textContent?.includes("Members can turn it off"))!.click());
     const before = reads;
     const { toast } = await import("../../../shared/ui/primitives/elements");

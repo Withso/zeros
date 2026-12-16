@@ -107,10 +107,22 @@ const OFF_ASK_ALLOW = [
   { value: "ask", label: "Ask" },
   { value: "allow", label: "Allow" },
 ] as const;
-const TOOL_GROUPS: readonly { group: McpToolGroup; label: string; hint: string }[] = [
-  { group: "read_only", label: "Read-only", hint: "Tools the server marks as only reading" },
-  { group: "changes", label: "Can make changes", hint: "Every other tool, unless set below" },
+/** Read-only: tools the server marks as only reading; Can make changes: every other tool. */
+const TOOL_GROUPS: readonly { group: McpToolGroup; label: string }[] = [
+  { group: "read_only", label: "Read-only" },
+  { group: "changes", label: "Can make changes" },
 ];
+const MODE_LABEL: Record<McpToolMode, string> = { off: "Off", ask: "Ask", allow: "Allow" };
+
+/** A member's tool limit, set by admins (Cust-MCP-Roles #2): the mode with a
+ * lock, as a required Use reads, not controls that never move. */
+function LockedMode({ mode }: { mode: McpToolMode }) {
+  return (
+    <span className="text-fg2 inline-flex items-center gap-1 text-xs leading-4.5" data-mcp-tool-locked="">
+      <Lock aria-hidden="true" className="size-3.5" />{MODE_LABEL[mode]}
+    </span>
+  );
+}
 
 export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
   if (row.notRunning) return "not running";
@@ -309,7 +321,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const oauth = transportOf(row.server) !== "stdio" && row.server.auth === "oauth";
   // A command server shows its Command card in place of a status card
   // (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3).
-  const command = commandFacts(row.server);
+  const command = commandFacts(row.server, row.storage);
   const enabled = isEnabled(row.server);
   const signature = JSON.stringify(row.server);
   const initial = useMemo(() => connectionDraftFrom(secureDraftFromServer(row.server)), [signature]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -543,7 +555,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         </SideDrawerBody>
         <SideDrawerFooter>
           <Button variant="ghost" disabled={saving} onClick={stopEditing}>Cancel</Button>
-          <Button variant="primary" loading={saving} disabled={!dirty} onClick={() => void save()}>Save</Button>
+          {/* Save is always offered (Cust-MCP-Edit-flows #1); with nothing changed it just returns. */}
+          <Button variant="primary" loading={saving} onClick={() => { if (dirty) void save(); else stopEditing(); }}>Save</Button>
         </SideDrawerFooter>
       </>
     );
@@ -559,8 +572,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     <Section title="Metadata">
       <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
         {mcpServerMetadata(row.server, row.source, row, organizationName)
-          // The Command card shows the command already.
-          .filter((fact) => !(command && !removed && fact.label === "Command"))
+          // The Command card shows the command already; a removed server
+          // keeps only what it was, not where it pointed (Cust-MCP-Roles #3).
+          .filter((fact) => !(command && !removed && fact.label === "Command") && !(removed && (fact.label === "URL" || fact.label === "Command")))
           .map((fact) => removed && fact.label === "Available to" ? { ...fact, value: "Nobody" } : fact)
           .map((fact) => (
             <div key={fact.label} className="flex min-h-10 min-w-0 items-center justify-between gap-4">
@@ -848,7 +862,10 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
               {command.map((fact) => (
                 <div key={fact.label} className="flex min-h-10 min-w-0 items-center justify-between gap-4">
-                  <dt className="text-fg3 shrink-0 text-xs leading-4.5">{fact.label}</dt>
+                  <dt className="text-fg3 flex shrink-0 flex-col gap-0.5 text-xs leading-4.5">
+                    {fact.label}
+                    {fact.hint ? <span className="text-3xxs leading-4">{fact.hint}</span> : null}
+                  </dt>
                   <dd className={cn("text-fg2 m-0 min-w-0 text-right text-xs leading-4.5 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
                 </div>
               ))}
@@ -856,33 +873,19 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {!readOnly ? (
-          // Tools (Cust-MCP-States #1): what it offers once connected; until
-          // then the section says when they appear. A server that needs
-          // sign-in shows none, even from an earlier check.
+        {!readOnly && !(command && !toolsShown) ? (
+          // Tools (Cust-MCP-States #1): one card with search and Refresh on
+          // top, the group defaults with their counts, then each tool and
+          // "Show N more". Until it connects the section says when they
+          // appear; a server that needs sign-in shows none, even from an
+          // earlier check. A command's tools load when a chat starts it, so it
+          // has no Tools card until then (Cust-MCP-States #4, Repos #2).
           <Section title="Tools"
             meta={!toolsShown ? undefined : toolNote && !member ? toolNote : toolsUpdated ?? toolText(toolList.length)}
             hint={toolsShown && toolNote && member ? toolNote : undefined}>
-            {toolsShown && toolControls && toolRules && actions.onToolGroupChange ? (
-              <SettingsList aria-label="Tool groups">
-                {TOOL_GROUPS.map(({ group, label, hint }) => (
-                  <SettingsRow key={group} label={label} hint={hint}>
-                    <SegmentedControl
-                      aria-label={label}
-                      value={toolRules.defaults?.[group] ?? "allow"}
-                      options={toolOptions}
-                      disabled={!editable || busy}
-                      onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
-                    />
-                  </SettingsRow>
-                ))}
-              </SettingsList>
-            ) : null}
             {!toolsShown ? (
               <SettingsList>
-                <SettingsRow label={<span className="text-fg3">{!enabled ? "Tools appear when it’s on and connected."
-                  // A connection check never runs a command: a chat starts it.
-                  : command ? "Its tools load when a chat starts it." : "Tools appear after it connects."}</span>} />
+                <SettingsRow label={<span className="text-fg3">{!enabled ? "Tools appear when it’s on and connected." : "Tools appear after it connects."}</span>} />
               </SettingsList>
             ) : (
               <>
@@ -905,11 +908,32 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                       ) : null}
                     </div>
                   ) : null}
-                  <ul className={TOOLS_LIST_CLS}>
+                  {toolControls && toolRules && actions.onToolGroupChange ? (
+                    <div role="group" aria-label="Tool groups" className="divide-border1 flex flex-col divide-y">
+                      {TOOL_GROUPS.map(({ group, label }) => {
+                        const count = toolList.filter((tool) => readOnlySet.has(tool) === (group === "read_only")).length;
+                        const mode = toolRules.defaults?.[group] ?? "allow";
+                        return (
+                          <SettingsRow key={group} label={label} hint={toolText(count)}>
+                            {member ? <LockedMode mode={mode} /> : (
+                              <SegmentedControl
+                                aria-label={label}
+                                value={mode}
+                                options={toolOptions}
+                                disabled={!editable || busy}
+                                onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
+                              />
+                            )}
+                          </SettingsRow>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                  <ul aria-label="Tools" className={TOOLS_LIST_CLS}>
                     {shownTools.map((tool) => (
                       <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
                         <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
-                        {toolControls ? (
+                        {!toolControls ? null : member ? <LockedMode mode={toolModeOf(row.server, tool, readOnlySet.has(tool))} /> : (
                           <SegmentedControl
                             aria-label={toolLabel(tool)}
                             value={toolModeOf(row.server, tool, readOnlySet.has(tool))}
@@ -917,17 +941,19 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                             disabled={!editable || busy}
                             onValueChange={(value) => actions.onToolChange(tool, value)}
                           />
-                        ) : null}
+                        )}
                       </li>
                     ))}
                     {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
                   </ul>
+                  {matchingTools.length > shownTools.length ? (
+                    <div className="py-1.5">
+                      <Button variant="ghost" size="compact" className="text-fg3 -ml-2" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
+                        {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
-                {matchingTools.length > shownTools.length ? (
-                  <Button variant="ghost" size="compact" className="self-start" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
-                    {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
-                  </Button>
-                ) : null}
               </>
             )}
           </Section>
