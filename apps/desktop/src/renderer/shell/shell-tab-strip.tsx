@@ -22,11 +22,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Blocks, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "lucide-react";
+import { Blocks, Check, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "lucide-react";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
 import { useAnyChatUnread } from "../features/agent/chat-unread";
-import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
+import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatFinished, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { setupFailureShown, useSetupFailureAcknowledged } from "../state/setup-failure-acknowledgements";
@@ -69,7 +69,7 @@ const STRIP_CONTROLS_PX = 64;
 const DRAG_THRESHOLD_PX = 4;
 
 const TAB_CLS =
-  "group/tab relative flex h-[26px] min-w-0 shrink items-center gap-1.5 rounded-md pr-1 pl-2 text-xs leading-4 font-medium text-fg3 outline-none transition-colors duration-fast ease-out focus-visible:ring-1 focus-visible:ring-accent data-[state=inactive]:hover:bg-nav-bg-hover data-[state=inactive]:hover:text-fg2 data-[state=active]:bg-bg2 data-[state=active]:text-fg1";
+  "group/tab relative flex h-[26px] min-w-0 shrink items-center gap-1.5 rounded-md pr-1 pl-2 text-3xxs leading-4 font-semibold text-fg3 outline-none transition-colors duration-fast ease-standard focus-visible:ring-1 focus-visible:ring-accent data-[state=inactive]:hover:bg-nav-bg-hover data-[state=inactive]:hover:text-fg2 data-[state=active]:bg-bg2 data-[state=active]:text-fg1";
 const TAB_CLOSE_CLS =
   "size-[18px] shrink-0 rounded-sm text-fg3 opacity-0 hover:bg-bg4 hover:text-fg1 group-hover/tab:opacity-100 group-data-[state=active]/tab:opacity-100 focus-visible:opacity-100";
 const STRIP_BUTTON_CLS = "shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
@@ -303,7 +303,7 @@ const ShellTabItem = memo(function ShellTabItem({
       data-shell-tab-id={tab.id}
       data-dragging={dragging || undefined}
       className={cn(TAB_CLS, dragging && "cursor-grabbing")}
-      style={{ flexBasis: TAB_MAX_PX, minWidth: TAB_MIN_PX }}
+      style={{ width: TAB_MAX_PX, minWidth: TAB_MIN_PX }}
       onPointerDown={(event) => onPointerDown(event, tab.id)}
       onPointerMove={onPointerMove}
       onPointerUp={(event) => onPointerUp(event, tab.id)}
@@ -349,7 +349,8 @@ const ShellTabItem = memo(function ShellTabItem({
   );
 });
 
-/** The tab's state mark: the agent loader, a status dot, else where it runs. */
+/** The tab's state mark: the agent loader, a status dot, a check once a
+ * finished run is read, else where it runs. */
 function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; folder: string }) {
   const chats = useWorkspaceStore((state) => state.chats);
   const chatIds = useMemo(
@@ -366,6 +367,7 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const cloudStatus = useCloudWorkspaceStatus(cloud ? folder : null);
   const cloudAsleep = useCloudWorkspaceAsleep(cloud ? folder : null);
   const cloudSending = useAnyChatCloudSendInFlight(chatIds);
+  const finished = useAnyChatFinished(chatIds);
   const status = sidebarRowStatus({
     archiving: false,
     setupFailed: workspace ? setupFailureShown(workspace, setupAcknowledged) : false,
@@ -379,5 +381,9 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const dot = sidebarStatusDot(status);
   if (status?.tone === "working" && activity) return <AgentActivityIndicator activity={activity} />;
   if (dot) return <span className={cn(STATUS_DOT_BASE_CLS, dot)} role="img" aria-label={status?.label} data-shell-tab-mark="status" />;
+  // Finished and read: the unread dot has gone, the check stays.
+  if (!status && finished) {
+    return <Check className="text-green-text size-3.5 shrink-0" strokeWidth={1.75} role="img" aria-label="Done" data-shell-tab-mark="done" />;
+  }
   return <SidebarPlacementIcon cloud={cloud} cloudStatus={cloudStatus} />;
 }
