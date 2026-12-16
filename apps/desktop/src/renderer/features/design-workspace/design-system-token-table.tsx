@@ -87,8 +87,11 @@ export function DesignSystemTokenTable({
       </header>
       {section.note ? <p className="text-fg2 border-border1 m-0 border-b px-4 py-2.5 text-xs">{section.note}</p> : null}
       <div role="table" aria-label={section.label} className="overflow-x-auto">
+        {/* Every row takes the widest row's width, so lines and group rows
+            run the full width when more themes scroll sideways; names stay. */}
+        <div className="w-max min-w-full">
         <div role="row" className="border-border1 text-fg3 flex h-8 min-w-max items-center gap-4 border-b px-4 text-3xxs">
-          <span role="columnheader" className="w-36 shrink-0">Name</span>
+          <span role="columnheader" className="bg-bg1 sticky left-0 z-2 -ml-4 w-40 shrink-0 self-stretch pl-4 leading-8">Name</span>
           {themes.map((theme) => (
             <span role="columnheader" key={theme.id} className={cn("shrink-0", wide ? "w-72" : "w-36")}>{themed ? theme.name : "Value"}</span>
           ))}
@@ -97,8 +100,9 @@ export function DesignSystemTokenTable({
           <div role="rowgroup" key={`${groupIndex}:${group ?? ""}`} aria-label={group ?? undefined}>
             {group ? (
               <div role="row" className="border-border1 flex h-10 min-w-max items-center gap-2 border-b px-4" data-design-system-group={group}>
-                <span role="rowheader" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">{group}</span>
-                <span role="cell" className="flex">
+                <span role="rowheader" className="text-fg1 sticky left-4 max-w-80 min-w-0 truncate text-xs font-medium">{group}</span>
+                <span aria-hidden className="flex-1" />
+                <span role="cell" className="sticky right-4 flex">
                   <Tooltip label={`Add to ${group}`} side="left">
                     <IconButton label={`Add to ${group}`} size="compact" disabled={!editable} onClick={() => setAdding({ group })}>
                       <Plus aria-hidden />
@@ -124,6 +128,7 @@ export function DesignSystemTokenTable({
           </div>
         ))}
         {adding && addAt < 0 ? addRow(adding.group) : null}
+        </div>
       </div>
     </section>
   );
@@ -167,10 +172,12 @@ function DesignSystemTokenRow({
       data-design-system-token={token.name}
       className="group/ds-token border-border1 hover:bg-bg1-hover flex h-10 min-w-max items-center gap-4 border-b px-4"
     >
-      <span role="rowheader" className="text-fg1 w-36 shrink-0 truncate font-mono text-3xxs">
-        {shown === token.name ? token.name : (
-          <Tooltip label={token.name} side="top"><span tabIndex={0} aria-label={token.name}>{shown}</span></Tooltip>
-        )}
+      <span role="rowheader" className="text-fg1 bg-bg1 group-hover/ds-token:bg-bg1-hover sticky left-0 z-2 -ml-4 flex w-40 shrink-0 items-center self-stretch pl-4 font-mono text-3xxs">
+        <span className="min-w-0 truncate">
+          {shown === token.name ? token.name : (
+            <Tooltip label={token.name} side="top"><span tabIndex={0} aria-label={token.name}>{shown}</span></Tooltip>
+          )}
+        </span>
       </span>
       {themes.map((theme, index) => {
         const { value, inheritedFrom } = designSystemTokenValue(token, themed ? theme.id : null, section.themes);

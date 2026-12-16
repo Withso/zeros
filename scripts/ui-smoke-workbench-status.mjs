@@ -909,6 +909,9 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
   // Counts move with the real row only; nothing above the list moves. Local
   // Review is unchanged.
   await page.setViewportSize({ width: 760, height: 550 });
+  // These commits sit up to 41 minutes before the page clock, which runs ahead
+  // of real time by now: near midnight they would split into Today and Yesterday.
+  await page.clock.setSystemTime(await page.evaluate(() => new Date().setHours(12, 0, 0, 0)));
   for (const workspace of ["a", "local"]) {
     await page.goto(`${harnessBase}/harness-workbench-status.html`);
     await page.waitForFunction(() => !!window.workbenchStatusFixture);
