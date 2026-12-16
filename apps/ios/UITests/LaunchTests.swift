@@ -560,7 +560,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["model-gpt-5.5"].isSelected)
         XCTAssertTrue(reveal(app.buttons["effort-high"], in: app).isSelected)
         reveal(app.buttons["mode-plan"], in: app).tap()
-        XCTAssertTrue(app.buttons["mode-plan"].isSelected)
+        XCTAssertTrue(eventually { app.buttons["mode-plan"].isSelected })
         app.buttons["Done"].tap()
         // A loaded runner takes over 4 s to read the screen once the sheet closes; the chip is right before then.
         expect(chip, label: "GPT-5.5", timeout: 20)
@@ -694,15 +694,20 @@ final class LaunchTests: XCTestCase {
 
     @MainActor private func expect(_ element: XCUIElement, label: String, timeout: TimeInterval = 5,
                                    file: StaticString = #filePath, line: UInt = #line) {
-        // Polls by hand and reads once more after the deadline: on a slow runner one snapshot can outlast the wait,
-        // and a predicate expectation then times out although the label already matches.
+        XCTAssertTrue(eventually(timeout: timeout) { element.exists && element.label.contains(label) },
+                      "Expected “\(label)” in “\(element.exists ? element.label : "a missing element")”",
+                      file: file, line: line)
+    }
+
+    /// Polls by hand and reads once more after the deadline: on a slow runner one snapshot can outlast the wait, and a
+    /// predicate expectation then times out although the condition already holds. A tap's result can also land a
+    /// moment after the tap returns.
+    @MainActor private func eventually(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
-        func matches() -> Bool { element.exists && element.label.contains(label) }
-        while !matches(), Date() < deadline {
+        while !condition(), Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
-        XCTAssertTrue(matches(), "Expected “\(label)” in “\(element.exists ? element.label : "a missing element")”",
-                      file: file, line: line)
+        return condition()
     }
 
     @MainActor
