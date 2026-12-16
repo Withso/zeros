@@ -75,6 +75,16 @@ export function githubRepositoryOfRemote(url: string | null | undefined): string
   return repository ? `${repository.owner}/${repository.repo}`.toLowerCase() : null;
 }
 
+/** The checkout whose own skills a view lists, read-only: a checkout view's,
+ * or for a GitHub repository view the first checkout of it on this Mac.
+ * Skills stay on this computer (D14), so without a checkout there are none. */
+export function skillsRepoRoot(view: CustomizeViewId, projects: readonly { id: string; repoRoot: string; originUrl?: string | null }[]): string | undefined {
+  const checkout = localRepoOfView(view);
+  if (checkout) return projects.find((project) => project.id === checkout)?.repoRoot;
+  const repository = githubRepoOfView(view)?.toLowerCase();
+  return repository ? projects.find((project) => githubRepositoryOfRemote(project.originUrl) === repository)?.repoRoot : undefined;
+}
+
 /** The organization repository a local checkout is (D84): its origin remote,
  * the remote the organization runtime resolves a checkout by, matched
  * against the repositories the organization knows. Returns the known
