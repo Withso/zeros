@@ -8,6 +8,7 @@ import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import { AgentGateway } from "../gateway";
 import { McpHostControl } from "../gateway/host-control";
 import { OrganizationMcpRuntime, organizationLocalServers } from "../gateway/organization-runtime";
+import { MCP_ROUTE_CAPABILITY_ENV, type McpRouteSpec } from "../gateway/server-routes";
 import type { UnavailableMcpServer } from "../mcp-registration";
 import { resolveMcpServersForRepo, type GatewayBackend } from "../mcp-registry";
 import type { McpServerRegistration } from "../types";
@@ -127,7 +128,7 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     // What the engine runs after a This computer save or sign-in.
     const refresh = (force = true) =>
       organization.refreshLocal(async (checkout) => organizationLocalServers(await resolveMcpServersForRepo(checkout)), force);
-    return { host, organizationGateways, projectGateways, resolve, organization, refresh };
+    return { gateway, host, organizationGateways, projectGateways, resolve, organization, refresh };
   }
 
   let settingsDir: string;
@@ -329,6 +330,32 @@ command = "my-deploy"
       writeSettings(USER_SETTINGS);
       await refresh();
       expect(catalog()).toEqual(["linear-this-computer", "linear", "docs"]);
+      await organization.reset();
+    });
+
+    it("keeps a renamed This computer server's Off tools on its own route, and off the organization's", async () => {
+      const { gateway, organization } = fixture({ bothRun: true });
+      writeSettings(`${USER_SETTINGS}
+[[mcp.servers]]
+name = "deploy"
+transport = "http"
+url = "https://deploy.example.test/mcp"
+disabled_tools = ["wipe"]
+`);
+      const admitted: McpRouteSpec[] = [];
+      gateway.setMcpServerRoutes({
+        async admit(_owner, specs, env) {
+          admitted.push(...specs);
+          env[MCP_ROUTE_CAPABILITY_ENV] = CAPABILITY;
+          return specs.map((spec, index) => ({ name: spec.name, transport: "http" as const, url: `http://127.0.0.1:4300/mcp/r/${index}`,
+            headersFromEnv: { Authorization: MCP_ROUTE_CAPABILITY_ENV }, zerosRoute: true as const }));
+        },
+        async release() {},
+      }, () => true);
+      const owned = workspace("ws_both_off_rules", ORG_A);
+      await (gateway as unknown as { resolveSessionMcp: (...args: unknown[]) => Promise<McpServerRegistration[]> })
+        .resolveSessionMcp("codex", owned.path, owned.repoRoot, {}, owned.id, undefined, [], "exec-both");
+      expect(admitted.map((spec) => [spec.name, spec.disabledTools])).toEqual([["deploy-this-computer", ["wipe"]]]);
       await organization.reset();
     });
 

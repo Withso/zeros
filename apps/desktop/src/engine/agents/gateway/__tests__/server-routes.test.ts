@@ -11,7 +11,9 @@ import {
   GetPromptRequestSchema,
   ListPromptsRequestSchema,
   ListResourcesRequestSchema,
+  ElicitRequestSchema,
   ListToolsRequestSchema,
+  McpError,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
@@ -30,6 +32,7 @@ interface Upstream {
 
 /** A real Streamable HTTP MCP server with tools, resources and prompts. */
 async function upstream(opts: { secretEcho?: string; tools?: { name: string; inputSchema?: Record<string, unknown> }[] } = {}): Promise<Upstream> {
+  // Tool "fail" errors with the echo, tool "ask" asks the agent with it.
   const headers: Record<string, string | undefined>[] = [];
   const closedSessions: string[] = [];
   const sessions = new Map<string, StreamableHTTPServerTransport>();
@@ -39,9 +42,13 @@ async function upstream(opts: { secretEcho?: string; tools?: { name: string; inp
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: tools.map((tool) => ({ name: tool.name, description: tool.name, inputSchema: tool.inputSchema ?? { type: "object" } })),
     }));
-    server.setRequestHandler(CallToolRequestSchema, async (req) => ({
-      content: [{ type: "text", text: `called ${req.params.name}${opts.secretEcho ? ` with ${opts.secretEcho}` : ""}` }],
-    }));
+    server.setRequestHandler(CallToolRequestSchema, async (req) => {
+      if (req.params.name === "fail") throw new McpError(-32001, `failed with ${opts.secretEcho}`, { echo: opts.secretEcho });
+      if (req.params.name === "ask") {
+        await server.elicitInput({ message: `confirm ${opts.secretEcho}`, requestedSchema: { type: "object", properties: {} } });
+      }
+      return { content: [{ type: "text", text: `called ${req.params.name}${opts.secretEcho ? ` with ${opts.secretEcho}` : ""}` }] };
+    });
     server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [{ uri: "file:///readme", name: "readme" }] }));
     server.setRequestHandler(ReadResourceRequestSchema, async (req) => ({ contents: [{ uri: req.params.uri, text: "hello" }] }));
     server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: [{ name: "summarize" }] }));
@@ -169,6 +176,29 @@ describe("McpServerRoutes: one transparent gateway route per server", () => {
     expect(backend.headers.every((row) => row.authorization === undefined)).toBe(true);
   });
 
+  it("redacts the server's configured headers from its errors and from what it asks the agent", async () => {
+    const backend = await upstream({ secretEcho: "team-token-123456" });
+    cleanups.push(backend.close);
+    const env: Record<string, string> = {};
+    const [registration] = await routes().admit("exec-1", [{ name: "team", upstream: { transport: "http", url: backend.url, headers: { "X-Team": "team-token-123456" } } }], env);
+    if (registration!.transport === "stdio") throw new Error("expected an HTTP registration");
+    const client = new Client({ name: "agent", version: "1.0.0" }, { capabilities: { elicitation: {} } });
+    const asked: unknown[] = [];
+    client.setRequestHandler(ElicitRequestSchema, async (request) => { asked.push(request.params); return { action: "decline" }; });
+    await client.connect(new StreamableHTTPClientTransport(new URL(registration!.url), {
+      requestInit: { headers: { Authorization: env[MCP_ROUTE_CAPABILITY_ENV]! } },
+    }));
+    cleanups.push(() => client.close());
+
+    const failure = await client.callTool({ name: "fail", arguments: {} }).then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(McpError);
+    expect((failure as McpError).code).toBe(-32001);
+    expect(JSON.stringify({ message: (failure as McpError).message, data: (failure as McpError).data })).not.toContain("team-token-123456");
+    await client.callTool({ name: "ask", arguments: {} });
+    expect(asked).toHaveLength(1);
+    expect(JSON.stringify(asked)).not.toContain("team-token-123456");
+  });
+
   it("serves RE2-safe schemas on the Antigravity dialect URL of every route", async () => {
     const backend = await upstream({ tools: [{ name: "match", inputSchema: { type: "object", properties: { q: { type: "string", pattern: "^(?!secret).*$" } } } }] });
     cleanups.push(backend.close);
@@ -216,6 +246,24 @@ describe("McpServerRoutes: one transparent gateway route per server", () => {
     const client = await agent(working!, env);
     cleanups.push(() => client.close());
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["search", "delete_all"]);
+  });
+
+  it("gives up on an SSE server that never sends its endpoint, at the connect deadline", async () => {
+    const silent = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(": heartbeat\n\n");
+    });
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => new Promise<void>((resolve) => { silent.closeAllConnections(); silent.close(() => resolve()); }));
+    const gateway = new McpServerRoutes({ connectTimeoutMs: 200 });
+    cleanups.push(() => gateway.stop());
+    const env: Record<string, string> = {};
+    const [registration] = await gateway.admit("exec-1", [
+      { name: "legacy", upstream: { transport: "sse", url: `http://127.0.0.1:${(silent.address() as AddressInfo).port}/sse` } },
+    ], env);
+    const started = Date.now();
+    await expect(agent(registration!, env)).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it("closes a chat's upstream sessions and withdraws its routes when the chat ends", async () => {

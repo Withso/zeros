@@ -574,7 +574,8 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   const gatewayBackends: GatewayBackend[] = [];
   const unavailable: UnavailableMcpServer[] = [];
   const disabled: string[] = [];
-  const directDisabledTools: Record<string, string[]> = {};
+  // Null prototype: any server name, "__proto__" too, is an ordinary key.
+  const directDisabledTools: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
   const seenNames = new Set<string>();
   const seenTargets = new Set<string>();
   /** Endpoints claimed by an entry without a key of its own: no other entry may use them. */

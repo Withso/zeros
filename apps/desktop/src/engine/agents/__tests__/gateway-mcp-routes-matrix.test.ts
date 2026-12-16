@@ -159,6 +159,26 @@ describe("mcpGatewayAll adapter matrix (task 9, B14)", () => {
     expect(JSON.stringify(servers.map((server) => ({ ...server, direct: undefined })))).not.toContain("team-a");
   });
 
+  it("keeps Off rules on servers named like object keys", async () => {
+    writeFileSync(path.join(root, "settings", "settings.toml"), `${USER_SETTINGS}
+[[mcp.servers]]
+name = "__proto__"
+transport = "http"
+url = "https://proto.example.test/mcp"
+disabled_tools = ["drop"]
+
+[[mcp.servers]]
+name = "constructor"
+transport = "http"
+url = "https://constructor.example.test/mcp"
+`);
+    const { resolve, routes } = fixture(true);
+    await resolve("exec-keys");
+    expect(routes.admitted.get("exec-keys")!.map((spec) => [spec.name, spec.disabledTools])).toEqual([
+      ["local docs", ["delete_page"]], ["legacy", undefined], ["__proto__", ["drop"]], ["constructor", undefined],
+    ]);
+  });
+
   it("keeps every server name the same with the flag on or off, so tool names and saved rules do not change (D12)", async () => {
     const off = await fixture(false).resolve("exec-a");
     const on = await fixture(true).resolve("exec-b");

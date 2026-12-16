@@ -96,6 +96,8 @@ export interface McpServerRoutesOptions {
   fetch?: FetchLike;
   toolListTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** How long an upstream gets to connect (tests shorten it). */
+  connectTimeoutMs?: number;
 }
 
 const failed = () => new McpError(-32603, "Zeros could not reach this MCP server. Check its settings, then try again.");
@@ -225,8 +227,22 @@ export class McpServerRoutes implements McpServerRouter {
     const abort = () => { if (!res.writableEnded) session.controller.abort(); };
     res.once("close", abort);
     try {
-      const signal = AbortSignal.any([route.controller.signal, session.controller.signal, AbortSignal.timeout(CONNECT_TIMEOUT_MS)]);
-      await session.client.connect(this.upstream(session), { signal, timeout: CONNECT_TIMEOUT_MS });
+      const deadline = this.options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+      const signal = AbortSignal.any([route.controller.signal, session.controller.signal, AbortSignal.timeout(deadline)]);
+      // An SSE upstream that never sends its endpoint holds connect() before
+      // the SDK applies the signal, so the deadline races the whole setup.
+      let stop = () => {};
+      const aborted = new Promise<never>((_, reject) => {
+        stop = () => signal.removeEventListener("abort", onAbort);
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        await Promise.race([session.client.connect(this.upstream(session), { signal, timeout: deadline }), aborted]);
+      } finally {
+        stop();
+        aborted.catch(() => {});
+      }
       signal.throwIfAborted();
       const server = this.mirror(session, dialect);
       const transport = new StreamableHTTPServerTransport({
@@ -246,7 +262,7 @@ export class McpServerRoutes implements McpServerRouter {
       console.warn(`[mcp-gateway] route for "${route.spec.name}" could not connect`);
       if (!res.headersSent) res.writeHead(502, { "Content-Type": "application/json" });
       const id = typeof body === "object" && body !== null && "id" in body && (typeof body.id === "string" || typeof body.id === "number") ? body.id : null;
-      res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: failure.code, message: failure.message } }));
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: failure.code, message: this.redact(route, { message: failure.message }).message } }));
     } finally {
       res.off("close", abort);
     }
@@ -293,12 +309,13 @@ export class McpServerRoutes implements McpServerRouter {
         const tools = list.tools.filter((tool) => !disabled.has(tool.name));
         return this.redact(route, { ...list, tools: dialect === "re2" ? re2CompatibleTools(tools) as typeof tools : tools });
       } catch (error) {
-        if (error instanceof McpError) throw error;
+        if (error instanceof McpError) throw this.redactError(route, error);
         throw failed();
       }
     };
+    // What the server asks the agent (elicitation, sampling) is redacted like its results.
     client.fallbackRequestHandler = async (request, extra) =>
-      server.request(request, ResultSchema, { signal: extra.signal, timeout: REQUEST_TIMEOUT_MS });
+      server.request(this.redact(route, request), ResultSchema, { signal: extra.signal, timeout: REQUEST_TIMEOUT_MS });
     server.fallbackNotificationHandler = async (notification) => { await client.notification(notification).catch(() => {}); };
     client.fallbackNotificationHandler = async (notification) => { await server.notification(this.redact(route, notification)).catch(() => {}); };
     return server;
@@ -331,6 +348,14 @@ export class McpServerRoutes implements McpServerRouter {
       if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); throw failed(); }
       return limitMcpResponse(response, signal);
     };
+  }
+
+  /** An upstream JSON-RPC error keeps its code and type; its text and data are redacted. */
+  private redactError(route: Route, error: McpError): McpError {
+    const { message, detail } = this.redact(route, { message: error.message, detail: error.data });
+    error.message = message;
+    (error as { data?: unknown }).data = detail;
+    return error;
   }
 
   private redact<T>(route: Route, value: T): T {

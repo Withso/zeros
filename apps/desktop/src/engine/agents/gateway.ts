@@ -4332,11 +4332,15 @@ export class AgentGateway {
       const organization = delivered.filter((server) => server.name !== MCP_GATEWAY_SERVER_NAME);
       const renamed = delivery.renamed;
       const localServers = renamed?.size ? local.servers.map((server) => renamed.has(server.name) ? { ...server, name: renamed.get(server.name)! } : server) : local.servers;
+      // Off rules follow the server they were set on, renamed with it.
+      const localDisabledTools = renamed?.size && local.directDisabledTools
+        ? Object.fromEntries(Object.entries(local.directDisabledTools).map(([name, off]) => [renamed.get(name) ?? name, off]))
+        : local.directDisabledTools;
       const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, localServers, gateway), env, unavailable);
       // Both run keeps two servers at one address (D37, D49): only names are de-duplicated.
       const servers = dedupeMcpServers([...gateway, ...own, ...organization], { endpoints: !delivery.bothRun });
       return launch(await this.throughMcpGateway(agentId, executionId,
-        await this.validateSessionMcp(servers, cwd, unavailable), local.directDisabledTools, env));
+        await this.validateSessionMcp(servers, cwd, unavailable), localDisabledTools, env));
     }
     try {
       const { servers, gatewayBackends, directDisabledTools } = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
@@ -4394,7 +4398,7 @@ export class AgentGateway {
       registrations = await routes.admit(executionId, routed.map((server) => ({
         name: server.name,
         upstream: upstreamOf(materializeMcpServerRegistration(server, env)),
-        ...(disabledTools?.[server.name]?.length ? { disabledTools: disabledTools[server.name] } : {}),
+        ...(disabledTools && Object.hasOwn(disabledTools, server.name) && disabledTools[server.name]!.length ? { disabledTools: disabledTools[server.name] } : {}),
       })), env);
     } catch (error) {
       console.warn(`[agents] ${agentId} MCP: gateway routes unavailable; connecting servers directly:`, error instanceof Error ? error.message : String(error));
