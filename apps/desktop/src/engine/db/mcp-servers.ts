@@ -353,6 +353,12 @@ export function restoreMcpServer(id: string, options: { name?: string } = {}): M
   })();
 }
 
+/** Delete a removed server for good, with its accounts, repository choices and exclusions. Only while it is
+ *  still the removal read at `deletedAt`: a server restored or removed again since is left alone. */
+export function purgeRemovedMcpServer(id: string, deletedAt: string): boolean {
+  return openZerosDb().prepare("DELETE FROM mcp_servers WHERE id = ? AND deleted_at = ?").run(id, deletedAt).changes > 0;
+}
+
 // ── Accounts ────────────────────────────────────────────────────────────────
 
 export interface McpAccountRecord {

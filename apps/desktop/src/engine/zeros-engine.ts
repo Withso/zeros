@@ -12,6 +12,7 @@ import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
+import { purgeExpiredMcpServers } from "./settings/mcp-local-saves";
 import { probeMcpServer } from "./agents/gateway/probe";
 import { claudeOrganizationStartupCode } from "@zeros/protocol/claude-startup-notice";
 import { conversationModePort } from "./design/conversation-mode";
@@ -2496,6 +2497,23 @@ export class ZerosEngine {
     }
   }
 
+  /** D50: delete This computer servers removed more than MCP_RESTORE_WINDOW_MS
+   *  ago, with their saved keys and sign-ins, once the host's vault has arrived
+   *  (deleting earlier would persist over it). A failure is retried next start. */
+  private async purgeRemovedMcpServers(): Promise<void> {
+    try {
+      await this.mcpVaultSeeded;
+      const purged = await purgeExpiredMcpServers({
+        vault: () => this.ensureMcpVault(),
+        persist: (snapshot) => this.vaultConfirmation.persist(snapshot),
+        holdVaultPersist: () => this.holdMcpVaultPersist(),
+      });
+      if (purged.length) console.log(`[Zeros] Deleted ${purged.length} removed MCP server(s) past the 30-day restore window, with their saved keys.`);
+    } catch (error) {
+      console.warn("[Zeros] Could not delete removed MCP servers past the restore window; will retry next start:", error instanceof Error ? error.message : String(error));
+    }
+  }
+
   /** Coalesce a burst of vault writes (e.g. a refresh that rotates several
    *  tokens) into one control-fd message. */
   private scheduleVaultPersist(): void {
@@ -2951,7 +2969,7 @@ export class ZerosEngine {
     this.mcpGatewayRetired = false;
     this.gatewayReloadChain = this.gatewayReloadChain.then(() => this.startGateway());
     // Off the reload chain: the import may wait for the host's vault seed.
-    void this.importMcpServersOnce();
+    void this.importMcpServersOnce().then(() => this.purgeRemovedMcpServers());
 
     // 4. Start the retired selector-index watcher only with that subsystem.
     if (LEGACY_DESIGN_SELECTOR_INDEX_ENABLED) {
