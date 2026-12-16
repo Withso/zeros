@@ -18,16 +18,14 @@
 // explicit map (not string-splitting), so a server name is never mis-parsed.
 // ──────────────────────────────────────────────────────────
 
+import { mcpGatewayServerKey } from "../../../../shared/mcp-tool-identity";
+
 /** The delimiter between a backend name and a tool name. */
 export const NS_DELIM = "__";
 
-/** Sanitize a backend name for use as a tool-name prefix: keep the namespace-
- *  safe set ([A-Za-z0-9-]), collapse every run of other characters (including
- *  underscores) to a single `_`, and trim leading/trailing `_`. Collapsing runs
- *  guarantees the sanitized name never itself contains the `__` delimiter. */
-export function sanitizeServerName(name: string): string {
-  return name.replace(/[^A-Za-z0-9-]+/g, "_").replace(/^_+|_+$/g, "") || "server";
-}
+/** Sanitize a backend name for use as a tool-name prefix; the chat's notices
+ *  and tool rows read the same key (shared/mcp-tool-identity.ts). */
+export const sanitizeServerName = mcpGatewayServerKey;
 
 /** The namespaced name a client sees for a backend's tool. */
 export function gatewayToolName(serverName: string, toolName: string): string {

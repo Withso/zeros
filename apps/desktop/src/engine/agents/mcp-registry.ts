@@ -51,9 +51,13 @@ import { mcpSecretEnvAlias } from "@zeros/protocol/mcp-secrets";
  *     same server twice, doubling its tools.
  *
  *  Scope note: this deduplicates the Zeros registry against itself. Native
- *  pass-through agent configuration remains outside this registry. */
+ *  pass-through agent configuration remains outside this registry.
+ *  `endpoints: false` keeps same-endpoint entries under different names:
+ *  both run (D49) runs This computer's server beside a Zeros one at the
+ *  same address. */
 export function dedupeMcpServers(
   servers: readonly McpServerRegistration[],
+  { endpoints = true }: { endpoints?: boolean } = {},
 ): McpServerRegistration[] {
   const seenNames = new Set<string>();
   const seenTargets = new Set<string>();
@@ -65,7 +69,7 @@ export function dedupeMcpServers(
       s.transport !== "stdio"
         ? `${s.transport}:${s.url}`
         : `stdio:${JSON.stringify([s.command, s.args ?? [], s.cwd ?? ""])}`;
-    if (seenNames.has(s.name) || seenTargets.has(target)) continue;
+    if (seenNames.has(s.name) || (endpoints && seenTargets.has(target))) continue;
     seenNames.add(s.name);
     seenTargets.add(target);
     out.push(s);
@@ -570,7 +574,8 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   const gatewayBackends: GatewayBackend[] = [];
   const unavailable: UnavailableMcpServer[] = [];
   const disabled: string[] = [];
-  const directDisabledTools: Record<string, string[]> = {};
+  // Null prototype: any server name, "__proto__" too, is an ordinary key.
+  const directDisabledTools: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
   const seenNames = new Set<string>();
   const seenTargets = new Set<string>();
   /** Endpoints claimed by an entry without a key of its own: no other entry may use them. */

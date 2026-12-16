@@ -187,18 +187,34 @@ d("MCP sign-in for a workspace of several repositories", () => {
       mcp.store.bothRun = true;
       const shared = await signedIn(null), mine = await ownCopy();
       for (const target of [await workspace("one"), await workspace("two")]) {
-        expect(await named(target)).toEqual([[mine, "service"], [shared, "service-org"]]);
+        expect(await named(target)).toEqual([[mine, "service"], [shared, "service-fixture"]]);
         expect((await authorize(target, shared)).headers.Authorization).toBe("Bearer fixture-access");
       }
     });
 
     it("keeps a name another repository configures and gives the organization's server its next free name", async () => {
       mcp.store.bothRun = true;
-      const shared = await signedIn(null), mine = await ownCopy(), web = await signedIn("fixture/web", "service-org");
-      const target = await workspace("two"), alias = `service-org-${shared.replaceAll("-", "").slice(0, 8)}`;
-      expect(await named(target)).toEqual([[mine, "service"], [shared, alias], [web, "service-org"]]);
+      const shared = await signedIn(null), mine = await ownCopy(), web = await signedIn("fixture/web", "service-fixture");
+      const target = await workspace("two"), alias = `service-fixture-${shared.replaceAll("-", "").slice(0, 8)}`;
+      expect(await named(target)).toEqual([[mine, "service"], [shared, alias], [web, "service-fixture"]]);
       expect((await authorize(target, web)).headers.Authorization).toBe("Bearer fixture-access");
       expect((await authorize(target, shared)).headers.Authorization).toBe("Bearer fixture-access");
+    });
+
+    it("never lets an alias from one repository shadow a name configured in another, a personal server scoped to the first", async () => {
+      // The review case on #1964: personal "service" in api only, the
+      // organization's "service" everywhere, and the organization's own
+      // "service-fixture" in web. Every one of them is delivered.
+      mcp.store.bothRun = true;
+      const shared = await signedIn(null), web = await signedIn("fixture/web", "service-fixture"), mine = randomUUID();
+      await mcp.store.put(org, owner, mine, { kind: "mcp", owner: "user", repository: "fixture/api", expectedRevision: null, config: own });
+      const target = await workspace("two"), alias = `service-fixture-${shared.replaceAll("-", "").slice(0, 8)}`;
+      expect(await named(target)).toEqual([[mine, "service"], [shared, alias], [web, "service-fixture"]]);
+      expect((await authorize(target, web)).headers.Authorization).toBe("Bearer fixture-access");
+      expect((await authorize(target, shared)).headers.Authorization).toBe("Bearer fixture-access");
+      // With the flag off, exactly as before: the personal server hides the organization's in api, web keeps its own.
+      mcp.store.bothRun = false;
+      expect(await named(target)).toEqual([[mine, "service"], [web, "service-fixture"]]);
     });
 
     it("keeps the organization's server off while the owner's own copy is off (D57)", async () => {

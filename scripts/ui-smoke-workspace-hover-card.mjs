@@ -113,7 +113,8 @@ export async function runWorkspaceHoverCards({ page, check, harnessBase, capture
   await page.evaluate(() => window.appSidebarSetChangeLines("ws-atlanta", { additions: 99, deletions: 3 }));
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect((await requests()).filter(request => request.op === "git.hasChanges" || request.op === "fixture.hydrateChat")).toHaveLength(hiddenReads);
-  await page.evaluate(() => window.appSidebarNavigate("dashboard"));
+  // Back to a page with the sidebar (Home has none).
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   check("Hiding the retained sidebar dismisses the portal and stops preview reads", true);
 
   const cloud = await page.evaluate(() => window.appSidebarSeedCloud());

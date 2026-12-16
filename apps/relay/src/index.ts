@@ -22,6 +22,7 @@ export interface Bindings {
   ENVIRONMENT: Environment;
   TICKET_PUBLIC_KEY: string;
   ENABLED: string;
+  RUN_UNTIL?: string;
 }
 type Slot = Reservation & {
   state: "reserved" | "binding" | "active" | "deleting";

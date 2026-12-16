@@ -141,7 +141,7 @@ import {
   LocalOrchestrationServer,
 } from "./local-orchestration/server";
 import { LocalOrchestrationService } from "./local-orchestration/service";
-import { localCliSkillFile } from "./local-orchestration/skill";
+import { deliveredLocalCliSkillFile } from "./agents/zeros-skills";
 import {
   acquireZerosBrowserToolSession,
   browserRouteForWorkspace,
@@ -249,6 +249,7 @@ import { buildPtyEnv } from "./pty/shell-setup";
 import { setWorkspaceLinkResolver } from "./env/workspace-identity";
 import { resolveMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./agents/mcp-registry";
 import { McpServerStartError } from "./agents/mcp-registration";
+import { noteMcpToolFailure } from "./agents/mcp-chat-notices";
 import {
   CONFIG_ROOT_ENV_VARS,
   stripEngineAuthorityEnv,
@@ -2288,7 +2289,7 @@ export class ZerosEngine {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
     });
-    this.agents.setOrganizationMcpResolver((id, env, signal, local) => this.organizationMcp.resolve(id, env, signal, local));
+    this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
     this.agents.setMcpServerRoutes(this.mcpServerRoutes);
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
@@ -7789,6 +7790,9 @@ export class ZerosEngine {
       this.sessionMessages.set(sessionId, next);
       const changed = next.filter((m) => !prevSet.has(m));
       if (changed.length === 0) return;
+      // Recorded before the renderer can ask: it lists the chat's notices
+      // when it sees this failed row.
+      for (const m of changed) if (m.kind === "tool" && m.status === "failed") noteMcpToolFailure(chatId, m);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,
@@ -9075,7 +9079,7 @@ export class ZerosEngine {
     });
     const registry = new LocalCapabilityRegistry();
     const service = new LocalOrchestrationService(ports, {
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
       isKnownAgent: (agentId) =>
         agentId in LOCAL_AGENT_NAMES || this.localAgentNames().has(agentId),
     });
@@ -9101,7 +9105,7 @@ export class ZerosEngine {
       server,
       dropbox,
       binDir: () => this.localCliBinDir,
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
     });
     return { ports, registry, service, server, dropbox, admissions };
   }

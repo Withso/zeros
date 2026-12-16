@@ -161,7 +161,27 @@ describe("mcpGatewayAll adapter matrix (task 9, B14 and B15)", () => {
       { name: "legacy", upstream: { transport: "sse", url: "https://legacy.example.test/sse" } },
     ]);
     expect(env[MCP_ROUTE_CAPABILITY_ENV]).toBe(ROUTE_CAPABILITY);
-    expect(JSON.stringify(servers.map(({ direct: _direct, ...rest }) => rest))).not.toContain("team-a");
+    expect(JSON.stringify(servers.map((server) => ({ ...server, direct: undefined })))).not.toContain("team-a");
+  });
+
+  it("keeps Off rules on servers named like object keys", async () => {
+    writeFileSync(path.join(root, "settings", "settings.toml"), `${USER_SETTINGS}
+[[mcp.servers]]
+name = "__proto__"
+transport = "http"
+url = "https://proto.example.test/mcp"
+disabled_tools = ["drop"]
+
+[[mcp.servers]]
+name = "constructor"
+transport = "http"
+url = "https://constructor.example.test/mcp"
+`);
+    const { resolve, routes } = fixture(true);
+    await resolve("exec-keys");
+    expect(routes.admitted.get("exec-keys")!.map((spec) => [spec.name, spec.disabledTools])).toEqual([
+      ["notes", undefined], ["local docs", ["delete_page"]], ["legacy", undefined], ["__proto__", ["drop"]], ["constructor", undefined],
+    ]);
   });
 
   it("keeps every server name the same with the flag on or off, so tool names and saved rules do not change (D12)", async () => {

@@ -75,6 +75,8 @@ export function buildActionPrompt(
     case "merge":
     case "archive":
     case "show-checks":
+    case "merge-when-ready":
+    case "cancel-auto-merge":
       return null;
   }
 }

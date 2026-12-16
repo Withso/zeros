@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { McpConfigSchema, mcpBothRunNames, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
-  reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS } from "./model.js";
+import { McpConfigSchema, mcpBothRunNames, mcpOrganizationNameSuffix, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
+  reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS, assertMcpCommandRunsInCloud } from "./model.js";
 
 describe("organization MCP configuration", () => {
   it("seals every new variable/header and retains only explicit same-row references", () => {
@@ -13,6 +13,19 @@ describe("organization MCP configuration", () => {
     expect(mergeMcpSecrets(saved.config, {}, saved.secrets).secrets).toEqual(saved.secrets);
     expect(() => mergeMcpSecrets(saved.config, { headers: { Authorization: null } }, saved.secrets)).toThrow();
     expect(() => mergeMcpSecrets(saved.config, {}, {})).toThrow();
+  });
+
+  it("refuses a command or working folder on one computer, keeping one saved so before (D19, D77)", () => {
+    const stdio = (extra: Record<string, unknown>) => McpConfigSchema.parse({ name: "db", transport: "stdio", command: "npx", ...extra });
+    for (const command of ["/Users/me/bin/db-mcp", "~/bin/db-mcp", "./db-mcp", "../db-mcp", "bin/db-mcp", "C:\\tools\\db.exe", "~", "."])
+      expect(() => assertMcpCommandRunsInCloud(stdio({ command }), undefined)).toThrow(expect.objectContaining({ status: 422, code: "mcp_command_on_this_computer" }));
+    expect(() => assertMcpCommandRunsInCloud(stdio({ cwd: "/Users/me/db" }), undefined)).toThrow(expect.objectContaining({ status: 422 }));
+    for (const command of ["npx", "uvx", "node", "docker", "python"]) expect(() => assertMcpCommandRunsInCloud(stdio({ command }), undefined)).not.toThrow();
+    expect(() => assertMcpCommandRunsInCloud(McpConfigSchema.parse({ name: "web", transport: "http", url: "https://example.test/mcp" }), undefined)).not.toThrow();
+    // Saved before the rule: edits that keep its command and folder still save; changing them to another path doesn't.
+    const saved = stdio({ command: "/opt/db-mcp", cwd: "/srv/db" });
+    expect(() => assertMcpCommandRunsInCloud({ ...saved, enabled: false }, saved)).not.toThrow();
+    expect(() => assertMcpCommandRunsInCloud({ ...saved, command: "/opt/other" }, saved)).toThrow();
   });
 
   it("requires loopback HTTP for a launched endpoint, preserving legacy SSE", () => {
@@ -90,6 +103,26 @@ describe("organization MCP configuration", () => {
     const named = mcpBothRunNames([{ id: id(1), name: long, owner: "user" }, { id: id(2), name: long, owner: "organization" }]).get(id(2))!;
     expect(named).toBe(`${"x".repeat(124)}-org`);
     expect(named.length).toBeLessThanOrEqual(128);
+  });
+
+  it("names the organization's server by its organization (D21), each candidate free of the other names", () => {
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    expect(mcpBothRunNames([{ id: id(1), name: "linear", owner: "user" }, { id: id(2), name: "linear", owner: "organization" }], "-acme"))
+      .toEqual(new Map([[id(2), "linear-acme"]]));
+    expect(mcpBothRunNames([{ id: id(1), name: "linear", owner: "user" }, { id: id(2), name: "linear", owner: "organization" },
+      { id: id(3), name: "LINEAR-acme ", owner: "organization" }], "-acme").get(id(2))).toBe("linear-acme-00000000");
+  });
+
+  it("turns an organization's name into a tool-namespace suffix, -org when nothing of it survives", () => {
+    expect(mcpOrganizationNameSuffix("Acme")).toBe("-acme");
+    expect(mcpOrganizationNameSuffix("  Acme, Inc. ")).toBe("-acme-inc");
+    expect(mcpOrganizationNameSuffix("Café Zürich")).toBe("-cafe-zurich");
+    expect(mcpOrganizationNameSuffix("株式会社")).toBe("-org");
+    expect(mcpOrganizationNameSuffix("")).toBe("-org");
+    expect(mcpOrganizationNameSuffix(null)).toBe("-org");
+    const long = mcpOrganizationNameSuffix(`${"a".repeat(31)} ${"b".repeat(40)}`);
+    expect(long).toBe(`-${"a".repeat(31)}`);
+    expect(long.length).toBeLessThanOrEqual(33);
   });
 
   it("compares the complete canonical OAuth identity without treating tool policy or names as credentials", () => {

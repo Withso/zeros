@@ -85,6 +85,7 @@ const routed: Record<string, Call> = {
   ghPrSync: id => git.ghPrSync(id),
   ghPrList: id => git.ghPrList({ workspaceId: id, state: "open" }),
   ghPrMerge: id => git.ghPrMerge({ workspaceId: id, prNumber: 9, method: "squash" }),
+  ghPrAutoMerge: id => git.ghPrAutoMerge({ workspaceId: id, prNumber: 9, enable: true, method: "squash" }),
   ghPrMergeDefault: id => git.ghPrMergeDefault({ workspaceId: id, prNumber: 9 }, { allowedMergeMethods: ["rebase"] }),
   ghPrChecks: id => git.ghPrChecks({ workspaceId: id, prNumber: 9 }),
   ghPrRerunFailed: id => git.ghPrRerunFailed({ workspaceId: id, prNumber: 9, headSha: sha("a") }),
@@ -160,7 +161,7 @@ describe("the routing choke point for a workspace of several repositories", () =
   });
 
   it("refuses a pull request number on the bare workspace key: it may be another repository's", async () => {
-    for (const call of [routed.ghPrGet!, routed.ghPrMerge!, routed.ghPrMarkReady!, routed.ghPrComment!, routed.ghPrRerunFailed!, routed.getPrInlineReview!, routed.approvePr!])
+    for (const call of [routed.ghPrGet!, routed.ghPrMerge!, routed.ghPrAutoMerge!, routed.ghPrMarkReady!, routed.ghPrComment!, routed.ghPrRerunFailed!, routed.getPrInlineReview!, routed.approvePr!])
       await expect(call(root)).rejects.toThrow(/Choose which of this workspace's repositories/);
     expect(sent()).toEqual([]);
   });

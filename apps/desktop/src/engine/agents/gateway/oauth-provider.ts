@@ -51,6 +51,9 @@ export interface BackendCredentials {
    *  name, each as written in the URL (still percent-encoded). Applied only when the gateway connects, so the URL
    *  in settings and zeros.db never holds them. */
   query?: Record<string, string>;
+  /** A saved sign-in stopped working (the provider refused its renewal or the
+   *  client): "Sign-in expired" rather than never signed in (Cust-MCP-Signin #3). */
+  signInExpired?: true;
 }
 
 /** In-memory credential store keyed by canonical resource URI. The engine owns
@@ -95,6 +98,7 @@ export class OAuthVault {
       if (entry.oauthConfig !== undefined || clientId || scope || (mode && mode !== "auto")) {
         delete entry.tokens;
         delete entry.client;
+        delete entry.signInExpired;
         this.advance(resourceUri);
       }
       entry.oauthConfig = config;
@@ -112,18 +116,22 @@ export class OAuthVault {
     else delete entry.oauthSecret;
     delete entry.tokens;
     delete entry.client;
+    delete entry.signInExpired;
     this.advance(resourceUri);
     this.onChange?.();
   }
   invalidateOAuth(resourceUri: string, scope: "all" | "client" | "tokens" | "verifier"): void {
     const entry = this.creds.get(resourceUri);
     if (!entry) return;
+    if ((scope === "all" || scope === "tokens") && entry.tokens) entry.signInExpired = true;
     if (scope === "all" || scope === "tokens") delete entry.tokens;
     if (scope === "all" || scope === "client") delete entry.client;
     this.onChange?.();
   }
   setTokens(resourceUri: string, tokens: OAuthTokens): void {
-    this.entry(resourceUri).tokens = tokens;
+    const entry = this.entry(resourceUri);
+    entry.tokens = tokens;
+    delete entry.signInExpired;
     this.onChange?.();
   }
   getClient(resourceUri: string): OAuthClientInformationFull | undefined {
@@ -146,6 +154,12 @@ export class OAuthVault {
   }
   hasTokens(resourceUri: string): boolean {
     return !!this.getTokens(resourceUri);
+  }
+  /** While the server asks to sign in: whether a sign-in saved here stopped
+   *  working (tokens it no longer accepts, or ones the SDK dropped). */
+  signInExpired(resourceUri: string): boolean {
+    const entry = this.creds.get(resourceUri);
+    return !!entry?.signInExpired || !!entry?.tokens;
   }
   getHeader(resourceUri: string): { name: string; value: string } | undefined {
     return this.creds.get(resourceUri)?.header;

@@ -21,7 +21,10 @@ export type McpAuthorizationRequest = (id: string, force?: boolean, signal?: Abo
 export type DriverMcpServers = Record<string, { type: "http"; url: string; headers: Record<string, string> }>;
 /** How one execution's latest connection to a server ended. */
 export type McpConnectionOutcome = "connected" | CloudMcpFailure;
-interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike; onFailure?: (executionId: string, failure: CloudMcpFailure) => void;
+/** "tool-call": the agent's own tools/call failed, the one case a chat toast follows (B17). */
+export type McpFailureDuring = "tool-call";
+interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike;
+  onFailure?: (executionId: string, failure: CloudMcpFailure, during?: McpFailureDuring) => void;
   onConnection?: (executionId: string, serverId: string, outcome: McpConnectionOutcome) => void; admit?: () => Promise<() => void>; toolListTimeoutMs?: number }
 /** The name a native provider knows a gateway server by. */
 export function driverMcpKey(server: { id: string; name: string }): string {
@@ -210,7 +213,7 @@ export class McpGateway {
             return this.redact(entry, { ...list, tools: list.tools.filter(tool => !disabled.has(tool.name)) });
           }
           return this.redact(entry, result);
-        } catch (error) { throw this.failure(session, error); }
+        } catch (error) { throw this.failure(session, error, request.method === "tools/call" ? "tool-call" : undefined); }
       });
       session.client.fallbackRequestHandler = (request, extra) => this.call(async () => {
         try { return await server.request(request, ResultSchema, { signal: extra.signal, timeout: 120_000 }); }
@@ -257,9 +260,12 @@ export class McpGateway {
     return this.activity.run(action);
   }
 
-  private failure(session: Session, error: unknown): McpError {
+  private failure(session: Session, error: unknown, during?: McpFailureDuring): McpError {
     const cloud = mcpFailure(session.entry.config.id, error);
-    if (this.owned(session)) this.options.onFailure?.(session.executionId!, cloud);
+    if (this.owned(session)) {
+      if (during) this.options.onFailure?.(session.executionId!, cloud, during);
+      else this.options.onFailure?.(session.executionId!, cloud);
+    }
     return new McpError(-32603, cloudFailureMessage(cloud), { cloud });
   }
 

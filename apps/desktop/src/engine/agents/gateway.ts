@@ -4,7 +4,7 @@ import { gatewayRegistration, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint }
 import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
 import { mcpServerEnvironment } from "./mcp-process-env";
 import { mcpGatewayAllEnabled } from "../settings/mcp-gateway-all";
-import { organizationLocalServers, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
+import { organizationLocalServers, type OrganizationMcpDelivery, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { materializeMcpServerRegistration, unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
 import {
@@ -199,7 +199,7 @@ import { acpCredentialSnapshot, acpCredentialUnavailable, providerAccountProfile
 import { completeAgentSpawnEnv, preserveAmbientConfigRoots } from "./adapters/shared/config-isolation";
 import { withoutAgentGitCredentialBroker } from "../git/credential-broker";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
-import { designSkillPackage } from "../design/design-skill";
+import { deliveredDesignSkillPackage } from "./zeros-skills";
 import {
   localPreviewGatewayFactory,
   type BoundaryPreviewGateway,
@@ -4189,7 +4189,9 @@ export class AgentGateway {
   private readonly gatewayCatalogs = new Map<string, () => string>();
   private scopedMcpGateway?: (root: string, backends: import("./mcp-registry").GatewayBackend[]) => Promise<McpGatewayEndpoint | null>;
   setScopedMcpGateway(resolve: NonNullable<AgentGateway["scopedMcpGateway"]>): void { this.scopedMcpGateway = resolve; }
-  private organizationMcpResolver?: (workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers) => Promise<McpServerRegistration[]>;
+  /** `delivery` is filled in with what the resolve did with This computer's names (D49). */
+  private organizationMcpResolver?: (workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers,
+    delivery?: OrganizationMcpDelivery) => Promise<McpServerRegistration[]>;
   setOrganizationMcpResolver(resolve: NonNullable<AgentGateway["organizationMcpResolver"]>): void { this.organizationMcpResolver = resolve; }
   private mcpLauncher?: (servers: McpServerRegistration[], cwd: string, env: Record<string, string>, workspaceId?: string, signal?: AbortSignal) => Promise<{ servers: McpServerRegistration[]; unavailable: UnavailableMcpServer[] }>;
   setMcpLauncher(launch: NonNullable<AgentGateway["mcpLauncher"]>): void { this.mcpLauncher = launch; }
@@ -4297,11 +4299,14 @@ export class AgentGateway {
       // This computer servers are the person's own: as in the local registry,
       // where the more specific and personal entry is first and wins, one of
       // them, turned off or not, keeps its name and an organization or Myself
-      // server of that name is left out. Its sign-in servers share the
-      // workspace's one gateway; the engine refreshes them there.
+      // server of that name is left out. When the control plane says both run
+      // applied (D2, D49), a running one is renamed "<name>-this-computer"
+      // and both run; a turned-off one still keeps the other off. Its sign-in
+      // servers share the workspace's one gateway; the engine refreshes them there.
       let delivered: McpServerRegistration[];
+      const delivery: OrganizationMcpDelivery = {};
       try {
-        delivered = await this.organizationMcpResolver(workspaceId!, env ?? {}, signal, organizationLocalServers(local));
+        delivered = await this.organizationMcpResolver(workspaceId!, env ?? {}, signal, organizationLocalServers(local), delivery);
       } catch (error) {
         if (signal?.aborted) throw error;
         // Offline, signed out or a control-plane failure (D41, D91): the chat
@@ -4327,10 +4332,18 @@ export class AgentGateway {
       }
       const gateway = delivered.filter((server) => server.name === MCP_GATEWAY_SERVER_NAME);
       const organization = delivered.filter((server) => server.name !== MCP_GATEWAY_SERVER_NAME);
-      const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, local.servers, gateway), env, unavailable);
+      const renamed = delivery.renamed;
+      const localServers = renamed?.size ? local.servers.map((server) => renamed.has(server.name) ? { ...server, name: renamed.get(server.name)! } : server) : local.servers;
+      // Off rules follow the server they were set on, renamed with it.
+      const localDisabledTools = renamed?.size && local.directDisabledTools
+        ? Object.fromEntries(Object.entries(local.directDisabledTools).map(([name, off]) => [renamed.get(name) ?? name, off]))
+        : local.directDisabledTools;
+      const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, localServers, gateway), env, unavailable);
+      // Both run keeps two servers at one address (D37, D49): only names are de-duplicated.
+      const servers = dedupeMcpServers([...gateway, ...own, ...organization], { endpoints: !delivery.bothRun });
       return this.throughMcpGateway(agentId, executionId,
-        await launch(await this.validateSessionMcp(dedupeMcpServers([...gateway, ...own, ...organization]), cwd, unavailable)),
-        local.directDisabledTools, env, cwd, mainRepoRoot ?? cwd);
+        await launch(await this.validateSessionMcp(servers, cwd, unavailable)),
+        localDisabledTools, env, cwd, mainRepoRoot ?? cwd);
     }
     try {
       const { servers, gatewayBackends, directDisabledTools } = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
@@ -4411,7 +4424,7 @@ export class AgentGateway {
       } catch {
         continue; // Its own start reports the problem, as without the gateway.
       }
-      const off = disabledTools?.[server.name];
+      const off = disabledTools && Object.hasOwn(disabledTools, server.name) ? disabledTools[server.name] : undefined;
       specs.push({ server, spec: { name: server.name, upstream, ...(off?.length ? { disabledTools: off } : {}), ...(redact.length ? { redact } : {}) } });
     }
     if (specs.length === 0) return servers;
@@ -5633,7 +5646,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
-        ...(designSkillPackage() ? { designSkill: true } : {}),
+        ...(deliveredDesignSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory && actor === "agent-code" ? { territory } : {}),
         executionBoundary,
@@ -5952,7 +5965,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
-        ...(designSkillPackage() ? { designSkill: true } : {}),
+        ...(deliveredDesignSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory ? { territory } : {}),
         executionBoundary: preparedBoundary,

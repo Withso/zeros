@@ -183,7 +183,9 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await expect(row(ids[16])).toHaveAttribute("data-active", "true");
   // The count reads "N ⌄", the strip fades into it, and its list holds every
   // tab with its mark.
-  await expect(page.locator("[data-shell-tab-overflow]")).toHaveText("3");
+  // The 48px icon rail widens the title bar's leading segment, so one more
+  // tab sits behind the count at this width.
+  await expect(page.locator("[data-shell-tab-overflow]")).toHaveText("4");
   // The tab on screen sits in the last slot here, so nothing fades over it.
   const tablist = page.getByRole("tablist", { name: "Workspace tabs", exact: true });
   await expect(tabs.last()).toHaveAttribute("aria-selected", "true");

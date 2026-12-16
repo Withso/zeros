@@ -11,12 +11,14 @@ import {
 export interface EngineStream {
   readonly info: Readonly<StreamInfo>;
   readonly closed: boolean;
+  readonly bufferedAmount?: number;
   send(packet: Uint8Array): void;
   /** Only the engine, after verifying the encrypted device or invitation proof, can promote a stream. */
   promote(stage: "pairing-verified" | "admitted"): Promise<void>;
   close(): void;
 }
 export interface RelayReceiver {
+  drain?(): void;
   packet(packet: Uint8Array): void;
   closed(): void;
 }
@@ -145,8 +147,11 @@ export class HostRelaySockets {
         let promoted = false;
         handler = this.options.accept({
           info: route,
+          get bufferedAmount() { return socket.writableLength; },
           get closed() { return socket.destroyed || socket.writableEnded; },
-          send: bytes => sendPacket(socket, route, bytes),
+          // Budget spans all sockets, including writes smaller than each
+          // socket's high-water mark. Wake the pump on every completion.
+          send: bytes => sendPacket(socket, route, bytes, () => handler?.drain?.()),
           promote: async stage => {
             if (socket.destroyed || socket.writableEnded || this.control !== control || promoted ||
               (stage === "pairing-verified" ? route.scope !== "pairing" : route.scope !== "session")) throw offline();

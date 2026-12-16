@@ -190,7 +190,7 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
     databaseId isPrivate viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
     pullRequest(number:$number){
       number url title body state isDraft createdAt updatedAt mergedAt mergeable mergeStateStatus reviewDecision
-      mergeQueueEntry{position}
+      mergeQueueEntry{position} autoMergeRequest{mergeMethod enabledAt} viewerCanEnableAutoMerge viewerCanDisableAutoMerge
       baseRefName headRefName headRefOid baseRefOid additions deletions changedFiles
       baseRepository{databaseId} headRepository{databaseId nameWithOwner} mergeCommit{oid} author{login avatarUrl}
       reviewRequests(first:100){totalCount nodes{requestedReviewer{__typename ... on User{login avatarUrl} ... on Bot{login avatarUrl} ... on Mannequin{login avatarUrl} ... on Team{name}}}}
@@ -213,8 +213,8 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
  * only those cards out, as on the server. */
 const DEPLOYMENTS_FIELD = "headDeployments";
 /** Fields a token may be refused (merge queues are their own App permission): GitHub nulls them, which reads as
- * neither waiting for review nor queued, nor deployed, as on the server. */
-const OPTIONAL_FIELDS = new Set(["reviewDecision", "mergeQueueEntry", DEPLOYMENTS_FIELD]);
+ * neither waiting for review nor queued, nor auto-merging, nor deployed, as on the server. */
+const OPTIONAL_FIELDS = new Set(["reviewDecision", "mergeQueueEntry", "autoMergeRequest", DEPLOYMENTS_FIELD]);
 /** Fields whose failure leaves only the not-yet-reported required checks unknown, as on the server. */
 const REQUIRED_SOURCES = [["repository", "pullRequest", "baseRef", "branchProtectionRule"], ["repository", "pullRequest", "baseRef", "rules"]];
 

@@ -28,7 +28,7 @@ import {
   type ForgeRepositoryIdentity,
   type GitObjectId,
 } from "./forge";
-import type { PR } from "./types";
+import type { PR, PrBranchDeletion } from "./types";
 
 interface GithubRepositoryTarget {
   owner: string;
@@ -54,7 +54,7 @@ export interface GithubForgeOperations {
   merge(
     input: MergePrOptions,
     repository: GithubRepositoryTarget,
-  ): Promise<{ sha: string }>;
+  ): Promise<{ sha: string; branchDeletion?: PrBranchDeletion }>;
   comment(
     input: { workspaceId: string; prNumber: number; body: string },
     repository: GithubRepositoryTarget,
@@ -172,7 +172,19 @@ function requestFromPr(
       ? { reviewDecision: reviewDecision(pr.reviewDecision) }
       : {}),
     ...(pr.mergeQueue !== undefined ? { mergeQueue: mergeQueue(pr.mergeQueue) } : {}),
+    ...(pr.autoMerge !== undefined ? { autoMerge: autoMerge(pr.autoMerge) } : {}),
+    ...(typeof pr.canEnableAutoMerge === "boolean" ? { canEnableAutoMerge: pr.canEnableAutoMerge } : {}),
+    ...(typeof pr.canDisableAutoMerge === "boolean" ? { canDisableAutoMerge: pr.canDisableAutoMerge } : {}),
   };
+}
+
+function autoMerge(value: Exclude<PR["autoMerge"], undefined>): PR["autoMerge"] {
+  if (value === null) return null;
+  if ((value.method !== null && !["squash", "merge", "rebase"].includes(value.method)) ||
+    (value.enabledAt !== null && !Number.isSafeInteger(value.enabledAt))) {
+    throw new ForgeContractError("GitHub returned a malformed auto-merge request.");
+  }
+  return { method: value.method, enabledAt: value.enabledAt };
 }
 
 function reviewers(people: NonNullable<PR["requestedReviewers"]>): NonNullable<PR["requestedReviewers"]> {
@@ -355,6 +367,7 @@ export class GithubForgeAdapter implements ForgeAdapter {
         ...(input.commitMessage !== undefined
           ? { commitMessage: input.commitMessage }
           : {}),
+        ...(input.deleteBranch ? { deleteBranch: true } : {}),
       },
       repository,
     );
@@ -366,6 +379,7 @@ export class GithubForgeAdapter implements ForgeAdapter {
       schemaVersion: 1,
       identity: targetIdentity(input.repository, input.number),
       resultGitObject,
+      ...(result.branchDeletion ? { branchDeletion: result.branchDeletion } : {}),
     };
   }
 
