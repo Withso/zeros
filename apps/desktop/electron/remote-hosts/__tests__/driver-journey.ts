@@ -120,7 +120,8 @@ export async function initAndPair(input: DriverJourneyInput, extra: Partial<Driv
   pairing.terminal.type("yes");
   await waitConfirmed(input.host.profile);
   expect(await reviewOnHost(input.host.profile, [code, "read create-workspace run-agent edit", "yes"])).toBe(0);
-  expect(await pairing.exit).toBe(DRIVER_EXIT.ok);
+  const pairExit = await pairing.exit;
+  expect(pairExit, String(pairing.terminal.out.find(value => value.reason)?.reason)).toBe(DRIVER_EXIT.ok);
   const paired = pairing.terminal.out.find(value => value.type === "paired") as { host: { hostId: string; grant: { repositories: Record<string, string[]> } }; readScope: string };
   expect(paired.host.grant.repositories).toEqual({ web: ["read", "create-workspace", "run-agent", "edit"] });
   // Beside the capabilities, what Read covers.
@@ -221,8 +222,8 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   expect(await t.command({ op: "disconnect" })).toMatchObject({ ok: true });
   const hostsFile = controllerProfile(profile).hosts;
   const stored = fs.readFileSync(hostsFile, "utf8");
-  const moved = JSON.parse(stored) as { hosts: Array<{ ssh: { host: string } }> };
-  moved.hosts[0]!.ssh.host = "192.0.2.10";
+  const moved = JSON.parse(stored) as { hosts: Array<{ carriers: { ssh: { host: string } } }> };
+  moved.hosts[0]!.carriers.ssh.host = "192.0.2.10";
   fs.writeFileSync(hostsFile, JSON.stringify(moved));
   const launches = lossy.launches;
   const sentBeforeMove = lossy.sent;
@@ -250,7 +251,7 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   const record = new PairedHostStore(kept.hosts).list()[0]!;
   const operationId = randomUUID();
   await new UncertainSendStore(kept.uncertain, fileSealing(profile, "linux")).record({
-    hostId, alias: record.ssh.hostKeyAlias, controllerId: record.controllerId, operationId, operation: "AGENT_PROMPT", sentAt: Date.now(), lastStatus: "sent",
+    hostId, alias: record.pairingAlias, controllerId: record.controllerId, operationId, operation: "AGENT_PROMPT", sentAt: Date.now(), lastStatus: "sent",
   });
   const restored = run(["uncertain"]);
   expect(await restored.exit).toBe(DRIVER_EXIT.ok);
@@ -270,7 +271,7 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   const other = randomUUID();
   const second = randomUUID();
   await new UncertainSendStore(kept.uncertain, fileSealing(profile, "linux")).record({
-    hostId, alias: record.ssh.hostKeyAlias, controllerId: record.controllerId, operationId: second, operation: "AGENT_PROMPT", sentAt: Date.now(), lastStatus: "sent",
+    hostId, alias: record.pairingAlias, controllerId: record.controllerId, operationId: second, operation: "AGENT_PROMPT", sentAt: Date.now(), lastStatus: "sent",
   });
   expect(await run(["dismiss", other, second]).exit).toBe(DRIVER_EXIT.refused);
   expect(await run(["dismiss", "unreadable", second]).exit).toBe(DRIVER_EXIT.refused);
@@ -285,7 +286,7 @@ export async function runDriverJourney(input: DriverJourneyInput) {
     const changed = run(["connect", hostId]);
     expect(await changed.exit).toBe(DRIVER_EXIT.failed);
     expect(changed.terminal.out).toEqual([{ type: "connect-failed", reading: { state: "ssh-key-changed" } }]);
-    expect(new PairedHostStore(kept.hosts).get(hostId)!.sshPin).toEqual(record.sshPin);
+    expect(new PairedHostStore(kept.hosts).get(hostId)!.carriers.ssh!.sshPin).toEqual(record.carriers.ssh!.sshPin);
     await restore();
     const back = run(["connect", hostId]);
     await back.terminal.waitFor(value => value.type === "connected", "the connection with the original key");

@@ -246,7 +246,7 @@ describe("main owns admission", () => {
   it("keeps each account's pairings to itself: B sees none of A's hosts or notices and cannot reach A's host; A gets them back", async () => {
     const { service, c, other, account, opened, sent, builtFor } = await setup();
     await c.controller.noteSend({
-      hostId: HOST, alias: c.store.get(HOST)!.ssh.hostKeyAlias, controllerId: c.store.get(HOST)!.controllerId,
+      hostId: HOST, alias: c.store.get(HOST)!.pairingAlias, controllerId: c.store.get(HOST)!.controllerId,
       operationId: uuid(60), operation: "workspace.create", sentAt: START, lastStatus: "sent",
     });
     expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
@@ -357,8 +357,8 @@ describe("main owns admission", () => {
     });
     const text = JSON.stringify(listed);
     const stored = c.controller.paired()[0]!;
-    expect(listed.hosts[0]!.name).toBe(stored.ssh.host);
-    for (const secret of ["identityFile", "owner", stored.ssh.hostKeyAlias, stored.hostKey, stored.controllerKey, stored.sshPin.key]) {
+    expect(listed.hosts[0]!.name).toBe(stored.label);
+    for (const secret of ["identityFile", "owner", stored.pairingAlias, stored.hostKey, stored.controllerKey, stored.carriers.ssh!.sshPin.key]) {
       expect(text).not.toContain(secret);
     }
   });
