@@ -34,3 +34,9 @@ it("uses the cloud workspace connection when Local is still connecting", () => {
   state.localStatus = "connecting"; state.error = null;
   expect(render("cloud://org/workspace")).not.toContain("Connect to the workspace");
 });
+it("offers Manage in Customize for the chat's MCP servers when the chat can open it", () => {
+  expect(render("/personal/a")).not.toContain("Manage in Customize");
+  expect(renderToStaticMarkup(React.createElement(ComposerTools, {
+    agentId: "codex", sessionId: "session", workspaceId: "/personal/a", concealed: false, onManageMcp: () => {},
+  }))).toContain("Manage in Customize");
+});
