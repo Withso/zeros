@@ -29,6 +29,7 @@ import {
 import { isDefaultPalette } from "../../shared/theme/theme-schema";
 import { useThemeVariant } from "../../shared/theme/use-theme-variant";
 import { CodeThemePreview } from "./code-theme-preview";
+import { APP_ZOOM_PERCENT, useAppZoom } from "./app-zoom";
 import { SettingsGroup, SettingsList, SettingsRow, SettingsSection } from "./settings-ui";
 
 type Generator = typeof import("../../shared/theme/theme-generator");
@@ -160,6 +161,22 @@ const intensityTrack = (hue: number) => `linear-gradient(to right, ${hueColor(hu
 const VALUE_CLS = "text-fg2 w-14 shrink-0 text-right text-xs leading-4.5 tabular-nums";
 const SLIDER_CLS = "w-48";
 
+/** Applied on release: zooming while dragging would move the slider under the pointer. */
+function ZoomRow() {
+  const [zoom, setZoom] = useAppZoom();
+  const [draft, setDraft] = React.useState<number | null>(null);
+  if (zoom === null) return null;
+  const shown = draft ?? zoom;
+  return (
+    <SettingsRow label="Zoom" hint="Kept after restart.">
+      <Slider className={SLIDER_CLS} label="Zoom" {...APP_ZOOM_PERCENT} value={[shown]} marks={[100]} valueText={`${shown}%`}
+        onValueChange={([value]) => setDraft(value!)}
+        onValueCommit={([value]) => { setDraft(null); setZoom(value!); }} />
+      <span className={VALUE_CLS}>{shown}%</span>
+    </SettingsRow>
+  );
+}
+
 export function AppearancePanel() {
   const { prefs, setPrefs } = useAppearance();
   const variant = useThemeVariant();
@@ -253,6 +270,7 @@ export function AppearancePanel() {
               onValueChange={([c]) => save({ ...theme, contrast: c / 100 })} onValueCommit={flushColorThemeSave} />
             <span className={VALUE_CLS}>{contrastLabel(theme.contrast)}</span>
           </SettingsRow>
+          <ZoomRow />
         </SettingsList>
       </SettingsSection>
 

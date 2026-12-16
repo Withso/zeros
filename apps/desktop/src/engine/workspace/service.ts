@@ -4778,6 +4778,7 @@ export class WorkspaceService {
           head: optStr(params, "head"),
           rawPatch: params.rawPatch === true,
           fullContext: params.fullContext === true,
+          ignoreWhitespace: params.ignoreWhitespace === true,
           summaryLimit: optNum(params, "summaryLimit"),
         };
         const result = history?.success

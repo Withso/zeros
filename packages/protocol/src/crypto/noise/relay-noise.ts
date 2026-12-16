@@ -16,6 +16,7 @@ export interface RelayContext {
 
 export interface RelaySession {
   readonly binding: Uint8Array;
+  readonly active: boolean;
   seal(plaintext: Uint8Array): Uint8Array;
   open(ciphertext: Uint8Array): Uint8Array;
   close(): void;
@@ -101,16 +102,19 @@ export function transport({ binding, send, receive }: Split): RelaySession {
     receive.k?.fill(0);
   }
 
+  function expired() {
+    return (
+      performance.now() - start >= MAX_AGE ||
+      Date.now() - wallStart >= MAX_AGE ||
+      send.n.getUint64() >= SESSION_RECORDS ||
+      receive.n.getUint64() >= SESSION_RECORDS
+    );
+  }
+
   function transform(encrypt: boolean, data: Uint8Array) {
     if (closed) throw new Error("Relay session closed");
     try {
-      if (
-        performance.now() - start >= MAX_AGE ||
-        Date.now() - wallStart >= MAX_AGE ||
-        send.n.getUint64() >= SESSION_RECORDS ||
-        receive.n.getUint64() >= SESSION_RECORDS
-      )
-        throw new Error("Relay session expired");
+      if (expired()) throw new Error("Relay session expired");
       if (
         encrypt
           ? data.length > MAX_NOISE_MESSAGE - 16
@@ -127,6 +131,9 @@ export function transport({ binding, send, receive }: Split): RelaySession {
   }
 
   return {
+    get active() {
+      return !closed && !expired();
+    },
     get binding() {
       return binding.slice();
     },

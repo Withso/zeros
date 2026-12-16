@@ -54,8 +54,15 @@ export function resolveAgentCapabilityPorts(
           opts: Parameters<NonNullable<AgentAdapter["stopBackgroundTask"]>>[0],
         ) => adapter.stopBackgroundTask!(opts)
       : undefined);
-  const backgroundWork = declared?.backgroundWork || stopTask
-    ? { ...declared?.backgroundWork, ...(stopTask ? { stopTask } : {}) }
+  const readTaskOutput =
+    declared?.backgroundWork?.readTaskOutput ??
+    (adapter.readBackgroundTaskOutput
+      ? (
+          opts: Parameters<NonNullable<AgentAdapter["readBackgroundTaskOutput"]>>[0],
+        ) => adapter.readBackgroundTaskOutput!(opts)
+      : undefined);
+  const backgroundWork = declared?.backgroundWork || stopTask || readTaskOutput
+    ? { ...declared?.backgroundWork, ...(stopTask ? { stopTask } : {}), ...(readTaskOutput ? { readTaskOutput } : {}) }
     : undefined;
 
   const steer =

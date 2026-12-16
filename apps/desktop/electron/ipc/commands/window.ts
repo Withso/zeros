@@ -50,6 +50,7 @@ import {
   NEUTRAL_DARK_WINDOW_BACKGROUND,
   type AppearanceMode,
 } from "../../appearance-mode";
+import { clampAppZoom, setAppZoom } from "../../app-zoom";
 import type { CommandHandler } from "../router";
 
 // Drag state is per-window (only one drag at a time per window). The
@@ -296,4 +297,18 @@ export const appearanceSetMode: CommandHandler = async (args) => {
   } catch {
     /* persistence is best-effort — nativeTheme is already updated */
   }
+};
+
+/** `app_zoom_get` — the window's zoom factor, for Settings › Appearance. */
+export const appZoomGet: CommandHandler = async (_args, event) => {
+  const win = windowFromEvent(event);
+  return win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1;
+};
+
+/** `app_zoom_set` — Settings › Appearance › Zoom: apply to the window and keep it for the next launch. */
+export const appZoomSet: CommandHandler = async (args, event) => {
+  const factor = clampAppZoom((args as { factor?: unknown } | undefined)?.factor);
+  const win = windowFromEvent(event);
+  if (factor === null || !win || win.isDestroyed()) return;
+  setAppZoom(win.webContents, app.getPath("userData"), factor);
 };

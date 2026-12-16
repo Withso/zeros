@@ -695,6 +695,15 @@ export class Agents {
             op: "AGENT_STOP_BACKGROUND_TASK", result: { taskId: message.taskId, accepted: true } }));
           return;
         }
+        case "AGENT_BACKGROUND_TASK_OUTPUT": {
+          const driver = this.route(message).driver;
+          if (!driver) throw new WorkspaceError("VALIDATION_FAILED", "This task's output is no longer available.");
+          if (!driver.readBackgroundTaskOutput) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot show background task output in cloud workspaces.");
+          const result = await driver.readBackgroundTaskOutput(message.taskId);
+          await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
+            op: "AGENT_BACKGROUND_TASK_OUTPUT", result }));
+          return;
+        }
         case "AGENT_CLOSE_SESSION": {
           const id = message.executionId ?? message.sessionId;
           const route = id ? this.routes.get(id) : message.chatId ? this.chats.get(message.chatId) : undefined;
