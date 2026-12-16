@@ -33,6 +33,39 @@ final class LaunchTests: XCTestCase {
         if !all.waitForNonExistence(timeout: 10), all.isHittable { all.tap() }
     }
 
+    /// Working, as on the board: repository chips narrow the list, and the agents that stopped within the day follow
+    /// under "Recently finished".
+    @MainActor
+    func testWorkingListFiltersByRepositoryAndListsRecentlyFinished() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-lists")
+        app.launch()
+        let list = app.buttons["list-working"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        list.tap()
+        func row(_ index: Int) -> XCUIElement { app.buttons[String(format: "workspace-70000000-0000-4000-8000-%012d", index)] }
+        XCTAssertTrue(row(1).waitForExistence(timeout: 10))
+        XCTAssertTrue(row(2).exists)
+        XCTAssertTrue(app.staticTexts["Recently finished"].exists)
+        XCTAssertTrue(row(3).exists)
+        // The other fixture rows were last active months ago: they are not recent.
+        XCTAssertFalse(app.buttons["workspace-44444444-4444-4444-8444-444444444444"].exists)
+        let notes = app.buttons["chip-example/notes"]
+        XCTAssertTrue(notes.exists)
+        notes.tap()
+        XCTAssertTrue(row(1).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row(2).exists)
+        XCTAssertTrue(row(4).exists)
+        XCTAssertFalse(row(3).exists)
+        XCTAssertTrue(notes.isSelected)
+        // Audited narrowed: with all five rows, the largest text sizes push "Recently finished" below the screen, and
+        // the audit reports text it can no longer see as not resizing (the CI recording shows it growing).
+        try auditNamingIssues(app)
+        app.buttons["chip-all"].tap()
+        XCTAssertTrue(row(1).waitForExistence(timeout: 5))
+        XCTAssertTrue(row(3).exists)
+    }
+
     /// Offline, Home keeps what it read and says how old it is; the fixture's reads still answer, as a saved copy would.
     @MainActor
     func testOfflineHomeSaysHowOldItsCopyIs() throws {
@@ -288,6 +321,46 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["view-pr"].firstMatch.exists)
     }
 
+    /// Start of the session and New activity, as on the board: the top of the history says when and where the session
+    /// began, and an answer that lands while you read up there brings a pill instead of moving your place.
+    @MainActor
+    func testChatStartsWithItsSessionAndShowsNewActivityWhileYouRead() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-new-activity")
+        app.launch()
+        openAllAgents(app)
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["List every MCP server and where it is declared"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20))
+        let timeline = app.scrollViews["transcript-timeline"]
+        let start = app.descendants(matching: .any)["session-start"].firstMatch
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<8 where !(start.exists && start.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
+        XCTAssertTrue(start.exists)
+        XCTAssertTrue(start.label.hasPrefix("Session started"), start.label)
+        XCTAssertTrue(start.label.contains("In the cloud"), start.label)
+        waitUntilStill(start)
+        // Five seconds after the chat is first read, the fixture's last answer grows in place (same row, newer
+        // revision), as a tool finishing does; only a refresh brings it here.
+        // The timeline's identifier covers its overlay, so the pill is found by its words, like "Latest messages".
+        let pill = app.buttons["New activity"]
+        let deadline = Date().addingTimeInterval(30)
+        while !pill.exists, Date() < deadline {
+            pullToRefresh(timeline)
+            _ = pill.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(pill.exists, "The answer growing in place never brought the New activity pill")
+        waitUntilStill(start)
+        XCTAssertGreaterThan(start.frame.minY, bar.frame.maxY, "Your place moved when the answer grew")
+        // No full-screen audit up here: the chat's top holds one-line rows that truncate by design and text under the
+        // bottom bar's scroll edge. The pill is a standard glass button; its target is checked instead.
+        XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
+        pill.tap()
+        let late = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "a second server")).firstMatch
+        XCTAssertTrue(late.waitForExistence(timeout: 10))
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor
     func testSetAsidePlanIsApprovedThroughTheSendQueue() throws {
         let app = fixtureApp()
@@ -323,6 +396,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Deletes the old runner, then runs the parity tests."].exists)
         XCTAssertTrue(app.buttons["Deny"].exists)
         XCTAssertTrue(app.buttons["Allow for this chat"].exists)
+        // On a slow runner the chat is still settling at its end when the card appears; an audit taken then fails
+        // Contrast on whatever text is sliding under the View PR chip and the card's quieter lines.
+        waitUntilStill(approval)
         try auditNamingIssues(app)
         app.buttons["Allow once"].tap()
         XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
@@ -484,9 +560,10 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["model-gpt-5.5"].isSelected)
         XCTAssertTrue(reveal(app.buttons["effort-high"], in: app).isSelected)
         reveal(app.buttons["mode-plan"], in: app).tap()
-        XCTAssertTrue(app.buttons["mode-plan"].isSelected)
+        XCTAssertTrue(eventually { app.buttons["mode-plan"].isSelected })
         app.buttons["Done"].tap()
-        expect(chip, label: "GPT-5.5")
+        // A loaded runner takes over 4 s to read the screen once the sheet closes; the chip is right before then.
+        expect(chip, label: "GPT-5.5", timeout: 20)
     }
 
     @MainActor
@@ -615,11 +692,22 @@ final class LaunchTests: XCTestCase {
         XCTFail("“\(element.identifier)” kept moving", file: file, line: line)
     }
 
-    @MainActor private func expect(_ element: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {
-        let match = NSPredicate(format: "label CONTAINS %@", label)
-        let found = XCTNSPredicateExpectation(predicate: match, object: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 5), .completed, "Expected “\(label)” in “\(element.label)”",
-                       file: file, line: line)
+    @MainActor private func expect(_ element: XCUIElement, label: String, timeout: TimeInterval = 5,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(eventually(timeout: timeout) { element.exists && element.label.contains(label) },
+                      "Expected “\(label)” in “\(element.exists ? element.label : "a missing element")”",
+                      file: file, line: line)
+    }
+
+    /// Polls by hand and reads once more after the deadline: on a slow runner one snapshot can outlast the wait, and a
+    /// predicate expectation then times out although the condition already holds. A tap's result can also land a
+    /// moment after the tap returns.
+    @MainActor private func eventually(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        return condition()
     }
 
     @MainActor

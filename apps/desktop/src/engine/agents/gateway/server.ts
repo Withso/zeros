@@ -38,6 +38,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   aggregateTools,
+  NS_DELIM,
+  sanitizeServerName,
   type BackendToolSet,
   type ToolRoute,
   type McpToolLike,
@@ -827,7 +829,7 @@ export class McpGateway {
     }));
     server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const r = this.route.get(req.params.name);
-      if (!r) throw new Error(`unknown tool: ${req.params.name}`);
+      if (!r) throw new Error(this.unroutedToolMessage(req.params.name));
       const client = this.backendClients.get(r.server);
       if (!client) throw new Error(`backend "${r.server}" is not connected`);
       try {
@@ -844,11 +846,24 @@ export class McpGateway {
               detail: oauth ? "Authorization expired or was revoked. Sign in to reconnect." : "API key was rejected. Edit the server to update its credentials." } : status);
           const catalog = this.backendCatalogs.get(r.server);
           if (catalog) { catalog.available = false; this.publishCatalog(); }
+          if (oauth) throw new Error(`${r.server} needs sign-in. Sign in to it in Zeros, then try again.`);
         }
         throw error;
       }
     });
     return server;
+  }
+
+  /** A tool this gateway doesn't route. The chat's notices (mcp-chat-notices.ts)
+   * read this: a server still listed here needs sign-in or failed, and only a
+   * name no backend has is "unknown tool", that is, a removed server. */
+  private unroutedToolMessage(name: string): string {
+    const backend = this.backendList.find((row) => name.startsWith(`${sanitizeServerName(row.name)}${NS_DELIM}`));
+    if (!backend) return `unknown tool: ${name}`;
+    const status = this.statuses.find((row) => row.name === backend.name);
+    if (status?.state === "needs-auth") return `${backend.name} needs sign-in. Sign in to it in Zeros, then try again.`;
+    if (status?.state === "error" || !status) return `${backend.name} is unavailable right now. Try again later.`;
+    return `${backend.name} doesn't offer ${name.slice(sanitizeServerName(backend.name).length + NS_DELIM.length)} in this chat.`;
   }
 
   private async bind(): Promise<void> {

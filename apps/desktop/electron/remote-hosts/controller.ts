@@ -35,7 +35,7 @@ import {
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
-import { remoteHostStateOf, type RemoteHostContext, type RemoteHostStateReading } from "./connection-state";
+import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
@@ -71,7 +71,42 @@ export type OpenCarrier = (target: SshCarrierTarget) =>
   | { ok: true; connection: CarrierConnection }
   | { ok: false; evidence: SshCarrierEvidence };
 
+/** Only the source harness installs this authenticated channel. No network
+ * implementation, pass or signing key is exposed through the renderer. */
+export interface AdmittedChannel {
+  readonly ended: Promise<RemoteHostEvidence>;
+  send(bytes: Buffer): void;
+  listen(receive: (bytes: Buffer) => void): void;
+  close(): void;
+}
+
+export type RelayConfirmation = Omit<PairInput, "ssh" | "sshPin">;
+export type RelayPairInput = RelayConfirmation & {
+  source: "qr" | "copied-text";
+  invitation: unknown;
+  /** A fresh re-entry invitation after a lost verdict's recovery window. */
+  pendingAlias?: string;
+  label: string;
+};
+
+export interface ControllerRelay {
+  invitations: {
+    start(input: RelayPairInput): Promise<PairOutcome>;
+    resume(alias: string, input: RelayConfirmation): Promise<PairOutcome>;
+    stop(target?: { alias: string } | { hostId: string }): void;
+  };
+  enable(input: {
+    host: PairedHost; principal: RemotePrincipal; transcript: string;
+    exchange(proof: { nonce: string; signature: string }): Promise<RemoteCallResult | null>;
+    current(): boolean;
+  }): Promise<boolean>;
+  admit(input: {
+    host: PairedHost; signer: RemoteDeviceSigner; signal: AbortSignal; mayAct(): boolean;
+  }): Promise<(Admitted & { ok: true; channel: AdmittedChannel }) | { ok: false; reading: RemoteHostStateReading }>;
+}
+
 export interface RemoteControllerDeps {
+  relay?: ControllerRelay;
   profile: ControllerProfile;
   store: PairedHostStore;
   /** One sealed device key per pairing. */
@@ -377,11 +412,10 @@ class FrameLink {
   closed = false;
   readonly done: Promise<void>;
 
-  constructor(readonly connection: CarrierConnection) {
+  constructor(readonly connection: CarrierConnection | AdmittedChannel) {
     this.done = new Promise(resolve => (this.finish = resolve));
     const end = () => this.end();
-    const { stream } = connection;
-    stream.on("data", (chunk: Buffer) => {
+    const receive = (chunk: Buffer) => {
       let decoded: unknown[];
       try {
         decoded = this.decoder.push(chunk);
@@ -400,10 +434,13 @@ class FrameLink {
         this.frames.push(frame);
       }
       this.wake();
-    });
-    stream.on("error", end);
-    stream.on("end", end);
-    stream.on("close", end);
+    };
+    if ("stream" in connection) {
+      connection.stream.on("data", receive);
+      connection.stream.on("error", end);
+      connection.stream.on("end", end);
+      connection.stream.on("close", end);
+    } else connection.listen(receive);
     void connection.ended.then(end);
   }
 
@@ -422,7 +459,12 @@ class FrameLink {
 
   send(value: unknown): boolean {
     if (this.closed) return false;
-    this.connection.stream.write(encodeRemoteFrame(value));
+    const encoded = encodeRemoteFrame(value);
+    if ("stream" in this.connection) this.connection.stream.write(encoded);
+    else {
+      try { this.connection.send(encoded); }
+      catch { this.close(); return false; }
+    }
     return true;
   }
 
@@ -456,7 +498,7 @@ class FrameLink {
     this.frames.length = 0;
     this.end();
     this.connection.close();
-    this.connection.stream.destroy();
+    if ("stream" in this.connection) this.connection.stream.destroy();
   }
 
   /** The stream ended: frames that arrived before it stay readable. */
@@ -501,6 +543,7 @@ export class RemoteHostController {
   private readonly sessions = new Map<string, RemoteHostSession>();
   private readonly connecting = new Map<string, Promise<ConnectOutcome>>();
   /** The carrier run of each connection attempt in progress, so Forget can end it. */
+  private readonly dialing = new Map<string, AbortController>();
   private readonly attempts = new Map<string, FrameLink>();
   private readonly readings = new Map<string, RemoteHostStateReading>();
   /**
@@ -569,6 +612,21 @@ export class RemoteHostController {
       alias: entry.pairingAlias, hostId: entry.hostId, name: entry.label,
       hostKeyFingerprint: deviceKeyFingerprint(entry.hostKey), sshKeyFingerprint: sshKeyFingerprint(selectedSsh(entry).expectedPin.key),
       startedAt: entry.startedAt, expiresAt: entry.expiresAt,
+    }));
+  }
+
+  /** Only the development controller injects an out-of-band invitation handler. */
+  async pairRelay(input: RelayPairInput): Promise<PairOutcome> {
+    return this.deps.relay?.invitations.start(input) ?? { ok: false, reason: "not-available" };
+  }
+
+  async resumeRelay(alias: string, input: RelayConfirmation): Promise<PairOutcome> {
+    return this.deps.relay?.invitations.resume(alias, input) ?? { ok: false, reason: "not-available" };
+  }
+
+  pendingRelayPairings() {
+    return this.deps.store.pending().filter(p => p.carrier === "relay").map(p => ({
+      alias: p.pairingAlias, hostId: p.hostId, name: p.label, expiresAt: p.expiresAt,
     }));
   }
 
@@ -858,7 +916,7 @@ export class RemoteHostController {
   async recoverPairing(alias: string, controllerId: string, options: { mayAct?: () => boolean } = {}): Promise<PairOutcome> {
     const mayAct = () => !options.mayAct || options.mayAct();
     const pending = this.deps.store.getPending(alias);
-    if (!pending) return { ok: false, reason: "not-pending" };
+    if (!pending || pending.carrier !== "ssh") return { ok: false, reason: "not-pending" };
     if (!uuid.safeParse(controllerId).success) return { ok: false, reason: "invalid-controller-id", pending: alias };
     if (this.deps.store.get(pending.hostId)) return { ok: false, reason: "already-paired", pending: alias };
     const generation = this.generationOf(pending.hostId);
@@ -916,6 +974,7 @@ export class RemoteHostController {
    * the pairing's carrier run in flight, its first attempt or a recovery.
    */
   abandonPairing(alias: string): boolean {
+    this.deps.relay?.invitations.stop({ alias });
     this.pairingGenerations.set(alias, this.pairingGenerationOf(alias) + 1);
     this.recoveries.get(alias)?.close();
     this.recoveries.delete(alias);
@@ -933,6 +992,35 @@ export class RemoteHostController {
     return true;
   }
 
+  /** Selecting a route invalidates outstanding admissions and connections,
+   * but keeps the same replay cursor, uncertain sends and pairing. */
+  selectCarrier(hostId: string, alias: string, carrier: PairedHost["carrier"]): boolean {
+    const record = this.deps.store.get(hostId);
+    if (!record || record.pairingAlias !== alias || !record.carriers[carrier] ||
+        (carrier === "relay" && !this.deps.relay)) return false;
+    if (record.carrier === carrier) return true;
+    this.deps.relay?.invitations.stop({ hostId });
+    try {
+      this.deps.store.selectCarrier(hostId, alias, carrier);
+    } catch (error) {
+      if (!committed(error)) throw error;
+    }
+    this.disconnect(hostId);
+    this.readings.delete(hostId);
+    return true;
+  }
+
+  private disconnect(hostId: string) {
+    this.generations.set(hostId, this.generationOf(hostId) + 1);
+    this.dialing.get(hostId)?.abort();
+    this.dialing.delete(hostId);
+    this.attempts.get(hostId)?.close();
+    this.attempts.delete(hostId);
+    this.connecting.delete(hostId);
+    this.sessions.get(hostId)?.close();
+    this.sessions.delete(hostId);
+  }
+
   /**
    * Forgets a host: its record, its SSH pin and its pairing's device key.
    * The owner's explicit step before pairing again after a key change or a
@@ -940,12 +1028,8 @@ export class RemoteHostController {
    * published or still in progress, ends here and can no longer act.
    */
   forget(hostId: string): void {
-    this.generations.set(hostId, this.generationOf(hostId) + 1);
-    this.attempts.get(hostId)?.close();
-    this.attempts.delete(hostId);
-    this.connecting.delete(hostId);
-    this.sessions.get(hostId)?.close();
-    this.sessions.delete(hostId);
+    this.deps.relay?.invitations.stop({ hostId });
+    this.disconnect(hostId);
     this.retryLeftovers();
     const record = this.deps.store.get(hostId);
     let removed: PairedHost | undefined;
@@ -973,9 +1057,12 @@ export class RemoteHostController {
    * later connect admits again under a new generation.
    */
   shutdown(): void {
+    this.deps.relay?.invitations.stop();
     // Moved on before anything closes: a step woken by a close already sees the new generation.
     for (const [hostId, generation] of this.generations) this.generations.set(hostId, generation + 1);
     this.generationBase += 1;
+    for (const run of this.dialing.values()) run.abort();
+    this.dialing.clear();
     for (const [alias, generation] of this.pairingGenerations) this.pairingGenerations.set(alias, generation + 1);
     this.pairingGenerationBase += 1;
     const pairings = [...this.pairing];
@@ -1074,17 +1161,38 @@ export class RemoteHostController {
     if (!current()) return { ok: false, reading: FORGOTTEN };
     // Loading the key can wait: an owner that may no longer act never opens SSH or introduces itself.
     if (!mayAct()) return { ok: false, reading: REVALIDATING };
-    if (host.carrier !== "ssh" || !isDeepStrictEqual(host, this.deps.store.get(hostId)))
+    const relay = this.deps.relay;
+    if ((host.carrier === "relay" && !relay) || !isDeepStrictEqual(host, this.deps.store.get(hostId)))
       return this.settle(hostId, { state: "unreachable", cause: "not-available" }, generation);
-    const opened = this.deps.open({ ...selectedSsh(host), pinDirectory: this.deps.profile.pins });
-    if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }), generation);
-    const link = new FrameLink(opened.connection);
+    let link: FrameLink;
+    let ready: Admitted | undefined;
+    if (host.carrier === "relay" && relay) {
+      const run = new AbortController();
+      this.dialing.set(hostId, run);
+      try {
+        const result = await relay.admit({ host, signer, signal: run.signal, mayAct: () => current() && mayAct() });
+        if (!result.ok) return current() && !mayAct()
+          ? { ok: false, reading: REVALIDATING } : this.settle(hostId, result.reading, generation);
+        if (!current() || !mayAct()) {
+          result.channel.close();
+          return { ok: false, reading: current() ? REVALIDATING : FORGOTTEN };
+        }
+        ready = result;
+        link = new FrameLink(result.channel);
+      } finally {
+        if (this.dialing.get(hostId) === run) this.dialing.delete(hostId);
+      }
+    } else {
+      const opened = this.deps.open({ ...selectedSsh(host), pinDirectory: this.deps.profile.pins });
+      if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }), generation);
+      link = new FrameLink(opened.connection);
+    }
     this.attempts.set(hostId, link);
     // Every way out but a published session closes this run, whatever threw.
     let published = false;
     try {
       const pinned: RemotePinnedHost = { hostId: host.hostId, profileId: host.profileId, hostKey: host.hostKey };
-      const admitted = await this.handshake(link, pinned, signer, host.controllerId, current, { paired: true }, mayAct);
+      const admitted = ready ?? await this.handshake(link, pinned, signer, host.controllerId, current, { paired: true }, mayAct);
       // Held back by the owner, not by the host: nothing is learned about the host, so no state is recorded.
       if (!admitted.ok) return admitted.reading === REVALIDATING ? { ok: false, reading: REVALIDATING } : this.settle(hostId, admitted.reading, generation);
       if (!current()) return { ok: false, reading: FORGOTTEN };
@@ -1098,6 +1206,7 @@ export class RemoteHostController {
       const session = new RemoteHostSession(this, host, link, admitted.principal, admitted.grant, admitted.transcript, admitted.bootId, {
         timeoutMs: this.timeoutMs,
         alive: current,
+        relay,
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         ...(options.onSync ? { onSync: options.onSync } : {}),
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
@@ -1304,6 +1413,7 @@ export class RemoteHostController {
 }
 
 export interface RemoteHostSessionOptions {
+  relay?: ControllerRelay;
   timeoutMs: number;
   /** False once the host was forgotten: nothing from this session reaches anyone after that. */
   alive: () => boolean;
@@ -1440,6 +1550,17 @@ export class RemoteHostSession {
 
   close(): void {
     this.link.close();
+  }
+
+  /** Add a route, never switch implicitly. No pass bytes leave this controller. */
+  async enableRelay(): Promise<boolean> {
+    const { relay } = this.options;
+    const current = () => !this.refusal() && (this.grant.expiresAt === undefined || this.controller.clock() < this.grant.expiresAt);
+    if (!relay || this.host.carrier !== "ssh" || !current()) return false;
+    return relay.enable({
+      host: this.host, principal: this.principal, transcript: this.transcript, current,
+      exchange: proof => this.call("relay-pass", proof),
+    });
   }
 
   /** A cursor this controller may hold: its own principal, its grant epoch, the boot the handshake named. */

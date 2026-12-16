@@ -93,9 +93,19 @@ function liveLayout(): ShellTabLayout {
   return { sidebarCollapsed: sidebarCollapsed(), workbenchCollapsed, conversationRatio };
 }
 
+/** The workspace tab most recently on screen, for the rail's Workspaces. */
+let lastWorkspaceTabId: string | null = null;
+
+function holdsWorkspaces(tab: ShellTab): boolean {
+  const kind = tab.destination.kind;
+  return kind === "workspace" || kind === "create" || kind === "repo";
+}
+
 function publish(next: ShellTabsState): void {
   if (next === state) return;
   state = next;
+  const shown = activeShellTab(state);
+  if (shown && holdsWorkspaces(shown)) lastWorkspaceTabId = shown.id;
   save();
   for (const listener of [...listeners]) listener();
 }
@@ -324,6 +334,20 @@ export function openWorkspaceInNewShellTab(folder: string): void {
   pendingNewTab = false;
 }
 
+/** The rail's Workspaces from a page without the sidebar: back to the
+ * workspace tab last on screen, else the last one in the strip, else a new
+ * tab on Create. */
+export function showLastWorkspaceTab(): void {
+  const tab = state.tabs.find((candidate) => candidate.id === lastWorkspaceTabId && holdsWorkspaces(candidate))
+    ?? [...state.tabs].reverse().find(holdsWorkspaces)
+    ?? null;
+  if (!tab) {
+    openNewShellTab();
+    return;
+  }
+  if (tab.id !== state.activeId) showShellTab(tab.id);
+}
+
 function showTabNumber(digit: number): boolean {
   const tab = shellTabForNumber(state.tabs, digit);
   if (!tab) return false;
@@ -386,6 +410,7 @@ export function shellTabShows(tab: ShellTab, destination: ShellTabDestination): 
 
 /** Test-only: start over for another organization or a fresh window. */
 export function resetShellTabsForTests(): void {
+  lastWorkspaceTabId = null;
   stopObserving?.();
   organizationKey = getActiveTeamId() ?? "personal";
   state = load(organizationKey);

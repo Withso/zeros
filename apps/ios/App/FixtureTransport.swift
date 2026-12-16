@@ -59,7 +59,37 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived, revisited] + created
+        return [template, shared, archived, revisited] + created + (Self.lists ? try Self.listRows(sample) : [])
+    }
+
+    /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and three that finished within
+    /// the day, dated from the real clock so their times read as on the board.
+    static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
+    static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
+
+    private nonisolated static func listRows(_ sample: CloudWorkspaceDocument) throws -> [[String: Any]] {
+        guard let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]
+        else { throw ShellError.missingFixture }
+        let rows: [(String, String, String, Double, String?)] = [
+            ("Parity executor", "example/project", "parity", 3, nil),
+            ("iOS native redesign", "example/notes", "native", 12, nil),
+            ("iOS app coordinator", "example/project", "coordinator", 1, nil),
+            ("Palette export", "example/notes", "palette", 180, "failed"),
+            ("Bedrock PR review", "example/project", "bedrock", 300, nil),
+        ]
+        return rows.enumerated().map { index, item in
+            var row = template
+            row["id"] = String(format: "70000000-0000-4000-8000-%012d", index + 1)
+            row["name"] = item.0
+            row["repository"] = item.1
+            row["branch"] = "zeros/" + item.2
+            row["github"] = nil
+            if let state = item.4 { row["state"] = state }
+            let when = Date().addingTimeInterval(-item.3 * 60).formatted(.iso8601)
+            row["createdAt"] = when
+            row["activeAt"] = when
+            return row
+        }
     }
 
     /// Workspaces made by createWorkspace, newest first, by key.
@@ -110,7 +140,7 @@ actor FixtureTransport: ShellTransport {
         }
         let cursor = "\(query.archived.rawValue):\(query.mine)+next"
         guard query.cursor == nil || query.cursor == cursor else { throw ShellError.missingFixture }
-        let limit = min(query.limit, 2)
+        let limit = Self.lists ? query.limit : min(query.limit, 2)
         return try decode(["teamSharing": 1,
                            "workspaces": query.cursor == nil ? Array(matches.prefix(limit)) : Array(matches.dropFirst(limit)),
                            "nextCursor": matches.count > limit && query.cursor == nil ? cursor as Any : NSNull()])
@@ -162,12 +192,22 @@ actor FixtureTransport: ShellTransport {
            let result = fixture["result"] as? [String: Any] {
             chats = result["chats"] as? [[String: Any]] ?? []
         }
+        if Self.newActivity, let index = chats.firstIndex(where: { $0["id"] as? String == Self.newActivityChat }) {
+            let landed = answerReadAt.map { Date().timeIntervalSince($0) >= 5 } ?? false
+            chats[index]["historyCache"] = ["revision": landed ? 2 : 1, "messageCount": 9]
+        }
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
             && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
         return try decode(["result": ["chats": started.map { ["id": $0, "title": ""] } + chats, "chatDeletions": []]])
     }
+
+    /// `-fixture-new-activity`: five seconds after the MCP chat is first read, its last answer grows by one paragraph
+    /// in place (same row, newer revision), as when the agent keeps writing on the Mac while you read.
+    static let newActivity = ProcessInfo.processInfo.arguments.contains("-fixture-new-activity")
+    private static let newActivityChat = "chat-5"
+    private var answerReadAt: Date?
 
     private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
         guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
@@ -177,6 +217,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+        if Self.newActivity, key.chatID == Self.newActivityChat, answerReadAt == nil { answerReadAt = Date() }
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
@@ -190,6 +231,16 @@ actor FixtureTransport: ShellTransport {
                     "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
+            }
+            if Self.newActivity, key.chatID == Self.newActivityChat, history.revision == 2, index == sample.count - 1,
+               let item = sample.last,
+               let fields = try JSONSerialization.jsonObject(with: Data(item.payload.utf8)) as? [String: Any],
+               let text = fields["text"] as? String {
+                var grown = fields
+                grown["text"] = text + "\n\nOne more: the Mac's own settings list a second server."
+                let payload = try JSONSerialization.data(withJSONObject: grown)
+                return ["index": index, "msgId": item.msgId, "kind": item.kind,
+                        "payload": String(decoding: payload, as: UTF8.self), "createdAt": item.createdAt]
             }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }

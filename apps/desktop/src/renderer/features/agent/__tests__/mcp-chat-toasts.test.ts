@@ -1,0 +1,101 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CLOUD_MCP_TOOL_CALL_CODE, cloudFailureMessage, type CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+
+const settings = new Map<string, unknown>();
+vi.mock("../../../platform/settings", () => ({
+  getSetting: (key: string, fallback: unknown) => settings.has(key) ? settings.get(key) : fallback,
+  setSetting: (key: string, value: unknown) => { settings.set(key, value); return true; },
+}));
+
+const {
+  cloudMcpChatToasts, cloudMcpToastShown, dismissMcpChatToast, localMcpChatToasts, markCloudMcpToastsShown,
+  mcpChatToastCopy, mcpChatToastsSnapshot, resetMcpChatToastsForTesting, showMcpChatToasts,
+} = await import("../mcp-chat-toasts-model");
+const { McpChatToastList } = await import("../mcp-chat-toast-list");
+
+afterEach(() => { settings.clear(); resetMcpChatToastsForTesting(); });
+
+const failure = (reason: CloudMcpFailure["reason"], serverId = "33333333-3333-4333-8333-333333333333"): CloudMcpFailure =>
+  ({ source: "mcp", serverId, reason });
+const note = (cloud: CloudMcpFailure, name: string, code?: string): AgentMessage => ({
+  id: `notice-${Math.random()}`, kind: "error_notice", severity: "warning", recoverable: true, createdAt: 1,
+  message: cloudFailureMessage(cloud, name), cloud, ...(code ? { code } : {}),
+});
+
+describe("MCP chat toast copy", () => {
+  it("says what happened with one action, as the frames do", () => {
+    expect(mcpChatToastCopy({ reason: "sign-in-needed", serverName: "Sentry" }))
+      .toEqual({ text: "Sentry needs you to sign in. The agent continued without it.", action: "Sign in" });
+    expect(mcpChatToastCopy({ reason: "removed", serverName: "Linear" }))
+      .toEqual({ text: "Linear was removed in Customize, so the agent can’t use it here.", action: "Add back" });
+    expect(mcpChatToastCopy({ reason: "failed", serverName: "Figma" }).action).toBe("Retry");
+  });
+});
+
+describe("Local chat notices", () => {
+  it("reads the engine's list, keeping what Add back needs", () => {
+    expect(localMcpChatToasts({ notices: [
+      { serverKey: "Linear", reason: "removed", payload: { serverName: "Linear", restoreId: "id-1" } },
+      { serverKey: "Acme_Wiki", reason: "failed", payload: null },
+      { serverKey: "x", reason: "bogus" },
+    ] })).toEqual([
+      { key: "Linear:removed", serverKey: "Linear", reason: "removed", serverName: "Linear", source: "local", restoreId: "id-1" },
+      { key: "Acme_Wiki:failed", serverKey: "Acme_Wiki", reason: "failed", serverName: "Acme Wiki", source: "local" },
+    ]);
+    expect(localMcpChatToasts(null)).toEqual([]);
+  });
+});
+
+describe("cloud chat notices", () => {
+  it("toasts only the agent's own failed call, once per server, named as configured", () => {
+    const linear = failure("sign-in-required");
+    const sentry = failure("server-error", "44444444-4444-4444-8444-444444444444");
+    const toasts = cloudMcpChatToasts([
+      // Failed to connect when the chat started: stays an inline note.
+      note(failure("sign-in-required", "55555555-5555-4555-8555-555555555555"), "Docs"),
+      note(linear, "Linear", CLOUD_MCP_TOOL_CALL_CODE),
+      note(failure("unreachable"), "Linear", CLOUD_MCP_TOOL_CALL_CODE),
+      note(sentry, "Sentry", CLOUD_MCP_TOOL_CALL_CODE),
+    ]);
+    expect(toasts.map((toast) => [toast.serverName, toast.reason, toast.cloud])).toEqual([
+      ["Linear", "sign-in-needed", linear],
+      ["Sentry", "failed", sentry],
+    ]);
+  });
+
+  it("remembers shown toasts per chat on this device", () => {
+    markCloudMcpToastsShown("chat-1", ["srv"]);
+    expect(cloudMcpToastShown("chat-1", "srv")).toBe(true);
+    expect(cloudMcpToastShown("chat-2", "srv")).toBe(false);
+  });
+});
+
+describe("toasts per chat", () => {
+  const toast = { key: "Linear:failed", serverKey: "Linear", reason: "failed" as const, serverName: "Linear", source: "local" as const };
+
+  it("stay with their chat across switching, once per server, until dismissed", () => {
+    expect(showMcpChatToasts("chat-1", [toast])).toHaveLength(1);
+    expect(showMcpChatToasts("chat-1", [{ ...toast, key: "Linear:removed", reason: "removed" }])).toEqual([]);
+    expect(mcpChatToastsSnapshot("chat-2")).toEqual([]);
+    expect(mcpChatToastsSnapshot("chat-1")).toEqual([toast]);
+    dismissMcpChatToast("chat-1", toast.key);
+    expect(mcpChatToastsSnapshot("chat-1")).toEqual([]);
+  });
+
+  it("renders as a polite status with its one action, and no action when Add back can't work", () => {
+    const html = renderToStaticMarkup(createElement(McpChatToastList, {
+      toasts: [toast, { ...toast, key: "Wiki:removed", serverKey: "Wiki", serverName: "Wiki", reason: "removed" as const }],
+      canAct: (candidate) => candidate.reason !== "removed",
+      onAction: () => {}, onDismiss: () => {},
+    }));
+    expect(html).toContain('aria-live="polite"');
+    expect(html).toContain("Linear didn’t respond. The agent continued without it.");
+    expect(html).toContain(">Retry<");
+    expect(html).toContain("Wiki was removed in Customize, so the agent can’t use it here.");
+    expect(html).not.toContain(">Add back<");
+    expect(html.match(/aria-label="Dismiss"/g)).toHaveLength(2);
+  });
+});
