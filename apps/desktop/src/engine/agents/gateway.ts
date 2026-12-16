@@ -1,7 +1,8 @@
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
-import type { McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
+import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
+import { mcpServerEnvironment } from "./mcp-process-env";
 import { mcpGatewayAllEnabled } from "../settings/mcp-gateway-all";
 import { organizationLocalServers, type OrganizationMcpDelivery, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
@@ -4330,7 +4331,8 @@ export class AgentGateway {
         if (endpoint && !env) throw new Error("MCP gateway credential environment is unavailable.");
         const injected = endpoint ? [gatewayRegistration(endpoint, env!)] : [];
         const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, local.servers, injected), env, unavailable);
-        return launch(await this.throughMcpGateway(agentId, executionId, await this.validateSessionMcp([...injected, ...own], cwd, unavailable), local.directDisabledTools, env));
+        return this.throughMcpGateway(agentId, executionId, await launch(await this.validateSessionMcp([...injected, ...own], cwd, unavailable)),
+          local.directDisabledTools, env, cwd, mainRepoRoot ?? cwd);
       }
       const gateway = delivered.filter((server) => server.name === MCP_GATEWAY_SERVER_NAME);
       const organization = delivered.filter((server) => server.name !== MCP_GATEWAY_SERVER_NAME);
@@ -4343,8 +4345,9 @@ export class AgentGateway {
       const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, localServers, gateway), env, unavailable);
       // Both run keeps two servers at one address (D37, D49): only names are de-duplicated.
       const servers = dedupeMcpServers([...gateway, ...own, ...organization], { endpoints: !delivery.bothRun });
-      return launch(await this.throughMcpGateway(agentId, executionId,
-        await this.validateSessionMcp(servers, cwd, unavailable), localDisabledTools, env));
+      return this.throughMcpGateway(agentId, executionId,
+        await launch(await this.validateSessionMcp(servers, cwd, unavailable)),
+        localDisabledTools, env, cwd, mainRepoRoot ?? cwd);
     }
     try {
       const { servers, gatewayBackends, directDisabledTools } = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
@@ -4367,7 +4370,8 @@ export class AgentGateway {
         );
       }
       const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, servers, injected), env, unavailable);
-      return await launch(await this.throughMcpGateway(agentId, executionId, await this.validateSessionMcp([...injected, ...own], cwd, unavailable), directDisabledTools, env));
+      return await this.throughMcpGateway(agentId, executionId, await launch(await this.validateSessionMcp([...injected, ...own], cwd, unavailable)),
+        directDisabledTools, env, cwd, mainRepoRoot ?? cwd);
     } catch (err) {
       if (err instanceof McpWorkingDirectoryError || this.scopedMcpGateway || this.mcpSecretResolver) throw err;
       console.warn(
@@ -4379,36 +4383,63 @@ export class AgentGateway {
     }
   }
 
-  /** With mcpGatewayAll on, every remote server that would reach the agent
-   *  directly gets its own gateway route instead, under the same name (so the
-   *  tool names agents and saved rules know do not change). The route applies
-   *  Off rules and redaction; the original stays as `direct` for a provider
-   *  that cannot take HTTP. Off, or without an execution to own the routes,
-   *  servers go direct as before. A route failure keeps the direct servers. */
+  /** With mcpGatewayAll on, every server that would reach the agent directly
+   *  gets its own gateway route instead, under the same name (so the tool
+   *  names agents and saved rules know do not change). A remote server's route
+   *  fronts its URL; a listen_url server's fronts the endpoint Zeros already
+   *  launched; a command server's starts one process per chat when the agent
+   *  connects, in the server's folder or else the chat's workspace (D17), and
+   *  stops it with the chat. Routes apply Off rules and redaction; the original
+   *  stays as `direct` for a provider that cannot take HTTP. Off, or without an
+   *  execution to own the routes, servers go direct as before. A route failure
+   *  keeps the direct servers. */
   private async throughMcpGateway(
     agentId: string,
     executionId: string | undefined,
     servers: McpServerRegistration[],
     disabledTools: Readonly<Record<string, string[]>> | undefined,
     env: Record<string, string> | undefined,
+    cwd: string,
+    repoRoot: string,
   ): Promise<McpServerRegistration[]> {
     const routes = this.mcpServerRoutes;
     if (!routes || !executionId || !env || !this.mcpGatewayAll()) return servers;
-    const routed = servers.filter((server): server is Exclude<McpServerRegistration, { transport: "stdio" }> =>
-      server.transport !== "stdio" && server.name !== MCP_GATEWAY_SERVER_NAME && !server.zerosRoute);
-    if (routed.length === 0) return servers;
+    const specs: { server: McpServerRegistration; spec: McpRouteSpec }[] = [];
+    for (const server of servers) {
+      if (server.name === MCP_GATEWAY_SERVER_NAME || (server.transport !== "stdio" && server.zerosRoute)) continue;
+      // Not launched (no launcher in this runtime): only its own listener can serve it.
+      if (server.transport === "stdio" && server.listenUrl) continue;
+      let upstream: McpRouteUpstream;
+      let redact: string[] = [];
+      try {
+        const materialized = materializeMcpServerRegistration(server, env);
+        if (materialized.transport === "stdio") {
+          redact = Object.keys(server.transport === "stdio" ? server.envFromEnv ?? {} : {}).flatMap((name) => materialized.env?.[name] ?? []);
+          upstream = {
+            transport: "stdio",
+            command: materialized.command,
+            args: materialized.args ?? [],
+            cwd: materialized.cwd ?? cwd,
+            env: mcpServerEnvironment(env, materialized.env),
+            workspaceRoot: cwd,
+            repoRoot,
+          };
+        } else upstream = upstreamOf(materialized);
+      } catch {
+        continue; // Its own start reports the problem, as without the gateway.
+      }
+      const off = disabledTools && Object.hasOwn(disabledTools, server.name) ? disabledTools[server.name] : undefined;
+      specs.push({ server, spec: { name: server.name, upstream, ...(off?.length ? { disabledTools: off } : {}), ...(redact.length ? { redact } : {}) } });
+    }
+    if (specs.length === 0) return servers;
     let registrations: McpServerRegistration[];
     try {
-      registrations = await routes.admit(executionId, routed.map((server) => ({
-        name: server.name,
-        upstream: upstreamOf(materializeMcpServerRegistration(server, env)),
-        ...(disabledTools && Object.hasOwn(disabledTools, server.name) && disabledTools[server.name]!.length ? { disabledTools: disabledTools[server.name] } : {}),
-      })), env);
+      registrations = await routes.admit(executionId, specs.map(({ spec }) => spec), env);
     } catch (error) {
       console.warn(`[agents] ${agentId} MCP: gateway routes unavailable; connecting servers directly:`, error instanceof Error ? error.message : String(error));
       return servers;
     }
-    const byName = new Map(routed.map((server, index) => [server.name, { ...registrations[index]!, direct: server } as McpServerRegistration]));
+    const byName = new Map(specs.map(({ server }, index) => [server.name, { ...registrations[index]!, direct: server } as McpServerRegistration]));
     return servers.map((server) => byName.get(server.name) ?? server);
   }
 

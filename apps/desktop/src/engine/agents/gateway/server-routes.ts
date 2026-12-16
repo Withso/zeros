@@ -45,6 +45,7 @@ import type { McpServerRegistration } from "../types";
 import type { McpSchemaDialect } from "./capability";
 import { re2CompatibleTools } from "./re2-schema";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
+import { childProcessLauncher, McpProcessTransport, type McpProcessLauncher, type McpProcessSpec } from "./process-transport";
 
 /** The session env variable that carries an execution's route capability. */
 export const MCP_ROUTE_CAPABILITY_ENV = "ZEROS_MCP_ROUTE_CAPABILITY";
@@ -60,12 +61,16 @@ const MAX_SESSIONS_PER_ROUTE = 8;
 const MAX_SESSIONS = 512;
 const MAX_ROUTES = 1024;
 
-export type McpRouteUpstream = {
-  transport: "http" | "sse";
-  url: string;
-  /** Sent on every upstream request; also redacted from what agents read. */
-  headers?: Readonly<Record<string, string>>;
-};
+export type McpRouteUpstream =
+  | {
+      transport: "http" | "sse";
+      url: string;
+      /** Sent on every upstream request; also redacted from what agents read. */
+      headers?: Readonly<Record<string, string>>;
+    }
+  /** A command server: one process per agent connection, started when the
+   *  agent connects and stopped with the connection or the chat (D17). */
+  | ({ transport: "stdio" } & McpProcessSpec);
 
 export interface McpRouteSpec {
   /** The server's own name: the agent registration keeps it. */
@@ -73,6 +78,8 @@ export interface McpRouteSpec {
   upstream: McpRouteUpstream;
   /** Tools turned Off: hidden from tools/list and refused on tools/call. */
   disabledTools?: readonly string[];
+  /** Secret values (a command server's saved variables) to redact from what agents read. */
+  redact?: readonly string[];
 }
 
 /** What the agent gateway needs: routes for one execution, released with it. */
@@ -88,12 +95,16 @@ interface Session {
   client: Client<McpRequest, Notification, Result>;
   server?: Server<McpRequest, Notification, Result>;
   transport?: StreamableHTTPServerTransport;
+  /** A command server's process, owned by this connection. */
+  process?: McpProcessTransport;
   controller: AbortController;
   closed?: Promise<void>;
 }
 
 export interface McpServerRoutesOptions {
   fetch?: FetchLike;
+  /** Starts command servers; the engine passes its execution boundary. */
+  launchProcess?: McpProcessLauncher;
   toolListTimeoutMs?: number;
   requestTimeoutMs?: number;
   /** How long an upstream gets to connect (tests shorten it). */
@@ -270,6 +281,11 @@ export class McpServerRoutes implements McpServerRouter {
 
   private upstream(session: Session): Transport {
     const { upstream } = session.route.spec;
+    if (upstream.transport === "stdio") {
+      const launch = this.options.launchProcess ?? childProcessLauncher;
+      const signal = AbortSignal.any([session.route.controller.signal, session.controller.signal]);
+      return session.process = new McpProcessTransport(() => launch(upstream, signal));
+    }
     const fetch = this.fetch(session);
     return upstream.transport === "sse"
       ? new SSEClientTransport(new URL(upstream.url), { fetch })
@@ -335,7 +351,7 @@ export class McpServerRoutes implements McpServerRouter {
     return async (input, init) => {
       const request = new Request(input, init);
       const { upstream } = session.route.spec;
-      if (new URL(request.url).origin !== new URL(upstream.url).origin) throw failed();
+      if (upstream.transport === "stdio" || new URL(request.url).origin !== new URL(upstream.url).origin) throw failed();
       // Ending a session (DELETE) still runs after the chat's routes were withdrawn.
       const signal = request.method === "DELETE"
         ? AbortSignal.any([request.signal, AbortSignal.timeout(2_000)])
@@ -362,7 +378,8 @@ export class McpServerRoutes implements McpServerRouter {
   /** `exempt` false: no field is passed through as opaque or protocol data. */
   private redact<T>(route: Route, value: T, exempt = true): T {
     if (route.redactor === undefined) {
-      const secrets = [...new Set(Object.values(route.spec.upstream.headers ?? {})
+      const upstream = route.spec.upstream;
+      const secrets = [...new Set([...Object.values(upstream.transport === "stdio" ? {} : upstream.headers ?? {}), ...route.spec.redact ?? []]
         .flatMap((secret) => /^Bearer /i.test(secret) ? [secret, secret.slice(7)] : [secret])
         .filter((secret) => secret.length >= 8))].sort((a, b) => b.length - a.length);
       route.redactor = secrets.length ? new RegExp(secrets.map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
@@ -405,6 +422,8 @@ export class McpServerRoutes implements McpServerRouter {
       const upstream = session.client.transport;
       if (upstream instanceof StreamableHTTPClientTransport) await upstream.terminateSession().catch(() => {});
       await Promise.allSettled([session.server?.close(), session.client.close()]);
+      // A command server that never finished connecting has no client transport yet.
+      await session.process?.close();
     });
   }
 }

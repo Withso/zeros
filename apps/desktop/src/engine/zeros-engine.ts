@@ -4,6 +4,7 @@ import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } fr
 import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpServerRoutes } from "./agents/gateway/server-routes";
+import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
@@ -862,8 +863,9 @@ export class ZerosEngine {
   private readonly launchedMcp: LaunchedMcpServers;
   /** Start failures and masked output of This computer's MCP servers, for Customize. */
   private readonly mcpServerLogs = new McpServerLogs(path.join(zerosDataDir(), "logs", "mcp"));
-  /** Task 9 per-server gateway routes; listens only once a chat is routed. */
-  private readonly mcpServerRoutes = new McpServerRoutes();
+  /** Task 9 per-server gateway routes; listens only once a chat is routed.
+   *  Command servers start inside the same execution boundary as listen_url ones. */
+  private readonly mcpServerRoutes: McpServerRoutes;
   private readonly mcpProbes = new Map<string, AbortController>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
@@ -1122,6 +1124,7 @@ export class ZerosEngine {
       this.executionBoundary,
     );
     this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory, this.mcpServerLogs);
+    this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory) });
     configureSettingsOwnerLookup(getLocalWorkspaceOwnerForPath);
     // Workspace overrides are keyed by workspace id, so archive, restore and moves keep them.
     configureWorkspaceSettingsKeyLookup((checkout) => {
