@@ -82,7 +82,7 @@ import {
 } from "../../state/store";
 import { newChatId } from "../../state/chat-id";
 import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
-import { cloudPromptTurnActivity } from "./cloud-prompt-presentation";
+import { cloudPromptAccepted, cloudPromptTurnActivity } from "./cloud-prompt-presentation";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { useCloudFailureRecovery } from "./use-cloud-failure-recovery";
@@ -694,8 +694,9 @@ function AgentChatBody({
   // Recomputed per streamed chunk, but the request below re-arms only when
   // the chosen prompt itself changes.
   const titleCandidate = useMemo(
-    () => (untitled ? settledFirstPromptForTitle({ status: session.status, messages: session.messages }) : null),
-    [untitled, session.status, session.messages],
+    () => (untitled ? settledFirstPromptForTitle({ status: session.status, messages: session.messages,
+      ...(isCloudWorkspace(session.cwd) ? { accepted: (id: string) => cloudPromptAccepted(session.cloudOutbox, id) } : {}) }) : null),
+    [untitled, session.status, session.messages, session.cwd, session.cloudOutbox],
   );
   const titleMessageId = titleCandidate?.messageId ?? null;
   const titlePrompt = titleCandidate?.prompt ?? null;

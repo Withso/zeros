@@ -7,14 +7,14 @@ import { readWorkspaceMediaMetadata } from "./file-media";
 import { openBoundedFileSync, readBoundedBufferDescriptorSync } from "./bounded-read-sync";
 
 const MAX_TEXT_BYTES = 2_000_000;
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 // Legacy video payloads must opt in and fit the existing media budget below the bridge limit.
 const VIDEO_MIME: Record<string, string> = {
   ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
   ".mov": "video/quicktime", ".ogv": "video/ogg", ".mkv": "video/x-matroska",
 };
 
-const IMAGE_MIME: Record<string, string> = {
+export const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -40,6 +40,8 @@ export interface ReadFileResult {
   code?: "WORKSPACE_ROOT_UNAVAILABLE";
   /** Advisory Design classification for the viewer; write authorization is enforced separately, and Local source repair remains available. */
   designPath?: boolean;
+  /** The blob a read by blob id returned, so a caller can tell an older runtime's ordinary read apart. */
+  blobId?: string;
 }
 
 function fail(rel: string, message: string): ReadFileResult {

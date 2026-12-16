@@ -10,6 +10,7 @@ import {
   listMcpServers,
   mcpServerIdsExcludedInRepo,
   McpStoreError,
+  purgeRemovedMcpServer,
   restoreMcpServer,
   setMcpServerUsedInRepo,
   softDeleteMcpServer,
@@ -46,7 +47,7 @@ import { personalRepoRoot } from "./personal-repo";
 import { mcpServerSchema, type McpSettingsServer, type RawSettingsDoc } from "./schema";
 import { mcpMacOnlyCommand, type McpMacOnlyCommand } from "../../../shared/mcp-mac-only-command";
 
-/** Undo keeps a removed server restorable for this long; its vault entry is kept as well. */
+/** Undo keeps a removed server restorable for this long, with its vault entry; after it, purgeExpiredMcpServers deletes both. */
 export const MCP_RESTORE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_SERVERS_PER_SCOPE = 128;
 
@@ -460,6 +461,39 @@ export async function setStoredMcpUsedIn(input: z.infer<typeof mcpSetUsedInInput
   });
   store.afterWrite?.({ credentials: false });
   return { ok: true };
+}
+
+/** D50: once the restore window has passed, a removed This computer server is deleted for good, and so are its
+ *  accounts' saved keys and sign-ins in the vault. Runs under the settings lock, so no save or restore interleaves,
+ *  and must run only after the host's vault has been restored. The vault without those entries is stored durably
+ *  before the rows go: a refused write changes nothing and the next run tries again. Returns the ids deleted. */
+export async function purgeExpiredMcpServers(store: McpLocalStoreDeps, now: () => number = Date.now): Promise<string[]> {
+  const vault = store.vault();
+  return vault.exclusive(MCP_SETTINGS_LOCK, async () => {
+    const expired = listMcpServers({ includeDeleted: true }).filter(
+      (row): row is McpServerRecord & { deletedAt: string } => row.deletedAt !== null && now() - deletedAtMs(row.deletedAt) > MCP_RESTORE_WINDOW_MS,
+    );
+    if (!expired.length) return [];
+    const keys = [...new Set(expired.flatMap((row) => listMcpAccounts(row.id).map((account) => mcpAccountKey(account.id))))].sort();
+    // Each key fences OAuth refresh of its entry while it is deleted.
+    const locked = keys.reduceRight<() => Promise<string[]>>((inner, key) => () => vault.exclusive(key, inner), async () => {
+      const saved = keys.filter((key) => vault.readEntry(key) !== undefined);
+      if (saved.length) {
+        const release = store.holdVaultPersist?.();
+        try {
+          const snapshot = vault.snapshot();
+          for (const key of saved) delete snapshot[key];
+          await store.persist?.(snapshot);
+          for (const key of saved) vault.replaceEntry(key, undefined);
+        } finally {
+          release?.();
+        }
+      }
+      const db = openZerosDb();
+      return db.transaction(() => expired.filter((row) => purgeRemovedMcpServer(row.id, row.deletedAt)).map((row) => row.id))();
+    });
+    return locked();
+  });
 }
 
 const MOVE_TOOLS_UNSUPPORTED = "This server’s tool permissions can’t move to Zeros yet.";

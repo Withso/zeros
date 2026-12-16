@@ -19,6 +19,7 @@ import {
   listStoredMcpUsedIn,
   MCP_RESTORE_WINDOW_MS,
   moveStoredMcpServerToCloud,
+  purgeExpiredMcpServers,
   restoreStoredMcpServer,
   saveMcpServer,
   setStoredMcpUsedIn,
@@ -326,6 +327,75 @@ describe("Used in for This computer servers (D45, D85)", () => {
       available: true,
       repositories: [{ repoRoot: app, off: ["tracker"] }],
     });
+  });
+});
+
+describe("removed servers past the restore window (D50)", () => {
+  const removedDaysAgo = (id: string, days: number) =>
+    openZerosDb().prepare(`UPDATE mcp_servers SET deleted_at = datetime('now', ?) WHERE id = ?`).run(`-${days} days`, id);
+  const accountKeys = (id: string) => listMcpAccounts(id).map((account) => mcpAccountKey(account.id));
+
+  async function removeBoth() {
+    const notes = { credential_id: MINTED_ID, name: "notes", transport: "stdio", command: "notes-mcp", env: { NOTES_TOKEN: SECRET } };
+    await saveMcpServer({ layer: "user", previous: null, server: notes, secrets: { env: { NOTES_TOKEN: NEW_VALUE } } }, writers());
+    const keys = { files: accountKeys(FILES_ID), notes: accountKeys(MINTED_ID) };
+    await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
+    await deleteMcpServer({ layer: "user", previous: entry("notes") }, writers());
+    removedDaysAgo(FILES_ID, 31);
+    removedDaysAgo(MINTED_ID, 29);
+    return keys;
+  }
+
+  it("deletes a server removed 31 days ago with its saved keys, and keeps one removed 29 days ago restorable", async () => {
+    const keys = await removeBoth();
+    expect(keys.files).toHaveLength(1);
+    persisted = [];
+
+    expect(await purgeExpiredMcpServers(store())).toEqual([FILES_ID]);
+
+    expect(getMcpServer(FILES_ID, { includeDeleted: true })).toBeNull();
+    expect(listMcpAccounts(FILES_ID)).toEqual([]);
+    expect(vault.readEntry(keys.files[0]!)).toBeUndefined();
+    // The vault without its keys was stored durably before the row went.
+    expect(persisted).toHaveLength(1);
+    expect(Object.keys(persisted[0]!)).not.toContain(keys.files[0]);
+    expect(Object.keys(persisted[0]!)).toContain(keys.notes[0]);
+    await expect(restoreStoredMcpServer({ id: FILES_ID }, store())).rejects.toThrow("can’t be restored");
+
+    expect(vault.readEntry(keys.notes[0]!)?.env).toEqual({ NOTES_TOKEN: NEW_VALUE });
+    await restoreStoredMcpServer({ id: MINTED_ID }, store());
+    expect(getMcpServer(MINTED_ID)?.name).toBe("notes");
+    expect(resolveMcpServers().servers.map((server) => server.name).sort()).toEqual(["notes", "tracker"]);
+    expect(await purgeExpiredMcpServers(store())).toEqual([]);
+  });
+
+  it("deletes a repository's removed server the same way", async () => {
+    const server = { name: "search", transport: "http", url: "https://repo.example.test/search", auth: "header", header_name: "X-Fake", headers: { "X-Fake": SECRET } };
+    await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server, secrets: { headers: { "X-Fake": NEW_VALUE } } }, writers());
+    const row = listMcpServers().find((r) => r.repoId !== null)!;
+    const [key] = accountKeys(row.id);
+    await deleteMcpServer({ layer: "repo-local", repoRoot: app, previous: { ...server, credential_id: row.id } }, writers());
+    removedDaysAgo(row.id, 31);
+    expect(await purgeExpiredMcpServers(store())).toEqual([row.id]);
+    expect(getMcpServer(row.id, { includeDeleted: true })).toBeNull();
+    expect(vault.readEntry(key!)).toBeUndefined();
+  });
+
+  it("changes nothing when the vault can't be stored, so the next start tries again", async () => {
+    const keys = await removeBoth();
+    await expect(purgeExpiredMcpServers(store({ persist: async () => Promise.reject(new Error("refused")) }))).rejects.toThrow("refused");
+    expect(getMcpServer(FILES_ID, { includeDeleted: true })?.deletedAt).not.toBeNull();
+    expect(vault.readEntry(keys.files[0]!)?.env).toMatchObject({ FILES_TOKEN: FILES_VALUE });
+    expect(await purgeExpiredMcpServers(store())).toEqual([FILES_ID]);
+  });
+
+  it("never touches servers that are still in use", async () => {
+    const [key] = accountKeys(FILES_ID);
+    openZerosDb().prepare(`UPDATE mcp_servers SET created_at = datetime('now', '-90 days')`).run();
+    expect(await purgeExpiredMcpServers(store())).toEqual([]);
+    expect(listMcpServers().map((row) => row.name).sort()).toEqual(["files", "tracker"]);
+    expect(vault.readEntry(key!)).toBeDefined();
+    expect(persisted).toEqual([]);
   });
 });
 

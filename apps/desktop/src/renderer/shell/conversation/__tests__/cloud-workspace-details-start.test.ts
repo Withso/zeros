@@ -73,3 +73,12 @@ describe("a failed cloud workspace's details", () => {
     expect(card(failed("sandbox_missing"))).not.toContain("Start workspace");
   });
 });
+
+it("links a cloud workspace's setup result to its saved output only when it can be read", () => {
+  const workspace = { ...failed(""), status: "ready" as const, setup: { state: "failed" as const, startedAt: 1, finishedAt: 2, exitCode: 1 } };
+  const render = (onViewSetupLog?: () => void) => renderToStaticMarkup(createElement(CloudWorkspaceDetailsCard,
+    { workspace, statusLabel: "Running", resources: null, changing: false, onChange: vi.fn(), onViewSetupLog }));
+  expect(render(vi.fn())).toMatch(/Failed<\/span><button[^>]*>View setup log<\/button>/);
+  expect(render()).not.toContain("View setup log");
+  expect(render()).toContain("Failed");
+});

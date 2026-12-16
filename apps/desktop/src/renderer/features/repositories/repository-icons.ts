@@ -23,6 +23,13 @@ import {
 import type { Project } from "../../state/projects-store";
 import { repositoryOriginKey } from "../../state/project-identity";
 import { isCloudOwnedSlug, isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import {
+  cloudRepositoryOfSlug,
+  loadSharedRepositoryIcons,
+  sharedRepositoryIcon,
+  sharedRepositoryIconsVersion,
+  subscribeSharedRepositoryIcons,
+} from "./shared-repository-icons";
 
 const STORAGE_KEY = "repository-icons-v1";
 // When each choice was set, by the same key. Choices set before this existed have none.
@@ -207,6 +214,8 @@ export interface RepositoryIconSelection {
   choice: RepositoryIconChoice | null;
   /** The choice belongs to a Local clone of the same repository. */
   inherited: boolean;
+  /** The organization's owners or admins set it for every member. */
+  shared?: true;
 }
 
 interface RepositoryIconIndex {
@@ -261,11 +270,16 @@ function selectRepositoryIcon(
   if (!isCloudIconOwner(project) || index.noBorrow.has(key)) return NO_SELECTION;
   const origin = repositoryOriginKey(project.originUrl);
   const borrowed = origin ? index.local.get(origin) : undefined;
-  return borrowed ? { choice: borrowed, inherited: true } : NO_SELECTION;
+  if (borrowed) return { choice: borrowed, inherited: true };
+  const cloud = cloudRepositoryOfSlug(project.repoSlug);
+  const shared = cloud ? sharedRepositoryIcon(cloud.organizationId, cloud.repository) : null;
+  return shared ? { choice: shared, inherited: false, shared: true } : NO_SELECTION;
 }
 
 /** A project's own choice; a cloud repository without one borrows the latest
- * choice set on a Local clone of the same repository. Local clones never share. */
+ * choice set on a Local clone of the same repository, else uses the icon its
+ * organization set for everyone. "Use automatic" opts out of both. Local
+ * clones never share. */
 export function resolveRepositoryIcon(
   project: IconOwner,
   projects: readonly IconOwner[] = registeredProjects,
@@ -275,6 +289,11 @@ export function resolveRepositoryIcon(
 
 export function useRepositoryIconSelection(project: IconOwner): RepositoryIconSelection {
   const version = useSyncExternalStore(subscribeChoiceVersion, readChoiceVersion, readChoiceVersion);
+  useSyncExternalStore(subscribeSharedRepositoryIcons, sharedRepositoryIconsVersion, sharedRepositoryIconsVersion);
+  const organizationId = cloudRepositoryOfSlug(project.repoSlug)?.organizationId ?? null;
+  useEffect(() => {
+    if (organizationId) void loadSharedRepositoryIcons(organizationId);
+  }, [organizationId]);
   return selectRepositoryIcon(project, registeredProjects, version);
 }
 

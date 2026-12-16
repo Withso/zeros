@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { ImageUp, RotateCw, Search } from "lucide-react";
 
@@ -37,6 +37,14 @@ import {
 } from "../shared/ui/primitives/tabs";
 import { toast } from "../shared/ui/primitives/elements";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { Switch } from "../shared/ui/primitives/switch";
+import {
+  cloudRepositoryOfSlug,
+  MAX_SHARED_ICON_UPLOAD_CHARS,
+  saveSharedRepositoryIcon,
+  useSharedRepositoryIcons,
+} from "../features/repositories/shared-repository-icons";
+import { getTeamStoreState, subscribeOrganizationSnapshots } from "../features/team/team-store";
 
 const MAX_UPLOAD_BYTES = 5_000_000;
 const MAX_STORED_EDGE = 256;
@@ -115,8 +123,22 @@ export function RepositoryIconDialog({
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const iconListRef = useRef<HTMLDivElement | null>(null);
-  const { choice, inherited } = useRepositoryIconSelection(project);
+  const { choice, inherited, shared: chosenForEveryone } = useRepositoryIconSelection(project);
   const plainFolder = project.isGitRepository === false;
+  // A cloud repository's owners and admins may set its icon for everyone.
+  const cloud = cloudRepositoryOfSlug(project.repoSlug);
+  const shared = useSharedRepositoryIcons(cloud?.organizationId, open);
+  const readOrganizationName = () =>
+    (getTeamStoreState().me?.organizations ?? []).find(
+      (organization) => organization.id === cloud?.organizationId,
+    )?.name;
+  const organizationName = useSyncExternalStore(subscribeOrganizationSnapshots, readOrganizationName, readOrganizationName);
+  const sharedIcon = cloud ? shared?.icons.get(cloud.repository.toLowerCase()) ?? null : null;
+  const canShare = !!cloud && !!shared?.canEdit && !!organizationName;
+  const [forEveryone, setForEveryone] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const sharing = canShare && forEveryone;
+  const current = sharing ? sharedIcon : choice;
   const automatic = useAutomaticRepositoryIcon(
     project.repoRoot,
     project.originUrl,
@@ -130,6 +152,27 @@ export function RepositoryIconDialog({
       setUploading(false);
     }
   }, [open]);
+
+  // Opens on for a repository whose icon is already set for everyone.
+  const sharedOnOpen = !!sharedIcon;
+  useEffect(() => {
+    if (open) setForEveryone(sharedOnOpen);
+  }, [open, sharedOnOpen]);
+
+  const saveForEveryone = async (next: RepositoryIconChoice | null) => {
+    if (!cloud || saving) return;
+    setSaving(true);
+    try {
+      await saveSharedRepositoryIcon(cloud.organizationId, cloud.repository, next);
+      // The person setting it sees what everyone sees.
+      if (!inherited) setRepositoryIconChoice(project.repoRoot, null);
+      onOpenChange(false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Couldn't save the icon for everyone.");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   // On open (Icons tab), bring the current selection into view — it can sit far
   // down the scroll list. Scroll only, so the autofocused search keeps focus;
@@ -167,6 +210,14 @@ export function RepositoryIconDialog({
   }, [query]);
 
   const choose = (next: RepositoryIconChoice) => {
+    if (sharing) {
+      if (next.kind === "upload" && next.dataUrl.length > MAX_SHARED_ICON_UPLOAD_CHARS) {
+        toast.error("That image is too large to share. Choose a smaller or simpler image, or an icon.");
+        return;
+      }
+      void saveForEveryone(next);
+      return;
+    }
     setRepositoryIconChoice(project.repoRoot, next);
     onOpenChange(false);
   };
@@ -201,6 +252,24 @@ export function RepositoryIconDialog({
         </DialogHeader>
 
         <DialogBody className="gap-0 overflow-y-auto">
+          {canShare && (
+            <div className="border-border1 flex items-center justify-between gap-4 border-b pb-3">
+              <label htmlFor="repository-icon-for-everyone" className="min-w-0">
+                <span className="text-fg1 block text-xs font-medium">
+                  For everyone in {organizationName}
+                </span>
+                <span className="text-fg2 block text-xs">
+                  Members see this icon unless they choose their own.
+                </span>
+              </label>
+              <Switch
+                id="repository-icon-for-everyone"
+                checked={forEveryone}
+                disabled={saving}
+                onCheckedChange={setForEveryone}
+              />
+            </div>
+          )}
           <Tabs value={tab} onValueChange={setTab} className="min-h-0">
             <TabsList
               aria-label="Icon source"
@@ -239,7 +308,7 @@ export function RepositoryIconDialog({
                 >
                   {filteredIcons.map((icon) => {
                     const selected =
-                      choice?.kind === "lucide" && choice.value === icon.name;
+                      current?.kind === "lucide" && current.value === icon.name;
                     return (
                       <Tooltip key={icon.name} label={icon.label}>
                         <button
@@ -262,7 +331,7 @@ export function RepositoryIconDialog({
                   })}
                   {filteredEmojis.map((emoji) => {
                     const selected =
-                      choice?.kind === "emoji" && choice.value === emoji.value;
+                      current?.kind === "emoji" && current.value === emoji.value;
                     return (
                       <Tooltip key={emoji.value} label={emoji.label}>
                         <button
@@ -296,7 +365,7 @@ export function RepositoryIconDialog({
               <div className="flex flex-col items-center pt-6 text-center">
                 <RepositoryIconGraphic
                   choice={
-                    inherited ? choice : plainFolder ? { kind: "lucide", value: "folder" } : null
+                    inherited || chosenForEveryone ? choice : plainFolder ? { kind: "lucide", value: "folder" } : null
                   }
                   automatic={automatic}
                   name={name}
@@ -307,11 +376,13 @@ export function RepositoryIconDialog({
                     ? "Folder"
                     : inherited
                       ? "Using this repository's icon from this Mac"
+                      : chosenForEveryone
+                      ? `Set for everyone${organizationName ? ` in ${organizationName}` : ""}`
                       : automatic.loading || automatic.refreshing
                       ? "Finding repository icon…"
                       : automaticRepositoryIconLabel(automatic.source)}
                 </span>
-                {!plainFolder && !inherited && automatic.source?.kind === "repository-file" && (
+                {!plainFolder && !inherited && !chosenForEveryone && automatic.source?.kind === "repository-file" && (
                   <code className="text-fg3 text-3xxs mt-2 max-w-full truncate">
                     {automatic.source.path}
                   </code>
@@ -329,11 +400,16 @@ export function RepositoryIconDialog({
                   )}
                 </p>
                 <div className="mt-3 flex items-center gap-2">
-                  {choice && (
+                  {(sharing ? sharedIcon : choice) && (
                     <Button
                       type="button"
                       variant="secondary"
+                      disabled={saving}
                       onClick={() => {
+                        if (sharing) {
+                          void saveForEveryone(null);
+                          return;
+                        }
                         chooseAutomaticRepositoryIcon(project);
                         onOpenChange(false);
                       }}

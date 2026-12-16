@@ -11,8 +11,10 @@ export interface CommandOptions {
   maxBuffer?: number;
   timeout?: number;
   allowExitCodes?: number[];
+  /** Keep stdout as bytes (`bytes`), for a blob that is not text. */
+  binary?: boolean;
 }
-export interface CommandResult { stdout: string; code: number }
+export interface CommandResult { stdout: string; code: number; bytes?: Buffer }
 export type CommandRunner = (program: "git" | "gh", args: string[], options?: CommandOptions) => Promise<CommandResult>;
 
 /** Why a Git command failed, as a closed detail. Raw Git output never leaves the worker. */
@@ -64,10 +66,11 @@ export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): Comm
     const env = operation ? workerChildEnvironment(undefined, mergeGitEnvironment(wiring, operation.git), {}, operation.zeros) : workerChildEnvironment(undefined, wiring);
     env.GIT_TERMINAL_PROMPT = "0"; env.GIT_EDITOR = "true";
     if (options.readOnly) env.GIT_OPTIONAL_LOCKS = "0";
-    const child = execFile(program, args, { cwd, env, encoding: "utf8", timeout: options.timeout ?? 30_000,
-      maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+    const child = execFile(program, args, { cwd, env, encoding: "buffer", timeout: options.timeout ?? 30_000,
+      maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024 }, (error, output, errorOutput) => {
       const code = error && typeof error.code === "number" ? error.code : error ? -1 : 0;
-      if (!error || options.allowExitCodes?.includes(code)) resolve({ stdout, code });
+      const stdout = options.binary ? "" : output.toString("utf8"), stderr = errorOutput.toString("utf8");
+      if (!error || options.allowExitCodes?.includes(code)) resolve({ stdout, code, ...(options.binary ? { bytes: output } : {}) });
       else if (program === "git" && /^(?:Author|Committer) identity unknown$|^fatal: (?:empty ident name|no email was given|unable to auto-detect email address)/m.test(stderr))
         reject(new WorkspaceError("GIT_IDENTITY_REQUIRED", "Reconnect GitHub in Zeros to configure your commit identity, or set a repository-local Git identity."));
       else if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") reject(new WorkspaceError("GIT_OUTPUT_TOO_LARGE", "This result is too large. Select a file to view its changes."));

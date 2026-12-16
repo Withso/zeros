@@ -13,10 +13,10 @@ import { Tabs, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
-import { requestUserSettingsSection } from "../../features/settings/settings-navigation";
+import { requestProviderSettings, requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
-import { createTrayState } from "./create-tray";
+import { connectCloudAgentMessage, createTrayState } from "./create-tray";
 import { recordCloudProjectAccess } from "./cloud-project-access";
 
 import {
@@ -122,7 +122,7 @@ import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
 import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts } from "../../state/create-composer-drafts";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
 import { CreateAttachmentPreviewPanel } from "./create-attachment-preview-panel";
-import { cloudCreateConfiguration, useCloudCreateAgents } from "./cloud-create-agents";
+import { cloudCreateConfiguration, missingCloudAgent, useCloudCreateAgents } from "./cloud-create-agents";
 
 interface DispatcherPageProps {
   /** Retained Home surfaces stay mounted. Gate effects and selection resets to
@@ -325,6 +325,7 @@ function ActiveDispatcherPage({
   const computerIdentity = cloud.computerOwner ? JSON.parse(cloud.computerOwner) as [string, string] : null;
   // The Cloud side offers what the organization's cloud runs (its connected cloud logins), never this Mac's logins.
   const cloudAgents = useCloudCreateAgents(computerIdentity?.[0] ?? null, computerIdentity?.[1] ?? null, active && placement === "cloud", agents);
+  const missingAgent = placement === "cloud" ? missingCloudAgent(cloudAgents, composerConfiguration?.selection.agentId) : null;
   // An owner with no cloud of its own (the device entry, or a default organization
   // without cloud) keeps a device draft on its cloud side so the prompt survives a flip.
   const personalHome = Boolean(unified && cloud.organization && !cloud.cloudOrganization);
@@ -401,6 +402,7 @@ function ActiveDispatcherPage({
 
   const handleCreateCloud = async (payload?: DispatcherCreatePayload) => {
     if (!active || !cloud.computerRepository || cloud.reason || !cloud.organization || createInFlight.current) return;
+    if (missingCloudAgent(cloudAgents, payload?.selection?.agentId)) return;
     const currentOrganization = getActiveOrganizationSnapshot();
     if (!currentOrganization || cloudOrganizationFor(currentOrganization)?.id !== cloud.organization.id || !canCreateWorkspaceIn(currentOrganization, "cloud")) return;
     const creationGeneration = getOrganizationStoreGeneration();
@@ -811,6 +813,7 @@ function ActiveDispatcherPage({
     canManageComputer: cloud.canManageComputer,
     readyCopyBuilding: cloud.computerMode && cloud.computerRepository?.readyCopy === "building",
     ...(cloud.computerMode && cloud.computerRepository?.connection ? { connectionState: cloud.computerRepository.connection } : {}),
+    ...(missingAgent ? { missingAgent: { agent: missingAgent.name, organization: projectOwner && !projectOwner.isPersonal ? projectOwner.name || null : null } } : {}),
   }) : null;
   const trayAction = tray?.action === "cloud-computer-settings"
     ? { label: "Open Cloud Computer settings", onClick: openCloudComputerSettings, onIntent: cloud.warmComputer }
@@ -818,6 +821,8 @@ function ActiveDispatcherPage({
       ? { label: "Manage repositories", onClick: openManageRepositories }
       : tray?.action === "github-settings"
         ? { label: "Open GitHub settings", onClick: openManageRepositories }
+      : tray?.action === "agent-settings" && missingAgent
+        ? { label: "Connect", onClick: () => { requestProviderSettings(missingAgent.id); dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" }); } }
       : tray?.action === "sign-in"
         ? { label: "Sign in", onClick: () => void auth?.startBrowserSignIn().then(result => { if (!result.ok) toast.error(result.error ?? "Couldn't start sign-in."); }) }
       : null;
@@ -1035,6 +1040,9 @@ function ActiveDispatcherPage({
           {!unified && placementReason && !cloud.checking && (cloud.computerRequired
             ? <CloudComputerV2CreateNotice required reason={cloud.computerReason} canManage={cloud.canManageComputer} warm={cloud.warmComputer} />
             : <p className="text-fg3 mb-2 px-2 text-xs" role="status">{placementReason}</p>)}
+          {!unified && !placementReason && missingAgent && (
+            <p className="text-fg3 mb-2 px-2 text-xs" role="status">{connectCloudAgentMessage(missingAgent.name, null)}</p>
+          )}
           <section aria-label="Workspace prompt" onPointerEnter={cloud.warm} onFocus={cloud.warm} onKeyDown={cloud.warmAccess}>
             <ComposerTray message={tray?.message ?? null} action={trayAction}>
             <DispatcherComposer
@@ -1055,7 +1063,7 @@ function ActiveDispatcherPage({
               originUrl={cloud.computerRepository ? `https://github.com/${cloud.computerRepository.owner}/${cloud.computerRepository.name}.git` : selectedProject?.originUrl ?? null}
               onCreate={handleCreate}
               busy={busy}
-              disabled={(!selectedProject && !cloud.computerRepository) || Boolean(placementReason)}
+              disabled={(!selectedProject && !cloud.computerRepository) || Boolean(placementReason) || Boolean(missingAgent)}
               permissionModes={placement !== "cloud"}
               allowAdditionalDirectories={placement === "local"}
             />

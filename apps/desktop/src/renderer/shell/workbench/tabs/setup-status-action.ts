@@ -8,7 +8,10 @@ export function setupStatusAction(input: {
   state: WorkspaceSetupInfo["state"];
   hasLog: boolean;
   hasCommand: boolean | undefined;
+  /** False in cloud: its worker serves the saved output but runs setup only when the workspace is created. */
+  canRun?: boolean;
 }): "stop" | "rerun" | null {
+  if (input.canRun === false) return null;
   if (input.state === "running") return "stop";
   if (!input.hasLog || !input.hasCommand) return null;
   return "rerun";

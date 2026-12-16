@@ -38,7 +38,9 @@ export class FileService {
     this.scope.assertId(params.workspaceId);
     for (const name of ["cwd", "folder", "repoRoot"]) if (params[name] !== undefined) this.scope.folder(params[name]);
     switch (op) {
-      case "file.read": return this.read(typeof params.path === "string" ? params.path : "", params.includeVideo === true, params.streamMedia === true);
+      case "file.read":
+        if (params.blob !== undefined) return this.readBlob(params.path, params.blob);
+        return this.read(typeof params.path === "string" ? params.path : "", params.includeVideo === true, params.streamMedia === true);
       case "file.readRange": return this.readRange(params);
       case "file.write": {
         if (typeof params.content !== "string") throw new WorkspaceError("VALIDATION_FAILED", "File content must be text.");
@@ -74,6 +76,22 @@ export class FileService {
   }
 
   private isFilePath(path: string): boolean { try { this.scope.path(path); return true; } catch { return false; } }
+
+  /** An image as Git stored it (one side of a Changes comparison), by blob id. */
+  private async readBlob(input: unknown, blob: unknown): Promise<unknown> {
+    const path = this.scope.relative(input), mime = IMAGE_TYPES[extname(path).toLowerCase()];
+    if (!mime) throw new WorkspaceError("VALIDATION_FAILED", "Only an image can be read from Git.");
+    if (typeof blob !== "string" || !/^[0-9a-f]{7,64}$/.test(blob)) throw new WorkspaceError("VALIDATION_FAILED", "Invalid Git object.");
+    const object = `${blob}^{blob}`;
+    let size: number;
+    try { size = Number((await this.run("git", ["cat-file", "-s", object], { readOnly: true })).stdout.trim()); }
+    catch { return { kind: "error", path, bytes: 0, error: "This version isn't stored in Git." }; }
+    if (!Number.isSafeInteger(size)) return { kind: "error", path, bytes: 0, error: "This version isn't stored in Git." };
+    if (size > IMAGE_LIMIT) return { kind: "too-large", path, bytes: size };
+    const oid = (await this.run("git", ["rev-parse", "--verify", object], { readOnly: true })).stdout.trim();
+    const { bytes = Buffer.alloc(0) } = await this.run("git", ["cat-file", "blob", oid], { readOnly: true, binary: true, maxBuffer: IMAGE_LIMIT + 1 });
+    return { kind: "image", path, bytes: bytes.length, dataUrl: `data:${mime};base64,${bytes.toString("base64")}`, blobId: oid };
+  }
 
   private async read(input: string, includeVideo = false, streamMedia = false): Promise<unknown> {
     let path = input;

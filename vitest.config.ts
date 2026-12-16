@@ -45,6 +45,7 @@ export default defineConfig({
       "apps/desktop/electron/ipc/commands/__tests__/**/*.test.ts",
       // App log store: repeat coalescing (storm dedup) in apps/desktop/electron/log-store.ts.
       "apps/desktop/electron/__tests__/**/*.test.ts",
+      "apps/relay/test/**/*.test.ts",
       // Gate 2 remote hosts: the SSH carrier, its fixtures and the fixture journey.
       "apps/desktop/electron/remote-hosts/__tests__/**/*.test.ts",
       // Shell, conversation, terminal, PR, and workbench behavior.

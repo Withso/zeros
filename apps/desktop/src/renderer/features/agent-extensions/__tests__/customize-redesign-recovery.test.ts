@@ -374,7 +374,7 @@ describe("member choices and repository views in the redesign", () => {
     ]);
   });
 
-  it("a member turns a shared server off for themselves, and admins keep its Used in (Cust-MCP-Roles #2)", async () => {
+  it("a member turns a shared server off for themselves and reads its Used in (D72 A)", async () => {
     setSetting(`customize:view:${ORG}`, "org");
     await render();
     await act(async () => rowButton("notion").click());
@@ -384,7 +384,23 @@ describe("member choices and repository views in the redesign", () => {
     await act(async () => use.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
     await flush();
     expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
-    expect(host.querySelector("[role='dialog'] button[aria-label^='Used in']")).toBeNull();
+    expect((await openUsedIn(host)).map((box) => [box.checked, box.disabled]))
+      .toEqual([[true, true], [true, true]]);
+  });
+
+  it("an admin turns a shared server off for their own chats only (Q5 A, D82 A)", async () => {
+    fixture.role = "admin";
+    fixture.rows = fixture.rows.map((row) => ({ ...(row as object), canEdit: true }));
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await act(async () => rowButton("notion").click());
+    await flush();
+    const use = drawerSection(host, "Use")!;
+    expect([...use.querySelectorAll('[role="switch"]')].map((node) => node.getAttribute("aria-label")))
+      .toEqual(["Use notion", "Share notion with everyone"]);
+    await act(async () => use.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use notion"]')!.click());
+    await flush();
+    expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
   });
 
   it.each([["member", false], ["admin", true]])("ends the organization list with Add a shared server for an admin (%s, Cust-MCP-Scope #3)", async (role, shown) => {

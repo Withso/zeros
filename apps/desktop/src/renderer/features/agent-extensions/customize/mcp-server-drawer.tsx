@@ -212,9 +212,10 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // planes before this choice send no `required`.
   const required = shared && row.cloud?.required === true;
   const fixedOn = required && !row.canEdit && enabled;
-  // Members don't see Used in: admins choose it (Cust-MCP-Roles #2).
   const member = shared && !row.canEdit;
-  const cloudUsedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined && !member ? row.cloud.usedIn.excluded : null;
+  // Admins choose Used in; members read it, so they know where it is not
+  // used (D72 A).
+  const cloudUsedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
   // This computer: the repositories on this Mac, read from the Local engine (D45, D85).
   const thisComputerUsedIn = row.storage === "local" ? localUsedIn : null;
   const usedIn = cloudUsedIn !== null || thisComputerUsedIn !== null;
@@ -293,10 +294,6 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     </SettingsRow>
   ) : null;
   const usedInFirst = memberUse && row.canEdit;
-  // An admin shares it with members instead of a Use of their own; theirs
-  // stays only while they have it off, so they can turn it on again
-  // (Cust-MCP-Roles #1).
-  const ownUse = memberUse && (!row.canEdit || !!row.memberOff);
   // When the tools were read, shown in place of their count.
   const now = useMemo(() => Date.now(), [toolsUpdatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
   const toolsUpdated = toolsUpdatedText(toolsUpdatedAt, now);
@@ -466,10 +463,12 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             <SettingsList>
               {memberUse ? (
                 <>
-                  {ownUse ? <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
+                  {/* Everyone, admins included, has their own Use; an admin's
+                      Share with members sits under it (Q5 A, D82 A). */}
+                  <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
                     hint={required && !row.canEdit ? `Required by ${organizationName ?? "your organization"} admins`
                       : !enabled && !row.canEdit ? "An admin turned it off for everyone."
-                        : row.memberOff ? "Off for you" : "Agents get its tools in new chats"}>
+                        : row.memberOff ? "Off for you" : row.canEdit ? "For your own chats" : "Agents get its tools in new chats"}>
                     {fixedOn ? (
                       // Admins require it (Cust-MCP-Roles #2): a fixed On, not a switch that never moves.
                       <span className="text-fg2 inline-flex items-center gap-1 text-xs leading-4.5" data-mcp-required="">
@@ -479,7 +478,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                       <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
                         onCheckedChange={actions.onUse} />
                     )}
-                  </SettingsRow> : null}
+                  </SettingsRow>
                   {row.canEdit ? (
                     <SettingsRow htmlFor={`share-${row.key}`} label="Share with members"
                       hint={enabled ? `Everyone in ${organizationName ?? "your organization"} gets it in new chats` : "Off for everyone"}>

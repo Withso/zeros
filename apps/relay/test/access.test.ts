@@ -1,0 +1,115 @@
+import { it, expect } from "vitest";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { issueCertificate } from "../../../packages/protocol/src/relay/credentials";
+import { id, key, mf, start, ticket, register } from "./harness";
+import { signed, request, open, setup, inspect } from "./client";
+it("accepts only a fresh host proof and a published signed pass, then revokes it across restart", async () => {
+  const { host, book, publish, proof, roomId } = await setup();
+  expect((await request("/host", proof)).status).toBe(401);
+  const pass = book.issue("session", Date.now());
+  expect((await request("/stream", pass)).status).toBe(403);
+  await publish(pass);
+  for (const altered of [
+    { ...pass, exp: pass.exp + 1 },
+    { ...pass, passId: id() },
+    { ...pass, extra: true },
+    { ...pass, roomId: id() },
+  ]) {
+    expect((await request("/stream", altered)).status).toBe(401);
+  }
+  const cert = issueCertificate(
+    signed(ed25519.keygen()),
+    { roomId, environment: "dev" },
+    1,
+    key(),
+    Date.now(),
+  );
+  host.send({ kind: "certificate", certificate: cert });
+  expect(await host.json()).toEqual({ kind: "stored", generation: 1 });
+  expect(await (await request("/certificate", pass)).json()).toEqual(cert);
+  const controller = await open("/stream", pass);
+  expect(await controller.json()).toMatchObject({ kind: "stream" });
+  expect(await host.json()).toMatchObject({
+    kind: "stream",
+    passId: pass.passId,
+  });
+  host.send({ kind: "revoke", passId: pass.passId });
+  expect(await controller.json()).toMatchObject({
+    kind: "relay-notice",
+    code: "pass-revoked",
+  });
+  expect(await host.json()).toMatchObject({ kind: "revoked" });
+  expect((await request("/certificate", pass)).status).toBe(403);
+  host.socket.close();
+  await mf.dispose();
+  await start();
+  expect((await request("/stream", pass)).status).toBe(403);
+});
+
+const day = 86400000;
+it("retains an idle room until its last live reentry expiry and then releases the owner slot", async () => {
+  const { roomId, host, publish, book, owner, headers } = await setup();
+  const room = await inspect(roomId);
+  const live = await publish(
+    book.issue("reentry", Date.now(), Date.now() + 50 * day),
+  );
+  const later = await publish(book.issue("reentry", Date.now()));
+  await expect
+    .poll(async () => (await room.inspect()).deadline)
+    .toBe(later.exp);
+  host.send({ kind: "revoke", passId: later.passId });
+  await host.json();
+  await expect.poll(async () => (await room.inspect()).deadline).toBe(live.exp);
+  host.socket.close();
+  await expect.poll(async () => (await room.inspect()).connections).toBe(0);
+  await room.age(31 * day);
+  await expect.poll(async () => (await room.inspect()).deadline).toBe(live.exp);
+  expect(await register(headers)).toBe(204);
+  const a = await ticket(owner);
+  await register(a.headers);
+  const idle = await inspect(a.roomId);
+  await idle.age(31 * day);
+  await expect.poll(async () => (await idle.inspect()).binding).toBeUndefined();
+  expect(await register(a.headers)).toBe(401);
+  await ticket(owner);
+  await ticket(owner);
+});
+
+it("blocks an old host after replacement and removes all passes on owner deletion", async () => {
+  const a = await setup();
+  const pass = await a.publish(a.book.issue("session", Date.now()));
+  const c = await open("/stream", pass);
+  await c.json();
+  await a.host.json();
+  const next = await a.connect();
+  expect(await c.json()).toMatchObject({ code: "replaced" });
+  expect(await a.host.json()).toMatchObject({ code: "replaced" });
+  expect(await a.ledger.remove(a.owner, a.roomId, a.slot)).toBe(true);
+  expect(await next.host.json()).toMatchObject({ code: "pass-revoked" });
+  expect((await request("/stream", pass)).status).toBe(401);
+});
+
+it.each(["pairing", "reentry"] as const)(
+  "counts %s uses through a restart and limits simultaneous attempts",
+  async (scope) => {
+    const a = await setup();
+    const pass = await a.publish(a.book.issue(scope, Date.now()));
+    const limit = scope === "pairing" ? 4 : 6;
+    for (let i = 0; i < limit; i++) {
+      const c = await open("/stream", pass);
+      await c.json();
+      if (i === 0) expect((await request("/stream", pass)).status).toBe(409);
+      c.socket.close();
+      const room = await inspect(a.roomId);
+      await expect.poll(async () => (await room.inspect()).connections).toBe(1);
+    }
+    a.host.socket.close();
+    await mf.dispose();
+    await start();
+    await a.connect();
+    expect((await request("/stream", pass)).status).toBe(
+      scope === "pairing" ? 403 : 429,
+    );
+  },
+  15000,
+);

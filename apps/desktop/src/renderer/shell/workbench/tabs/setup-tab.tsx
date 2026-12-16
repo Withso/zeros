@@ -551,7 +551,8 @@ function WorkspaceSetup({
 
   const state = info?.state ?? null;
   const hasLog = !!info && info.log.length > 0;
-  const action = setupStatusAction({ state, hasLog, hasCommand: info?.hasCommand });
+  const canRun = parseCloudWorkspaceKey(workspaceId) === null;
+  const action = setupStatusAction({ state, hasLog, hasCommand: info?.hasCommand, canRun });
   const outcome: SetupOutcome | null = isSetupOutcome(state) ? state : null;
 
   // A NEW run resets this workspace's badge dismissal — its outcome deserves
@@ -611,11 +612,11 @@ function WorkspaceSetup({
             <SetupLastRunEmpty
               outcome={outcome}
               busy={busy}
-              onRun={run}
+              onRun={canRun ? run : undefined}
               onFix={() => onAskAgent(buildFixSetupPrompt({ command: info.command, log: "" }))}
             />
           ) : (
-            <SetupRunEmpty busy={busy} onRun={run} />
+            <SetupRunEmpty busy={busy} onRun={canRun ? run : undefined} />
           )}
         </div>
       )}
@@ -800,11 +801,11 @@ function SetupEmptyLayout({
 
 /** "Run setup" empty state — a setup script exists but nothing has run yet
  *  this session and no prior result is on record. */
-function SetupRunEmpty({ busy, onRun }: { busy: boolean; onRun: () => void }) {
+function SetupRunEmpty({ busy, onRun }: { busy: boolean; onRun?: () => void }) {
   return (
     <SetupEmptyLayout
       icon={SquarePlay}
-      action={
+      action={onRun ? (
         <Button
           variant="secondary"
           disabled={busy}
@@ -812,8 +813,8 @@ function SetupRunEmpty({ busy, onRun }: { busy: boolean; onRun: () => void }) {
         >
           Run setup
         </Button>
-      }
-      description="Run the setup script."
+      ) : null}
+      description={onRun ? "Run the setup script." : "Setup runs when the workspace is created."}
     />
   );
 }
@@ -834,7 +835,8 @@ function SetupLastRunEmpty({
 }: {
   outcome: SetupOutcome;
   busy: boolean;
-  onRun: () => void;
+  /** Omitted where setup cannot be run again (cloud). */
+  onRun?: () => void;
   onFix: () => void;
 }) {
   return (
@@ -842,14 +844,16 @@ function SetupLastRunEmpty({
       icon={SquarePlay}
       action={
         <Inline gap={2} align="center">
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={() => onRun()}
-          >
-            <RotateCw />
-            Run setup again
-          </Button>
+          {onRun && (
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => onRun()}
+            >
+              <RotateCw />
+              Run setup again
+            </Button>
+          )}
           {outcome === "failed" && (
             <Button variant="secondary" onClick={() => onFix()}>
               Fix with agent

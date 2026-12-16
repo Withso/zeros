@@ -763,7 +763,34 @@ export async function checkSidebarCloudRowStop({ page, check, harnessBase }) {
   check("A running cloud row's menu restarts and stops it as the header does; stopped and Local rows offer neither", true);
 }
 
+/** Shell-States #9: at the smallest window (840×700) the sidebar sits at its
+ *  220 floor and the island keeps the chat's 360 plus the side column. */
+export async function checkSidebarSmallestWindow({ page, check, harnessBase }) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 840, height: 700 });
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  await expect.poll(async () => Math.round((await page.locator("[data-sidebar-column]").boundingBox()).width)).toBe(220);
+  // Nothing hides by itself: with the side column shown, it keeps its 200
+  // floor beside the chat's 360.
+  const showPanel = page.getByRole("button", { name: "Show design panel", exact: true });
+  if (await showPanel.isVisible()) await showPanel.click();
+  const side = page.locator("[data-workbench-body]").filter({ visible: true }).first();
+  await expect(side).toBeVisible();
+  const island = await page.locator("[data-island-panel]").boundingBox();
+  const sideBox = await side.boundingBox();
+  expect(sideBox.width).toBeGreaterThanOrEqual(200);
+  expect(sideBox.x - island.x).toBeGreaterThanOrEqual(360);
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/smallest-840.png` });
+  // A wider window gives the sidebar back its saved width.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect.poll(async () => Math.round((await page.locator("[data-sidebar-column]").boundingBox()).width)).toBe(256);
+  if (viewport) await page.setViewportSize(viewport);
+  check("At the smallest window the sidebar narrows to 220 and the island keeps the chat and side column; wider windows restore 256", true);
+}
+
 export const appSidebarRegressionChecks = [
+  checkSidebarSmallestWindow,
   checkSidebarNarrowHeader,
   checkSidebarDelayedInternalEligibility,
   checkSidebarCachedInternalEligibility,
