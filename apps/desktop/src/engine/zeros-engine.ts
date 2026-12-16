@@ -1,6 +1,7 @@
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
+import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpServerRoutes } from "./agents/gateway/server-routes";
 import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
@@ -860,6 +861,8 @@ export class ZerosEngine {
   });
   private vaultTransactionCount = 0;
   private readonly launchedMcp: LaunchedMcpServers;
+  /** Start failures and masked output of This computer's MCP servers, for Customize. */
+  private readonly mcpServerLogs = new McpServerLogs(path.join(zerosDataDir(), "logs", "mcp"));
   /** Task 9 per-server gateway routes; listens only once a chat is routed.
    *  Command servers start inside the same execution boundary as listen_url ones. */
   private readonly mcpServerRoutes: McpServerRoutes;
@@ -1120,7 +1123,7 @@ export class ZerosEngine {
     const repoTaskBoundaryFactory = createRepoTaskBoundaryFactory(
       this.executionBoundary,
     );
-    this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory);
+    this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory, this.mcpServerLogs);
     this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory) });
     configureSettingsOwnerLookup(getLocalWorkspaceOwnerForPath);
     // Workspace overrides are keyed by workspace id, so archive, restore and moves keep them.
@@ -1306,6 +1309,7 @@ export class ZerosEngine {
       return Promise.resolve(null);
     });
     this.workspace.setGatewayErrorAccessor(() => this.gatewayError);
+    this.workspace.setMcpServerLogs(() => this.mcpServerLogs.list());
     this.workspace.setGatewayHeaderSecretSetter((url, name, value) =>
       this.setMcpHeaderSecret(url, name, value),
     );
@@ -2288,6 +2292,10 @@ export class ZerosEngine {
     this.agents.setMcpLauncher((servers, cwd, env, workspaceId, signal) => {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
+    });
+    this.agents.setMcpStartReporter(({ started, unavailable }) => {
+      this.mcpServerLogs.started(started);
+      for (const server of unavailable) this.mcpServerLogs.recordFailure(server.name, server.detail);
     });
     this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
     this.agents.setMcpServerRoutes(this.mcpServerRoutes);

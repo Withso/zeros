@@ -26,7 +26,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
 import { SETTINGS_CARD_LIST_CLS, SettingsField, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
-import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft, type RawServer } from "../mcp-server-model";
+import { asString, disabledToolsOf, endpointSummary, isEnabled, secureDraftFromServer, transportOf, type Draft, type RawServer } from "../mcp-server-model";
 import { connectionDraftFrom, McpCallbackUrlField, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
   cloudSecretChanges,
@@ -151,6 +151,9 @@ export interface McpServerDrawerActions {
   /** Read the server's tools again (Cust-MCP-States #1 Refresh). */
   onRefreshTools?: () => void;
   onSignOut?: () => void;
+  /** Show this server's output log on this Mac (Cust-MCP-Accounts #3): only
+   * where the engine keeps one, so never for a Zeros server. */
+  onOpenLogs?: () => void;
   /** While signing in: open the sign-in page again, where its link is known. */
   onOpenBrowserAgain?: () => void;
   onAddToMine?: () => void;
@@ -582,6 +585,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               {editable ? <DropdownMenuItem disabled={busy || signingIn} onSelect={() => setEditing(true)}>Edit</DropdownMenuItem> : null}
               {reconnect ? <DropdownMenuItem disabled={busy || signingIn || signInWaiting || !enabled} onSelect={reconnect}>Reconnect</DropdownMenuItem> : null}
               <DropdownMenuItem onSelect={() => void copyConfiguration()}>Copy configuration</DropdownMenuItem>
+              {actions.onOpenLogs ? <DropdownMenuItem onSelect={actions.onOpenLogs}>Open logs</DropdownMenuItem> : null}
               {editable ? (
                 <>
                   <DropdownMenuSeparator />
@@ -600,6 +604,12 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                 hint={row.detail ?? row.status.hint ?? undefined}>
                 {statusAction}
               </SettingsRow>
+              {row.startFailure && !signingIn ? (
+                // The command and its last output before it stopped (Cust-MCP-States #4).
+                <pre data-mcp-log="" className="bg-bg2 text-fg2 m-0 mb-3 max-h-40 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 break-all whitespace-pre-wrap">
+                  {[`$ ${endpointSummary(row.server)}`, ...row.startFailure.lines].join("\n")}
+                </pre>
+              ) : null}
             </SettingsList>
           </section>
         ) : null}

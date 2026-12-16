@@ -267,6 +267,8 @@ describe("AgentGateway per-session MCP resolution", () => {
         .filter((server) => server.transport === "stdio" && server.listenUrl)
         .map((server) => ({ name: server.name, detail: "The server exited before it started listening." })),
     }));
+    const reports: { started: string[]; unavailable: { name: string; detail: string }[] }[] = [];
+    gw.setMcpStartReporter((report) => reports.push({ started: [...report.started], unavailable: [...report.unavailable] }));
     const captured: { servers?: McpServerRegistration[] } = {};
     const adapter = Object.assign(capturingAdapter("claude", captured), {
       capabilityPorts: { sessionTools: { list: async () => ({ state: "ready", entries: [{ id: "healthy", name: "healthy", status: "connected" }] }) } },
@@ -275,6 +277,13 @@ describe("AgentGateway per-session MCP resolution", () => {
     try {
       const session = await (gw as unknown as GwInternals).newSession("claude", { cwd: repoDir });
       expect(captured.servers).toEqual([{ name: "healthy", transport: "stdio", command: "npx" }]);
+      // Customize's "Couldn't start" reads each server's latest start (Cust-MCP-States #4).
+      expect(reports).toEqual([{ started: ["healthy"], unavailable: [
+        { name: "hand-edited", detail: "This server has an invalid saved variable name. Edit the server to fix it." },
+        { name: "keyed", detail: "The saved variable API_KEY is unavailable. Edit the server to restore it." },
+        { name: "elsewhere", detail: "MCP working directory must be an existing, accessible folder on the machine running the server." },
+        { name: "listener", detail: "The server exited before it started listening." },
+      ] }]);
       const tools = await gw.readSessionToolInventory("claude", session.sessionId, repoDir);
       expect(tools.entries.map(({ name, status, detail }) => ({ name, status, detail }))).toEqual([
         { name: "healthy", status: "connected", detail: undefined },

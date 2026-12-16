@@ -7,6 +7,7 @@ import { SCRUBBED_COMMAND_ENV_NAMES } from "../../../env/launcher-env";
 import { HostExecutionBoundary } from "../../containment/host-boundary";
 import { createRepoTaskBoundaryFactory } from "../../containment/repo-task-boundary";
 import { LaunchedMcpServers } from "../launched-servers";
+import { McpServerLogs } from "../server-logs";
 
 const AMBIENT = "ZEROS_FIXTURE_ENGINE_SECRET";
 const previousAmbient = process.env[AMBIENT];
@@ -74,6 +75,40 @@ describe("launched MCP server process", () => {
       const allowed = new Set<string>([...SCRUBBED_COMMAND_ENV_NAMES, "PLAIN", "TOKEN", "__CF_USER_TEXT_ENCODING"]);
       expect(Object.keys(env).filter((name) => !allowed.has(name))).toEqual([]);
       expect(JSON.stringify(env)).not.toMatch(/ambient-secret|other-server-secret|engine-token|gateway-capability|broker\.sock|provider-secret|zeros-git-auth/);
+    } finally {
+      await pool.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a failing command's last output, with its saved values masked, and says how it exited", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "zeros-mcp-log-"));
+    const logs = new McpServerLogs(path.join(root, "logs"));
+    const pool = new LaunchedMcpServers(createRepoTaskBoundaryFactory(new HostExecutionBoundary({ projectRoot: root })), logs);
+    const own = "ZEROS_MCP_0123456789ABCDEF0123456789ABCDEF_TOKEN";
+    try {
+      const port = await freePort();
+      const result = await pool.resolve(
+        [{
+          name: "playwright",
+          transport: "stdio",
+          command: process.execPath,
+          args: ["-e", 'console.log("starting"); console.error("npm ERR! code ENOTFOUND for " + process.env.TOKEN); process.exit(1);'],
+          envFromEnv: { TOKEN: own },
+          listenUrl: `http://127.0.0.1:${port}/mcp`,
+        }],
+        root,
+        { HOME: root, PATH: "/usr/bin:/bin", [own]: "fixture-saved-value" },
+        "owner",
+        root,
+        false,
+      );
+      expect(result).toEqual({ servers: [], unavailable: [{ name: "playwright", detail: "The command exited with code 1." }] });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const [entry] = logs.list();
+      expect(entry!.name).toBe("playwright");
+      expect(entry!.log!.lines).toEqual(expect.arrayContaining(["starting", "npm ERR! code ENOTFOUND for ••••"]));
+      expect(await readFile(entry!.log!.path!, "utf8")).not.toContain("fixture-saved-value");
     } finally {
       await pool.stop();
       await rm(root, { recursive: true, force: true });

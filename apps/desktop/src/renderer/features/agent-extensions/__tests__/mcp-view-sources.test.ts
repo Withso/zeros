@@ -84,6 +84,27 @@ describe("row builders", () => {
     expect(down[1]!.needsAttention).toBe(false);
   });
 
+  it("say a command server couldn't start, with the engine's reason and last output (Cust-MCP-States #4)", () => {
+    const servers = [
+      { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp"] },
+      { name: "listener", transport: "stdio", command: "node", listen_url: "http://127.0.0.1:4000/mcp" },
+      { name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "oauth" },
+    ];
+    const failure = { at: "2026-12-16T10:00:00.000Z", detail: "The command exited with code 1.", lines: ["npm ERR! code ENOTFOUND"] };
+    const rows = localRows({ servers, gateway: { running: true, error: null, servers: [] }, view: "local", storage: "local", canEdit: true, logs: [
+      { name: "playwright", failure },
+      { name: "listener", log: { path: "/logs/listener.log", lines: ["ready"], updatedAt: failure.at } },
+      // A sign-in server goes through the gateway: its status says what failed.
+      { name: "docs", failure: { ...failure, detail: "other" } },
+    ] });
+    expect(rows[0]).toMatchObject({ status: { label: "Couldn’t start" }, tone: "error", needsAttention: true, detail: failure.detail, startFailure: failure });
+    expect(rows[0]!.logPath).toBeUndefined();
+    expect(rows[1]).toMatchObject({ status: { label: "Starts with agent" }, logPath: "/logs/listener.log" });
+    expect(rows[1]!.startFailure).toBeUndefined();
+    expect(rows[2]!.startFailure).toBeUndefined();
+    expect(rows[2]!.detail).toBeUndefined();
+  });
+
   it("carry why a sign-in can't be used, from the control plane and from this computer's gateway (Cust-MCP-Signin #3, D33, D34)", () => {
     const cloud = cloudRows([
       extension("a", "user", "linear", { oauth: { status: "needs-auth", reason: "expired" } }),
