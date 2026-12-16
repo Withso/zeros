@@ -30,6 +30,7 @@ import {
   cloudMcpKey,
   probeCloudMcp,
   readCloudMcp,
+  readCloudMcpRemoval,
   readCloudMcpRepositories,
   removeCloudMcp,
   restoreCloudMcp,
@@ -282,6 +283,34 @@ describe("removing a Zeros server with Undo", () => {
     expect(mocks.request).toHaveBeenCalledWith(`/v1/organizations/${organization}/extensions/${server}/mcp/restore`, expect.anything(),
       expect.objectContaining({ method: "POST", body: {} }));
     expect([version(local), version(cloud)]).toEqual(before.map((value) => value + 1));
+  });
+
+  it("reads who removed a server on its own route, and lists who added one (migration 0322)", async () => {
+    reply({ removedAt: "2026-12-16T10:00:00.000Z", removedBy: { you: false, name: "Ravi" } });
+    await expect(readCloudMcpRemoval(cloudMcpKey(organization), server)).resolves.toEqual({ removedAt: "2026-12-16T10:00:00.000Z", removedBy: { you: false, name: "Ravi" } });
+    expect(mocks.request.mock.calls[0]![0]).toBe(`/v1/organizations/${organization}/extensions/${server}/mcp/removal`);
+    reply({ removedAt: "2026-12-16T10:00:00.000Z", removedBy: { name: "Ravi" } });
+    await expect(readCloudMcpRemoval(cloudMcpKey(organization), server)).rejects.toThrow();
+    // Older control planes send no author; newer ones send it with the date, or null when unknown.
+    reply({ extensions: [listed, { ...listed, createdAt: "2026-12-02T09:00:00.000Z", createdBy: { you: true, name: null } }, { ...listed, createdBy: null }] });
+    await expect(readCloudMcp(cloudMcpKey(organization))).resolves.toEqual([listed,
+      { ...listed, createdAt: "2026-12-02T09:00:00.000Z", createdBy: { you: true, name: null } }, { ...listed, createdBy: null }]);
+  });
+
+  it("lists the last check of each server (migration 0323), and ignores one it can't read", async () => {
+    const checkedAt = "2026-12-02T09:00:00.000Z";
+    reply({ extensions: [
+      { ...listed, lastCheck: { status: "connected", toolCount: 4, checkedAt } },
+      { ...listed, lastCheck: { status: "failed", failedStage: "transport", checkedAt } },
+      { ...listed, lastCheck: null },
+      { ...listed, lastCheck: { status: "asleep", checkedAt } },
+    ] });
+    await expect(readCloudMcp(cloudMcpKey(organization))).resolves.toEqual([
+      { ...listed, lastCheck: { status: "connected", toolCount: 4, checkedAt } },
+      { ...listed, lastCheck: { status: "failed", failedStage: "transport", checkedAt } },
+      { ...listed, lastCheck: null },
+      { ...listed, lastCheck: null },
+    ]);
   });
 
   it("refuses a reply for another server or account", async () => {

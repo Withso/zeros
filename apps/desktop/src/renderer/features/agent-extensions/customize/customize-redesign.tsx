@@ -41,7 +41,7 @@ import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory 
 import { prefetchExtensions } from "../extensions-cache";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { cloudMcpCache, probeCloudMcp, readCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
+import { cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, setCloudMcpRequired } from "../mcp-cloud-api";
 import { GithubConnectionRequiredError } from "../github-connection-error";
 import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
@@ -77,10 +77,11 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
-import { attentionText, localUsedInChoices, moveNameClash, thisComputerOnly, toolText } from "./mcp-drawer-model";
+import { attentionText, localUsedInChoices, mcpSourceText, moveNameClash, thisComputerOnly, toolText } from "./mcp-drawer-model";
 import {
   canSwitchLocalUsedIn,
   canSwitchUsedIn,
+  cloudCheckChanged,
   deleteCloudServer,
   foundServerEntry,
   GATEWAY_PAUSED,
@@ -454,7 +455,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (!vanished) return;
     const last = lastOpenRow.current;
     if (opened?.kind === "server" && last && last.key === opened.key && last.storage === "cloud" && last.owner === "organization" && !canAdmin) {
-      setRemovedRow({ owner: opened.owner, row: last });
+      const owner = opened.owner;
+      setRemovedRow({ owner, row: { ...last, source: mcpSourceText("removed", null, undefined) } });
+      // Who removed it, and when (Cust-MCP-Roles #3); an older control plane has no record.
+      if (last.cloud) void readCloudMcpRemoval(owner, last.cloud.id).then((removal) => setRemovedRow((current) =>
+        current?.owner === owner && current.row.key === last.key
+          ? { owner, row: { ...current.row, source: mcpSourceText("removed", removal.removedBy, removal.removedAt) } } : current), () => {});
       return;
     }
     setOpened(null);
@@ -810,6 +816,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // account as connected without tools; that status is not an inventory, so
   // the tools still load unless this exact key has one (an empty list counts).
   const toolChecks = useRef(new WeakSet<object>());
+  const refreshCloud = cloud.refresh;
   const needsToolCheck = !cloudCheck || (cloudCheck.tools === undefined && !toolChecks.current.has(cloudCheck));
   useEffect(() => {
     if (!mcpActive || !checkRow?.cloud || !cloud.key || !cloudToolsKey || !needsToolCheck || offline) return;
@@ -821,10 +828,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         rememberMcpConnection(key, extension.config, result, extension);
         const stored = mcpConnectionCache.getSnapshot(checkKey).data;
         if (stored) toolChecks.current.add(stored);
+        // The control plane recorded this check: the list shows it once read again.
+        if (cloudCheckChanged(extension.lastCheck, result)) refreshCloud();
       })
       .catch(() => {});
     return () => abort.abort();
-  }, [mcpActive, checkRow, cloud.key, cloudToolsKey, cloudCheck, needsToolCheck, offline]);
+  }, [mcpActive, checkRow, cloud.key, cloudToolsKey, cloudCheck, needsToolCheck, offline, refreshCloud]);
 
   const [checking, setChecking] = useState<string | null>(null);
   const checkAbort = useRef<AbortController | null>(null);

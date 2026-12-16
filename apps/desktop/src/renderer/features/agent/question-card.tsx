@@ -435,10 +435,18 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         <div data-question-header className="flex shrink-0 items-start gap-2">
           {/* Scope/header chip (e.g. COMPONENT SOURCE) intentionally not
             rendered. A very long question scrolls within six lines. */}
-          <QuestionMarkdown
-            text={q.prompt}
-            className="text-fg1 max-h-30 min-w-0 flex-1 overflow-y-auto overscroll-contain font-medium"
-          />
+          <div className="min-w-0 flex-1">
+            <QuestionMarkdown
+              text={q.prompt}
+              className="text-fg1 max-h-30 min-w-0 overflow-y-auto overscroll-contain font-medium"
+            />
+            {/* An MCP server's own ask mid-turn (D47) names the server. */}
+            {request.toolCallId?.startsWith("mcp-elicitation:") && q.header ? (
+              <div data-question-mcp-source="" className="text-fg2 mt-0.5 text-xs leading-4.5">
+                Asked during this turn · {q.header}
+              </div>
+            ) : null}
+          </div>
           {showCountdown ? (
             <Tooltip label="Skips to default">
               <span

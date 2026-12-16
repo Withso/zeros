@@ -38,11 +38,14 @@ const FAILURE = "MCP request could not complete.";
  * server resolve delivered can also sign in. */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 export const MCP_BOTH_RUN_FEATURE = "both-run-v1";
+/** The resolve answer says `bothRun: true` when both run applied, so the
+ * engine also runs a This computer server beside a Zeros server of its name (D49). */
+export const MCP_BOTH_RUN_LOCAL_FEATURE = "both-run-local-v1";
 /** Both run ships with the Customize redesign: the same channels as the
  * renderer's `customize-redesign` flag (release-channel.ts), kept in step. */
 const BOTH_RUN_CHANNELS: readonly Channel[] = ["dev", "alpha"];
 export function mcpResolveFeatures(channel: Channel): string[] {
-  return BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE] : [];
+  return BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE, MCP_BOTH_RUN_LOCAL_FEATURE] : [];
 }
 const account = z.string().min(1).max(256).refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
 const common = { type: z.literal("mcp.request"), requestId: z.string().uuid(), organizationId: z.string().uuid(),
@@ -199,7 +202,8 @@ export class McpControlClient {
     const text = await readBounded(response.body, signal);
     await assertCurrent();
     const body: unknown = JSON.parse(text);
-    const result = request.action === "resolve" ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128) }).parse(body) : AuthorizationSchema.parse(body);
+    const result = request.action === "resolve"
+      ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128), bothRun: z.literal(true).optional() }).parse(body) : AuthorizationSchema.parse(body);
     return { accountId: accountId(session), ...result };
   }
 

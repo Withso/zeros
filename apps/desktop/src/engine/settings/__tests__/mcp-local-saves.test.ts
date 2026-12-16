@@ -208,6 +208,20 @@ describe("This computer MCP saves with the local store active", () => {
     expect(existsInRepo()).toBe(false);
   });
 
+  it("reads when each stored server was added, by name, beside the layer's servers and a save's result", async () => {
+    const added = (id: string) => `${(openZerosDb().prepare("SELECT created_at FROM mcp_servers WHERE id = ?").get(id) as { created_at: string }).created_at.replace(" ", "T")}Z`;
+    openZerosDb().prepare("UPDATE mcp_servers SET created_at = '2026-12-02 09:30:00' WHERE id = ?").run(FILES_ID);
+    const read = withStoredMcpServers(opSettingsRead("user"), undefined);
+    const tracker = listMcpServers().find((row) => row.name === "tracker")!;
+    expect(read.mcpServersAddedAt).toEqual({ files: "2026-12-02T09:30:00Z", tracker: added(tracker.id) });
+    const server = { name: "Search", transport: "http", url: "https://repo.example.test/search" };
+    const result = await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server }, writers());
+    const row = listMcpServers().find((r) => r.repoId !== null)!;
+    // Names are unique per layer whatever their case; the key is the lowercase name.
+    expect(result.mcpServersAddedAt).toEqual({ search: added(row.id) });
+    expect(withStoredMcpServers(opSettingsRead("repo-local", app), app).mcpServersAddedAt).toEqual({ search: added(row.id) });
+  });
+
   it("saves a worktree's repository server under the main checkout's id, where the registry reads it", async () => {
     const worktree = path.join(root, "app-feature");
     git(app, "worktree", "add", "-q", "-b", "feature", worktree);
@@ -508,6 +522,7 @@ describe("This computer MCP saves with the switch off", () => {
     expect((result.doc.mcp as { servers: Array<{ name: string }> }).servers.map((s) => s.name)).toEqual(["tracker", "files", "plain"]);
     const read = opSettingsRead("user");
     expect(withStoredMcpServers(read, undefined)).toBe(read);
+    expect(read).not.toHaveProperty("mcpServersAddedAt");
     await deleteMcpServer({ layer: "user", previous: server }, writers());
     expect(userToml()).not.toContain("plain.example.test");
     expect(listMcpServers({ includeDeleted: true })).toEqual(rowsBefore);

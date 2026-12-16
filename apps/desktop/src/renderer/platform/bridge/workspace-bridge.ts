@@ -2529,6 +2529,8 @@ export interface SettingsReadWire {
   fileError?: string;
   /** The layer's MCP servers come from zeros.db, not its file: `doc` has them even with `fileError`. */
   mcpServersInLocalStore?: true;
+  /** With `mcpServersInLocalStore`: when each server was added (ISO 8601), by lowercase name. */
+  mcpServersAddedAt?: Record<string, string>;
   /** Raw TOML; layers kept in zeros.db no longer send it. Stays on desktop either way. */
   text?: string;
 }
