@@ -49,7 +49,7 @@ const settingsRailLocator = (page) => page.locator("[aria-label=\"Settings secti
 async function openSettings(page) {
   if (await settingsRailLocator(page).isVisible().catch(() => false)) return;
   // The account row's gear; "<project> settings" buttons in the sidebar open a repository's page instead.
-  await page.getByRole("button", { name: "Open settings", exact: true }).first().click();
+  await page.locator("[data-app-rail]").getByRole("button", { name: "Settings", exact: true }).click();
   await settingsRailLocator(page).waitFor();
 }
 async function closeSettings(page) {

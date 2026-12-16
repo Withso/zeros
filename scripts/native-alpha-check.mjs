@@ -256,7 +256,7 @@ async function runCheck() {
     if (!authorizeUrl) throw new Error("The app's sign-in did not ask to open a browser.");
     const { link, passkeyOfferSkipped } = await completeHostedSignIn({ authorizeUrl, email: context.email, password, proxyUrl: egress.url });
     await app.evaluate(({ app: electronApp }, url) => { electronApp.emit("second-instance", { preventDefault() {} }, [process.execPath, url], process.cwd()); }, link);
-    await page.getByRole("button", { name: "Open settings", exact: true }).first().waitFor({ timeout: 60_000 });
+    await page.locator("[data-app-rail]").getByRole("button", { name: "Settings", exact: true }).waitFor({ timeout: 60_000 });
     signedIn = true;
     // The provider session id, read inside the renderer so the token never leaves it: --cleanup revokes it after a kill.
     const sessionId = await page.evaluate(async () => {

@@ -35,6 +35,20 @@ export function mcpServerMetadata(
   ];
 }
 
+/** The Command card of a command server (Cust-MCP-Repos #2, Cust-MCP-RunsIn
+ * #3): the whole command, its environment variables by name (values stay in
+ * secure storage) and where it runs. Null for a server with a URL. */
+export function commandFacts(server: RawServer): McpDrawerFact[] | null {
+  if (transportOf(server) !== "stdio") return null;
+  const env = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? Object.keys(server.env) : [];
+  const cwd = asString(server.cwd);
+  return [
+    { label: "Command", value: endpointSummary(server), mono: true },
+    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true }] : []),
+    cwd ? { label: "Working directory", value: cwd, mono: true } : { label: "Working directory", value: "Workspace folder" },
+  ];
+}
+
 /** Stable row ids: the name, disambiguated by occurrence for hand-written
  * duplicates, so an open drawer follows its server when rows above change. */
 export function mcpRowIds(servers: readonly RawServer[], prefix: string): string[] {
@@ -253,7 +267,7 @@ export function moveConfirmText(
 // ── Used in and the account per repository (D45, D21, D22) ─
 
 export interface UsedInChoice {
-  /** The name the control plane takes (lowercase `owner/name`). */
+  /** The name the control plane takes (lowercase `owner/name`); for a This computer server, the folder. */
   repository: string;
   label: string;
   used: boolean;
@@ -281,6 +295,31 @@ export function usedInSummary(excluded: readonly string[]): string {
   const names = [...new Set(excluded.map((name) => name.toLowerCase()))].sort();
   if (!names.length) return "All repositories";
   return names.length <= 2 ? `All but ${names.join(" and ")}` : `All but ${names.length} repositories`;
+}
+
+/** Used in for a This computer server (D45, D85): each repository on this Mac, used unless the server is off
+ * there. `off` is the Local engine's answer per folder, names without case. */
+export function localUsedInChoices(
+  serverName: string,
+  projects: readonly { repoRoot: string; name: string }[],
+  off: ReadonlyMap<string, ReadonlySet<string>>,
+): UsedInChoice[] {
+  const name = serverName.trim().toLowerCase();
+  const seen = new Set<string>();
+  const choices: UsedInChoice[] = [];
+  for (const project of projects) {
+    if (seen.has(project.repoRoot)) continue;
+    seen.add(project.repoRoot);
+    choices.push({ repository: project.repoRoot, label: project.name, used: !off.get(project.repoRoot)?.has(name) });
+  }
+  return choices;
+}
+
+/** One line for a checklist's Used in, by the names it shows. */
+export function usedInChoicesSummary(choices: readonly UsedInChoice[]): string {
+  const left = choices.filter((choice) => !choice.used).map((choice) => choice.label);
+  if (!left.length) return "All repositories";
+  return left.length <= 2 ? `All but ${left.join(" and ")}` : `All but ${left.length} repositories`;
 }
 
 export interface RepositoryAccountChoice {
@@ -348,9 +387,17 @@ export function toolsUpdatedText(updatedAt: number | null | undefined, now: numb
   return days === 1 ? "Updated yesterday" : `Updated ${days} days ago`;
 }
 
-/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
-export function attentionText(row: Pick<McpRow, "status" | "tone"> & { server?: RawServer }): string {
-  if (row.status.action === "connect") return "Sign-in needed";
+/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3).
+ * An organization's server asks each member for their own account (Cust-MCP-Scope
+ * #3, Roles #3); a server just moved to Myself asks once for cloud chats, as
+ * sign-ins made on this computer aren't uploaded (Cust-MCP-RunsIn #4). Expired
+ * and never signed in read the same: neither the gateway nor Zeros tells them apart. */
+export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">> & { server?: RawServer }): string {
+  if (row.status.action === "connect") {
+    if (row.storage === "cloud" && row.owner === "organization") return "Sign in with your account";
+    if (row.storage === "cloud" && row.movedToCloud) return "Sign in once for cloud chats";
+    return "Sign-in needed";
+  }
   switch (row.status.problem) {
     case "rejected": return "API key rejected";
     case "tools": return "Connected, but tools didn’t load";

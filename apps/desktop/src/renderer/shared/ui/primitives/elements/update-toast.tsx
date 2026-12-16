@@ -3,7 +3,8 @@
 // ──────────────────────────────────────────────────────────
 //
 // A dedicated variant of the bottom-right toast for the auto-updater's
-// "New update available" prompt. Unlike the transient `toast()` helpers it is
+// "New update available" prompt (and, after a manual check, its download).
+// Unlike the transient `toast()` helpers it is
 // PERSISTENT (duration: Infinity) and carries a ROW of actions — See changes,
 // an optional "Restart when idle" while work is active, and
 // Restart — instead of a single action button below the text.
@@ -18,6 +19,7 @@ import type * as React from "react";
 import { toast as sonnerToast } from "sonner";
 
 import { Button } from "@/renderer/shared/ui/primitives/button";
+import { ProgressBar } from "@/renderer/shared/ui/primitives/progress-bar";
 import { ToastCard } from "./toast";
 import { createNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
 
@@ -33,8 +35,10 @@ export interface UpdateToastProps {
   activity?: string;
   /** Open the changelog. */
   onSeeChanges: () => void;
-  /** Restart + install now. */
-  onRestart: () => void;
+  /** Restart + install now. Omitted while the update is still downloading. */
+  onRestart?: () => void;
+  /** Downloading: the percent received, or null while the size is unknown. */
+  progress?: number | null;
   restartLabel?: string;
   /** Defer the restart until active work finishes. */
   onRestartWhenIdle?: () => void;
@@ -49,6 +53,7 @@ function UpdateToastCard({
   activity,
   onSeeChanges,
   onRestart,
+  progress,
   restartLabel = "Restart",
   onRestartWhenIdle,
   onDismiss,
@@ -64,6 +69,9 @@ function UpdateToastCard({
         <>
           {description}
           {activity && <span className="block text-accent-text">{activity}</span>}
+          {progress !== undefined && (
+            <ProgressBar value={progress ?? undefined} aria-label="Update download" className="mt-2" />
+          )}
         </>
       }
       onDismiss={onDismiss}
@@ -77,9 +85,11 @@ function UpdateToastCard({
               Restart when idle
             </Button>
           )}
-          <Button variant="primary" onClick={onRestart}>
-            {restartLabel}
-          </Button>
+          {onRestart && (
+            <Button variant="primary" onClick={onRestart}>
+              {restartLabel}
+            </Button>
+          )}
         </>
       }
     />

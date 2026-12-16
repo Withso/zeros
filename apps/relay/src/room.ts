@@ -1,0 +1,672 @@
+import { advance, address, flow, type Flow } from "./flow";
+import {
+  buckets,
+  initialLedger,
+  charge,
+  openMeter,
+  settle,
+  spend,
+  type Progress,
+  type Ledger,
+} from "./meter";
+import { DurableObject } from "cloudflare:workers";
+import {
+  day,
+  directory,
+  empty,
+  exact,
+  validPass,
+  type Pass,
+  type Policy,
+} from "./access";
+import type { Bindings } from "./index";
+import { encode, validId, decode, type Reservation } from "./ticket";
+
+type Binding = Reservation & {
+  epoch: number;
+  lastUse: number;
+  retiring: boolean;
+};
+type PassState = {
+  scope: Pass["scope"];
+  exp: number;
+  revoked: boolean;
+  opens: number;
+  attempts: number[];
+  replacements?: number[];
+  upgrades?: number[];
+  verifiedUntil?: number;
+};
+type Base = { slot: string; policy: number; epoch: number };
+type Host = Base & {
+  role: "host";
+  nonce: string;
+  published: number;
+  since: number;
+  progress: Progress;
+  rates: ReturnType<typeof buckets>;
+};
+type Client = Base & {
+  role: "client";
+  hostNonce: string;
+  ended?: boolean;
+  flow: Flow;
+  passId: string;
+  scope: Pass["scope"];
+  stream: string;
+  generation: number;
+  until: number;
+  stage: "pending" | "pairing" | "admitted";
+};
+type Attachment = Host | Client;
+type Certificate = Record<string, unknown> & { generation: number; notAfter: number };
+const minute = 60_000;
+const recent = (times: number[], now: number, span = minute) =>
+  times.filter((t) => t > now - span);
+const send = (ws: WebSocket, value: unknown) => ws.send(JSON.stringify(value));
+function meta(ws: WebSocket): Attachment {
+  return ws.deserializeAttachment();
+}
+function end(ws: WebSocket, code: string) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    send(ws, { kind: "relay-notice", code });
+  } finally {
+    ws.close(4000, code);
+  }
+}
+export class Room extends DurableObject<Bindings> {
+  constructor(ctx: DurableObjectState, env: Bindings) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair("ping", "pong"),
+    );
+  }
+  private stale(ws: WebSocket) {
+    const last =
+      this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ??
+      (meta(ws) as Host).since;
+    return !Number.isFinite(last) || Date.now() - last > 90000;
+  }
+  protected now() {
+    return Date.now();
+  }
+  private get kv() {
+    return this.ctx.storage.kv;
+  }
+  private binding() {
+    return this.kv.get<Binding>("binding");
+  }
+  private pass(id: string) {
+    return this.kv.get<PassState>("pass:" + id);
+  }
+  private sockets(tag?: string) {
+    return this.ctx
+      .getWebSockets(tag)
+      .filter((ws) => ws.readyState === WebSocket.OPEN);
+  }
+  private host() {
+    return this.sockets("host")[0];
+  }
+  private clients() {
+    return this.sockets("client");
+  }
+  private allPasses() {
+    return Array.from(this.kv.list<PassState>({ prefix: "pass:" }));
+  }
+  private lease?: Policy & { until: number };
+  private async policy() {
+    const now = this.now();
+    if (this.lease && now < this.lease.until) return this.lease;
+    const current = await directory(this.env).policy();
+    this.lease = { ...current, until: now + minute };
+    if (
+      !current.enabled ||
+      !current.budgetAvailable ||
+      this.now() >= this.lease.until
+    )
+      throw new Error("paused");
+    return current;
+  }
+
+  bindRoom(r: Reservation) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (!this.ctx.id.equals(this.env.ROOMS.idFromName(r.roomId)))
+        return "conflict" as const;
+      const existing = this.binding();
+      if (
+        existing &&
+        (existing.owner !== r.owner ||
+          existing.slot !== r.slot ||
+          existing.roomKey !== r.roomKey ||
+          existing.retiring)
+      )
+        return "conflict" as const;
+      if (!existing) {
+        const epoch = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+        this.kv.put("usage", initialLedger(this.now()));
+        this.kv.put("binding", {
+          ...r,
+          epoch,
+          lastUse: this.now(),
+          retiring: false,
+        });
+      }
+      await this.schedule();
+      await directory(this.env).add(r.roomId, {
+        roomKey: r.roomKey,
+        slot: r.slot,
+      });
+      return "bound" as const;
+    });
+  }
+
+  removeIfOwned(owner: string, slot: string) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const r = this.binding();
+      if (!r || r.owner !== owner || r.slot !== slot) return "absent" as const;
+      this.kv.put("binding", { ...r, retiring: true });
+      this.closeAll("pass-revoked");
+      await directory(this.env).remove(r.roomId, slot);
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      return "removed" as const;
+    });
+  }
+  private usage() {
+    const ledger = this.kv.get<Ledger>("usage");
+    if (!ledger) throw Error("missing ledger");
+    return ledger;
+  }
+  private settleHost(ws: WebSocket) {
+    try {
+      const a = meta(ws) as Host;
+      if (this.kv.get("live") !== a.nonce) return;
+      settle(this.usage(), a.progress, (next) => this.kv.put("usage", next));
+      this.kv.put("rates", a.rates);
+      this.kv.delete("live");
+    } catch {
+      // Preserve the outstanding reservation. A new host accounts for its
+      // full value, even when the closing socket lost its progress.
+    }
+  }
+  private closeAll(reason: string) {
+    const host = this.host();
+    if (host) this.settleHost(host);
+    for (const socket of this.sockets()) end(socket, reason);
+  }
+  private retention(r: Binding) {
+    let deadline = r.lastUse + 30 * day;
+    for (const [, p] of this.allPasses())
+      if (p.scope === "reentry" && !p.revoked)
+        deadline = Math.max(deadline, p.exp);
+    return deadline;
+  }
+  private async schedule() {
+    const r = this.binding();
+    if (!r || r.retiring) return;
+    let next = this.retention(r);
+    for (const ws of this.clients())
+      next = Math.min(next, (meta(ws) as Client).until);
+    if ((await this.ctx.storage.getAlarm()) !== next)
+      await this.ctx.storage.setAlarm(next);
+  }
+  async alarm() {
+    const r = this.binding();
+    if (!r) return;
+    const now = this.now();
+    for (const ws of this.clients())
+      if ((meta(ws) as Client).until <= now) end(ws, "pass-expired");
+    if (!r.retiring && now >= this.retention(r) && this.host()) {
+      this.kv.put("binding", { ...r, lastUse: now });
+      return this.schedule();
+    }
+    if (!r.retiring && now < this.retention(r)) return this.schedule();
+    // Do not hold the event gate across the callback into removeIfOwned.
+    this.kv.put("binding", { ...r, retiring: true });
+    await this.ctx.storage.setAlarm(now + minute);
+    await this.env.OWNERS.getByName(r.owner).remove(r.owner, r.roomId, r.slot);
+  }
+
+  fetch(req: Request) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const r = this.binding();
+      if (!r || r.retiring || r.slot !== req.headers.get("X-Slot"))
+        return empty(401);
+      let policy: Policy;
+      try {
+        policy = await this.policy();
+      } catch {
+        this.closeAll("paused");
+        return empty(503);
+      }
+      if (!policy.enabled || !policy.budgetAvailable) return empty(503);
+      for (const ws of this.sockets())
+        if (meta(ws).policy !== policy.epoch) end(ws, "paused");
+      const path = new URL(req.url).pathname;
+      const proof = JSON.parse(req.headers.get("X-Proof")!);
+      const now = this.now();
+      const base = { slot: r.slot, policy: policy.epoch, epoch: r.epoch };
+      if (path === "/certificate") {
+        const p = this.pass(proof.passId);
+        if (
+          !p ||
+          p.revoked ||
+          proof.epoch !== r.epoch ||
+          p.exp <= now ||
+          proof.exp !== p.exp ||
+          proof.scope !== p.scope
+        )
+          return empty(403);
+        const cert = this.kv.get<Certificate>("certificate");
+        return cert && cert.notAfter > now
+          ? Response.json(cert, { headers: { "Cache-Control": "no-store" } })
+          : empty(404);
+      }
+      const times = recent(this.kv.get<number[]>("attempts") ?? [], now);
+      if (times.length >= 30) return empty(429);
+      this.kv.put("attempts", [...times, now]);
+      let attachment: Attachment;
+      if (path === "/host") {
+        const seen = (
+          this.kv.get<{ at: number; nonce: string }[]>("seen") ?? []
+        ).filter((x) => x.at > now - 30_000);
+        if (
+          proof.at <= now - 30000 ||
+          seen.some((x) => x.nonce === proof.nonce)
+        )
+          return empty(401);
+        this.kv.put("seen", [...seen, { at: proof.at, nonce: proof.nonce }]);
+        this.closeAll("replaced");
+        const progress = openMeter(this.usage(), now, (next) =>
+          this.kv.put("usage", next),
+        );
+        const rates = this.kv.get("live")
+          ? buckets(now, true)
+          : (this.kv.get<Host["rates"]>("rates") ?? buckets(now));
+        const nonce = crypto.randomUUID();
+        this.kv.put("live", nonce);
+        attachment = {
+          ...base,
+          role: "host",
+          nonce,
+          published: 0,
+          since: Date.now(),
+          progress,
+          rates,
+        };
+      } else {
+        const pass = proof as Pass;
+        const p = this.pass(pass.passId);
+        if (
+          !p ||
+          p.revoked ||
+          pass.epoch !== r.epoch ||
+          p.exp <= now ||
+          p.exp !== pass.exp ||
+          p.scope !== pass.scope
+        )
+          return empty(403);
+        const window = recent(p.upgrades ?? [], now);
+        if (window.length >= 10) return empty(429);
+        p.upgrades = [...window, now];
+        this.kv.put("pass:" + pass.passId, p);
+        const currentHost = this.host();
+        if (!currentHost || this.stale(currentHost)) {
+          const code = currentHost ? "host-stale" : "host-offline";
+          if (currentHost) this.closeAll(code);
+          return new Response(null, {
+            status: 503,
+            headers: { "X-Relay-Notice": code },
+          });
+        }
+        const clients = this.clients();
+        const duplicate = clients.find(
+          (ws) => (meta(ws) as Client).passId === pass.passId,
+        );
+        const attempts = recent(
+          p.attempts,
+          now,
+          p.scope === "reentry" ? 60 * minute : minute,
+        );
+        if (attempts.length >= (p.scope === "reentry" ? 6 : 10))
+          return empty(429);
+        if (p.scope === "pairing" && p.opens >= 4) return empty(403);
+        if (duplicate && p.scope !== "session") return empty(409);
+        if (
+          clients.filter(
+            (ws) =>
+              ws !== duplicate && (meta(ws) as Client).stage === "pending",
+          ).length >= 4
+        )
+          return empty(429);
+        if (duplicate) {
+          p.replacements = [
+            ...recent(p.replacements ?? [], now, 10 * minute),
+            now,
+          ];
+          if (p.replacements.length > 3) {
+            this.kv.delete("pass:" + pass.passId);
+            this.closeStream(duplicate, "pass-revoked");
+            return empty(403);
+          }
+          this.closeStream(duplicate, "replaced");
+        }
+        this.kv.put("pass:" + pass.passId, {
+          ...p,
+          opens: p.opens + 1,
+          attempts: [...attempts, now],
+        });
+        attachment = {
+          ...base,
+          role: "client",
+          hostNonce: (meta(this.host()) as Host).nonce,
+          flow: flow(),
+          passId: pass.passId,
+          scope: p.scope,
+          stream: encode(crypto.getRandomValues(new Uint8Array(8))),
+          generation: p.opens + 1,
+          stage: "pending",
+          until: Math.min(p.exp, now + 15000),
+        };
+      }
+      const [peer, ws] = Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(ws, [attachment.role]);
+      ws.serializeAttachment(attachment);
+      this.kv.put("binding", { ...r, lastUse: now });
+      if (attachment.role === "host")
+        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce });
+      else {
+        const { stream, generation, passId, scope } = attachment;
+        send(this.host()!, {
+          kind: "stream",
+          stream,
+          generation,
+          passId,
+          scope,
+        });
+        send(ws, { kind: "stream", stream, generation });
+      }
+      await this.schedule();
+      return new Response(null, { status: 101, webSocket: peer });
+    });
+  }
+
+  private closeStream(ws: WebSocket, code: string) {
+    const state = meta(ws) as Client;
+    const { stream, generation } = state;
+    ws.serializeAttachment({ ...state, ended: true });
+    end(ws, code);
+    const host = this.host();
+    if (host && state.hostNonce === (meta(host) as Host).nonce)
+      send(host, { kind: "ended", stream, generation, code });
+  }
+  private async command(ws: WebSocket, r: Binding, data: string, host: Host) {
+    if (data.length > 1024) throw new Error("invalid");
+    const input = JSON.parse(data);
+    const now = this.now();
+    if (
+      (input.kind === "admitted" ||
+        input.kind === "pairing-verified" ||
+        input.kind === "ended") &&
+      exact(input, ["kind", "stream", "generation"])
+    ) {
+      const clients = this.clients();
+      const client = clients.find((w) => {
+        const c = meta(w) as Client;
+        return c.stream === input.stream && c.generation === input.generation;
+      });
+      if (!client) return;
+      const a = meta(client) as Client;
+      if (input.kind === "ended") {
+        end(client, "ended");
+        return;
+      }
+      const p = this.pass(a.passId);
+      if (
+        !p ||
+        p.revoked ||
+        !Number.isSafeInteger(a.until) ||
+        a.epoch !== r.epoch ||
+        p.scope !== a.scope ||
+        p.opens !== a.generation ||
+        a.hostNonce !== this.kv.get("live") ||
+        a.until <= now ||
+        p.exp <= now ||
+        a.stage !== "pending" ||
+        a.flow.handshakes !== 2
+      )
+        return this.closeStream(client, "paused");
+      const pairing = input.kind === "pairing-verified";
+      const stage = pairing ? "pairing" : "admitted";
+      if (
+        a.scope !== (pairing ? "pairing" : "session") ||
+        clients.filter((w) => (meta(w) as Client).stage === stage).length >=
+          (pairing ? 1 : 4)
+      )
+        return this.closeStream(client, "quota");
+      if (pairing) {
+        p.verifiedUntil ??= Math.min(now + 6 * minute, p.exp);
+        if (p.verifiedUntil <= now)
+          return this.closeStream(client, "pass-expired");
+        this.kv.put("pass:" + a.passId, p);
+        a.flow.client.bytes = 0;
+        a.flow.host.bytes = 0;
+      }
+      a.stage = stage;
+      a.until = p.verifiedUntil ?? Math.min(p.exp, now + day);
+      client.serializeAttachment(a);
+      send(ws, input);
+    } else if (input.kind === "publish" && exact(input, ["kind", "sequence", "salt", "pass"])) {
+      const pass = input.pass;
+      if (!validPass(pass, r.roomId, r.roomKey, now) || pass.epoch !== r.epoch)
+        throw new Error("invalid");
+      // A signed pass alone cannot be published again after deletion. Bind
+      // its id to this host socket and a strictly increasing publication.
+      if (!Number.isSafeInteger(host.published) || host.published < 0 ||
+          !Number.isSafeInteger(input.sequence) || Number(input.sequence) <= host.published ||
+          typeof input.salt !== "string" || !validId(input.salt, 16)) throw new Error("stale publication");
+      const message = ["zeros.relay.v1/publish", host.nonce, input.sequence, input.salt].join("\0");
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
+      if (pass.passId !== encode(new Uint8Array(digest, 0, 16)) || this.pass(pass.passId))
+        throw new Error("invalid publication");
+      let count = 0;
+      for (const [id, p] of this.allPasses()) {
+        if (p.exp <= now || p.revoked) this.kv.delete(id);
+        else count++;
+      }
+      if (count >= 256) throw new Error("limit");
+      host.published = Number(input.sequence);
+      ws.serializeAttachment(host);
+      this.kv.put("pass:" + pass.passId, {
+        exp: pass.exp, scope: pass.scope, opens: 0, attempts: [], revoked: false,
+      });
+      send(ws, { kind: "published", passId: pass.passId });
+    } else if (
+      input.kind === "revoke" &&
+      exact(input, ["kind", "passId"]) &&
+      typeof input.passId === "string" &&
+      validId(input.passId, 16)
+    ) {
+      this.kv.delete("pass:" + input.passId);
+      for (const client of this.clients())
+        if ((meta(client) as Client).passId === input.passId)
+          end(client, "pass-revoked");
+      send(ws, { kind: "revoked", passId: input.passId });
+    } else if (
+      input.kind === "certificate" &&
+      exact(input, ["kind", "certificate"])
+    ) {
+      const c = input.certificate as Record<string, unknown>;
+      if (
+        !exact(c, [
+          "roomId",
+          "environment",
+          "relayKey",
+          "generation",
+          "notBefore",
+          "notAfter",
+          "signature",
+        ]) ||
+        c.roomId !== r.roomId ||
+        c.environment !== this.env.ENVIRONMENT ||
+        !validId(c.relayKey as string, 32) ||
+        typeof c.signature !== "string" ||
+        decode(c.signature, 64).length !== 64
+      )
+        throw new Error("invalid");
+      const { generation, notBefore, notAfter } = c as Record<string, number>;
+      const previous = this.kv.get<Certificate>("certificate");
+      if (
+        !Number.isSafeInteger(generation) ||
+        generation < 0 ||
+        generation > 0xffffffff ||
+        !Number.isSafeInteger(notBefore) ||
+        !Number.isSafeInteger(notAfter) ||
+        notBefore > now ||
+        notAfter <= now ||
+        notAfter - notBefore > 120 * day ||
+        (previous && generation < previous.generation)
+      )
+        throw new Error("invalid");
+      // A restarted connector may have missed the original acknowledgement.
+      // Accept the exact same signed fields without another write.
+      if (previous && previous.generation === generation) {
+        if (Object.keys(c).some((key) => c[key] !== previous[key]))
+          throw new Error("conflicting certificate");
+      } else this.kv.put("certificate", c);
+      send(ws, { kind: "stored", generation });
+    } else throw new Error("invalid");
+  }
+  private forward(
+    ws: WebSocket,
+    a: Attachment,
+    packet: ArrayBuffer,
+    now: number,
+  ) {
+    const host = this.host();
+    if (!host) return end(ws, "host-offline");
+    if (this.stale(host)) return this.closeAll("host-stale");
+    const route = address(packet);
+    const client =
+      a.role === "client"
+        ? ws
+        : this.clients().find((w) => {
+            const c = meta(w) as Client;
+            return (
+              c.stream === route?.stream && c.generation === route.generation
+            );
+          });
+    if (!route && a.role === "host") return this.closeAll("paused");
+    if (!client) return;
+    const c = meta(client) as Client;
+    const h = meta(host) as Host;
+    if (
+      c.hostNonce !== h.nonce ||
+      c.epoch !== h.epoch ||
+      h.nonce !== this.kv.get("live") ||
+      !route ||
+      c.stream !== route.stream ||
+      c.generation !== route.generation ||
+      c.policy !== h.policy ||
+      c.slot !== h.slot
+    )
+      return this.closeStream(client, "paused");
+    const p = this.pass(c.passId);
+    if (!p || p.revoked) return this.closeStream(client, "pass-revoked");
+    if (
+      !Number.isSafeInteger(c.until) ||
+      c.until > p.exp ||
+      p.scope !== c.scope ||
+      p.opens !== c.generation ||
+      (c.stage !== "pending" &&
+        !(c.stage === "admitted" && p.scope === "session") &&
+        !(
+          c.stage === "pairing" &&
+          p.scope === "pairing" &&
+          p.verifiedUntil === c.until
+        ))
+    )
+      throw Error("invalid attachment");
+    if (now >= p.exp || now >= c.until)
+      return this.closeStream(client, "pass-expired");
+    const lane = advance(c.flow, a.role, c.stage, packet);
+    if (
+      !lane ||
+      !spend(h.rates[lane], lane, now, packet.byteLength) ||
+      !charge(this.usage(), h.progress, now, packet.byteLength, (next) =>
+        this.kv.put("usage", next),
+      )
+    )
+      return this.closeStream(client, "quota");
+    host.serializeAttachment(h);
+    client.serializeAttachment(c);
+    (a.role === "client" ? host : client).send(packet);
+  }
+  webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try {
+        const policy = await this.policy();
+        const a = meta(ws),
+          r = this.binding();
+        if (
+          !r ||
+          r.retiring ||
+          !policy.enabled ||
+          !policy.budgetAvailable ||
+          a.policy !== policy.epoch ||
+          a.epoch !== r.epoch ||
+          a.slot !== r.slot
+        )
+          throw new Error("paused");
+        if (a.role === "host" && a.nonce !== this.kv.get("live"))
+          return end(ws, "replaced");
+        if (typeof data !== "string")
+          return this.forward(ws, a, data, this.now());
+        if (a.role !== "host") return this.closeStream(ws, "paused");
+        if (
+          data.length > 1024 ||
+          !spend(
+            a.rates.control,
+            "control",
+            this.now(),
+            new TextEncoder().encode(data).length,
+          )
+        )
+          return this.closeAll("quota");
+        ws.serializeAttachment(a);
+        await this.command(ws, r, data, a);
+        await this.schedule();
+      } catch {
+        this.closeAll("paused");
+      }
+    });
+  }
+  webSocketClose(ws: WebSocket) {
+    const a = meta(ws);
+    if (a?.role === "host" && this.kv.get("live") === a.nonce) {
+      this.settleHost(ws);
+      for (const client of this.clients()) end(client, "host-offline");
+      const r = this.binding();
+      if (r && !r.retiring)
+        this.kv.put("binding", { ...r, lastUse: this.now() });
+    }
+    if (
+      a?.role === "client" &&
+      !a.ended &&
+      this.host() &&
+      a.hostNonce === this.kv.get("live") &&
+      a.slot === this.binding()?.slot
+    )
+      send(this.host()!, {
+        kind: "ended",
+        stream: a.stream,
+        generation: a.generation,
+      });
+    return this.schedule();
+  }
+  webSocketError(ws: WebSocket) {
+    return this.webSocketClose(ws);
+  }
+}

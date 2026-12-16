@@ -385,10 +385,10 @@ export async function runCreatePlacementSmoke({ page, check, harnessBase }) {
   await expect(create).toBeEnabled();
   await expect(editor).toHaveText(draft);
   await expect(tray).toHaveCount(0);
-  // A This Mac draft belongs to the device, so the sidebar's Create shows it under an organization.
-  const sidebar = page.locator("[data-app-sidebar]");
-  const sidebarCreate = sidebar.getByRole("button", { name: "Create workspace", exact: true });
-  await sidebar.getByRole("button", { name: "Home", exact: true }).click();
+  // A This Mac draft belongs to the device, so the rail's Create shows it under an organization.
+  const rail = page.locator("[data-app-rail]");
+  const sidebarCreate = rail.getByRole("button", { name: "Create workspace", exact: true });
+  await rail.getByRole("button", { name: "Home", exact: true }).click();
   await expect(card).toHaveCount(0);
   await expect(sidebarCreate.locator("[data-composer-draft]")).toBeVisible();
   await sidebarCreate.click();
