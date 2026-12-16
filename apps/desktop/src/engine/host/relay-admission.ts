@@ -24,6 +24,7 @@ interface Options {
   roomId: string;
   invitationKey: Uint8Array;
   broker: RelayBroker;
+  removed?(controllerId: string): void;
   now?: () => number;
 }
 interface Attempt {
@@ -111,6 +112,7 @@ export class HostRelayAdmission {
 
   removeCarrier(controllerId: string) {
     this.routes.retire(controllerId);
+    this.options.removed?.(controllerId);
   }
 
   flush() {
