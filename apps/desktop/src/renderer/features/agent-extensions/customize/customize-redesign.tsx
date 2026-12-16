@@ -314,9 +314,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     view, repoRoot: repoProject?.repoRoot, repositoryName: repoProject?.name, active: mcpActive && !!repoProject, canEdit: true,
   });
   const repoRoots = useMemo(() => projects.map((project) => project.repoRoot), [projects]);
-  // Skills follow a local repository view, as today's repository scope did;
-  // every other view lists the skills of this computer's user library.
-  const skills = useCustomizeSkills({ repoRoot: repoProject?.repoRoot, repositoryName: repoProject?.name, active: surfaceActive && category === "skills" });
+  // Skills list this computer's user library in every view; a local
+  // repository view adds that repository's own skills, read-only.
+  const skillRepositories = useMemo(() => projects.map((project) => ({ repoRoot: project.repoRoot, name: project.name })), [projects]);
+  const skills = useCustomizeSkills({ repoRoot: repoProject?.repoRoot, repositories: skillRepositories, active: surfaceActive && category === "skills" });
   const extras = useLocalExtraRows({ bridge: local.bridge, execution: local.execution, servers: local.servers, active: mcpActive && view === "local", repoRoots });
   const localOwner = local.bridge ? `local:${local.execution}` : null;
   const ownerOf = useCallback((row: McpRow) => row.storage === "cloud" ? cloud.key : localOwner, [cloud.key, localOwner]);
@@ -983,7 +984,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // An empty organization shows only its empty card (Cust-MCP-Scope #5).
   const orgEmpty = view === "org" && lists.own.length === 0 && !ownLoading && !ownError;
   const ownMeta = view === "org" ? orgEmpty ? undefined : canAdmin ? "You manage these" : "Set by admins" : restRows.length ? String(restRows.length) : undefined;
-  const skillsQuery = useMemo(() => repoProject ? { ...USER_SKILLS_QUERY, repoRoot: repoProject.repoRoot } : USER_SKILLS_QUERY, [repoProject]);
+  const warmSkills = useCallback(() => {
+    prefetchExtensions(USER_SKILLS_QUERY);
+    if (repoProject) prefetchExtensions({ ...USER_SKILLS_QUERY, repoRoot: repoProject.repoRoot });
+  }, [repoProject]);
   const currentLabel = viewLabel(view, {
     organization: organizationName,
     // A checkout that is one of the organization's repositories goes by its
@@ -1011,8 +1015,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                   variant="pill"
                   key={id}
                   value={id}
-                  onPointerEnter={() => { if (surfaceActive && id === "skills") prefetchExtensions(skillsQuery); }}
-                  onFocus={() => { if (surfaceActive && id === "skills") prefetchExtensions(skillsQuery); }}
+                  onPointerEnter={() => { if (surfaceActive && id === "skills") warmSkills(); }}
+                  onFocus={() => { if (surfaceActive && id === "skills") warmSkills(); }}
                 >
                   {CATEGORY_LABELS[id]}
                 </TabsTrigger>

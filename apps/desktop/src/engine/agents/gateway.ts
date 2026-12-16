@@ -196,7 +196,7 @@ import { acpCredentialSnapshot, acpCredentialUnavailable, providerAccountProfile
 import { completeAgentSpawnEnv, preserveAmbientConfigRoots } from "./adapters/shared/config-isolation";
 import { withoutAgentGitCredentialBroker } from "../git/credential-broker";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
-import { designSkillPackage } from "../design/design-skill";
+import { deliveredDesignSkillPackage } from "./zeros-skills";
 import {
   localPreviewGatewayFactory,
   type BoundaryPreviewGateway,
@@ -5527,7 +5527,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
-        ...(designSkillPackage() ? { designSkill: true } : {}),
+        ...(deliveredDesignSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory && actor === "agent-code" ? { territory } : {}),
         executionBoundary,
@@ -5845,7 +5845,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
-        ...(designSkillPackage() ? { designSkill: true } : {}),
+        ...(deliveredDesignSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory ? { territory } : {}),
         executionBoundary: preparedBoundary,

@@ -137,7 +137,7 @@ import {
   LocalOrchestrationServer,
 } from "./local-orchestration/server";
 import { LocalOrchestrationService } from "./local-orchestration/service";
-import { localCliSkillFile } from "./local-orchestration/skill";
+import { deliveredLocalCliSkillFile } from "./agents/zeros-skills";
 import {
   acquireZerosBrowserToolSession,
   browserRouteForWorkspace,
@@ -9052,7 +9052,7 @@ export class ZerosEngine {
     });
     const registry = new LocalCapabilityRegistry();
     const service = new LocalOrchestrationService(ports, {
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
       isKnownAgent: (agentId) =>
         agentId in LOCAL_AGENT_NAMES || this.localAgentNames().has(agentId),
     });
@@ -9078,7 +9078,7 @@ export class ZerosEngine {
       server,
       dropbox,
       binDir: () => this.localCliBinDir,
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
     });
     return { ports, registry, service, server, dropbox, admissions };
   }

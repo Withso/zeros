@@ -103,6 +103,7 @@ import {
   saveZerosSkillSchema,
   removeZerosSkillSchema,
   setZerosSkillEnabledSchema,
+  setZerosSkillUsedInSchema,
   type ExtensionInventory,
   type ExtensionQuery,
 } from "@zeros/protocol/agent-extensions";
@@ -125,6 +126,8 @@ import {
   saveZerosSkill,
   removeZerosSkill,
   setZerosSkillEnabled,
+  setBuiltinZerosSkillEnabled,
+  setZerosSkillUsedIn,
 } from "../agents/zeros-skills";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -3450,7 +3453,8 @@ export class WorkspaceService {
       case "skills.listZeros":
       case "skills.saveZeros":
       case "skills.removeZeros":
-      case "skills.setZerosEnabled": {
+      case "skills.setZerosEnabled":
+      case "skills.setZerosUsedIn": {
         if (remote)
           throw new Error(
             "Local customization is available only on this device.",
@@ -3473,7 +3477,18 @@ export class WorkspaceService {
         }
         if (op === "skills.setZerosEnabled") {
           const input = setZerosSkillEnabledSchema.parse({ ...params, repoRoot });
-          setZerosSkillEnabled(input.name, repoRoot, input.enabled);
+          if (input.builtin) {
+            if (repoRoot) throw new Error("Built-in skills are switched for this computer.");
+            setBuiltinZerosSkillEnabled(input.name, input.enabled);
+          } else setZerosSkillEnabled(input.name, repoRoot, input.enabled);
+          return { ok: true };
+        }
+        if (op === "skills.setZerosUsedIn") {
+          if (repoRoot) throw new Error("Used in belongs to your own skills.");
+          const input = setZerosSkillUsedInSchema.parse(params);
+          // Each repository is one of this computer's checkouts; it is kept as its main checkout.
+          for (const folder of input.repoRoots ?? []) this.assertSettingsRepoRoot(folder, false);
+          setZerosSkillUsedIn(input.name, input.repoRoots);
           return { ok: true };
         }
         const query = extensionQuerySchema.parse({ ...params, repoRoot });
