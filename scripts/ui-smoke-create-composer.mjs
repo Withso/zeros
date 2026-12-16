@@ -580,26 +580,26 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       const chat = state.chats.find(chat => chat.folder.includes(workspaceId));
       if (!chat) throw new Error("Missing optimistic Cloud chat");
       const { id: chatId, folder } = chat;
-      const draft = state.chatComposerDrafts[chatId];
-      // This harness has no AgentChat. Stage the file through the real attachment
-      // source store and publish the exact chat draft that its composer would save.
+      // The prompt waits as the chat's parked turn and the composer is free. This
+      // harness has no AgentChat: stage a file through the real attachment source
+      // store and publish the chat draft its composer would save after the prompt.
       const [added] = await filesToAttachments([
         new File(["# Added during setup\n\nThese are the new attachment bytes.\n"], "setup-notes.md", { type: "text/markdown" }),
       ], { agentName: chat.agentName, modelId: chat.model, agentSupportsImage: false, portableSources: true });
       await prepareAttachmentSource(added);
-      const json = structuredClone(draft.json);
-      json.content.push({ type: "paragraph", content: [{ type: "attachment", attrs: {
+      const json = { type: "doc", content: [{ type: "paragraph", content: [{ type: "attachment", attrs: {
         attachmentId: added.id, name: added.name, mimeType: added.mimeType, kind: added.kind,
-      } }] });
-      setLiveChatDraft(chatId, { ...draft, json, attachments: [...draft.attachments, added] });
+      } }] }] };
+      setLiveChatDraft(chatId, { text: "", json, attachments: [added] });
       useWorkspaceStore.setState({ pendingWorkspaceValidationFolder: folder, pendingChatHydrationFolder: folder });
       state.dispatch({ type: "SET_EDIT_DRAFT", chatId, messageId: "fixture-edit", stash: { text: "Fixture edit" } });
       state.dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append: { id: "fixture-append", chatId, text: "Fixture append", source: "manual" } });
       useSessionsStore.getState().setSession(chatId, BLANK);
       useSessionsStore.getState().setPendingLocalTurn(chatId, "fixture-turn");
-      return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, draft: Boolean(state.chatComposerDrafts[chatId]) };
+      return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, parked: Boolean(state.parkedFirstTurns[chatId]),
+        draft: Boolean(state.chatComposerDrafts[chatId]) };
     }, initial.id);
-    expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, draft: true });
+    expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, parked: true, draft: false });
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
     await expect(editor).toBeEmpty();
     await publish(failed);
@@ -629,6 +629,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       return {
         chat: state.chats.some(chat => chat.id === chatId),
         autoSend: state.pendingAutoSend[chatId] !== undefined,
+        parked: state.parkedFirstTurns[chatId] !== undefined,
         draft: state.chatComposerDrafts[chatId] !== undefined,
         liveDraft: getLiveChatDraft(chatId) !== null,
         editDraft: Object.keys(state.editComposerDrafts).some(key => key.startsWith(`${chatId}:`)),
@@ -640,7 +641,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       };
     }, { workspaceId: initial.id, chatId: failedChat.chatId });
     expect(removedState).toEqual({
-      chat: false, autoSend: false, draft: false, liveDraft: false, editDraft: false, append: false,
+      chat: false, autoSend: false, parked: false, draft: false, liveDraft: false, editDraft: false, append: false,
       pendingValidation: false, pendingHydration: false, session: false, pendingTurn: false,
     });
     await page.screenshot({ path: ".context/cloud-create-missing-branch-restored.png" });

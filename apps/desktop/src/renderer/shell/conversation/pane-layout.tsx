@@ -514,7 +514,9 @@ export function ConversationPaneLayout({
       const closeActivity = chat.kind === "terminal" ? null : sessions.getCloseActivity(chat.id);
       const draftState = useWorkspaceStore.getState();
       const busy = !!closeActivity && (closeActivity.running || closeActivity.queuedCount > 0 ||
-        draftState.pendingAutoSend[chat.id] !== undefined);
+        draftState.pendingAutoSend[chat.id] !== undefined ||
+        // A parked turn that didn't send is still the user's message.
+        draftState.parkedFirstTurns[chat.id] !== undefined);
       const discard = !busy && isChatDiscardableOnClose({
         kind: chat.kind,
         title: chat.title,
