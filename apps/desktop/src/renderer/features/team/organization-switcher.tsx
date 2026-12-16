@@ -4,7 +4,6 @@ import {
   Building2,
   Check,
   ChevronDown,
-  LaptopMinimal,
   LogIn,
   LogOut,
   Plus,
@@ -28,6 +27,7 @@ import { isLocalDevelopment } from "../../platform/runtime";
 import { useAuth, type AuthStatus } from "../auth";
 import { setActiveOrganizationSelection } from "./active-team";
 import { localWorkShowsEverywhere } from "./organization-capabilities";
+import { OrganizationIcon } from "./organization-icon";
 import { APP_BASE_URL, organizationDashboardUrl } from "./organization-links";
 import { useActiveOrganization, useOrganizations } from "./team-store";
 import type { OrganizationSummary } from "./control-plane";
@@ -89,20 +89,6 @@ export function organizationDisplayName(
   return organization.name.trim() || (organization.isPersonal ? personalName?.trim() || "Personal" : "Organization");
 }
 
-/** The device entry is a person (or this Mac); every organization, a default
- * one included, is a building. */
-function OrganizationIcon({
-  organization,
-}: {
-  organization: Pick<OrganizationSummary, "id"> | null;
-}) {
-  return !organization || isDeviceOrganizationEntry(organization) ? (
-    localWorkShowsEverywhere() ? <UserRound strokeWidth={1.5} /> : <LaptopMinimal strokeWidth={1.5} />
-  ) : (
-    <Building2 strokeWidth={1.5} />
-  );
-}
-
 /** Where "Manage" leads: the account for the device entry; Settings for an
  * organization whose members are listed there (it takes no invitations yet,
  * D58, and the web dashboard does not show it); the web dashboard otherwise. */
@@ -111,6 +97,24 @@ export function organizationManagement(
 ): "account" | "settings" | "web" {
   if (!organization || isDeviceOrganizationEntry(organization)) return "account";
   return organizationInvitationsOpen(organization) ? "web" : "settings";
+}
+
+/** Opens where an organization is managed, as the switcher's Manage item
+ * does: its Members in Settings, or the web dashboard's `section`. */
+export function openOrganizationManagement(
+  organization: Pick<OrganizationSummary, "id" | "isPersonal" | "invitations"> | null | undefined,
+  section: "general" | "members",
+  openSettings: (() => void) | undefined,
+): void {
+  const manage = organizationManagement(organization);
+  if (manage === "settings") {
+    requestUserSettingsSection("org-members");
+    openSettings?.();
+  } else if (manage === "web" && organization) {
+    openDashboard({ organizationId: organization.id, section });
+  } else {
+    openDashboard({ section: "profile" });
+  }
 }
 
 export function OrganizationSwitcher({
@@ -248,16 +252,7 @@ export function OrganizationSwitcher({
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
-              onSelect={() => {
-                if (manage === "settings") {
-                  requestUserSettingsSection("org-members");
-                  onOpenSettings?.();
-                } else if (manage === "web" && active) {
-                  openDashboard({ organizationId: active.id, section: "general" });
-                } else {
-                  openDashboard({ section: "profile" });
-                }
-              }}
+              onSelect={() => openOrganizationManagement(active, "general", onOpenSettings)}
             >
               <Building2 />
               <span>
