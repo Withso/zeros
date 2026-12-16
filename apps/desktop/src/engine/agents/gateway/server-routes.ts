@@ -352,13 +352,15 @@ export class McpServerRoutes implements McpServerRouter {
 
   /** An upstream JSON-RPC error keeps its code and type; its text and data are redacted. */
   private redactError(route: Route, error: McpError): McpError {
-    const { message, detail } = this.redact(route, { message: error.message, detail: error.data });
+    // Error data is never image or schema payload: every string in it is redacted.
+    const { message, detail } = this.redact(route, { message: error.message, detail: error.data }, false);
     error.message = message;
     (error as { data?: unknown }).data = detail;
     return error;
   }
 
-  private redact<T>(route: Route, value: T): T {
+  /** `exempt` false: no field is passed through as opaque or protocol data. */
+  private redact<T>(route: Route, value: T, exempt = true): T {
     if (route.redactor === undefined) {
       const secrets = [...new Set(Object.values(route.spec.upstream.headers ?? {})
         .flatMap((secret) => /^Bearer /i.test(secret) ? [secret, secret.slice(7)] : [secret])
@@ -368,11 +370,11 @@ export class McpServerRoutes implements McpServerRouter {
     const pattern = route.redactor;
     const opaque = new WeakSet<object>();
     const json = JSON.stringify(value, function (this: object, key, field: unknown) {
-      if (opaque.has(this) || opaqueFields.has(key)) {
+      if (exempt && (opaque.has(this) || opaqueFields.has(key))) {
         if (field && typeof field === "object") opaque.add(field);
         return field;
       }
-      if (protocolFields.has(key) || typeof field !== "string" || !pattern) return field;
+      if ((exempt && protocolFields.has(key)) || typeof field !== "string" || !pattern) return field;
       return field.replace(pattern, "[redacted]");
     });
     if (json === undefined) return value;

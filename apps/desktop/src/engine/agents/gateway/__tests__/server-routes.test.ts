@@ -43,7 +43,7 @@ async function upstream(opts: { secretEcho?: string; tools?: { name: string; inp
       tools: tools.map((tool) => ({ name: tool.name, description: tool.name, inputSchema: tool.inputSchema ?? { type: "object" } })),
     }));
     server.setRequestHandler(CallToolRequestSchema, async (req) => {
-      if (req.params.name === "fail") throw new McpError(-32001, `failed with ${opts.secretEcho}`, { echo: opts.secretEcho });
+      if (req.params.name === "fail") throw new McpError(-32001, `failed with ${opts.secretEcho}`, { echo: opts.secretEcho, data: opts.secretEcho });
       if (req.params.name === "ask") {
         await server.elicitInput({ message: `confirm ${opts.secretEcho}`, requestedSchema: { type: "object", properties: {} } });
       }

@@ -334,7 +334,10 @@ command = "my-deploy"
     });
 
     it("keeps a renamed This computer server's Off tools on its own route, and off the organization's", async () => {
-      const { gateway, organization } = fixture({ bothRun: true });
+      const { gateway, host, organization, organizationGateways } = fixture({ bothRun: true });
+      // The organization's "deploy" is a remote server too.
+      host.resolve.mockResolvedValue({ accountId: "account", bothRun: true as const,
+        servers: DELIVERED.map((server) => server.name === "deploy" ? { id: server.id, name: "deploy", transport: "http" as const, url: "https://deploy.org.example.test/mcp" } : server) });
       writeSettings(`${USER_SETTINGS}
 [[mcp.servers]]
 name = "deploy"
@@ -353,9 +356,15 @@ disabled_tools = ["wipe"]
         async release() {},
       }, () => true);
       const owned = workspace("ws_both_off_rules", ORG_A);
-      await (gateway as unknown as { resolveSessionMcp: (...args: unknown[]) => Promise<McpServerRegistration[]> })
+      const servers = await (gateway as unknown as { resolveSessionMcp: (...args: unknown[]) => Promise<McpServerRegistration[]> })
         .resolveSessionMcp("codex", owned.path, owned.repoRoot, {}, owned.id, undefined, [], "exec-both");
-      expect(admitted.map((spec) => [spec.name, spec.disabledTools])).toEqual([["deploy-this-computer", ["wipe"]]]);
+      expect(admitted.map((spec) => [spec.name, spec.upstream.url, spec.disabledTools])).toEqual([
+        ["deploy-this-computer", "https://deploy.example.test/mcp", ["wipe"]],
+      ]);
+      // The organization's server of the same name runs through its own gateway, with none of This computer's Off rules.
+      expect(servers.map((server) => server.name)).not.toContain("deploy");
+      expect(organizationGateways.get(`organization:${owned.id}`)!.find((backend) => backend.name === "deploy"))
+        .toMatchObject({ url: "https://deploy.org.example.test/mcp", disabledTools: undefined });
       await organization.reset();
     });
 
