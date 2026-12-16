@@ -1628,6 +1628,7 @@ export async function gitDiff(args: {
   head?: string;
   rawPatch?: boolean;
   fullContext?: boolean;
+  ignoreWhitespace?: boolean;
   summaryLimit?: number;
   history?: ChangesHistory;
 }): Promise<{

@@ -27,6 +27,8 @@ const WRITE_OPS = new Set(["git.prepareGithub", "git.stage", "git.unstage", "git
 export const isGitMutation = (op: string, params: Record<string, unknown> = {}): boolean => WRITE_OPS.has(op) || op === "git.reset" || op === "git.restore" || op === "git.repoBranchCatalog" && params.fetch === true;
 export const DEFERRED_GIT_OPS = ["git.stageHunk", "git.unstageHunk", "git.discardHunk", "git.initInPlace"] as const;
 const invalid = (message: string) => new WorkspaceError("VALIDATION_FAILED", message);
+/** Changes' Hide whitespace: the patch only, never the file list or line totals. */
+const whitespace = (params: Record<string, unknown>) => (params.ignoreWhitespace === true ? ["--ignore-all-space"] : []);
 
 /** One checkout-scoped writer queue. Ordinary reads never wait behind a
  * fetch, push or editor operation; every comparison has its own Git baseline. */
@@ -375,7 +377,7 @@ export class GitService {
           if (files.length > limit) return { hunks: [], files, summary: true };
         }
         try {
-          const patch = await this.git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", params.fullContext === true ? "-U2147483647" : "-U3", ...range, "--", ...this.literal(paths)], { readOnly: true, maxBuffer: 6 * 1024 * 1024 });
+          const patch = await this.git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", params.fullContext === true ? "-U2147483647" : "-U3", ...whitespace(params), ...range, "--", ...this.literal(paths)], { readOnly: true, maxBuffer: 6 * 1024 * 1024 });
           return { hunks: parseUnifiedDiff(patch), ...(params.rawPatch === true ? { patch } : {}) };
         } catch (error) {
           if (files && error instanceof WorkspaceError && error.code === "GIT_OUTPUT_TOO_LARGE") return { hunks: [], files, summary: true };

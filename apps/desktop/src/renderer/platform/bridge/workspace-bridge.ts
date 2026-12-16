@@ -1237,6 +1237,7 @@ export async function bridgeGitDiff(
     head?: string;
     rawPatch?: boolean;
     fullContext?: boolean;
+    ignoreWhitespace?: boolean;
     summaryLimit?: number;
     history?: ChangesHistory;
   },
@@ -1259,6 +1260,7 @@ export async function bridgeGitDiff(
       head: args.head,
       rawPatch: args.rawPatch,
       ...(args.fullContext ? { fullContext: true } : {}),
+      ...(args.ignoreWhitespace ? { ignoreWhitespace: true } : {}),
       summaryLimit: args.summaryLimit,
       ...(args.history ? { history: args.history } : {}),
     },

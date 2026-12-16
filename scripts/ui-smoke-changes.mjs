@@ -53,6 +53,15 @@ const files = paths.map(path => {
   return {path, patch:path === 'src/renderer/changes-surface.tsx' ? '' : patch, fullPatch, status:path === 'package.json' ? 'deleted' : 'modified', additions:path === '.gitignore' ? 2 : path === 'package.json' ? 120 : 3, deletions:path === '.gitignore' ? 2 : path === 'package.json' ? 1 : 0, committed:false, hash:path, isNewFile:false};
 });
 const sections = [{kind:'committed', title:null, files}];
+// Hide whitespace reads: .gitignore's edit is whitespace-only in this reading.
+// Primed on demand; the diff cache is bounded and the fixture fills it.
+window.__primeHiddenWhitespace = () => {
+  for (const file of files) {
+    const hidden = {workspaceId:id, path:file.path, diffScope:'all', baseBranch:'main', ignoreWhitespace:true};
+    primeWorkspaceFileDiff(hidden, file.path === '.gitignore' ? '' : file.patch || file.fullPatch);
+    primeWorkspaceFileDiff({...hidden, fullContext:true}, file.path === '.gitignore' ? '' : file.fullPatch);
+  }
+};
 const counts = {all:files.length, uncommitted:files.length, staged:0, unstaged:files.length};
 const noop = () => {};
 window.__changesLayoutModel = () => {
@@ -686,8 +695,29 @@ try {
   await expect(
     page.getByRole("menuitemcheckbox", { name: /^A new agent turn/ }),
   ).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("changes-diff-header").first()).toBeVisible();
+  // Hide whitespace re-reads each card without whitespace-only edits, and is
+  // remembered; turning it off brings the list's own patch back.
+  const viewOptions = page.getByRole("button", { name: "View options" });
+  const hideWhitespace = page.getByRole("menuitemcheckbox", { name: "Hide whitespace" });
+  const onlyWhitespace = page.getByText("Only whitespace changed");
+  await viewOptions.click();
+  await expect(hideWhitespace).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByRole("menuitem", { name: /^Next comment/ })).toHaveAttribute("aria-disabled", "true");
+  if (process.env.ZEROS_SMOKE_SHOTS) await page.screenshot({ path: `${process.env.ZEROS_SMOKE_SHOTS}/changes-view-options.png` });
+  await page.evaluate(() => window.__primeHiddenWhitespace());
+  await hideWhitespace.click();
+  await expect(onlyWhitespace).toBeVisible();
+  await expect(viewOptions).toHaveAttribute("aria-pressed", "true");
+  expect(await page.evaluate(() => localStorage.getItem("zeros:changes-hide-whitespace:v1"))).toBe("1");
+  if (process.env.ZEROS_SMOKE_SHOTS) await page.screenshot({ path: `${process.env.ZEROS_SMOKE_SHOTS}/changes-hide-whitespace.png` });
+  await viewOptions.click();
+  await hideWhitespace.click();
+  await expect(onlyWhitespace).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("zeros:changes-hide-whitespace:v1"))).toBeNull();
   console.log(
-    "Changes smoke passed: all-file and focused diff modes, wheel/keyboard scrolling to final lines with end spacing and hidden scrollbars, per-file copy/viewed/folding, native context expansion, inclusive history ranges, and toolbar/menu geometry.",
+    "Changes smoke passed: all-file and focused diff modes, wheel/keyboard scrolling to final lines with end spacing and hidden scrollbars, per-file copy/viewed/folding, Hide whitespace, native context expansion, inclusive history ranges, and toolbar/menu geometry.",
   );
 } finally {
   await browser.close();

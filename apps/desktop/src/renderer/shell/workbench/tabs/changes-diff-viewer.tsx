@@ -33,12 +33,25 @@ import {
   CircleAlert,
   ChevronsDownUp,
   ChevronsUpDown,
+  MoreHorizontal,
   Eye,
   FileDiff,
   MessageSquarePlus,
   Pencil,
 } from "lucide-react";
-import { Badge, Button, Checkbox, Tooltip } from "@/renderer/shared/ui/primitives";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+  Tooltip,
+} from "@/renderer/shared/ui/primitives";
 import type { FileChangeStatus } from "@/renderer/platform/git";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useWorkbenchStatusSource } from "../tab-status";
@@ -61,6 +74,7 @@ import type { ChangedFile } from "./changes-parse";
 import { CHANGE_EDIT_INTENT, canEditChangedFile } from "./changes-open-intent";
 import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
+import { setHideWhitespace, useHideWhitespace } from "./hide-whitespace-store";
 import {
   hashString,
   isFileViewed,
@@ -130,7 +144,12 @@ import type { CodeReviewExternalSource } from "@/renderer/features/code-review/r
 import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/features/code-review/review-anchors";
 import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
 import { reviewStepTargets } from "@/renderer/features/code-review/review-comment-stepper";
-import { ReviewCommentSteps, useReviewCommentSteps } from "@/renderer/features/code-review/review-comment-steps";
+import {
+  NEXT_COMMENT_SHORTCUT,
+  PREVIOUS_COMMENT_SHORTCUT,
+  ReviewCommentSteps,
+  useReviewCommentSteps,
+} from "@/renderer/features/code-review/review-comment-steps";
 import {
   cloudTargetForValue,
   cloudWorkspaceKey,
@@ -565,6 +584,7 @@ export function ChangesDiffViewer({
   );
   const theme = useCodeTheme();
   const diffStyle = useDiffStyle();
+  const hideWhitespace = useHideWhitespace();
   const viewedVersion = useViewedVersion();
   const trailingScrollRange = !isCloudWorkspace(cwd)
     ? scrollRangeState.key === scrollKey
@@ -1709,6 +1729,30 @@ export function ChangesDiffViewer({
                 )}
               </IconButton>
             </Tooltip>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <IconButton size="standard" label="View options" aria-pressed={hideWhitespace || undefined}>
+                  <MoreHorizontal className="size-3.5" />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-56">
+                <DropdownMenuCheckboxItem
+                  checked={hideWhitespace}
+                  onCheckedChange={(checked) => setHideWhitespace(checked === true)}
+                >
+                  Hide whitespace
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem disabled={!commentSteps.below} onSelect={commentSteps.next}>
+                  Next comment
+                  <DropdownMenuShortcut>{NEXT_COMMENT_SHORTCUT}</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={!commentSteps.above} onSelect={commentSteps.previous}>
+                  Previous comment
+                  <DropdownMenuShortcut>{PREVIOUS_COMMENT_SHORTCUT}</DropdownMenuShortcut>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>,
           toolbarContainer,
         )}

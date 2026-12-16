@@ -57,6 +57,8 @@ export interface WorkspaceFileReadQuery {
 
 export interface WorkspaceFileDiffQuery {
   fullContext?: boolean;
+  /** Changes' Hide whitespace. */
+  ignoreWhitespace?: boolean;
   baseBranch?: string;
   workspaceId: string;
   path: string;
@@ -160,6 +162,7 @@ export function workspaceFileDiffKey(query: WorkspaceFileDiffQuery): string {
     ...(query.diffHistory ? [changesHistoryKey(query.diffHistory)] : []),
     ...(query.baseBranch !== undefined ? [query.baseBranch] : []),
     ...(query.fullContext ? ["full-context"] : []),
+    ...(query.ignoreWhitespace ? ["ignore-whitespace"] : []),
     ...(query.oldPath ? [{ oldPath: query.oldPath }] : []),
   ]);
 }
@@ -212,8 +215,10 @@ async function fetchWorkspaceFileDiff(
 ): Promise<string> {
   const isTurn =
     query.diffScope === "turn" && !!query.turnChatId && !!query.turnId;
+  const whitespace = query.ignoreWhitespace ? { ignoreWhitespace: true } : {};
   if (isTurn) {
-    if (query.fullContext) {
+    // turns.diff has no whitespace option; the turn-range read gives the same patch.
+    if (query.fullContext || query.ignoreWhitespace) {
       const identity = { chatId: query.turnChatId!, turnId: query.turnId! };
       return (
         (
@@ -223,7 +228,8 @@ async function fetchWorkspaceFileDiff(
             ...(query.oldPath ? { oldFilePath: query.oldPath } : {}),
             history: { kind: "turn-range", from: identity, to: identity },
             rawPatch: true,
-            fullContext: true,
+            ...(query.fullContext ? { fullContext: true } : {}),
+            ...whitespace,
           })
         ).patch ?? ""
       );
@@ -247,6 +253,7 @@ async function fetchWorkspaceFileDiff(
           ...(query.oldPath ? { oldFilePath: query.oldPath } : {}),
           history: query.diffHistory,
           ...(query.fullContext ? { fullContext: true } : {}),
+          ...whitespace,
           ...(query.baseBranch !== undefined ? { base: query.baseBranch } : {}),
           rawPatch: true,
         })
@@ -267,6 +274,7 @@ async function fetchWorkspaceFileDiff(
             to: query.diffSha!,
           },
           ...(query.fullContext ? { fullContext: true } : {}),
+          ...whitespace,
           rawPatch: true,
         })
       ).patch ?? ""
@@ -286,6 +294,7 @@ async function fetchWorkspaceFileDiff(
     ...(query.oldPath ? { oldFilePath: query.oldPath } : {}),
     mode,
     ...(query.fullContext ? { fullContext: true } : {}),
+    ...whitespace,
     ...(query.baseBranch !== undefined ? { base: query.baseBranch } : {}),
     rawPatch: true,
   });
