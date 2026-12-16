@@ -247,6 +247,7 @@ import { buildPtyEnv } from "./pty/shell-setup";
 import { setWorkspaceLinkResolver } from "./env/workspace-identity";
 import { resolveMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./agents/mcp-registry";
 import { McpServerStartError } from "./agents/mcp-registration";
+import { noteMcpToolFailure } from "./agents/mcp-chat-notices";
 import {
   CONFIG_ROOT_ENV_VARS,
   stripEngineAuthorityEnv,
@@ -7781,6 +7782,9 @@ export class ZerosEngine {
       this.sessionMessages.set(sessionId, next);
       const changed = next.filter((m) => !prevSet.has(m));
       if (changed.length === 0) return;
+      // Recorded before the renderer can ask: it lists the chat's notices
+      // when it sees this failed row.
+      for (const m of changed) if (m.kind === "tool" && m.status === "failed") noteMcpToolFailure(chatId, m);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,

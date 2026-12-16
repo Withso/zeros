@@ -34,6 +34,7 @@ import { useAuth } from "../../auth/use-auth";
 import { useActiveOrganization, useTeams } from "../../team/team-store";
 import { usableCloudOrganization } from "../../team/cloud-owner";
 import { cloudMcpRecoverySnapshot, consumeCloudMcpRecovery, subscribeCloudMcpRecovery } from "../../agent/cloud-failure-navigation";
+import { forgetRemovedCloudMcp, rememberRemovedCloudMcp } from "../mcp-removed-servers";
 import { SettingsList } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";
 import { prefetchExtensions } from "../extensions-cache";
@@ -497,15 +498,19 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (row.storage === "cloud") {
       const key = cloud.key, refresh = cloud.refresh, id = row.cloud?.id;
       if (!key) throw new Error("Sign in to change this server.");
+      const organizationId = cloudOrganization?.id;
       const { restorable } = await deleteCloudServer(key, row);
       refresh();
       if (!restorable || !id) { toast.success(removedText); return; }
+      // A chat that calls it later offers Add back (D39).
+      const name = asString(row.server.name);
+      if (organizationId && name) rememberRemovedCloudMcp({ organizationId, key, id, name });
       toast(removedText, {
         duration: UNDO_TOAST_MS,
         action: {
           label: "Undo",
           onClick: () => void restoreCloudServer(key, id)
-            .then(() => refresh())
+            .then(() => { forgetRemovedCloudMcp(id); refresh(); })
             .catch((error: unknown) => toast.error(error instanceof Error && error.message ? error.message : "Couldn’t restore this MCP server.")),
         },
       });
