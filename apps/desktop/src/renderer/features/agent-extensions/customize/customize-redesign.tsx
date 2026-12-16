@@ -1322,6 +1322,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             {...(view === "org" && canAdmin && organizationName ? { shareWith: organizationName } : {})}
             canImport={view === "local"}
             thisComputerOption={view === "user" || checkoutAdd}
+            secretsStayHere={!cloudView && !checkoutAdd}
             {...(checkoutAdd && repoProject ? { thisComputerNote: `Adds to ${repoProject.name} on this computer only.` } : {})}
             {...(opened?.kind === "add" && opened.step ? { initialStep: opened.step } : {})}
             findDuplicate={(server) => findDuplicateAddress(server, addressEntries, view)}

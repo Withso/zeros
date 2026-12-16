@@ -163,6 +163,17 @@ export function mcpDisplayName(server: RawServer): string {
   return typed === catalog.id || typed === catalog.name.toLowerCase() ? catalog.name : name;
 }
 
+/** Where a server's logo comes from, in a line under its name
+ * (Cust-MCP-Add-flows #2, States #3): a known product's website, the
+ * server's own website, or its package; null when nothing identifies it and
+ * it keeps its letter. The logo can't be changed by hand yet. */
+export function mcpLogoSourceText(server: RawServer): string | null {
+  if (transportOf(server) === "stdio") return stdioPackage(server) ? "Logo found from the package." : null;
+  const { catalog, host } = mcpLogoIdentity(server);
+  const domain = catalog?.domain ?? (host && faviconUrl(host) ? host : null);
+  return domain ? `Logo from ${domain}.` : null;
+}
+
 /** A short FNV-1a digest of a URL path, so cache keys never hold the path. */
 function pathKey(path: string): string {
   let hash = 0x811c9dc5;

@@ -358,7 +358,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         <SideDrawerBody>
           <section aria-label="Connection" className="flex flex-col gap-4">
             <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} savedClientSecret
-              disabled={saving || busy} />
+              disabled={saving || busy} secretsHere={row.storage !== "cloud"} />
             {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
           </section>
         </SideDrawerBody>
