@@ -99,7 +99,7 @@ describe("member choices", () => {
     expect([mine!.memberOff, mine!.needsAttention]).toEqual([undefined, true]);
   });
 
-  it("list a repository's own servers, then what it gets from the organization, Myself and This computer", () => {
+  it("list a repository's own servers, then what it gets from Myself, This computer and the organization (Cust-MCP-Repo-view #2)", () => {
     const cloud = cloudRows([
       extension("own", "user", "docs", { repository: "Acme/App" }),
       extension("other", "user", "elsewhere", { repository: "acme/other" }),
@@ -112,10 +112,10 @@ describe("member choices", () => {
     const { own, also } = repositoryViewRows("acme/app", cloud, local);
     expect(own.map((row) => row.key)).toEqual(["cloud:own"]);
     expect(also.map((row) => [row.key, row.notUsedHere ?? false, row.needsAttention])).toEqual([
-      ["cloud:shared", false, false], ["cloud:old", false, false], ["cloud:mine", false, false], ["local:postgres", false, false], ["cloud:out", true, false],
+      ["cloud:mine", false, false], ["local:postgres", false, false], ["cloud:shared", false, false], ["cloud:old", false, false], ["cloud:out", true, false],
     ]);
-    expect(also.map((row) => rowOrigin(row, "Acme"))).toEqual(["Acme", "Acme", "Myself", "This computer", "Acme"]);
-    expect(rowOrigin(also[0]!, null)).toBe("Organization");
+    expect(also.map((row) => rowOrigin(row, "Acme"))).toEqual(["Myself", "This computer", "Acme", "Acme", "Acme"]);
+    expect(rowOrigin(also[2]!, null)).toBe("Organization");
   });
 
   it("keep a row switched in the list where it was until the view opens again (D83)", () => {
@@ -126,7 +126,7 @@ describe("member choices", () => {
     ], { editable: true });
     const local = localRows({ servers: [{ name: "postgres", command: "pg" }], gateway: undefined, view: "local", storage: "local", canEdit: true });
     const list = (placed?: ReadonlyMap<string, boolean>) => repositoryViewRows("acme/app", cloud, local, placed).also.map((row) => [row.key, row.notUsedHere ?? false]);
-    expect(list()).toEqual([["cloud:b", false], ["local:postgres", false], ["cloud:a", true], ["cloud:c", true]]);
+    expect(list()).toEqual([["local:postgres", false], ["cloud:b", false], ["cloud:a", true], ["cloud:c", true]]);
     // notion was just switched on (it was off) and sentry off (it was on): each keeps its place, with its new state.
     const switched = cloudRows([
       extension("a", "organization", "notion", { usedIn: { excluded: [] } }),
@@ -135,9 +135,9 @@ describe("member choices", () => {
     ], { editable: true });
     const placed = new Map([["cloud:a", false], ["cloud:b", true]]);
     expect(repositoryViewRows("acme/app", switched, local, placed).also.map((row) => [row.key, row.notUsedHere ?? false]))
-      .toEqual([["cloud:b", true], ["local:postgres", false], ["cloud:a", false], ["cloud:c", true]]);
+      .toEqual([["local:postgres", false], ["cloud:b", true], ["cloud:a", false], ["cloud:c", true]]);
     // Opened again, each takes its usual place.
-    expect(repositoryViewRows("acme/app", switched, local).also.map((row) => row.key)).toEqual(["cloud:a", "local:postgres", "cloud:b", "cloud:c"]);
+    expect(repositoryViewRows("acme/app", switched, local).also.map((row) => row.key)).toEqual(["local:postgres", "cloud:a", "cloud:b", "cloud:c"]);
   });
 
   it("offer the list switch to whoever may change Used in (D83, D85)", () => {

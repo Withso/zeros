@@ -68,10 +68,12 @@ export interface CustomizeSkills {
   returnFocus: () => HTMLElement | null;
 }
 
-export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
+export function useCustomizeSkills({ repoRoot, repositoryName, organizationName = null, active }: {
   /** The page's local repository view, if any; otherwise the user library. */
   repoRoot?: string;
   repositoryName?: string;
+  /** The organization whose skills come later, if any (Set-Prop-customize-skills #1). */
+  organizationName?: string | null;
   /** The Skills tab shows on a visible page. */
   active: boolean;
 }): CustomizeSkills {
@@ -322,7 +324,8 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
         <div className="flex min-w-0 flex-col gap-0.5">
           <h2 className="text-fg1 m-0 text-base leading-6 font-medium">Skills on this computer</h2>
           <p className="text-fg3 m-0 truncate text-xs leading-4.5">
-            {repositoryName ? `In ${repositoryName}. Agents use these in new chats there.` : "Agents use these in new chats here. Cloud chats come later."}
+            {repositoryName ? `In ${repositoryName}. Agents use these in new chats there.`
+              : `Agents use these in new chats here. Cloud chats${organizationName ? ` and ${organizationName} skills` : ""} come later.`}
           </p>
         </div>
         {/* An empty library offers New skill in its card instead (Cust-Skills-States #1). */}

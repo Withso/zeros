@@ -191,7 +191,8 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
               placeholder="https://mcp.example.com/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
           {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} onChange={(name) => set("name", name)} /> : null}
-          <SettingsField label="Sign-in" className="items-start">
+          <SettingsField label="Sign-in" className="items-start"
+            hint={existing ? "Changing the URL or sign-in asks every account to sign in again." : undefined}>
             <SegmentedControl aria-label="Authentication" value={draft.auth} options={authOptions} disabled={disabled}
               onValueChange={(next) => set("auth", next as Draft["auth"])} />
           </SettingsField>

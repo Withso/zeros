@@ -1,0 +1,139 @@
+// Local-only connector protocol. The data socket never interprets application
+// frames, and the control socket has no command that can call the adapter.
+import { lstatSync } from "node:fs";
+import { createConnection, type Socket } from "node:net";
+import path from "node:path";
+import { z } from "zod";
+import { certificate, encoded, uuid } from "@zeros/protocol/relay/credentials";
+import { passSchema } from "@zeros/protocol/relay/passes";
+import { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
+
+export const route = z.strictObject({ stream: encoded(8), generation: z.uint32().positive() });
+export const streamInfo = route.extend({ passId: encoded(16), scope: passSchema.shape.scope });
+export type Route = z.infer<typeof route>;
+export type StreamInfo = z.infer<typeof streamInfo>;
+export const keyOf = (p: Route) => p.stream + ":" + p.generation;
+
+export const controlHello = z.strictObject({
+  kind: z.literal("connect"), token: encoded(32), roomId: encoded(16), epoch: z.int().positive(),
+});
+export const dataHello = streamInfo.extend({ kind: z.literal("attach"), token: encoded(32) });
+const stage = route.extend({ kind: z.enum(["pairing-verified", "admitted"]) });
+export const engineCommand = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("connected"), token: encoded(32) }),
+  z.strictObject({ kind: z.literal("issue"), id: uuid, scope: passSchema.shape.scope, until: z.int().positive().optional() }),
+  z.strictObject({ kind: z.literal("revoke"), id: uuid, passId: encoded(16) }),
+  z.strictObject({ kind: z.literal("certificate"), id: uuid, certificate }),
+  stage.extend({ id: uuid }),
+]);
+export const connectorReply = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("ack"), id: uuid, pass: passSchema.optional() }),
+  z.strictObject({ kind: z.literal("refused"), id: uuid }),
+]);
+export const roomNotice = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive() }),
+  z.strictObject({ kind: z.literal("published"), passId: encoded(16) }),
+  z.strictObject({ kind: z.literal("revoked"), passId: encoded(16) }),
+  z.strictObject({ kind: z.literal("stored"), generation: z.uint32() }),
+  streamInfo.extend({ kind: z.literal("stream") }),
+  route.extend({ kind: z.literal("ended"), code: z.string().max(64).optional() }),
+  stage,
+]);
+export const MAX_PACKET = 65_559;
+export const MAX_QUEUED = 512 * 1024;
+export function packetRoute(bytes: Buffer): Route {
+  if (bytes.length < 24 || bytes.length > MAX_PACKET || bytes[0] !== 4) throw new Error("Invalid relay record");
+  return { stream: bytes.toString("base64url", 4, 12), generation: bytes.readUInt32BE(12) };
+}
+
+export function sendLocal(socket: Socket, frame: unknown) {
+  if (socket.destroyed || !socket.writable || socket.writableLength > MAX_QUEUED)
+    throw new Error("Relay link unavailable");
+  socket.write(encodeRemoteFrame(frame));
+}
+
+export function localFrames(socket: Socket, receive: (value: unknown) => void) {
+  const decoder = new RemoteFrameDecoder(2048);
+  socket.on("error", () => socket.destroy());
+  socket.on("data", (chunk: Buffer) => {
+    try {
+      decoder.append(chunk);
+      while (!socket.destroyed) {
+        const next = decoder.next();
+        if (!next) return;
+        receive(next.frame);
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+}
+
+/** Length-delimited binary records. Bound before allocation even for a one-byte trickle. */
+export function records(socket: Socket, receive: (bytes: Buffer) => void) {
+  let frame: Buffer | undefined;
+  const header = Buffer.alloc(4);
+  let offset = 0;
+  return (chunk: Buffer) => {
+    try {
+      while (chunk.length && !socket.destroyed) {
+        const target = frame ?? header;
+        const n = chunk.copy(target, offset);
+        chunk = chunk.subarray(n);
+        offset += n;
+        if (offset !== target.length) return;
+        offset = 0;
+        if (frame) {
+          frame = undefined;
+          receive(target);
+        } else {
+          const size = header.readUInt32BE();
+          if (size < 24 || size > MAX_PACKET) throw new Error("Invalid relay size");
+          frame = Buffer.alloc(size);
+        }
+      }
+    } catch {
+      socket.destroy();
+    }
+  };
+}
+
+export function sendPacket(socket: Socket, info: Route, packet: Uint8Array, flushed?: () => void) {
+  const bytes = Buffer.from(packet.buffer, packet.byteOffset, packet.byteLength);
+  if (keyOf(packetRoute(bytes)) !== keyOf(info) || !socket.writable || socket.writableLength > MAX_QUEUED)
+    throw new Error("Relay stream unavailable");
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(bytes.length);
+  socket.write(Buffer.concat([header, bytes]), flushed);
+}
+
+// A local connector sends the launch token only to its checked host socket.
+// Repeat the check before writing to guard against a replacement during connect.
+export function openPrivateLink(runtimeDir: string, name: "relay.sock" | "relay-control.sock", connected: (s: Socket) => void) {
+  const dir = path.join(runtimeDir, "remote");
+  const file = path.join(dir, name);
+  function identity() {
+    if (!path.isAbsolute(runtimeDir) || Buffer.byteLength(file) > 103) throw new Error("Invalid relay path");
+    const root = lstatSync(runtimeDir);
+    const folder = lstatSync(dir);
+    const socket = lstatSync(file);
+    const uid = process.getuid?.();
+    if (!root.isDirectory() || (root.mode & 0o022) || !folder.isDirectory() || (folder.mode & 0o777) !== 0o700 ||
+      !socket.isSocket() || socket.nlink !== 1 || (socket.mode & 0o777) !== 0o600 ||
+      uid === undefined || [root, folder, socket].some(s => s.uid !== uid))
+      throw new Error("Untrusted relay socket");
+    return [root, folder, socket].map(s => s.dev + ":" + s.ino).join("/");
+  }
+  const original = identity();
+  const socket = createConnection(file);
+  socket.on("error", () => socket.destroy());
+  socket.once("connect", () => {
+    try {
+      if (original !== identity()) throw new Error("Relay socket changed");
+      connected(socket);
+    } catch {
+      socket.destroy();
+    }
+  });
+  return socket;
+}

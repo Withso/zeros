@@ -277,9 +277,17 @@ export function toolsUpdatedText(updatedAt: number | null | undefined, now: numb
   return days === 1 ? "Updated yesterday" : `Updated ${days} days ago`;
 }
 
-/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
-export function attentionText(row: Pick<McpRow, "status" | "tone"> & { server?: RawServer }): string {
-  if (row.status.action === "connect") return "Sign-in needed";
+/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3).
+ * An organization's server asks each member for their own account (Cust-MCP-Scope
+ * #3, Roles #3); a server just moved to Myself asks once for cloud chats, as
+ * sign-ins made on this computer aren't uploaded (Cust-MCP-RunsIn #4). Expired
+ * and never signed in read the same: neither the gateway nor Zeros tells them apart. */
+export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">> & { server?: RawServer }): string {
+  if (row.status.action === "connect") {
+    if (row.storage === "cloud" && row.owner === "organization") return "Sign in with your account";
+    if (row.storage === "cloud" && row.movedToCloud) return "Sign in once for cloud chats";
+    return "Sign-in needed";
+  }
   switch (row.status.problem) {
     case "rejected": return "API key rejected";
     case "tools": return "Connected, but tools didn’t load";

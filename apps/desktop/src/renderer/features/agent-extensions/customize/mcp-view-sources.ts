@@ -79,6 +79,9 @@ export interface McpRow extends McpAvailability {
   memberOff?: boolean;
   /** Repository views: its Used in leaves this repository out (D45). */
   notUsedHere?: boolean;
+  /** A Myself server moved here from This computer while this page was open:
+   * its sign-ins here weren't uploaded (Cust-MCP-RunsIn #4). */
+  movedToCloud?: boolean;
   /** Rows from other tools' configs (D1): the discovered definition. */
   found?: DiscoveredMcpSourceWire["servers"][number];
 }
@@ -209,7 +212,7 @@ export function usedInRepository(row: Pick<McpRow, "cloud">, repository: string)
 }
 
 /** A repository view (D42): servers added only for this repository, then the
- * ones it gets from the organization, Myself and This computer. Servers whose
+ * ones it gets from Myself, This computer and the organization. Servers whose
  * Used in leaves this repository out stay listed, off, after the rest.
  * `placed` holds rows switched in the list during this visit (D83) by key,
  * with whether they were used before: they keep that place until the view
@@ -218,12 +221,13 @@ export function repositoryViewRows(repository: string, cloud: readonly McpRow[],
   const name = repository.toLowerCase();
   const own = cloud.filter((row) => row.repository?.toLowerCase() === name);
   const shared = cloud.filter((row) => !row.repository);
-  const ordered = [
-    ...shared.filter((row) => row.owner === "organization"),
-    ...shared.filter((row) => row.owner !== "organization"),
-  ].map((row) => usedInRepository(row, name) ? row : { ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false });
+  const here = (row: McpRow): McpRow => usedInRepository(row, name) ? row : { ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false };
+  const mine = shared.filter((row) => row.owner !== "organization").map(here);
+  const organization = shared.filter((row) => row.owner === "organization").map(here);
   const listedUsed = (row: McpRow) => placed?.get(row.key) ?? !row.notUsedHere;
-  return { own, also: [...ordered.filter(listedUsed), ...local, ...ordered.filter((row) => !listedUsed(row))] };
+  const unused = (row: McpRow) => !listedUsed(row);
+  // Myself, This computer, then the organization; those off here last (Cust-MCP-Repo-view #2).
+  return { own, also: [...mine.filter(listedUsed), ...local, ...organization.filter(listedUsed), ...mine.filter(unused), ...organization.filter(unused)] };
 }
 
 /** Whether a row's Used in can change from a repository list (D83, D85):

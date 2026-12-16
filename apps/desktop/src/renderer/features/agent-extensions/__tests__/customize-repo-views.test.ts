@@ -154,7 +154,8 @@ describe("D83: the Used in switch on a repository's rows", () => {
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
     await render();
     expect(rowsOf("From your views")).toEqual([
-      ["notionAcme · Needs connection", true], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with each chat", null], ["sentryAcme · Not used in this repository", false],
+      // Myself, This computer, then the organization; off here last (Cust-MCP-Repo-view #2).
+      ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with each chat", null], ["notionAcme · Needs connection", true], ["sentryAcme · off in this repository", false],
     ]);
     // The repository's own server is not switched by Used in.
     expect(group("Only in this repository").querySelector('[role="switch"]')).toBeNull();
@@ -163,7 +164,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     await flush();
     expect(fixture.choices).toEqual([["used-in", KEY, NOTION, "acme/app", false]]);
     expect(rowsOf("From your views")).toEqual([
-      ["notionAcme · Not used in this repository", false], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with each chat", null], ["sentryAcme · Not used in this repository", false],
+      ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with each chat", null], ["notionAcme · off in this repository", false], ["sentryAcme · off in this repository", false],
     ]);
     expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("notion is off in acme/app.",
       expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
@@ -171,7 +172,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     await act(async () => options.action.onClick());
     await flush();
     expect(fixture.choices.at(-1)).toEqual(["used-in", KEY, NOTION, "acme/app", true]);
-    expect(rowsOf("From your views")[0]).toEqual(["notionAcme · Needs connection", true]);
+    expect(rowsOf("From your views")[2]).toEqual(["notionAcme · Needs connection", true]);
   });
 
   it("Undo waits for the connection and makes no change offline", async () => {
@@ -194,10 +195,10 @@ describe("D83: the Used in switch on a repository's rows", () => {
     await flush();
     expect(fixture.toast.mock.calls[0]![0]).toBe("sentry is on in acme/app.");
     expect(rowsOf("From your views").map(([text]) => text)).toEqual([
-      "notionAcme · Needs connection", "linearMyself · Needs connection", "postgresThis computer · Starts with each chat", "sentryAcme · Needs connection",
+      "linearMyself · Needs connection", "postgresThis computer · Starts with each chat", "notionAcme · Needs connection", "sentryAcme · Needs connection",
     ]);
     await remount();
-    expect(rowsOf("From your views").map(([text]) => String(text).split(" · ")[0])).toEqual(["notionAcme", "sentryAcme", "linearMyself", "postgresThis computer"]);
+    expect(rowsOf("From your views").map(([text]) => String(text).split(" · ")[0])).toEqual(["linearMyself", "postgresThis computer", "notionAcme", "sentryAcme"]);
   });
 
   it("a member gets the switch only on their own servers", async () => {
@@ -205,7 +206,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     fixture.rows = fixture.rows.map((row) => ({ ...row, canEdit: row.owner === "user" }));
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
     await render();
-    expect(rowsOf("From your views").map(([, toggle]) => toggle)).toEqual([null, true, null, null]);
+    expect(rowsOf("From your views").map(([, toggle]) => toggle)).toEqual([true, null, null, null]);
   });
 
   it("a failed change keeps the row as it was and says so", async () => {
@@ -216,7 +217,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     await flush();
     expect(fixture.toast).not.toHaveBeenCalled();
     expect(fixture.toast.error).toHaveBeenCalledWith("Couldn’t reach Zeros.");
-    expect(rowsOf("From your views")[0]).toEqual(["notionAcme · Needs connection", true]);
+    expect(rowsOf("From your views")[2]).toEqual(["notionAcme · Needs connection", true]);
   });
 
   it("offline keeps the saved list and disables the switches", async () => {
@@ -264,9 +265,9 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     expect([...group("Only in this repository").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with each chat", "repo-docsMyself · Needs connection"]);
     expect(rowsOf("From your views")).toEqual([
       ["postgresThis computer · Starts with each chat", null],
-      ["notionAcme · Needs connection", true],
       ["linearMyself · Needs connection", true],
-      ["sentryAcme · Not used in this repository", false],
+      ["notionAcme · Needs connection", true],
+      ["sentryAcme · off in this repository", false],
     ]);
     // Its switch changes Used in for the matched repository.
     await act(async () => switchFor("notion").click());
@@ -280,7 +281,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("https://github.com/acme/app.git")];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect(names("From your views").map((text) => String(text).split(" · ")[0])).toEqual(["postgresThis computer", "notionAcme", "linearMyself", "sentryAcme"]);
+    expect(names("From your views").map((text) => String(text).split(" · ")[0])).toEqual(["postgresThis computer", "linearMyself", "notionAcme", "sentryAcme"]);
   });
 
   it.each([
