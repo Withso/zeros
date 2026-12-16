@@ -4,6 +4,8 @@ import {
   cloudSecretChanges,
   cloudSecretFieldId,
   cloudSecretFields,
+  commandFacts,
+  localUsedInChoices,
   macOnlyUrl,
   mcpConfigurationText,
   mcpRowIds,
@@ -13,6 +15,7 @@ import {
   thisComputerOnly,
   toolsUpdatedText,
   usedInChoices,
+  usedInChoicesSummary,
   usedInSummary,
   type ThisComputerOnlyContext,
 } from "../customize/mcp-drawer-model";
@@ -32,6 +35,21 @@ describe("the MCP drawer's metadata", () => {
     const facts = mcpServerMetadata({ name: "fs", command: "npx", args: ["server", "--root", "."] }, "Managed");
     expect(facts[1]).toEqual({ label: "Transport", value: "STDIO" });
     expect(facts[2]).toEqual({ label: "Command", value: "npx server --root .", mono: true });
+  });
+});
+
+describe("the Command card (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", () => {
+  it("shows the whole command, its variables by name and the working directory", () => {
+    expect(commandFacts({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret", MODE: "ro" } })).toEqual([
+      { label: "Command", value: "uvx mcp-postgres --readonly", mono: true },
+      { label: "Environment", value: "DATABASE_URL, MODE", mono: true },
+      { label: "Working directory", value: "Workspace folder" },
+    ]);
+    expect(commandFacts({ name: "docs", command: "node", args: ["./tools/docs-mcp.js"], cwd: "/Users/me/0kit" })).toEqual([
+      { label: "Command", value: "node ./tools/docs-mcp.js", mono: true },
+      { label: "Working directory", value: "/Users/me/0kit", mono: true },
+    ]);
+    expect(commandFacts({ name: "docs", transport: "http", url: "https://docs.example/mcp" })).toBeNull();
   });
 });
 
@@ -189,5 +207,24 @@ describe("the tools' read time (Cust-MCP-States #1)", () => {
     expect(toolsUpdatedText(0, now)).toBeNull();
     expect(toolsUpdatedText(undefined, now)).toBeNull();
     expect(toolsUpdatedText(null, now)).toBeNull();
+  });
+});
+
+describe("Used in for a This computer server (D45, D85)", () => {
+  const projects = [{ repoRoot: "/Users/me/app", name: "app" }, { repoRoot: "/Users/me/web", name: "web" }, { repoRoot: "/Users/me/app", name: "app" }];
+
+  it("lists each repository on this Mac once, used unless the server is off there", () => {
+    const off = new Map([["/Users/me/web", new Set(["postgres"])]]);
+    expect(localUsedInChoices("Postgres", projects, off)).toEqual([
+      { repository: "/Users/me/app", label: "app", used: true },
+      { repository: "/Users/me/web", label: "web", used: false },
+    ]);
+  });
+
+  it("sums the choices up by the names it shows", () => {
+    const choice = (label: string, used: boolean) => ({ repository: `/r/${label}`, label, used });
+    expect(usedInChoicesSummary([choice("app", true)])).toBe("All repositories");
+    expect(usedInChoicesSummary([choice("To-do app", false), choice("web", false)])).toBe("All but To-do app and web");
+    expect(usedInChoicesSummary([choice("a", false), choice("b", false), choice("c", false)])).toBe("All but 3 repositories");
   });
 });

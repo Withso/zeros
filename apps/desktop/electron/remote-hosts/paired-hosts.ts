@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { renameSync, unlinkSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
+import { certificate, encoded } from "@zeros/protocol/relay/credentials";
 import { z } from "zod";
 import { RemoteDeviceKeySchema, RemoteGrantSummarySchema } from "@zeros/protocol/remote-pairing";
 import {
-  CONTROLLER_FILE_LIMIT, DirectorySyncError, PAIRING_ALIAS, changeDirectory, readPrivateFile, writeNewPrivateFile,
+  type DeviceKeySealing, CONTROLLER_FILE_LIMIT, DirectorySyncError, PAIRING_ALIAS, changeDirectory, readPrivateFile, writeNewPrivateFile,
 } from "./controller-identity";
+import { RelayVault, type RelayCredentials } from "./relay-vault";
 import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "./ssh-carrier";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
@@ -26,60 +29,81 @@ const SshSchema = z.object({
 const SshPinSchema = z.object({ algorithm: z.enum(SSH_PIN_ALGORITHMS), key: z.string() }).strict()
   .refine(pin => sshHostKeyValid(pin.algorithm, pin.key), "not a complete SSH public key of its type");
 
-/**
- * One paired host, as the controller keeps it: who the host is (both pins),
- * how to reach it, the controllerId it issued, the public half of this
- * pairing's own device key and the grant the host confirmed. Nothing from the
- * host's workspaces, chats or files: their content is only ever read from the
- * host.
- */
-export const PairedHostSchema = z.object({
-  hostId: uuid,
-  profileId: uuid,
-  /** The Zeros device key pin. */
-  hostKey: RemoteDeviceKeySchema,
-  controllerId: uuid,
-  /** This pairing's device key, as the host registered it. */
-  controllerKey: RemoteDeviceKeySchema,
-  ssh: SshSchema,
-  /** The SSH host key pin the owner confirmed; the pin file must hold exactly this key. */
-  sshPin: SshPinSchema,
-  /** What the host last confirmed in a signed approval or welcome. */
-  grant: RemoteGrantSummarySchema,
-  pairedAt: time,
-  lastSeen: time.nullable(),
-}).strict();
+const alias = z.string().regex(PAIRING_ALIAS);
+const ssh = SshSchema.omit({ hostKeyAlias: true }).extend({ sshPin: SshPinSchema });
+const passRef = z.strictObject({ passId: encoded(16), exp: z.int().positive() });
+const relay = certificate.pick({ environment: true, roomId: true }).extend({ certificate });
+const pairedRelay = relay.extend({ session: passRef, reentry: passRef });
+const pendingRelay = relay.extend({ invitationId: encoded(16), pairing: passRef });
+
+const identity = {
+  hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema, controllerKey: RemoteDeviceKeySchema,
+};
+const approved = {
+  ...identity, controllerId: uuid, grant: RemoteGrantSummarySchema, pairedAt: time, lastSeen: time.nullable(),
+};
+const waiting = { ...identity, pairingId: uuid, startedAt: time, expiresAt: time };
+const route = {
+  pairingAlias: alias,
+  label: z.string().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
+  carrier: z.enum(["ssh", "relay"]),
+};
+
+function validRoute(entry: {
+  carrier: "ssh" | "relay";
+  carriers: { ssh?: unknown; relay?: z.infer<typeof relay> };
+}) {
+  const r = entry.carriers.relay;
+  return !!entry.carriers[entry.carrier] && (!r ||
+    (r.environment === r.certificate.environment && r.roomId === r.certificate.roomId));
+}
+
+export const PairedHostSchema = z.strictObject({
+  ...approved, ...route,
+  carriers: z.strictObject({ ssh: ssh.optional(), relay: pairedRelay.optional() }),
+}).refine(validRoute);
 export type PairedHost = z.infer<typeof PairedHostSchema>;
 
-/**
- * A pairing the controller confirmed whose verdict never arrived: the host's
- * owner may have approved it. Kept, with its device key, so the owner can
- * recover it with the controller id the host shows, or abandon it.
- */
-export const PendingPairingSchema = z.object({
-  hostId: uuid,
-  profileId: uuid,
-  hostKey: RemoteDeviceKeySchema,
-  controllerKey: RemoteDeviceKeySchema,
-  pairingId: uuid,
-  ssh: SshSchema,
-  sshPin: SshPinSchema,
-  startedAt: time,
-  expiresAt: time,
-}).strict();
+export const PendingPairingSchema = z.strictObject({
+  ...waiting, ...route,
+  carriers: z.strictObject({ ssh: ssh.optional(), relay: pendingRelay.optional() }),
+}).refine(validRoute);
 export type PendingPairing = z.infer<typeof PendingPairingSchema>;
+
+/** Until an explicit relay connector is installed, never fall back to a saved SSH route. */
+export function selectedSsh(entry: PairedHost | PendingPairing) {
+  if (entry.carrier !== "ssh" || !entry.carriers.ssh) throw new PairedHostStoreError("SSH is not selected.");
+  const { sshPin, ...target } = entry.carriers.ssh;
+  return { ...target, expectedPin: sshPin, hostKeyAlias: entry.pairingAlias };
+}
 
 export const PAIRED_HOSTS_LIMIT = 64;
 export const PENDING_PAIRINGS_LIMIT = 16;
 
-const StoreSchema = z.object({
+// Allow every formerly writable SSH file to grow by a label (253 ASCII
+// bytes at most) and its carrier fields, including v1 pending records.
+export const PAIRED_HOSTS_BYTE_LIMIT = CONTROLLER_FILE_LIMIT + 384 * (PAIRED_HOSTS_LIMIT + PENDING_PAIRINGS_LIMIT);
+
+const legacy = { ssh: SshSchema, sshPin: SshPinSchema };
+function fromSSH<T extends { ssh: z.infer<typeof SshSchema>; sshPin: z.infer<typeof SshPinSchema> }>(record: T) {
+  const { ssh: { hostKeyAlias, ...target }, sshPin, ...rest } = record;
+  return { ...rest, label: target.host, pairingAlias: hostKeyAlias, carrier: "ssh" as const, carriers: { ssh: { ...target, sshPin } } };
+}
+
+const LegacyStore = z.strictObject({
   version: z.literal(1),
+  hosts: z.array(z.strictObject({ ...approved, ...legacy })).max(PAIRED_HOSTS_LIMIT),
+  pending: z.array(z.strictObject({ ...waiting, ...legacy })).max(PENDING_PAIRINGS_LIMIT),
+});
+
+const StoreSchema = z.strictObject({
+  version: z.literal(2),
   hosts: z.array(PairedHostSchema).max(PAIRED_HOSTS_LIMIT),
   pending: z.array(PendingPairingSchema).max(PENDING_PAIRINGS_LIMIT),
-}).strict()
+})
   .refine(store => new Set(store.hosts.map(host => host.hostId)).size === store.hosts.length, "A host appears twice")
   .refine(store => {
-    const aliases = [...store.hosts, ...store.pending].map(entry => entry.ssh.hostKeyAlias);
+    const aliases = [...store.hosts, ...store.pending].map(entry => entry.pairingAlias);
     return new Set(aliases).size === aliases.length;
   }, "A pairing alias appears twice");
 type Store = z.infer<typeof StoreSchema>;
@@ -114,16 +138,24 @@ export class PairedHostStore {
   private read(): Store {
     let text: string | null;
     try {
-      text = readPrivateFile(this.file, CONTROLLER_FILE_LIMIT);
+      text = readPrivateFile(this.file, PAIRED_HOSTS_BYTE_LIMIT);
     } catch (error) {
       throw new PairedHostStoreError((error as Error).message);
     }
-    if (text === null) return { version: 1, hosts: [], pending: [] };
+    if (text === null) return { version: 2, hosts: [], pending: [] };
+    let migrated: Store;
     try {
-      return StoreSchema.parse(JSON.parse(text));
+      const data: unknown = JSON.parse(text);
+      if (!data || typeof data !== "object" || !("version" in data) || data.version !== 1)
+        return StoreSchema.parse(data);
+      if (Buffer.byteLength(text) > CONTROLLER_FILE_LIMIT) throw new Error("Oversized legacy store");
+      const old = LegacyStore.parse(data);
+      migrated = { version: 2, hosts: old.hosts.map(fromSSH), pending: old.pending.map(fromSSH) };
     } catch {
       throw new PairedHostStoreError("The paired-host records are not in a form this version understands.");
     }
+    this.write(migrated);
+    return migrated;
   }
 
   list(): PairedHost[] {
@@ -139,11 +171,12 @@ export class PairedHostStore {
   }
 
   getPending(alias: string): PendingPairing | undefined {
-    return this.pending().find(entry => entry.ssh.hostKeyAlias === alias);
+    return this.pending().find(entry => entry.pairingAlias === alias);
   }
 
   /** Adds a newly paired host. A host already paired is never overwritten: it must be forgotten first. */
   add(record: PairedHost): void {
+    if (record.carriers.relay) throw new PairedHostStoreError("Missing sealed credentials.");
     const store = this.read();
     if (store.hosts.some(host => host.hostId === record.hostId)) throw new PairedHostStoreError("This host is already paired.");
     this.write({ ...store, hosts: [...store.hosts, record] });
@@ -155,6 +188,7 @@ export class PairedHostStore {
    * always be recorded.
    */
   addPending(entry: PendingPairing): void {
+    if (entry.carriers.relay) throw new PairedHostStoreError("Missing sealed credentials.");
     const store = this.read();
     if (store.hosts.length + store.pending.length >= PAIRED_HOSTS_LIMIT)
       throw new PairedHostStoreError("This Mac is already paired with as many hosts as it can keep.");
@@ -164,16 +198,17 @@ export class PairedHostStore {
   /** A pending pairing became a paired host, in one replacement of the file. */
   completePending(alias: string, record: PairedHost): void {
     const store = this.read();
-    if (record.ssh.hostKeyAlias !== alias || !store.pending.some(entry => entry.ssh.hostKeyAlias === alias))
+    if (record.carriers.relay || record.pairingAlias !== alias || !store.pending.some(entry => entry.pairingAlias === alias && !entry.carriers.relay))
       throw new PairedHostStoreError("That pairing is not waiting.");
     if (store.hosts.some(host => host.hostId === record.hostId)) throw new PairedHostStoreError("This host is already paired.");
-    this.write({ ...store, pending: store.pending.filter(entry => entry.ssh.hostKeyAlias !== alias), hosts: [...store.hosts, record] });
+    this.write({ ...store, pending: store.pending.filter(entry => entry.pairingAlias !== alias), hosts: [...store.hosts, record] });
   }
 
   removePending(alias: string): PendingPairing | undefined {
     const store = this.read();
-    const removed = store.pending.find(entry => entry.ssh.hostKeyAlias === alias);
+    const removed = store.pending.find(entry => entry.pairingAlias === alias);
     if (removed) this.write({ ...store, pending: store.pending.filter(entry => entry !== removed) });
+    if (removed?.carriers.relay) this.prune(removed.pairingAlias);
     return removed;
   }
 
@@ -191,19 +226,94 @@ export class PairedHostStore {
     const store = this.read();
     const removed = store.hosts.find(host => host.hostId === hostId);
     if (removed) this.write({ ...store, hosts: store.hosts.filter(host => host !== removed) });
+    if (removed?.carriers.relay) this.prune(removed.pairingAlias);
     return removed;
   }
 
-  private write(next: Store): void {
+  /** Only accept metadata and passes received from an authenticated host or a verified invitation. */
+  async saveRelay(
+    input: PairedHost | PendingPairing, secrets: RelayCredentials, sealing: DeviceKeySealing,
+    now: number, mayCommit: () => boolean,
+  ): Promise<void> {
+    const record = "controllerId" in input ? PairedHostSchema.parse(input) : PendingPairingSchema.parse(input);
+    const alias = record.pairingAlias;
+    const previous = this.get(record.hostId);
+    const waiting = this.getPending(alias);
+    if ("controllerId" in record) {
+      if (previous) {
+        // A carrier update cannot rewrite the principal, SSH route, grant or selection.
+        const expected = { ...previous, carriers: { ...previous.carriers, relay: record.carriers.relay } };
+        if (!isDeepStrictEqual(record, expected)) throw new PairedHostStoreError("The pairing changed.");
+      } else if (!waiting || waiting.carrier !== "relay" || record.carrier !== "relay" || record.carriers.ssh ||
+        waiting.hostId !== record.hostId || waiting.profileId !== record.profileId || waiting.hostKey !== record.hostKey ||
+        waiting.controllerKey !== record.controllerKey)
+        throw new PairedHostStoreError("That relay pairing is not waiting.");
+    } else if (previous || waiting || record.carrier !== "relay" || record.carriers.ssh)
+      throw new PairedHostStoreError("A new relay pairing is required.");
+    const dir = path.dirname(this.file);
+    const publish = await new RelayVault(dir, sealing).prepare(record, secrets, now, previous ?? waiting);
+    const store = this.read();
+    if (!isDeepStrictEqual(previous, store.hosts.find(h => h.hostId === record.hostId)) ||
+      !isDeepStrictEqual(waiting, store.pending.find(p => p.pairingAlias === alias)) || !mayCommit())
+      throw new PairedHostStoreError("The pairing changed.");
+    if ("controllerId" in record) {
+      store.pending = store.pending.filter(p => p.pairingAlias !== alias);
+      if (previous) store.hosts = store.hosts.map(h => h.hostId === record.hostId ? record : h);
+      else store.hosts.push(record);
+    } else {
+      if (store.hosts.length + store.pending.length >= PAIRED_HOSTS_LIMIT) throw new PairedHostStoreError("No free pairing slot.");
+      store.pending.push(record);
+    }
+    this.write(store, publish);
+    this.prune(alias, record);
+  }
+
+  async relayCredentials(record: PairedHost | PendingPairing, sealing: DeviceKeySealing, mayUse: () => boolean) {
+    const snapshot = "controllerId" in record ? PairedHostSchema.parse(record) : PendingPairingSchema.parse(record);
+    return new RelayVault(path.dirname(this.file), sealing).read(snapshot, () => {
+      const current = "controllerId" in snapshot ? this.get(snapshot.hostId) : this.getPending(snapshot.pairingAlias);
+      return isDeepStrictEqual(snapshot, current) && mayUse();
+    });
+  }
+
+  /** Switch explicitly. Do not silently move to the other route on failure. */
+  selectCarrier(hostId: string, alias: string, carrier: PairedHost["carrier"]) {
+    const store = this.read();
+    const record = store.hosts.find(h => h.hostId === hostId && h.pairingAlias === alias);
+    if (!record?.carriers[carrier]) throw new PairedHostStoreError("That carrier is not paired.");
+    record.carrier = carrier;
+    this.write(store);
+  }
+
+  removeRelay(hostId: string, alias: string) {
+    const store = this.read();
+    const record = store.hosts.find(h => h.hostId === hostId && h.pairingAlias === alias);
+    if (!record?.carriers.ssh || record.carrier !== "ssh")
+      throw new PairedHostStoreError("Select SSH first or forget this pairing.");
+    delete record.carriers.relay;
+    this.write(store);
+    this.prune(alias);
+  }
+
+  private prune(alias: string, keep?: PairedHost | PendingPairing) {
+    try {
+      RelayVault.prune(path.dirname(this.file), alias, keep);
+    } catch {
+      throw new PairedHostStoreError("The pairing changed but old relay credentials could not be removed.", true);
+    }
+  }
+
+  private write(next: Store, publish?: () => void): void {
     let content: string;
     try {
       content = JSON.stringify(StoreSchema.parse(next));
     } catch {
       throw new PairedHostStoreError("These paired-host records would not be readable, so they were not written.");
     }
-    if (Buffer.byteLength(content, "utf8") > CONTROLLER_FILE_LIMIT)
+    if (Buffer.byteLength(content, "utf8") > PAIRED_HOSTS_BYTE_LIMIT)
       throw new PairedHostStoreError("These paired-host records would be too large to read, so they were not written.");
     const dir = path.dirname(this.file);
+    publish?.();
     const temp = path.join(dir, `.hosts.${randomUUID()}.tmp`);
     try {
       changeDirectory(dir, () => {

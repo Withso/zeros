@@ -298,7 +298,7 @@ export function useMcpImport({ open, onClose }: { open: boolean; onClose: () => 
     && !savedServersUnreadable(layer) && selectedCount > 0 && nameErrors.size === 0;
   return {
     sources, hasAny, importError, recovery, retry, refreshSettings, selected, toggle, imported, existingNames,
-    nameErrors, names, setNames, busy, loading, selectedCount, canImport, handleImport,
+    existingServers: existing, nameErrors, names, setNames, busy, loading, selectedCount, canImport, handleImport,
   };
 }
 

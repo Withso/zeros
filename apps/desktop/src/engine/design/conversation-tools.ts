@@ -16,7 +16,7 @@ import {
 import type { DesignMcpToolHandler } from "./design-agent-mcp";
 import type { ConversationModePort } from "./conversation-mode";
 import { readDirectoryDesignManifest } from "./metadata";
-import { designSkillFile } from "./design-skill";
+import { deliveredDesignSkillFile } from "../agents/zeros-skills";
 import { openDesignVerification } from "./verification-service";
 import { readDesignPageContext } from "./page-selection";
 import { DesignTargetError } from "./target-error";
@@ -65,7 +65,7 @@ export async function designPromptContext(
   let target: DesignCodeToolTarget | null = null;
   try {
     target = await resolveTarget();
-    const skill = target ? designSkillFile() : null;
+    const skill = target ? deliveredDesignSkillFile() : null;
     const context = `${await nativeDesignContext(target, assertCurrent)}${skill
       ? `\nRead the Zeros Design skill before Design work: '${skill}'. Its table names the page under reference/ beside it to read first for each task: format, styling, editor, states, craft, verify and implement.`
       : ""}`;
@@ -111,7 +111,7 @@ export async function localDesignContext(
     const page = context.pages.find((candidate) => candidate.id === context.activePageId)!;
     const location = page.folder ? `${page.folder}/` : "the Design root";
     const open = context.hinted || context.pages.length === 1 ? "" : " (no page is open in the Design tab)";
-    const skill = designSkillFile();
+    const skill = deliveredDesignSkillFile();
     const lines = [
       `${folder}, page ${JSON.stringify(page.title)} in ${location}${open}.`,
       `Use the zeros-design skill${skill ? ` (${skill})` : ""} for how the Design tab works; this repository's own rules, skills and design system come first.`,

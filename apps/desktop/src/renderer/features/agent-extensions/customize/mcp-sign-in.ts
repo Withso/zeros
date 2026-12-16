@@ -23,6 +23,7 @@ import { shouldUseHeadlessMcpAuth } from "../mcp-auth-flow";
 import { cancelCloudMcpAuth, cloudMcpAuthStatus, cloudMcpCache, startCloudMcpAuth, type CloudMcpExtension } from "../mcp-cloud-api";
 import { rememberMcpConnection } from "../mcp-connection-status";
 import type { RawServer } from "../mcp-server-model";
+import type { McpNoBrowserState } from "./mcp-no-browser-sign-in";
 
 export type McpSignInTarget =
   | { kind: "local"; key: string; name: string; server: RawServer; bridge: RuntimeClient; execution: string; repoRoot?: string; statusKey: string | null }
@@ -40,7 +41,7 @@ const message = (error: unknown, fallback: string) => error instanceof Error && 
 export function useMcpSignIn(active: boolean) {
   const flight = useRef<Flight | null>(null);
   const [signingIn, setSigningIn] = useState<string | null>(null);
-  const [headless, setHeadless] = useState<{ server: string; url: string } | null>(null);
+  const [headless, setHeadless] = useState<McpNoBrowserState | null>(null);
   const [headlessBusy, setHeadlessBusy] = useState(false);
 
   const settle = useCallback((current: Flight) => {
@@ -86,14 +87,16 @@ export function useMcpSignIn(active: boolean) {
     const live = () => flight.current === current && !current.abort.signal.aborted;
     try {
       if (target.kind === "local") {
-        const begin = async () => {
+        // `engine`: the engine couldn't open a browser, so it falls back to
+        // pasting the code (Cust-MCP-Signin #2); otherwise the person chose it.
+        const begin = async (engine: boolean) => {
           const url = await bridgeMcpGatewayBeginAuth(target.bridge, target.name, target.repoRoot);
           if (!live()) return;
           current.awaitingCode = true;
-          setHeadless({ server: target.name, url });
+          setHeadless({ server: target.name, url, engine });
           if (options.browser !== false) await shellOpenUrl(url).catch(() => {});
         };
-        if (options.browser === false) { await begin(); return; }
+        if (options.browser === false) { await begin(false); return; }
         try {
           const result = await bridgeMcpGatewayAuthorize(target.bridge, target.name, target.repoRoot);
           if (!live()) return;
@@ -101,7 +104,7 @@ export function useMcpSignIn(active: boolean) {
         } catch (error) {
           if (!live()) return;
           if (!shouldUseHeadlessMcpAuth(error)) throw error;
-          await begin();
+          await begin(true);
         }
         return;
       }

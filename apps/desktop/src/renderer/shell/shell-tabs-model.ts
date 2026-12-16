@@ -64,11 +64,10 @@ export function activeShellTab(state: ShellTabsState): ShellTab | null {
   return state.tabs.find((tab) => tab.id === state.activeId) ?? null;
 }
 
-function insertAfterActive(state: ShellTabsState, tab: ShellTab): ShellTab[] {
-  const at = state.tabs.findIndex((candidate) => candidate.id === state.activeId);
-  const tabs = [...state.tabs];
-  tabs.splice(at < 0 ? tabs.length : at + 1, 0, tab);
-  return tabs;
+/** New tabs, Settings included, open at the end of the strip (Shell-Confirms
+ * 6), so opening one never renumbers ⌘1–⌘8. */
+function insertTab(state: ShellTabsState, tab: ShellTab): ShellTab[] {
+  return [...state.tabs, tab];
 }
 
 export interface FollowOptions {
@@ -91,7 +90,7 @@ export function followShellDestination(
     const existing = state.tabs.find((tab) => tab.destination.kind === "settings");
     if (existing) return { ...state, activeId: existing.id, settingsReturnId: active?.id ?? null };
     const tab: ShellTab = { id: options.makeId(), destination: shown, layout: options.layout };
-    return { tabs: insertAfterActive(state, tab), activeId: tab.id, settingsReturnId: active?.id ?? null };
+    return { tabs: insertTab(state, tab), activeId: tab.id, settingsReturnId: active?.id ?? null };
   }
 
   let next = state;
@@ -107,7 +106,7 @@ export function followShellDestination(
     const open = next.tabs.find((tab) => sameTabDestination(tab.destination, shown));
     if (open) return replaceDestination({ ...next, activeId: open.id }, open.id, shown);
     const tab: ShellTab = { id: options.makeId(), destination: shown, layout: options.layout };
-    return { tabs: insertAfterActive(next, tab), activeId: tab.id, settingsReturnId: next.settingsReturnId };
+    return { tabs: insertTab(next, tab), activeId: tab.id, settingsReturnId: next.settingsReturnId };
   }
   if (current && sameTabDestination(current.destination, shown)) {
     // Adopt what the app showed (the repository Create was opened for).

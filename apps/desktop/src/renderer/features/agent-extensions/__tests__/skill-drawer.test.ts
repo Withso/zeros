@@ -11,7 +11,7 @@ import { drawerMenu } from "./mcp-drawer-helpers";
 
 let host: HTMLDivElement;
 let root: Root;
-let actions: { [K in Exclude<keyof SkillDrawerActions, "use">]-?: ReturnType<typeof vi.fn> };
+let actions: { [K in Exclude<keyof SkillDrawerActions, "use" | "usedIn">]-?: ReturnType<typeof vi.fn> };
 
 const entry = (extra: Partial<ExtensionEntry> = {}): ExtensionEntry => ({
   id: "review", name: "review", description: "Review changes", body: "Read the diff.", revision: "r1",
@@ -76,11 +76,11 @@ describe("the skill drawer", () => {
     expect(host.textContent).toContain("Use lowercase letters, numbers, and hyphens.");
     await type(field("Name") as HTMLInputElement, "review");
     await click(button("Create skill"));
-    expect(actions.onSave).toHaveBeenCalledWith({ name: "review", description: "Review changes", body: "Read the diff." }, null, true);
+    expect(actions.onSave).toHaveBeenCalledWith({ name: "review", description: "Review changes", body: "Read the diff." }, null, true, null);
     await click(use);
     expect(use.getAttribute("aria-checked")).toBe("false");
     await click(button("Create skill"));
-    expect(actions.onSave).toHaveBeenLastCalledWith({ name: "review", description: "Review changes", body: "Read the diff." }, null, false);
+    expect(actions.onSave).toHaveBeenLastCalledWith({ name: "review", description: "Review changes", body: "Read the diff." }, null, false, null);
     await click(button("Cancel"));
     expect(actions.onCancel).toHaveBeenCalled();
   });
@@ -228,16 +228,19 @@ describe("the read-only skill drawer", () => {
       [{ provider: "claude", inventory: { entries: [entry({ id: "/c/pdf/SKILL.md", name: "pdf", revision: undefined })], warnings: [] } }],
     );
     const onCopy = vi.fn();
+    const onUse = vi.fn();
     await act(async () => root.render(createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
-      createElement(ReadOnlySkillDrawerContent, { row: lists.builtIn[0]!, busy: false }))));
+      createElement(ReadOnlySkillDrawerContent, { row: lists.builtIn[0]!, busy: false, use: { on: true, onChange: onUse } }))));
     expect(host.querySelector("[data-skill-source]")?.textContent).toBe("Built into Zeros");
     expect(button("Copy to mine")).toBeUndefined();
     expect(host.querySelector("textarea")?.readOnly).toBe(true);
-    // Cust-Skills-More #1: on, as Zeros ships it; Read-only; Metadata as card rows.
+    // Cust-Skills-More #1: Use stays switchable (D13); Read-only; Metadata as card rows.
     const use = host.querySelector<HTMLButtonElement>("[role=switch]")!;
     expect(use.getAttribute("aria-label")).toBe("Use zeros-design");
     expect(use.getAttribute("aria-checked")).toBe("true");
-    expect(use.disabled).toBe(true);
+    expect(use.disabled).toBe(false);
+    await click(use);
+    expect(onUse).toHaveBeenCalledWith(false);
     expect(host.textContent).toContain("Read-only");
     const metadata = [...host.querySelectorAll("section")].find((section) => section.querySelector("h3")?.textContent === "Metadata")!;
     expect(metadata.querySelector("dl")).toBeNull();

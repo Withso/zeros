@@ -3,7 +3,7 @@ import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } 
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
-import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, listStoredMcpUsedIn, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -104,6 +104,7 @@ import {
   removeZerosSkillSchema,
   setZerosSkillEnabledSchema,
   renameZerosSkillSchema,
+  setZerosSkillUsedInSchema,
   type ExtensionInventory,
   type ExtensionQuery,
 } from "@zeros/protocol/agent-extensions";
@@ -127,6 +128,8 @@ import {
   removeZerosSkill,
   setZerosSkillEnabled,
   renameZerosSkill,
+  setBuiltinZerosSkillEnabled,
+  setZerosSkillUsedIn,
 } from "../agents/zeros-skills";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -578,6 +581,7 @@ const WRITE_OPS = new Set<string>([
   "mcp.saveServer",
   "mcp.deleteServer",
   "mcp.restoreServer",
+  "mcp.setUsedIn",
   "codeReview.create",
   "codeReview.reply",
   "codeReview.setResolved",
@@ -3453,7 +3457,8 @@ export class WorkspaceService {
       case "skills.saveZeros":
       case "skills.removeZeros":
       case "skills.setZerosEnabled":
-      case "skills.renameZeros": {
+      case "skills.renameZeros":
+      case "skills.setZerosUsedIn": {
         if (remote)
           throw new Error(
             "Local customization is available only on this device.",
@@ -3476,7 +3481,18 @@ export class WorkspaceService {
         }
         if (op === "skills.setZerosEnabled") {
           const input = setZerosSkillEnabledSchema.parse({ ...params, repoRoot });
-          setZerosSkillEnabled(input.name, repoRoot, input.enabled);
+          if (input.builtin) {
+            if (repoRoot) throw new Error("Built-in skills are switched for this computer.");
+            setBuiltinZerosSkillEnabled(input.name, input.enabled);
+          } else setZerosSkillEnabled(input.name, repoRoot, input.enabled);
+          return { ok: true };
+        }
+        if (op === "skills.setZerosUsedIn") {
+          if (repoRoot) throw new Error("Used in belongs to your own skills.");
+          const input = setZerosSkillUsedInSchema.parse(params);
+          // Each repository is one of this computer's checkouts; it is kept as its main checkout.
+          for (const folder of input.repoRoots ?? []) this.assertSettingsRepoRoot(folder, false);
+          setZerosSkillUsedIn(input.name, input.repoRoots);
           return { ok: true };
         }
         if (op === "skills.renameZeros") {
@@ -3986,6 +4002,17 @@ export class WorkspaceService {
         if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
         if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
         return restoreStoredMcpServer(mcpRestoreInputSchema.parse(params), this.mcpLocalStore);
+      }
+      // LOCAL-ONLY: where each This computer server for every repository is off (D45, D85; local MCP store only).
+      case "mcp.usedIn": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        return listStoredMcpUsedIn(mcpUsedInInputSchema.parse(params));
+      }
+      // LOCAL-ONLY: turn a This computer server off (or on again) for single repositories.
+      case "mcp.setUsedIn": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return setStoredMcpUsedIn(mcpSetUsedInInputSchema.parse(params), this.mcpLocalStore);
       }
       // LOCAL-ONLY, and not a remote write: secret values leave the vault only for the private host pipe.
       case "mcp.moveToCloud": {
