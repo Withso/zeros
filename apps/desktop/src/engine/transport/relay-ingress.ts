@@ -1,28 +1,16 @@
 // Explicit dev-only composition. The ordinary host and the SSH CLI never
 // create this listener. No ambient credentials or network clients here.
 import type Database from "better-sqlite3";
-import type { RemotePrincipal } from "@zeros/protocol/remote-host";
-import { MAX_REMOTE_INTRODUCTION_BYTES, type RemoteAccessEndedReason, type RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
+import { MAX_REMOTE_INTRODUCTION_BYTES } from "@zeros/protocol/remote-pairing";
 import { handshakeRecord, readHandshake } from "@zeros/protocol/relay/records";
-import { signReply, type SignedReply } from "@zeros/protocol/relay/replies";
+import { signReply } from "@zeros/protocol/relay/replies";
 import type { RelayKeys } from "@zeros/protocol/relay/rotation";
 import type { HostControllers } from "../host/controllers";
 import { HostRelayAdmission } from "../host/relay-admission";
 import { encodeRemoteFrame } from "./remote-frames";
 import { HostRelaySockets, type EngineStream, type RelayReceiver } from "./relay-sockets";
 import { decodeRelayFrame, RelayPump, RelayWire, requestLane } from "./relay-wire";
-
-interface Host {
-  hostId: string;
-  profileId: string;
-  bootId: string;
-  runtimeDir: string;
-  signer: RemoteDeviceSigner;
-  now(): number;
-  admitted(
-    socket: RelayWire, principal: RemotePrincipal, end: (reason: RemoteAccessEndedReason) => SignedReply,
-  ): (frame: unknown) => void;
-}
+import type { ControllerListener, ControllerSessionHost } from "./remote-host";
 
 interface Options {
   enabled: boolean;
@@ -37,7 +25,7 @@ interface Options {
 
 function invalid(): never { throw new Error("invalid-relay-exchange"); }
 
-export class RelayIngress {
+export class RelayIngress implements ControllerListener {
   private readonly pump = new RelayPump();
   private readonly admitted = new Map<RelayWire, string>();
   private sockets?: HostRelaySockets;
@@ -46,14 +34,14 @@ export class RelayIngress {
   private readonly pending = new Set<Promise<unknown>>();
   private sweep?: NodeJS.Timeout;
   private unsubscribe?: () => void;
-  private host?: Host;
+  private host?: ControllerSessionHost;
 
   constructor(private readonly options: Options) {}
 
   get connected() { return !!this.sockets?.connected; }
   get authority() { return this.admission ?? invalid(); }
 
-  async listen(host: Host) {
+  async listen(host: ControllerSessionHost) {
     if (this.running || !this.options.enabled) invalid();
     const { roomId, roomKey, token, db, controllers, invitationKey } = this.options;
     const { hostId, profileId, bootId, signer, now, runtimeDir } = host;
@@ -126,7 +114,7 @@ export class RelayIngress {
     }
   }
 
-  private accept(peer: EngineStream, host: Host): RelayReceiver {
+  private accept(peer: EngineStream, host: ControllerSessionHost): RelayReceiver {
     if (!this.running) invalid();
     const id = { streamId: Buffer.from(peer.info.stream, "base64url").readBigUInt64BE(), generation: peer.info.generation };
     let wire: RelayWire | undefined;

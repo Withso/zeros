@@ -46,9 +46,6 @@ import {
   type RemoteDeviceSigner,
   type RemoteGrantSummary,
 } from "@zeros/protocol/remote-pairing";
-import type { RelayIngress } from "./relay-ingress";
-import type { RelayWire } from "./relay-wire";
-import type { SignedReply } from "@zeros/protocol/relay/replies";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { HostAdapter, HostEventRouting, HostResult, RemoteHostEvent } from "../host/adapter";
 import { principalOf, type ControllerAuthority } from "../host/controllers";
@@ -225,7 +222,7 @@ export interface RemoteHostTransportDeps {
 
 export interface DeviceAdmission {
   /** Only the development harness supplies this second, v4-only listener. */
-  relay?: RelayIngress;
+  relay?: ControllerListener;
   kind: "device";
   signer: RemoteDeviceSigner;
   pairings: Pick<HostPairings, "open" | "confirm" | "cancel">;
@@ -245,7 +242,37 @@ type Entry = {
 
 type Stream = { grantEpoch: number; next: number; entries: Entry[] };
 
-type Endpoint = Socket | RelayWire;
+interface ControlEndpoint {
+  readonly writableLength: number;
+  readonly writableEnded: boolean;
+  readonly destroyed: boolean;
+  write(frame: Buffer): void;
+  writeControl(frame: Buffer): void;
+  end(last?: Buffer): void;
+  destroy(): void;
+  once(event: "close", notify: () => void): void;
+}
+
+type Endpoint = Socket | ControlEndpoint;
+type SignedEnd = (reason: RemoteAccessEndedReason) => RemoteAccessEnded | { body: object; signature: string };
+
+/** The direct host owns sessions and replay. An optional private listener
+ * authenticates devices and supplies the channel-bound termination proof. */
+export interface ControllerSessionHost {
+  hostId: string;
+  profileId: string;
+  bootId: string;
+  runtimeDir: string;
+  signer: RemoteDeviceSigner;
+  now(): number;
+  admitted(socket: ControlEndpoint, principal: RemotePrincipal, end: SignedEnd): (frame: unknown) => void;
+}
+
+export interface ControllerListener {
+  listen(host: ControllerSessionHost): Promise<void>;
+  stop(): Promise<void>;
+}
+
 type Session = {
   socket: Endpoint;
   principal: RemotePrincipal;
@@ -263,7 +290,7 @@ type Session = {
   /** Fires at the grant's expiry, so an idle session is told without sending another request. */
   expiryTimer: ReturnType<typeof setTimeout> | null;
   /** Device sessions only: a signed access-ended bound to this connection's handshake. */
-  accessEnded?: (reason: RemoteAccessEndedReason) => RemoteAccessEnded | SignedReply;
+  accessEnded?: SignedEnd;
 };
 
 export type RemoteResumeResult =

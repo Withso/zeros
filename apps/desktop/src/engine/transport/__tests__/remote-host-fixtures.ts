@@ -305,7 +305,7 @@ export async function startHarness(
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
     device?: {
       signer?: RemoteDeviceSigner; pairingTtlMs?: number;
-      relay?: (db: Database.Database, controllers: HostControllers) => import("../relay-ingress").RelayIngress;
+      relay?: (db: Database.Database, controllers: HostControllers) => import("../remote-host").ControllerListener;
     };
     /** Another host than HOST, for a controller paired with several. */
     hostId?: string;
