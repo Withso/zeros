@@ -55,6 +55,7 @@ import {
   customizeViewKey,
   customizeViewOwner,
   CUSTOMIZE_VIEW_OWNERS_KEY,
+  skillsRepoRoot,
   decodeMovedToMyself,
   MOVED_TO_MYSELF_KEY,
   rememberMovedToMyself,
@@ -367,10 +368,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const repoRoots = useMemo(() => projects.map((project) => project.repoRoot), [projects]);
   // Used in for This computer servers (D45, D85): only with them in zeros.db.
   const localUsedIn = useLocalUsedIn({ bridge: local.bridge, execution: local.execution, repoRoots, active: mcpActive && local.inLocalStore });
-  // Skills list this computer's user library in every view; a local
-  // repository view adds that repository's own skills, read-only.
+  // Skills list this computer's user library in every view; a repository
+  // view adds that repository's own skills from its checkout here, read-only.
   const skillRepositories = useMemo(() => projects.map((project) => ({ repoRoot: project.repoRoot, name: project.name })), [projects]);
-  const skills = useCustomizeSkills({ repoRoot: repoProject?.repoRoot, repositories: skillRepositories, organizationName, active: surfaceActive && category === "skills" });
+  const skills = useCustomizeSkills({ repoRoot: skillsRepoRoot(view, projects), repositories: skillRepositories, organizationName, active: surfaceActive && category === "skills" });
   const extras = useLocalExtraRows({ bridge: local.bridge, execution: local.execution, servers: local.servers, active: mcpActive && view === "local", repoRoots });
   const localOwner = local.bridge ? `local:${local.execution}` : null;
   const ownerOf = useCallback((row: McpRow) => row.storage === "cloud" ? cloud.key : localOwner, [cloud.key, localOwner]);

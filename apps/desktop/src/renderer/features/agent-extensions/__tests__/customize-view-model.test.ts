@@ -18,6 +18,7 @@ import {
   viewLabel,
   viewsNeedingAttention,
   type CustomizeViewContext,
+  skillsRepoRoot,
   decodeMovedToMyself,
   MOVED_TO_MYSELF_MAX,
   rememberMovedToMyself,
@@ -182,6 +183,27 @@ describe("D84: a checkout on this Mac as its GitHub repository", () => {
     expect(checkoutRepository("git@github.com:someone/fork.git", ["acme/app"])).toBeNull();
     expect(checkoutRepository(null, ["acme/app"])).toBeNull();
     expect(checkoutRepository("https://github.com/acme/app", [])).toBeNull();
+  });
+});
+
+describe("the checkout whose skills a view lists (U7)", () => {
+  const projects = [
+    { id: "p1", repoRoot: "/code/zeros", originUrl: "git@github.com:Withso/Zeros.git" },
+    { id: "p2", repoRoot: "/code/zeros-2", originUrl: "https://github.com/withso/zeros" },
+    { id: "p3", repoRoot: "/code/notes", originUrl: null },
+  ];
+  it("is the checkout of a checkout view", () => {
+    expect(skillsRepoRoot("repo:p3", projects)).toBe("/code/notes");
+    expect(skillsRepoRoot("repo:gone", projects)).toBeUndefined();
+  });
+  it("is the first checkout on this Mac of a GitHub repository view, by its origin", () => {
+    expect(skillsRepoRoot("gh:withso/zeros", projects)).toBe("/code/zeros");
+    expect(skillsRepoRoot("gh:acme/web", projects)).toBeUndefined();
+  });
+  it("is none for This computer, Myself and the organization", () => {
+    expect(skillsRepoRoot("local", projects)).toBeUndefined();
+    expect(skillsRepoRoot("user", projects)).toBeUndefined();
+    expect(skillsRepoRoot("org", projects)).toBeUndefined();
   });
 });
 
