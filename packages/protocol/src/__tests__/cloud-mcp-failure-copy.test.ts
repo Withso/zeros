@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cloudFailureMessage, mcpServerLabel, type CloudMcpFailure } from "../cloud-failure";
+import { cloudFailureMessage, mcpServerLabel, mcpServerNameFromNote, type CloudMcpFailure } from "../cloud-failure";
 
 const failure = (reason: CloudMcpFailure["reason"]): CloudMcpFailure =>
   ({ source: "mcp", serverId: "33333333-3333-4333-8333-333333333333", reason });
@@ -22,5 +22,12 @@ describe("MCP failure copy", () => {
   it("keeps a name to one short line", () => {
     expect(mcpServerLabel("Team\n\u0000docs‮")).toBe("Team docs");
     expect(mcpServerLabel("x".repeat(200))).toHaveLength(80);
+  });
+
+  it("reads the server's name back from the note it named", () => {
+    for (const reason of ["sign-in-required", "sign-in-refused", "server-error", "unreachable"] as const)
+      expect(mcpServerNameFromNote(failure(reason), cloudFailureMessage(failure(reason), "Team docs"))).toBe("Team docs");
+    expect(mcpServerNameFromNote(failure("sign-in-required"), cloudFailureMessage(failure("sign-in-required")))).toBeNull();
+    expect(mcpServerNameFromNote(failure("unreachable"), "Something else")).toBeNull();
   });
 });

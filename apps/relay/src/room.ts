@@ -1,3 +1,4 @@
+import { duration as stagingDuration } from "./staging-proof";
 import { advance, address, flow, type Flow } from "./flow";
 import {
   buckets,
@@ -26,6 +27,7 @@ type Binding = Reservation & {
   epoch: number;
   lastUse: number;
   retiring: boolean;
+  deadline?: number;
 };
 type PassState = {
   scope: Pass["scope"];
@@ -41,6 +43,7 @@ type Base = { slot: string; policy: number; epoch: number };
 type Host = Base & {
   role: "host";
   nonce: string;
+  published: number;
   since: number;
   progress: Progress;
   rates: ReturnType<typeof buckets>;
@@ -58,7 +61,7 @@ type Client = Base & {
   stage: "pending" | "pairing" | "admitted";
 };
 type Attachment = Host | Client;
-type Certificate = { generation: number; notAfter: number };
+type Certificate = Record<string, unknown> & { generation: number; notAfter: number };
 const minute = 60_000;
 const recent = (times: number[], now: number, span = minute) =>
   times.filter((t) => t > now - span);
@@ -142,6 +145,13 @@ export class Room extends DurableObject<Bindings> {
       )
         return "conflict" as const;
       if (!existing) {
+        // Persist the deadline so a later deploy cannot extend an old run.
+        const deadline = this.env.ENVIRONMENT === "staging"
+          ? Number(this.env.RUN_UNTIL) : undefined;
+        if (deadline !== undefined &&
+            (!Number.isSafeInteger(deadline) || deadline <= this.now() ||
+             deadline > this.now() + stagingDuration))
+          throw new Error("invalid run window");
         const epoch = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
         this.kv.put("usage", initialLedger(this.now()));
         this.kv.put("binding", {
@@ -149,6 +159,7 @@ export class Room extends DurableObject<Bindings> {
           epoch,
           lastUse: this.now(),
           retiring: false,
+          deadline,
         });
       }
       await this.schedule();
@@ -199,7 +210,7 @@ export class Room extends DurableObject<Bindings> {
     for (const [, p] of this.allPasses())
       if (p.scope === "reentry" && !p.revoked)
         deadline = Math.max(deadline, p.exp);
-    return deadline;
+    return Math.min(deadline, r.deadline ?? Infinity);
   }
   private async schedule() {
     const r = this.binding();
@@ -216,7 +227,7 @@ export class Room extends DurableObject<Bindings> {
     const now = this.now();
     for (const ws of this.clients())
       if ((meta(ws) as Client).until <= now) end(ws, "pass-expired");
-    if (!r.retiring && now >= this.retention(r) && this.host()) {
+    if (!r.retiring && now < (r.deadline ?? Infinity) && now >= this.retention(r) && this.host()) {
       this.kv.put("binding", { ...r, lastUse: now });
       return this.schedule();
     }
@@ -230,7 +241,7 @@ export class Room extends DurableObject<Bindings> {
   fetch(req: Request) {
     return this.ctx.blockConcurrencyWhile(async () => {
       const r = this.binding();
-      if (!r || r.retiring || r.slot !== req.headers.get("X-Slot"))
+      if (!r || r.retiring || this.now() >= (r.deadline ?? Infinity) || r.slot !== req.headers.get("X-Slot"))
         return empty(401);
       let policy: Policy;
       try {
@@ -289,6 +300,7 @@ export class Room extends DurableObject<Bindings> {
           ...base,
           role: "host",
           nonce,
+          published: 0,
           since: Date.now(),
           progress,
           rates,
@@ -344,7 +356,7 @@ export class Room extends DurableObject<Bindings> {
             now,
           ];
           if (p.replacements.length > 3) {
-            this.kv.put("pass:" + pass.passId, { ...p, revoked: true });
+            this.kv.delete("pass:" + pass.passId);
             this.closeStream(duplicate, "pass-revoked");
             return empty(403);
           }
@@ -373,7 +385,7 @@ export class Room extends DurableObject<Bindings> {
       ws.serializeAttachment(attachment);
       this.kv.put("binding", { ...r, lastUse: now });
       if (attachment.role === "host")
-        send(ws, { kind: "ready", epoch: r.epoch });
+        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce });
       else {
         const { stream, generation, passId, scope } = attachment;
         send(this.host()!, {
@@ -399,7 +411,7 @@ export class Room extends DurableObject<Bindings> {
     if (host && state.hostNonce === (meta(host) as Host).nonce)
       send(host, { kind: "ended", stream, generation, code });
   }
-  private command(ws: WebSocket, r: Binding, data: string) {
+  private async command(ws: WebSocket, r: Binding, data: string, host: Host) {
     if (data.length > 1024) throw new Error("invalid");
     const input = JSON.parse(data);
     const now = this.now();
@@ -455,31 +467,30 @@ export class Room extends DurableObject<Bindings> {
       a.until = p.verifiedUntil ?? Math.min(p.exp, now + day);
       client.serializeAttachment(a);
       send(ws, input);
-    } else if (input.kind === "publish" && exact(input, ["kind", "pass"])) {
+    } else if (input.kind === "publish" && exact(input, ["kind", "sequence", "salt", "pass"])) {
       const pass = input.pass;
       if (!validPass(pass, r.roomId, r.roomKey, now) || pass.epoch !== r.epoch)
         throw new Error("invalid");
+      // A signed pass alone cannot be published again after deletion. Bind
+      // its id to this host socket and a strictly increasing publication.
+      if (!Number.isSafeInteger(host.published) || host.published < 0 ||
+          !Number.isSafeInteger(input.sequence) || Number(input.sequence) <= host.published ||
+          typeof input.salt !== "string" || !validId(input.salt, 16)) throw new Error("stale publication");
+      const message = ["zeros.relay.v1/publish", host.nonce, input.sequence, input.salt].join("\0");
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
+      if (pass.passId !== encode(new Uint8Array(digest, 0, 16)) || this.pass(pass.passId))
+        throw new Error("invalid publication");
       let count = 0;
       for (const [id, p] of this.allPasses()) {
-        if (p.exp <= now) this.kv.delete(id);
+        if (p.exp <= now || p.revoked) this.kv.delete(id);
         else count++;
       }
-      const prior = this.pass(pass.passId);
-      if (
-        prior &&
-        (prior.revoked || prior.exp !== pass.exp || prior.scope !== pass.scope)
-      )
-        throw new Error("immutable");
-      if (!prior) {
-        if (count >= 256) throw new Error("limit");
-        this.kv.put("pass:" + pass.passId, {
-          exp: pass.exp,
-          scope: pass.scope,
-          opens: 0,
-          attempts: [],
-          revoked: false,
-        });
-      }
+      if (count >= 256) throw new Error("limit");
+      host.published = Number(input.sequence);
+      ws.serializeAttachment(host);
+      this.kv.put("pass:" + pass.passId, {
+        exp: pass.exp, scope: pass.scope, opens: 0, attempts: [], revoked: false,
+      });
       send(ws, { kind: "published", passId: pass.passId });
     } else if (
       input.kind === "revoke" &&
@@ -487,8 +498,7 @@ export class Room extends DurableObject<Bindings> {
       typeof input.passId === "string" &&
       validId(input.passId, 16)
     ) {
-      const p = this.pass(input.passId);
-      if (p) this.kv.put("pass:" + input.passId, { ...p, revoked: true });
+      this.kv.delete("pass:" + input.passId);
       for (const client of this.clients())
         if ((meta(client) as Client).passId === input.passId)
           end(client, "pass-revoked");
@@ -526,10 +536,15 @@ export class Room extends DurableObject<Bindings> {
         notBefore > now ||
         notAfter <= now ||
         notAfter - notBefore > 120 * day ||
-        (previous && generation <= previous.generation)
+        (previous && generation < previous.generation)
       )
         throw new Error("invalid");
-      this.kv.put("certificate", c);
+      // A restarted connector may have missed the original acknowledgement.
+      // Accept the exact same signed fields without another write.
+      if (previous && previous.generation === generation) {
+        if (Object.keys(c).some((key) => c[key] !== previous[key]))
+          throw new Error("conflicting certificate");
+      } else this.kv.put("certificate", c);
       send(ws, { kind: "stored", generation });
     } else throw new Error("invalid");
   }
@@ -608,6 +623,7 @@ export class Room extends DurableObject<Bindings> {
         if (
           !r ||
           r.retiring ||
+          this.now() >= (r.deadline ?? Infinity) ||
           !policy.enabled ||
           !policy.budgetAvailable ||
           a.policy !== policy.epoch ||
@@ -631,7 +647,7 @@ export class Room extends DurableObject<Bindings> {
         )
           return this.closeAll("quota");
         ws.serializeAttachment(a);
-        this.command(ws, r, data);
+        await this.command(ws, r, data, a);
         await this.schedule();
       } catch {
         this.closeAll("paused");

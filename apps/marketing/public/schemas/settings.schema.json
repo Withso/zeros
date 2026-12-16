@@ -307,6 +307,9 @@
         "wait_for_all_checks": {
           "type": "boolean"
         },
+        "delete_branch_after_merge": {
+          "type": "boolean"
+        },
         "internal": {
           "type": "object",
           "propertyNames": {

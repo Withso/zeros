@@ -1,9 +1,9 @@
 import { expect } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
-  PassBook,
+  PassPublisher,
   type Pass,
-} from "../../../packages/protocol/src/relay/passes";
+} from "@zeros/protocol/relay/passes";
 
 import { id, mf, ticket, register } from "./harness";
 import { encode } from "../src/ticket";
@@ -62,17 +62,26 @@ export async function setup() {
     );
     const proof = { roomId, slot, at, nonce, signature };
     const host = await open("/host", proof);
-    const { epoch } = await host.json();
-    const book = new PassBook(signer, roomId, epoch);
+    const { epoch, challenge } = await host.json();
+    const publisher = new PassPublisher(signer, roomId, epoch, challenge);
+    const pending = new WeakMap<Pass, ReturnType<typeof publisher.issue>>();
+    const book = {
+      issue(...args: Parameters<typeof publisher.issue>) {
+        const value = publisher.issue(...args);
+        pending.set(value.pass, value);
+        return value.pass;
+      },
+    };
+    const publication = (pass: Pass) => pending.get(pass)!;
     async function publish(pass: Pass) {
-      host.send({ kind: "publish", pass });
+      host.send(publication(pass));
       expect(await host.json()).toMatchObject({
         kind: "published",
         passId: pass.passId,
       });
       return pass;
     }
-    return { host, book, publish, proof };
+    return { host, book, publish, proof, publication };
   };
   return { ...registration, connect, ...(await connect()) };
 }
@@ -81,9 +90,11 @@ export async function inspect(roomId: string) {
   const ns = await mf.getDurableObjectNamespace("ROOMS");
   return ns.get(ns.idFromName(roomId)) as unknown as {
     impair(kind: string): Promise<void>;
+    expireRun(): Promise<void>;
     age(ms: number): Promise<void>;
     inspect(): Promise<{
       binding?: unknown;
+      passCount: number;
       deadline: number;
       connections: number;
       usage?: { messages: number; bytes: number };

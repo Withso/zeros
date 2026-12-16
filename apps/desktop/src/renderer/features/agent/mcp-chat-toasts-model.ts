@@ -1,0 +1,149 @@
+import {
+  CLOUD_MCP_TOOL_CALL_CODE,
+  CloudMcpFailureSchema,
+  mcpServerNameFromNote,
+  type CloudMcpFailure,
+} from "@zeros/protocol/cloud-v2-relay";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { getSetting, setSetting } from "../../platform/settings";
+
+/** Why a server's toast shows in a chat (B17). The engine records Local
+ * chats' notices (`mcp.chatNotices.*`); a cloud chat's come from its
+ * worker's coded notes in the transcript. */
+export type McpChatToastReason = "sign-in-expired" | "sign-in-needed" | "failed" | "removed";
+
+export interface McpChatToast {
+  /** `<server key>:<reason>`, unique in its chat. */
+  key: string;
+  /** Local: the server's gateway key. Cloud: its Zeros id. */
+  serverKey: string;
+  reason: McpChatToastReason;
+  serverName: string;
+  source: "local" | "cloud";
+  /** A removed This computer server Undo can bring back. */
+  restoreId?: string;
+  repoRoot?: string;
+  /** A cloud chat's failure, for the same Customize recovery as its note. */
+  cloud?: CloudMcpFailure;
+}
+
+export type McpChatToastAction = "Sign in" | "Retry" | "Add back";
+
+/** One line, and the one action that fixes it (Cust-MCP-Chat #2, #5; Scope-2 #4). */
+export function mcpChatToastCopy(toast: Pick<McpChatToast, "reason" | "serverName">): { text: string; action: McpChatToastAction } {
+  const name = toast.serverName;
+  switch (toast.reason) {
+    case "sign-in-expired":
+    case "sign-in-needed":
+      return { text: `${name} needs you to sign in. The agent continued without it.`, action: "Sign in" };
+    case "removed":
+      return { text: `${name} was removed in Customize, so the agent can’t use it here.`, action: "Add back" };
+    case "failed":
+      return { text: `${name} didn’t respond. The agent continued without it.`, action: "Retry" };
+  }
+}
+
+const REASONS = new Set<McpChatToastReason>(["sign-in-expired", "sign-in-needed", "failed", "removed"]);
+
+/** A Local chat's notices as `mcp.chatNotices.list` returns them. */
+export function localMcpChatToasts(result: unknown): McpChatToast[] {
+  const notices = result && typeof result === "object" && Array.isArray((result as { notices?: unknown }).notices)
+    ? (result as { notices: unknown[] }).notices : [];
+  const toasts: McpChatToast[] = [];
+  for (const raw of notices) {
+    const notice = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+    const payload = notice.payload && typeof notice.payload === "object" ? notice.payload as Record<string, unknown> : {};
+    const reason = notice.reason as McpChatToastReason;
+    if (typeof notice.serverKey !== "string" || !REASONS.has(reason)) continue;
+    const serverName = typeof payload.serverName === "string" && payload.serverName.trim()
+      ? payload.serverName.trim().slice(0, 80) : notice.serverKey.replace(/_/g, " ");
+    toasts.push({
+      key: `${notice.serverKey}:${reason}`, serverKey: notice.serverKey, reason, serverName, source: "local",
+      ...(typeof payload.restoreId === "string" ? { restoreId: payload.restoreId } : {}),
+      ...(typeof payload.repoRoot === "string" ? { repoRoot: payload.repoRoot } : {}),
+    });
+  }
+  return toasts;
+}
+
+/** A cloud chat's toasts: the worker's note for a failed call of the agent's
+ * own (CLOUD_MCP_TOOL_CALL_CODE), the first per server. A server that failed
+ * to connect as the chat started keeps its inline note and no toast. */
+export function cloudMcpChatToasts(messages: readonly AgentMessage[]): McpChatToast[] {
+  const toasts = new Map<string, McpChatToast>();
+  for (const message of messages) {
+    if (message.kind !== "error_notice" || message.code !== CLOUD_MCP_TOOL_CALL_CODE) continue;
+    const failure = CloudMcpFailureSchema.safeParse(message.cloud);
+    if (!failure.success || toasts.has(failure.data.serverId)) continue;
+    const reason: McpChatToastReason = failure.data.reason === "sign-in-required" ? "sign-in-needed" : "failed";
+    toasts.set(failure.data.serverId, {
+      key: `${failure.data.serverId}:${reason}`, serverKey: failure.data.serverId, reason, source: "cloud", cloud: failure.data,
+      serverName: mcpServerNameFromNote(failure.data, message.message) ?? "An MCP server",
+    });
+  }
+  return [...toasts.values()];
+}
+
+/** Cloud chats' shown toasts, kept on this device: `<chat>:<server id>`. */
+const CLOUD_SHOWN_KEY = "mcp-chat-toasts:cloud-shown";
+const MAX_SHOWN = 512;
+
+export function cloudMcpToastShown(chatId: string, serverKey: string): boolean {
+  const shown = getSetting<unknown>(CLOUD_SHOWN_KEY, []);
+  return Array.isArray(shown) && shown.includes(`${chatId}:${serverKey}`);
+}
+
+export function markCloudMcpToastsShown(chatId: string, serverKeys: readonly string[]): void {
+  const raw = getSetting<unknown>(CLOUD_SHOWN_KEY, []);
+  const shown = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : [];
+  const next = [...shown.filter((value) => !serverKeys.some((key) => value === `${chatId}:${key}`)), ...serverKeys.map((key) => `${chatId}:${key}`)];
+  setSetting(CLOUD_SHOWN_KEY, next.slice(-MAX_SHOWN));
+}
+
+// The toasts each chat shows now. They stay with their chat while you switch
+// chats and go when dismissed or acted on; the engine (Local) or this device
+// (cloud) remembers them as shown, so a restart never repeats one.
+const visible = new Map<string, readonly McpChatToast[]>();
+const listeners = new Set<() => void>();
+const EMPTY: readonly McpChatToast[] = [];
+const MAX_VISIBLE_CHATS = 64;
+
+function publish(): void {
+  for (const listener of listeners) listener();
+}
+
+export function subscribeMcpChatToasts(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function mcpChatToastsSnapshot(chatId: string | null | undefined): readonly McpChatToast[] {
+  return (chatId && visible.get(chatId)) || EMPTY;
+}
+
+/** Add toasts not already showing in the chat. Returns the ones added. */
+export function showMcpChatToasts(chatId: string, toasts: readonly McpChatToast[]): McpChatToast[] {
+  const current = visible.get(chatId) ?? EMPTY;
+  const added = toasts.filter((toast) => !current.some((shown) => shown.serverKey === toast.serverKey));
+  if (!added.length) return [];
+  visible.delete(chatId);
+  visible.set(chatId, [...current, ...added]);
+  for (const key of [...visible.keys()].slice(0, Math.max(0, visible.size - MAX_VISIBLE_CHATS))) visible.delete(key);
+  publish();
+  return added;
+}
+
+export function dismissMcpChatToast(chatId: string, key: string): void {
+  const current = visible.get(chatId);
+  if (!current?.some((toast) => toast.key === key)) return;
+  const next = current.filter((toast) => toast.key !== key);
+  if (next.length) visible.set(chatId, next);
+  else visible.delete(chatId);
+  publish();
+}
+
+/** Tests only. */
+export function resetMcpChatToastsForTesting(): void {
+  visible.clear();
+  publish();
+}

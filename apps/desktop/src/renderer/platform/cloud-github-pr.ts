@@ -11,6 +11,7 @@ import { sharingFor } from "./team-sharing-registry";
 import {
   cloudGithubPrCatalogContext,
   cloudGithubPrCatalogKeys,
+  cloudGithubPrAcceptsDeleteBranch,
   hasCloudGithubPrCapability,
   onCloudGithubPrContextChange,
 } from "./cloud-github-pr-capability";
@@ -286,6 +287,9 @@ export function requestCloudGithubPr(
     delete params.repo;
     delete params.originUrl;
   }
+  // An older control plane refuses the whole merge for a field it does not know.
+  if (op === "gh.prMerge" && params.deleteBranch !== undefined && !cloudGithubPrAcceptsDeleteBranch(target))
+    delete params.deleteBranch;
   if (write) {
     // A write carrying the revision its view shows (every PR surface sends one; this Mac may have read it from GitHub
     // itself) applies to exactly that revision, after a fresh server read confirms it is still current. Neither

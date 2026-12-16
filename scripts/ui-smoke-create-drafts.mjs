@@ -98,8 +98,9 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await page.getByRole("button", { name: "Open folder fixture", exact: true }).click();
     await page.getByRole("button", { name: "Initialize git and create", exact: true }).click();
     const sidebar = page.locator("[data-app-sidebar]");
-    const create = sidebar.getByRole("button", { name: "Create workspace", exact: true });
-    const home = sidebar.getByRole("button", { name: "Home", exact: true });
+    const rail = page.locator("[data-app-rail]");
+    const create = rail.getByRole("button", { name: "Create workspace", exact: true });
+    const home = rail.getByRole("button", { name: "Home", exact: true });
     const mark = create.locator("[data-composer-draft]");
     const card = page.locator("[data-dispatcher-composer]");
     const editor = card.locator(".composer-pm");
@@ -112,10 +113,11 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await sidebar.locator("[data-workspace-tab]").first().click();
     await expect(mark).toBeVisible();
     await expect(create).toHaveAttribute("aria-description", "Unsent draft");
+    // The rail's 6px badge (Shell-Icon-Rail).
     await expect.poll(async () => {
-      const box = await mark.locator("svg").boundingBox();
+      const box = await mark.boundingBox();
       return box && [box.width, box.height];
-    }).toEqual([12, 12]);
+    }).toEqual([6, 6]);
     for (const theme of ["dark", "light"]) {
       await page.evaluate(async mode => {
         const { setPrefs } = await import("/apps/desktop/src/renderer/shared/theme/store.ts"); setPrefs({ mode });
@@ -566,8 +568,8 @@ export async function runCreateShortcutTypingSmoke({ page, check, harnessBase })
   await page.reload();
   await page.getByRole("button", { name: "Open folder fixture", exact: true }).click();
   await page.getByRole("button", { name: "Initialize git and create", exact: true }).click();
-  const sidebar = page.locator("[data-app-sidebar]");
-  const home = sidebar.getByRole("button", { name: "Home", exact: true });
+  const rail = page.locator("[data-app-rail]");
+  const home = rail.getByRole("button", { name: "Home", exact: true });
   const card = page.locator("[data-dispatcher-composer]");
   const editor = card.locator(".composer-pm");
   await home.click();
@@ -582,9 +584,9 @@ export async function runCreateShortcutTypingSmoke({ page, check, harnessBase })
   // The prompt keeps its draft across visits; the caret goes to its end.
   await home.click();
   await expect(card).toHaveCount(0);
-  await sidebar.getByRole("button", { name: "Create workspace", exact: true }).click();
+  await rail.getByRole("button", { name: "Create workspace", exact: true }).click();
   await page.keyboard.type("xyz");
   await expect(editor).toBeFocused();
   await expect(editor).toHaveText("abcxyz");
-  check("the sidebar's Create button focuses the composer", true);
+  check("the rail's Create button focuses the composer", true);
 }

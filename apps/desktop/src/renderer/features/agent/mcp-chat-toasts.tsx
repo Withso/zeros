@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  COUNTED_SESSION_INVENTORY_OP,
+  sessionToolGroups,
+  sessionToolsInventorySnapshotSchema,
+  type SessionToolQuery,
+} from "@zeros/protocol/agent-extensions";
+import type { CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { mcpGatewayServerKey } from "../../../../shared/mcp-tool-identity";
+import { useBridge } from "../../platform/bridge/use-bridge";
+import { bridgeMcpGatewayReconnect, workspaceOp } from "../../platform/bridge/workspace-bridge";
+import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { shellOpenUrl } from "../../platform/app";
+import { toast } from "../../shared/ui/primitives/elements";
+import { getActiveCloudOrganizationIdSnapshot } from "../team/team-store";
+import { cloudMcpCache, cloudMcpKey } from "../agent-extensions/mcp-cloud-api";
+import { claimMcpSignInForChat, mcpSignInToastId } from "../agent-extensions/mcp-sign-in-alerts";
+import { forgetRemovedCloudMcp, removedCloudMcpNamed } from "../agent-extensions/mcp-removed-servers";
+import { restoreCloudServer, restoreLocalServer } from "../agent-extensions/customize/mcp-view-sources";
+import { McpChatToastList } from "./mcp-chat-toast-list";
+import {
+  cloudMcpChatToasts,
+  cloudMcpToastShown,
+  dismissMcpChatToast,
+  localMcpChatToasts,
+  markCloudMcpToastsShown,
+  mcpChatToastsSnapshot,
+  showMcpChatToasts,
+  subscribeMcpChatToasts,
+  type McpChatToast,
+} from "./mcp-chat-toasts-model";
+
+const failureMessage = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
+
+/** The Zeros servers of the active organization a Local chat's toast names. */
+function organizationServers(serverKey: string): { organizationId: string; ids: string[] } | null {
+  const organizationId = getActiveCloudOrganizationIdSnapshot();
+  if (!organizationId) return null;
+  const listed = cloudMcpCache.getSnapshot(cloudMcpKey(organizationId)).data ?? [];
+  const ids = listed.filter((extension) => typeof extension.config.name === "string" && mcpGatewayServerKey(extension.config.name) === serverKey)
+    .map((extension) => extension.id);
+  return { organizationId, ids };
+}
+
+/** One expiry is one notice: the chat's sign-in toast replaces the app-wide one (#2256). */
+function claimSignIn(notice: McpChatToast, folder: string | null): void {
+  if (notice.reason !== "sign-in-needed" && notice.reason !== "sign-in-expired") return;
+  const organizationId = notice.source === "cloud" ? parseCloudWorkspaceKey(folder)?.organizationId : null;
+  const servers = notice.source === "cloud"
+    ? organizationId ? { organizationId, ids: [notice.serverKey] } : null
+    : organizationServers(notice.serverKey);
+  for (const id of servers?.ids ?? []) {
+    claimMcpSignInForChat(servers!.organizationId, id);
+    toast.dismiss(mcpSignInToastId(servers!.organizationId, id));
+  }
+}
+
+function removedZerosServer(toast: McpChatToast) {
+  const organizationId = getActiveCloudOrganizationIdSnapshot();
+  return organizationId && toast.reason === "removed" && toast.source === "local" && !toast.restoreId
+    ? removedCloudMcpNamed(organizationId, (name) => mcpGatewayServerKey(name) === toast.serverKey)
+    : null;
+}
+
+/** MCP toasts above the composer (B17): only after the agent called that
+ * server in this chat, at most once per server per chat. A Local chat's
+ * notices come from the engine, which records them as calls fail, so one that
+ * failed while you were away waits for you here; a cloud chat's come from its
+ * worker's notes. Nothing shows for a chat you aren't looking at. */
+export function McpChatToasts({ chatId, active, cloud, folder, messages, sessionQuery, openMcpConnection, openCustomize, className }: {
+  chatId: string | null;
+  active: boolean;
+  cloud: boolean;
+  folder: string | null;
+  messages: readonly AgentMessage[];
+  sessionQuery: SessionToolQuery | null;
+  openMcpConnection?: (failure: CloudMcpFailure) => void;
+  openCustomize: () => void;
+  className?: string;
+}) {
+  const bridge = useBridge();
+  const subscribe = useCallback((listener: () => void) => subscribeMcpChatToasts(listener), []);
+  const toasts = useSyncExternalStore(subscribe, () => mcpChatToastsSnapshot(chatId), () => mcpChatToastsSnapshot(chatId));
+  // A failed MCP row is when the engine may have recorded a notice.
+  const failedCalls = useMemo(() => cloud ? 0 : messages.reduce((count, message) =>
+    message.kind === "tool" && message.toolKind === "mcp" && message.status === "failed" ? count + 1 : count, 0), [cloud, messages]);
+  const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages) : [], [cloud, messages]);
+  const current = useRef(chatId);
+  current.current = chatId;
+
+  useEffect(() => {
+    if (!active || !chatId || cloud || !bridge) return;
+    let live = true;
+    void (async () => {
+      const listed = localMcpChatToasts(await workspaceOp(bridge, "mcp.chatNotices.list", { chatId }));
+      if (!live || current.current !== chatId || !listed.length) return;
+      for (const shown of showMcpChatToasts(chatId, listed)) claimSignIn(shown, folder);
+      await workspaceOp(bridge, "mcp.chatNotices.ack", { chatId, keys: listed.map(({ serverKey, reason }) => ({ serverKey, reason })) });
+    })().catch(() => {
+      // Notices are best-effort: the failed call's own row stays in the chat.
+    });
+    return () => { live = false; };
+  }, [active, chatId, cloud, bridge, folder, failedCalls]);
+
+  useEffect(() => {
+    if (!active || !chatId || !cloud) return;
+    const fresh = cloudToasts.filter((candidate) => !cloudMcpToastShown(chatId, candidate.serverKey));
+    if (!fresh.length) return;
+    for (const shown of showMcpChatToasts(chatId, fresh)) claimSignIn(shown, folder);
+    markCloudMcpToastsShown(chatId, fresh.map((candidate) => candidate.serverKey));
+  }, [active, chatId, cloud, cloudToasts, folder]);
+
+  const signInLocally = useCallback(async (target: McpChatToast) => {
+    if (!bridge || !sessionQuery) { openCustomize(); return; }
+    const inventory = sessionToolsInventorySnapshotSchema.parse(await workspaceOp(bridge, COUNTED_SESSION_INVENTORY_OP, sessionQuery));
+    const entry = sessionToolGroups(inventory).find((group) => group.kind === "mcp")?.entries
+      .find((candidate) => candidate.canAuthenticate && mcpGatewayServerKey(candidate.name) === target.serverKey);
+    if (!entry) { openCustomize(); return; }
+    const result = await workspaceOp(bridge, "tools.session.authenticate", { ...sessionQuery, toolId: entry.id }, 20_000) as { authorizationUrl?: unknown };
+    const url = normalizeExternalHttpUrl(result.authorizationUrl);
+    if (!url) throw new Error("Could not open sign-in. Try again from Tools.");
+    await shellOpenUrl(url);
+  }, [bridge, sessionQuery, openCustomize]);
+
+  const act = useCallback((target: McpChatToast) => {
+    if (!chatId) return;
+    dismissMcpChatToast(chatId, target.key);
+    if (target.source === "cloud") {
+      if (target.cloud) openMcpConnection?.(target.cloud);
+      return;
+    }
+    const run = async () => {
+      if (target.reason === "sign-in-needed" || target.reason === "sign-in-expired") return signInLocally(target);
+      if (target.reason === "failed") {
+        if (!bridge) throw new Error("Connect to the local engine to retry.");
+        await bridgeMcpGatewayReconnect(bridge);
+        return;
+      }
+      if (target.restoreId) {
+        if (!bridge) throw new Error("Connect to the local engine to add it back.");
+        await restoreLocalServer(bridge, { id: target.restoreId, ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}) });
+      } else {
+        const saved = removedZerosServer(target);
+        if (!saved) return;
+        await restoreCloudServer(saved.key, saved.id);
+        forgetRemovedCloudMcp(saved.id);
+        cloudMcpCache.invalidate(saved.key);
+      }
+      toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
+    };
+    void run().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t finish that for ${target.serverName}.`)));
+  }, [chatId, bridge, openMcpConnection, signInLocally]);
+
+  const canAct = useCallback((target: McpChatToast) => {
+    if (target.source === "cloud") return !!openMcpConnection && !!target.cloud;
+    if (target.reason === "removed") return !!target.restoreId || !!removedZerosServer(target);
+    return true;
+  }, [openMcpConnection]);
+
+  if (!active || !chatId || !toasts.length) return null;
+  return <McpChatToastList toasts={toasts} canAct={canAct} onAction={act}
+    onDismiss={(target) => dismissMcpChatToast(chatId, target.key)} className={className} />;
+}

@@ -176,7 +176,7 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
   return { ...workspace, placement: "cloud" as const, version: 2 as const,
     ...(legacyTitle !== workspace.title ? { title: legacyTitle } : {}),
     ...(chatEdits ? { chatEdits: 1 as const } : {}),
-    capabilities: { ...CLOUD_V2_CAPABILITIES, ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const } : {}) } };
+    capabilities: { ...CLOUD_V2_CAPABILITIES, ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const, githubDeleteBranch: 1 as const } : {}) } };
 }
 
 /** A person's pull request writes, which count as workspace activity; syncs, lists, checks and reads do not. */

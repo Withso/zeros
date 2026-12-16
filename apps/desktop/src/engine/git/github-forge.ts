@@ -28,7 +28,7 @@ import {
   type ForgeRepositoryIdentity,
   type GitObjectId,
 } from "./forge";
-import type { PR } from "./types";
+import type { PR, PrBranchDeletion } from "./types";
 
 interface GithubRepositoryTarget {
   owner: string;
@@ -54,7 +54,7 @@ export interface GithubForgeOperations {
   merge(
     input: MergePrOptions,
     repository: GithubRepositoryTarget,
-  ): Promise<{ sha: string }>;
+  ): Promise<{ sha: string; branchDeletion?: PrBranchDeletion }>;
   comment(
     input: { workspaceId: string; prNumber: number; body: string },
     repository: GithubRepositoryTarget,
@@ -355,6 +355,7 @@ export class GithubForgeAdapter implements ForgeAdapter {
         ...(input.commitMessage !== undefined
           ? { commitMessage: input.commitMessage }
           : {}),
+        ...(input.deleteBranch ? { deleteBranch: true } : {}),
       },
       repository,
     );
@@ -366,6 +367,7 @@ export class GithubForgeAdapter implements ForgeAdapter {
       schemaVersion: 1,
       identity: targetIdentity(input.repository, input.number),
       resultGitObject,
+      ...(result.branchDeletion ? { branchDeletion: result.branchDeletion } : {}),
     };
   }
 

@@ -37,17 +37,24 @@ describe("backgroundCommandsOf", () => {
 });
 
 describe("hasCommandOutput", () => {
-  it("offers output for Claude shell commands only; Codex terminals have no output read", () => {
+  it("offers output for shell commands: Claude tasks and Codex terminals", () => {
     expect(hasCommandOutput({ taskType: "local_bash", command: "pnpm dev" })).toBe(true);
     expect(hasCommandOutput({ command: "pnpm dev" })).toBe(true);
-    expect(hasCommandOutput({ taskType: "codex_terminal", command: "pnpm dev" })).toBe(false);
+    expect(hasCommandOutput({ taskType: "codex_terminal", command: "pnpm dev" })).toBe(true);
     expect(hasCommandOutput({ taskType: "local_agent", command: "x" })).toBe(false);
     expect(hasCommandOutput({ taskType: "local_bash" })).toBe(false);
   });
 
-  it("leaves Codex terminal records out of the command list", () => {
-    const messages = [record("a", { taskId: "t1", taskType: "codex_terminal", command: "pnpm dev" }, "in_progress")];
-    expect(backgroundCommandsOf("chat", messages)).toEqual([]);
+  it("lists live Codex terminals as running and ended ones as done", () => {
+    const live = [
+      { taskId: "c1", name: "pnpm dev", taskType: "codex_terminal", command: "pnpm dev", startedAt: 3_000, updatedAt: 3_500 },
+      { taskId: "w1", name: "Explore", taskType: "local_agent", command: "x", startedAt: 3_000, updatedAt: 3_000 },
+    ];
+    const ended = [{ taskId: "c0", command: "pnpm build", startedAt: 1_000, endedAt: 2_000 }];
+    expect(backgroundCommandsOf("chat", [], live, ended)).toEqual([
+      { chatId: "chat", taskId: "c1", command: "pnpm dev", state: "running", startedAt: 3_000 },
+      { chatId: "chat", taskId: "c0", command: "pnpm build", state: "done", startedAt: 1_000, endedAt: 2_000 },
+    ]);
   });
 });
 

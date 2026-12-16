@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   bridge: { request: vi.fn() },
   bridgeGhPrMerge: vi.fn(async () => ({ sha: "c".repeat(40) })),
+  deleteBranch: false,
 }));
+
+vi.mock("../merge-preferences", () => ({ deleteBranchAfterMerge: { get: () => mocks.deleteBranch } }));
 
 vi.mock("../bridge/active-bridge", () => ({ getActiveBridge: () => mocks.bridge }));
 vi.mock("../bridge/workspace-bridge", async (importOriginal) => ({
@@ -27,6 +30,16 @@ describe("Local merge head fence", () => {
     expect(mocks.bridgeGhPrMerge).toHaveBeenCalledWith(mocks.bridge, {
       workspaceId: "ws", prNumber: 4, method: "squash", expectedHeadSha: head,
     });
+  });
+
+  it("asks the engine to delete the head branch when Delete branch after merge is on", async () => {
+    mocks.deleteBranch = true;
+    try {
+      await ghPrMerge({ workspaceId: "ws", prNumber: 4, method: "squash" });
+      expect(mocks.bridgeGhPrMerge).toHaveBeenCalledWith(mocks.bridge, expect.objectContaining({ deleteBranch: true }));
+    } finally {
+      mocks.deleteBranch = false;
+    }
   });
 
   it("fences one-click Merge on the PR the bar shows", async () => {

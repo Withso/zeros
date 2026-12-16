@@ -1,4 +1,5 @@
 import type { RemoteAccessEndedReason } from "@zeros/protocol/remote-pairing";
+import type { RelayEvidence } from "./relay-carrier";
 import type { SshCarrierEvidence } from "./ssh-carrier";
 
 /**
@@ -30,6 +31,7 @@ export type RemoteHostConnectionState =
 
 export type RemoteHostEvidence =
   | SshCarrierEvidence
+  | RelayEvidence
   /** The host's challenge named a different device key than the pin (`signRemoteAdmission` refused it). */
   | { kind: "device-key-changed" }
   /** A signed, challenge-bound `access-ended` that verified against the pinned device key. */
@@ -56,6 +58,12 @@ const ACCESS_ENDED: Readonly<Record<RemoteAccessEndedReason, RemoteHostConnectio
 
 export function remoteHostStateOf(evidence: RemoteHostEvidence, context: RemoteHostContext): RemoteHostStateReading {
   switch (evidence.kind) {
+    case "relay-notice":
+      return { state: "unreachable", cause: "relay-" + evidence.code };
+    case "relay-unavailable":
+    case "relay-disconnected":
+    case "relay-protocol-error":
+      return { state: "unreachable", cause: evidence.kind };
     case "ssh-host-key-changed":
       return { state: "ssh-key-changed" };
     case "device-key-changed":

@@ -184,6 +184,8 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
           method: z.enum(["squash", "merge", "rebase"]),
           commitTitle: z.string().max(256).optional(),
           commitMessage: z.string().max(60_000).optional(),
+          /** Sent only to a control plane whose workspace documents carry `githubDeleteBranch`. */
+          deleteBranch: z.boolean().optional(),
         })
         .strict(),
     })
