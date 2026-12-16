@@ -342,6 +342,24 @@ describe("the Customize redesign", () => {
     expect(dialog()!.textContent).not.toContain("stale");
   });
 
+  it("says once, as an error, that the tool gateway can't start, with a dot on each paused row (Cust-MCP-Page-states #3)", async () => {
+    fixture.doc = { mcp: { servers: [
+      { name: "postgres", transport: "http", url: "https://pg.example/mcp", auth: "oauth" },
+      { name: "playwright", command: "npx", enabled: false },
+    ] } };
+    fixture.gatewayStatus.mockImplementation(async () => ({ running: false, error: "spawn failed", servers: [] }));
+    await render();
+    await flush();
+    const alert = host.querySelector<HTMLElement>("[role='alert'][data-slot='message-row']")!;
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Zeros couldn’t start the tool gateway on this computer");
+    expect(alert.textContent).not.toContain("computer.");
+    const dot = (name: string) => rowButton(name)!.querySelector("span[aria-hidden='true'].rounded-full");
+    expect(rowButton("postgres")!.textContent).toContain("Paused on this computer");
+    expect(dot("postgres")!.className).toContain("bg-yellow-text");
+    expect(dot("playwright")).toBeNull();
+  });
+
   it("lists only repositories with a checkout on this computer", () => {
     expect(localProjects([{ repoRoot: "/repos/app" }, { repoRoot: "cloud://org/ws" }]).map((project) => project.repoRoot)).toEqual(["/repos/app"]);
   });
