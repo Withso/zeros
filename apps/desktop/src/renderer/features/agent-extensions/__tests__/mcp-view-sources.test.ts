@@ -76,6 +76,19 @@ describe("row builders", () => {
     expect(down[1]!.needsAttention).toBe(false);
   });
 
+  it("name who added each server and when, from the control plane and zeros.db", () => {
+    const added = new Date(2026, 11, 2, 9).toISOString(), shared = new Date(2026, 11, 3, 9).toISOString();
+    const rows = cloudRows([
+      extension("a", "user", "mine", { createdAt: added, createdBy: { you: true, name: "Ada" } }),
+      extension("b", "organization", "shared", { createdAt: shared, createdBy: { you: false, name: "Ravi" } }),
+      extension("c", "organization", "legacy"),
+    ], { editable: true });
+    expect(rows.map((row) => row.source)).toEqual(["Added by you · 2 Dec", "Shared by Ravi (admin) · 3 Dec", "Shared by organization"]);
+    const local = localRows({ servers: [{ name: "Docs", transport: "http", url: "https://docs.example/mcp" }, { name: "fs", command: "npx" }],
+      gateway: undefined, view: "local", storage: "local", canEdit: true, addedAt: { docs: added } });
+    expect(local.map((row) => row.source)).toEqual(["Added by you · 2 Dec", "Added by you"]);
+  });
+
   it("list managed and other tools' servers read-only, without the ones already added", () => {
     const own = new Set(["docs"]);
     expect(inheritedRows([{ name: "docs", transport: "http", url: "https://x", source: "managed" }, { name: "it", transport: "http", url: "https://it", source: "managed" }], own)

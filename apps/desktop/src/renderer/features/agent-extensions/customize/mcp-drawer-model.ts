@@ -35,6 +35,38 @@ export function mcpServerMetadata(
   ];
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** When, as the Source line says it: "just now", "5 min ago", "today", "2 Dec",
+ * or "20 Nov 2025" in another year. Null for a time that can't be read. */
+function sourceDateText(at: string | undefined, now: number): string | null {
+  const time = at ? Date.parse(at) : NaN;
+  if (!Number.isFinite(time)) return null;
+  const minutes = Math.floor(Math.max(0, now - time) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const day = new Date(time), today = new Date(now);
+  if (day.toDateString() === today.toDateString()) return "today";
+  const text = `${day.getDate()} ${MONTHS[day.getMonth()]}`;
+  return day.getFullYear() === today.getFullYear() ? text : `${text} ${day.getFullYear()}`;
+}
+
+/** Who added or removed a server, as the control plane names them. */
+export interface McpSourceAuthor { you: boolean; name: string | null }
+
+/** Metadata › Source (Cust-MCP-Drawer, Roles #1–3): "Added by you · 2 Dec",
+ * "Shared by Ravi (admin) · 3 Dec", "Removed by Ravi (admin) · just now".
+ * Only admins share or remove an organization's server. Without an author
+ * (servers saved before authors were recorded) the words stay as before. */
+export function mcpSourceText(kind: "added" | "shared" | "removed", by: McpSourceAuthor | null | undefined, at: string | undefined, now = Date.now()): string {
+  const who = !by ? null : by.you ? "you" : by.name ? `${by.name} (admin)` : "an admin";
+  const text = kind === "added" ? "Added by you"
+    : kind === "shared" ? `Shared by ${who ?? "organization"}`
+      : `Removed by ${who ?? "an admin"}`;
+  const when = sourceDateText(at, now);
+  return when ? `${text} · ${when}` : text;
+}
+
 /** Stable row ids: the name, disambiguated by occurrence for hand-written
  * duplicates, so an open drawer follows its server when rows above change. */
 export function mcpRowIds(servers: readonly RawServer[], prefix: string): string[] {

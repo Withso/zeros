@@ -83,8 +83,9 @@ export interface McpSettingsWriters {
 
 type DeleteInput = z.infer<typeof mcpDeleteInputSchema>;
 /** `savedId`: the credential_id the saved server reads back with. It differs from the one the editor sent when a
- *  legacy row keeps its id or a minted id was already taken; the editor finds and edits the server by it. */
-export type McpStoredSaveResult = McpSettingsWrite & { savedId?: string };
+ *  legacy row keeps its id or a minted id was already taken; the editor finds and edits the server by it.
+ *  `mcpServersAddedAt`: as withStoredMcpServers reads it, when the layer lives in zeros.db. */
+export type McpStoredSaveResult = McpSettingsWrite & { savedId?: string; mcpServersAddedAt?: Record<string, string> };
 export type McpStoredDeleteResult = McpSettingsWrite & { removedId?: string };
 
 interface StoreScope {
@@ -194,20 +195,31 @@ function rowFields(server: McpSettingsServer, existing: McpServerRecord | null):
 }
 
 /** The layer as Customize reads it, with its servers from the store. The rest of the file is unchanged. */
-function storedLayerDoc(doc: RawSettingsDoc, repoId: string | null): RawSettingsDoc {
+/** zeros.db keeps UTC as `YYYY-MM-DD HH:MM:SS`; the wire carries ISO 8601. */
+function isoFromStore(at: string): string {
+  return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(at) ? `${at.replace(" ", "T")}Z` : at;
+}
+
+/** A stored layer as settings.read shows it: its servers in the doc, and when each was added (the drawer's Source
+ *  line), by lowercase name, which is unique per layer. Kept beside the doc so the editor never saves it back. */
+function storedLayer(doc: RawSettingsDoc, repoId: string | null): { doc: RawSettingsDoc; mcpServersAddedAt: Record<string, string> } {
   const mcp = doc.mcp && typeof doc.mcp === "object" && !Array.isArray(doc.mcp) ? (doc.mcp as Record<string, unknown>) : {};
-  return { ...doc, mcp: { ...mcp, servers: scopeRows(repoId).map(settingsEntry) } };
+  const rows = scopeRows(repoId);
+  return {
+    doc: { ...doc, mcp: { ...mcp, servers: rows.map(settingsEntry) } },
+    mcpServersAddedAt: Object.fromEntries(rows.map((row) => [row.name.toLowerCase(), isoFromStore(row.createdAt)])),
+  };
 }
 
 /** Marked as settings.read marks it, so a write's result primes the same read: Customize offers Undo and moving
  *  to Zeros by it. */
-function storedLayerResult(scope: StoreScope): McpSettingsWrite & { mcpServersInLocalStore: true } {
+function storedLayerResult(scope: StoreScope): McpSettingsWrite & { mcpServersInLocalStore: true; mcpServersAddedAt: Record<string, string> } {
   const read = opSettingsRead(scope.layer, scope.repoRoot);
-  return { layer: scope.layer, path: read.path, doc: storedLayerDoc(read.doc, scope.repoId), warnings: [], mcpServersInLocalStore: true };
+  return { layer: scope.layer, path: read.path, ...storedLayer(read.doc, scope.repoId), warnings: [], mcpServersInLocalStore: true };
 }
 
 /** The layers whose This computer servers live in zeros.db once the store is active. */
-function storedLayer(layer: string, repoRoot: string | undefined): boolean {
+function isStoredLayer(layer: string, repoRoot: string | undefined): boolean {
   return (layer === "user" || (layer === "repo-local" && !!repoRoot)) && mcpLocalStoreActive();
 }
 
@@ -215,11 +227,11 @@ function storedLayer(layer: string, repoRoot: string | undefined): boolean {
  *  as the registry reads them, and `mcpServersInLocalStore` marks the layer's file as no longer the source for its
  *  MCP servers. The read carries no raw `text`: the layer lives in zeros.db, and its `path` names it there.
  *  Otherwise the read is returned untouched. */
-export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true } {
-  if (!storedLayer(result.layer, repoRoot)) return result;
+export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true; mcpServersAddedAt?: Record<string, string> } {
+  if (!isStoredLayer(result.layer, repoRoot)) return result;
   return {
     ...result,
-    doc: storedLayerDoc(result.doc, result.layer === "user" ? null : storedRepoId(repoRoot!)),
+    ...storedLayer(result.doc, result.layer === "user" ? null : storedRepoId(repoRoot!)),
     mcpServersInLocalStore: true,
   };
 }
@@ -237,7 +249,7 @@ function movedError(): GitError {
 /** settings.writeRaw with the store active: the file's MCP servers are no longer read, so a raw save that changes
  *  them would go nowhere. It may carry them through unchanged; any change is refused with the typed error. */
 export function assertRawMcpServersUnchanged(layer: string, repoRoot: string | undefined, next: unknown): void {
-  if (!storedLayer(layer, repoRoot)) return;
+  if (!isStoredLayer(layer, repoRoot)) return;
   const current = opSettingsRead(layer as "user" | "repo-local", repoRoot);
   if (!sameSavedValue(mcpServersOf(current.doc), mcpServersOf(next))) throw movedError();
 }
@@ -246,7 +258,7 @@ export function assertRawMcpServersUnchanged(layer: string, repoRoot: string | u
 export function assertPatchLeavesMcpServers(layer: string, repoRoot: string | undefined, patch: unknown): void {
   const touches = !!patch && typeof patch === "object" && Object.hasOwn(patch, "mcp")
     && ((patch as { mcp: unknown }).mcp === null || mcpServersOf(patch) !== undefined);
-  if (touches && storedLayer(layer, repoRoot)) throw movedError();
+  if (touches && isStoredLayer(layer, repoRoot)) throw movedError();
 }
 
 async function stageAndWrite<T>(store: McpLocalStoreDeps, key: string, server: McpSettingsServer, changes: McpGatewaySecretChanges, write: () => T): Promise<T> {

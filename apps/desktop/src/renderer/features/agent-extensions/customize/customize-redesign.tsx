@@ -40,7 +40,7 @@ import { prefetchExtensions } from "../extensions-cache";
 import { HeadlessAuthModal } from "../customize-mcp";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { cloudMcpCache, probeCloudMcp, readCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
+import { cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, setCloudMcpRequired } from "../mcp-cloud-api";
 import { GithubConnectionRequiredError } from "../github-connection-error";
 import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
@@ -75,7 +75,7 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
-import { attentionText, thisComputerOnly, toolText } from "./mcp-drawer-model";
+import { attentionText, mcpSourceText, thisComputerOnly, toolText } from "./mcp-drawer-model";
 import {
   canSwitchUsedIn,
   deleteCloudServer,
@@ -414,7 +414,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (!vanished) return;
     const last = lastOpenRow.current;
     if (opened?.kind === "server" && last && last.key === opened.key && last.storage === "cloud" && last.owner === "organization" && !canAdmin) {
-      setRemovedRow({ owner: opened.owner, row: last });
+      const owner = opened.owner;
+      setRemovedRow({ owner, row: { ...last, source: mcpSourceText("removed", null, undefined) } });
+      // Who removed it, and when (Cust-MCP-Roles #3); an older control plane has no record.
+      if (last.cloud) void readCloudMcpRemoval(owner, last.cloud.id).then((removal) => setRemovedRow((current) =>
+        current?.owner === owner && current.row.key === last.key
+          ? { owner, row: { ...current.row, source: mcpSourceText("removed", removal.removedBy, removal.removedAt) } } : current), () => {});
       return;
     }
     setOpened(null);

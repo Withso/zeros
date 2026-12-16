@@ -88,6 +88,7 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const removed = await store.remove(c.req.param("organization"), c.get("user").id, c.req.param("id"), input.expectedRevision);
     return c.json({ ok: true, restorableUntil: removed.restorableUntil });
   });
+  app.get(`${base}/:id/mcp/removal`, async c => c.json(await store.removal(c.req.param("organization"), c.get("user").id, c.req.param("id"))));
   app.post(`${base}/:id/mcp/restore`, async c => {
     await body(c, z.object({}).strict());
     return c.json({ extension: await store.restore(c.req.param("organization"), c.get("user").id, c.req.param("id")) });

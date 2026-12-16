@@ -52,7 +52,7 @@ import {
   setCloudMcpUsedIn,
   type CloudMcpExtension,
 } from "../mcp-cloud-api";
-import { cloudSecretFields, mcpRowIds } from "./mcp-drawer-model";
+import { cloudSecretFields, mcpRowIds, mcpSourceText } from "./mcp-drawer-model";
 import { rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
@@ -110,6 +110,8 @@ export function localRows(input: {
   repoRoot?: string;
   repositoryName?: string;
   canEdit: boolean;
+  /** When each server was added, by lowercase name (zeros.db; settings files have none). */
+  addedAt?: Readonly<Record<string, string>>;
 }): McpRow[] {
   const statuses = new Map<string, GatewayBackendStatusWire>((input.gateway?.servers ?? []).map((row) => [row.name, row]));
   const ids = mcpRowIds(input.servers, input.view);
@@ -124,7 +126,7 @@ export function localRows(input: {
       storage: input.storage,
       ...(input.repoRoot ? { repoRoot: input.repoRoot } : {}),
       ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
-      source: "Added by you",
+      source: mcpSourceText("added", undefined, input.addedAt?.[asString(server.name).toLowerCase()]),
       canEdit: input.canEdit,
       status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, status?.state),
       detail: (down ? input.gateway?.error : status?.detail) ?? undefined,
@@ -186,7 +188,7 @@ export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, 
       storage: "cloud",
       owner: extension.owner,
       repository: extension.repository,
-      source: extension.owner === "organization" ? "Shared by organization" : "Added by you",
+      source: mcpSourceText(extension.owner === "organization" ? "shared" : "added", extension.createdBy, extension.createdAt),
       canEdit: input.editable && extension.canEdit,
       ...(extension.owner === "organization" && extension.use === false ? { memberOff: true } : {}),
       status: mcpConnectionView(extension.config, undefined, extension.config.auth === "oauth" ? extension.oauth?.status : undefined),
@@ -283,7 +285,8 @@ export function useLocalMcpSource(input: {
   }, [active, refreshGateway]);
   const rows = useMemo(() => localRows({
     servers, gateway: gatewayRead.data, view, storage: repoRoot ? "repo-local" : "local", repoRoot, repositoryName, canEdit,
-  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit]);
+    ...(layer?.mcpServersAddedAt ? { addedAt: layer.mcpServersAddedAt } : {}),
+  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, layer?.mcpServersAddedAt]);
   return {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
