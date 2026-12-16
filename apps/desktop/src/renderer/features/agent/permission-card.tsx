@@ -115,6 +115,11 @@ export function describePermission(
   const str = (v: unknown): string | null =>
     typeof v === "string" && v.trim().length > 0 ? v : null;
   const titleOverride = str(request.title);
+  // A tool set to Ask: the title and pills name the server and tool, and the
+  // arguments get their own well, so the generic tool row would repeat them.
+  if (request.mcpTool) {
+    return { title: titleOverride ?? `${request.mcpTool.server} wants to use ${request.mcpTool.tool}`, Icon: Wrench, label: null, detail: null, command: null };
+  }
   const writeAccessPath = tc.kind === "execute" ? str(raw.codexWriteAccessPath) : null;
   if (writeAccessPath) {
     return {
@@ -206,6 +211,24 @@ export function describePermission(
   };
 }
 
+const MAX_ARGUMENT_LINES = 8;
+const MAX_ARGUMENT_CHARS = 200;
+
+/** One `name: value` line per argument of an Ask call, as the frame shows
+ * them: at most eight lines of at most 200 characters, then a count. */
+export function mcpArgumentLines(args: unknown): string[] {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return [];
+  const entries = Object.entries(args as Record<string, unknown>);
+  const lines = entries.slice(0, MAX_ARGUMENT_LINES).map(([name, value]) => {
+    let text: string;
+    try { text = JSON.stringify(value) ?? String(value); } catch { text = String(value); }
+    const line = `${name}: ${text}`;
+    return line.length > MAX_ARGUMENT_CHARS ? `${line.slice(0, MAX_ARGUMENT_CHARS - 1)}…` : line;
+  });
+  if (entries.length > MAX_ARGUMENT_LINES) lines.push(`… ${entries.length - MAX_ARGUMENT_LINES} more`);
+  return lines;
+}
+
 export const PermissionCard = memo(function PermissionCard({
   request,
   onRespond,
@@ -242,6 +265,7 @@ export const PermissionCard = memo(function PermissionCard({
   const contextItems = writeAccessPath ? [`Write · ${writeAccessPath}`] : (request.contextItems ?? []).filter(
     (item) => typeof item === "string" && item.trim().length > 0,
   );
+  const argumentLines = request.mcpTool ? mcpArgumentLines(request.toolCall.rawInput) : [];
 
   const respondWith = (opt: PermissionOption | undefined) => {
     if (!opt) return;
@@ -387,6 +411,15 @@ export const PermissionCard = memo(function PermissionCard({
             </span>
           ))}
         </div>
+      ) : null}
+
+      {argumentLines.length > 0 ? (
+        <pre
+          data-permission-arguments=""
+          className="border-border1 bg-bg1 text-fg2 max-h-32 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+        >
+          {argumentLines.join("\n")}
+        </pre>
       ) : null}
 
       {/* The command sits in a bg1 well with a border1 edge. */}

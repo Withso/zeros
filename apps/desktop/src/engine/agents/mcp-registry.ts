@@ -1,6 +1,7 @@
 import { mcpAccountKey, mcpCredentialKey } from "./gateway/credential-key";
 import { isLoopbackHost } from "./gateway/oauth-url";
 import { mcpUrlHasSealedParams } from "./gateway/resource-headers";
+import type { GatewayToolPermissions } from "./gateway/tool-permissions";
 // ──────────────────────────────────────────────────────────
 // MCP registry helpers — normalize before handing to adapters.
 // ──────────────────────────────────────────────────────────
@@ -215,6 +216,11 @@ export interface GatewayBackend {
   /** Tool NAMES the user turned off. The gateway filters these out of the
    *  aggregated set it serves. */
   disabledTools?: string[];
+  /** Off, Ask and Allow per tool and per group (gateway/tool-permissions.ts).
+   *  Off hides a tool; Ask waits for the person in the calling chat. */
+  toolPermissions?: GatewayToolPermissions;
+  /** The zeros.db row of a This computer server, so "Always allow" can be saved. */
+  storeId?: string;
   source: SettingsLayerName;
 }
 
@@ -493,9 +499,24 @@ function storedSource(row: McpServerRecord): SettingsLayerName {
  *  one without (legacy Keychain values) only drops its markers, as before. */
 function storedEntry(row: McpServerRecord, repoId: string | null): ComposeEntry {
   const account = mcpAccountForRepo(row.id, repoId ?? "");
+  const toolPermissions = storedToolPermissions(row);
   const off = mcpOffTools(row);
-  return { raw: mcpStoredServerSettings(row, !!account), layer: storedSource(row), ...(account ? { credentialKey: mcpAccountKey(account.id) } : {}),
-    ...(off.length ? { offTools: off } : {}) };
+  return {
+    raw: mcpStoredServerSettings(row, !!account), layer: storedSource(row),
+    ...(account ? { credentialKey: mcpAccountKey(account.id) } : {}),
+    ...(off.length ? { offTools: off } : {}),
+    // The row id lets an Ask card save Always allow; without Ask there is nothing to save.
+    ...(toolPermissions ? { toolPermissions, storeId: row.id } : {}),
+  };
+}
+
+/** The rules beyond Off, for the gateway. Off already travels as `disabled_tools`. */
+function storedToolPermissions(row: McpServerRecord): GatewayToolPermissions | undefined {
+  const tools = Object.fromEntries(Object.entries(row.toolPermissions.tools ?? {}).filter(([, mode]) => mode !== "off"));
+  const defaults = row.toolPermissions.defaults && Object.values(row.toolPermissions.defaults).some((mode) => mode !== undefined && mode !== "allow")
+    ? row.toolPermissions.defaults : undefined;
+  if (!defaults && !Object.values(tools).includes("ask")) return undefined;
+  return { ...(defaults ? { defaults } : {}), ...(Object.keys(tools).length ? { tools } : {}) };
 }
 
 /** Tools turned Off on a stored row, for every transport (the settings-file
@@ -564,6 +585,9 @@ interface ComposeEntry {
   layer: SettingsLayerName;
   secretRoot?: string;
   credentialKey?: string;
+  /** Store rows only: Ask and group rules, which the settings shape can't hold. */
+  toolPermissions?: GatewayToolPermissions;
+  storeId?: string;
   /** A stored row's tools turned Off (any transport). */
   offTools?: string[];
 }
@@ -583,7 +607,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   /** Endpoint plus key of each header sign-in, so two keys for one endpoint both run. */
   const keyedTargets = new Set<string>();
 
-  for (const { raw: entry, layer, secretRoot, credentialKey, offTools } of entries) {
+  for (const { raw: entry, layer, secretRoot, credentialKey, offTools, toolPermissions, storeId } of entries) {
     const parsed = mcpServerSchema.safeParse(entry);
     if (!parsed.success) continue;
     // A URL whose query keeps a value in the vault is only ever opened by the gateway, which adds the value;
@@ -646,6 +670,8 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
         ...(s.disabled_tools && s.disabled_tools.length
           ? { disabledTools: s.disabled_tools }
           : {}),
+        ...(toolPermissions ? { toolPermissions } : {}),
+        ...(storeId ? { storeId } : {}),
         source: layer,
       });
       continue;

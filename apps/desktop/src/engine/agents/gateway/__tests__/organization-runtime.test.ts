@@ -41,6 +41,17 @@ describe("organisation MCP admission on Local", () => {
     expect(Object.keys(env)).toHaveLength(2);
     await runtime.reset();
   });
+  it("gives the gateway each sign-in server's Ask and group rules, and leaves out a command server whose rules it can't apply", async () => {
+    const { runtime, backends } = setup([
+      { id: one, name: "linear", transport: "http", url: "https://example.test/mcp", auth: "oauth",
+        tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { delete_issue: "off" } }, disabled_tools: ["delete_issue"] },
+      { id: two, name: "files", transport: "stdio", command: "node", tool_permissions: { v: 1, tools: { write_file: "ask" } } },
+    ]);
+    const servers = await runtime.resolve("workspace", {});
+    expect(backends()[0]!.toolPermissions).toEqual({ defaults: { write: "ask" }, tools: { delete_issue: "off" } });
+    expect(servers.map(server => server.name)).toEqual(["zeros-gateway"]);
+    await runtime.reset();
+  });
   it("delivers both servers of a both-run pair, even at one endpoint, each signing in as itself", async () => {
     const { runtime, host, backends } = setup([
       { id: one, name: "linear", transport: "http", url: "https://example.test/mcp", auth: "oauth" },

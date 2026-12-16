@@ -56,6 +56,8 @@ import type { GatewayBackend } from "../mcp-registry";
 import type { McpSchemaDialect } from "./capability";
 import { re2CompatibleTools } from "./re2-schema";
 import { reportedServerIcons, type McpServerIcon } from "./server-icons";
+import { gatewayToolMode, isReadOnlyTool, type McpToolMode } from "./tool-permissions";
+import { McpGatewayCallers, type McpGatewayCaller } from "./callers";
 
 type BackendTransport = StreamableHTTPClientTransport | SSEClientTransport;
 
@@ -74,6 +76,16 @@ const GATEWAY_NAME = "zeros-gateway";
 const GATEWAY_VERSION = "0.1.0";
 
 class ConnectionTimeoutError extends Error {}
+
+function toolText(text: string) {
+  return { isError: true, content: [{ type: "text" as const, text }] };
+}
+
+function toolTitle(tool: McpToolLike): string | undefined {
+  const own = typeof tool.title === "string" && tool.title.trim() ? tool.title : undefined;
+  const annotations = tool.annotations as { title?: unknown } | undefined;
+  return own ?? (typeof annotations?.title === "string" && annotations.title.trim() ? annotations.title : undefined);
+}
 
 /** OAuth discovery/token fetches share the SDK's fetch callback. Resource
  * headers belong only on the MCP endpoint or its same-origin SSE RPC POSTs. */
@@ -122,6 +134,23 @@ export interface GatewayBackendStatus {
   reason?: "expired" | "client";
 }
 
+export interface McpGatewayOptions {
+  port: number;
+  /** Loopback port for the OAuth redirect (RFC 8252) — fixed + registered. */
+  callbackPort: number;
+  callback?: McpOAuthCallback;
+  /** Open a URL in the system browser (defaults to the OS opener). */
+  openBrowser?: (url: string) => void;
+  /** Token vault (pass a persisted one; defaults to in-memory). */
+  vault?: OAuthVault;
+  /** Allow loopback/private backend URLs (local-dev backends + tests). */
+  allowLoopback?: boolean;
+  clientMetadataOrigin?: string;
+  /** Shared per-chat capabilities and the Ask approver. */
+  callers?: McpGatewayCallers;
+  /** Save "Always allow" for a backend Zeros stores (`storeId`). */
+  saveAlwaysAllow?: (backend: GatewayBackend, tool: string) => Promise<void>;
+}
 /** The definition a sign-in problem belongs to: another address or client clears it. */
 const signInSignature = (backend: GatewayBackend) =>
   JSON.stringify([backend.url, backend.clientId ?? "", backend.clientMode ?? "", [...(backend.scopes ?? [])].sort()]);
@@ -166,8 +195,15 @@ export class McpGateway {
   private connectionRevision = 0;
   private operationRevision = 0;
   private readonly connectionProviders = new Set<ZerosOAuthProvider>();
-  /** Live agent-facing sessions (the gateway's own MCP server transports). */
-  private readonly sessions = new Map<string, StreamableHTTPServerTransport>();
+  /** Live agent-facing sessions (the gateway's own MCP server transports),
+   * each with the chat whose capability opened it. */
+  private readonly sessions = new Map<string, { transport: StreamableHTTPServerTransport; caller?: string }>();
+  /** Per-chat capabilities and the approver for tools set to Ask. */
+  private readonly callers: McpGatewayCallers;
+  private readonly saveAlwaysAllow?: (backend: GatewayBackend, tool: string) => Promise<void>;
+  /** Tools answered "Always allow" since this backend set connected; the
+   * saved rule takes over when the set reloads. */
+  private alwaysAllowed = new Map<string, Set<string>>();
   private readonly readyServers = new Set<Server>();
   /** Backend MCP clients, keyed by backend name (the routing target). */
   private readonly backendClients = new Map<string, Client>();
@@ -191,20 +227,10 @@ export class McpGateway {
   private catalogVersion = 0;
   private statuses: GatewayBackendStatus[] = [];
 
-  constructor(opts: {
-    port: number;
-    /** Loopback port for the OAuth redirect (RFC 8252) — fixed + registered. */
-    callbackPort: number;
-    callback?: McpOAuthCallback;
-    /** Open a URL in the system browser (defaults to the OS opener). */
-    openBrowser?: (url: string) => void;
-    /** Token vault (pass a persisted one; defaults to in-memory). */
-    vault?: OAuthVault;
-    /** Allow loopback/private backend URLs (local-dev backends + tests). */
-    allowLoopback?: boolean;
-    clientMetadataOrigin?: string;
-  }) {
+  constructor(opts: McpGatewayOptions) {
     this.clientMetadataOrigin = opts.clientMetadataOrigin;
+    this.callers = opts.callers ?? new McpGatewayCallers();
+    this.saveAlwaysAllow = opts.saveAlwaysAllow;
     this.port = opts.port;
     this.ownsCallback = !opts.callback;
     this.callback = opts.callback ?? new McpOAuthCallback(opts.callbackPort);
@@ -413,10 +439,11 @@ export class McpGateway {
 
   async stop(): Promise<void> {
     this.capability = randomBytes(32).toString("base64url");
+    if (this.httpServer) this.callers.forgetGateway(this.url);
     this.operationRevision++;
     await this.cancelAuthorization();
     await this.disconnectBackends();
-    for (const t of this.sessions.values()) {
+    for (const { transport: t } of this.sessions.values()) {
       try {
         await t.close();
       } catch {
@@ -445,6 +472,7 @@ export class McpGateway {
     backends: readonly GatewayBackend[],
   ): Promise<void> {
     this.backendList = backends;
+    this.alwaysAllowed = new Map();
     const revision = ++this.connectionRevision;
     this.connectionAbort?.abort();
     const abort = new AbortController();
@@ -512,7 +540,7 @@ export class McpGateway {
         const allNames = tools.map((t) => t.name);
         catalog.tools = tools;
         catalogs.set(b.name, catalog);
-        const enabled = tools.filter((t) => !b.disabledTools?.includes(t.name));
+        const enabled = tools.filter((t) => this.toolMode(b, t) !== "off");
         const icons = reportedServerIcons(client.getServerVersion());
         this.signInProblems.delete(b.name);
         statuses.push({
@@ -585,8 +613,7 @@ export class McpGateway {
     for (const backend of this.backendList) {
       const catalog = this.backendCatalogs.get(backend.name);
       if (!catalog?.available) continue;
-      const disabled = new Set(backend.disabledTools ?? []);
-      sets.push({ server: backend.name, tools: catalog.tools.filter((tool) => !disabled.has(tool.name)) });
+      sets.push({ server: backend.name, tools: catalog.tools.filter((tool) => this.toolMode(backend, tool) !== "off") });
     }
     const aggregate = aggregateTools(sets);
     for (const warning of aggregate.warnings) console.warn(`[mcp-gateway] ${warning}`);
@@ -623,7 +650,7 @@ export class McpGateway {
           const names = tools.map((tool) => tool.name);
           this.statuses = this.statuses.map((status) => status.name === catalog.backend.name ? {
             name: status.name, url: status.url, state: "connected",
-            toolCount: names.filter((name) => !catalog.backend.disabledTools?.includes(name)).length,
+            toolCount: tools.filter((tool) => this.toolMode(catalog.backend, tool) !== "off").length,
             tools: names,
             ...(status.icons ? { icons: status.icons } : {}),
           } : status);
@@ -836,7 +863,45 @@ export class McpGateway {
 
   // ── agent-facing server ──────────────────────────────────
 
-  private makeServer(dialect: McpSchemaDialect | undefined): Server {
+  private toolMode(backend: GatewayBackend, tool: McpToolLike): McpToolMode {
+    const mode = gatewayToolMode(backend, tool);
+    return mode === "ask" && this.alwaysAllowed.get(backend.name)?.has(tool.name) ? "allow" : mode;
+  }
+
+  /** A tool set to Ask waits for the person in the chat that called it,
+   * whatever that chat's permission mode (D51). A call from no known chat,
+   * a denial or no answer returns a tool error, so the turn goes on. */
+  private async askBeforeCall(caller: McpGatewayCaller | undefined, route: ToolRoute, args: Record<string, unknown>, signal: AbortSignal): Promise<ReturnType<typeof toolText> | null> {
+    const catalog = this.backendCatalogs.get(route.server);
+    const backend = catalog?.backend ?? this.backendList.find((row) => row.name === route.server);
+    if (!backend) return null;
+    const tool = catalog?.tools.find((row) => row.name === route.tool) ?? { name: route.tool };
+    if (this.toolMode(backend, tool) !== "ask") return null;
+    if (!caller) return toolText(`${backend.name} needs your approval for ${route.tool}, and this call didn't come from a Zeros chat. It did not run.`);
+    const canAlwaysAllow = Boolean(this.saveAlwaysAllow && backend.storeId);
+    const title = toolTitle(tool);
+    let decision: Awaited<ReturnType<McpGatewayCallers["approve"]>>;
+    try {
+      decision = await this.callers.approve({ caller, server: backend.name, tool: route.tool, ...(title ? { title } : {}),
+        readOnly: isReadOnlyTool(tool), arguments: args, canAlwaysAllow, signal });
+    } catch {
+      decision = "deny";
+    }
+    if (decision === "allow_once") return null;
+    if (decision === "allow_always" && canAlwaysAllow) {
+      const allowed = this.alwaysAllowed.get(backend.name) ?? new Set<string>();
+      allowed.add(route.tool);
+      this.alwaysAllowed.set(backend.name, allowed);
+      void this.saveAlwaysAllow!(backend, route.tool).catch((error: unknown) =>
+        console.warn(`[mcp-gateway] could not save Always allow for "${backend.name}": ${error instanceof Error ? error.message : String(error)}`));
+      return null;
+    }
+    if (decision === "allow_always") return null;
+    if (decision === "expired") return toolText(`${route.tool} on ${backend.name} waited for approval and got no answer. It did not run.`);
+    return toolText(`The person declined ${route.tool} on ${backend.name}. It did not run. Don't call it again unless they ask.`);
+  }
+
+  private makeServer(dialect: McpSchemaDialect | undefined, caller?: McpGatewayCaller): Server {
     const server = new Server(
       { name: GATEWAY_NAME, version: GATEWAY_VERSION },
       { capabilities: { tools: { listChanged: true } } },
@@ -844,14 +909,20 @@ export class McpGateway {
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: (dialect === "re2" ? this.re2Aggregated : this.aggregated) as never,
     }));
-    server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+      const asked = this.route.get(req.params.name);
+      if (!asked) throw new Error(this.unroutedToolMessage(req.params.name));
+      const args = (req.params.arguments ?? {}) as Record<string, unknown>;
+      const refused = await this.askBeforeCall(caller, asked, args, extra.signal);
+      if (refused) return refused as never;
+      // The backend set can change while a person answers; route again.
       const r = this.route.get(req.params.name);
-      if (!r) throw new Error(this.unroutedToolMessage(req.params.name));
+      if (!r || r.server !== asked.server || r.tool !== asked.tool) throw new Error(this.unroutedToolMessage(req.params.name));
       const client = this.backendClients.get(r.server);
       if (!client) throw new Error(`backend "${r.server}" is not connected`);
       try {
         return (await this.runOnBackend(r.server, () =>
-          client.callTool({ name: r.tool, arguments: (req.params.arguments ?? {}) as Record<string, unknown> }),
+          client.callTool({ name: r.tool, arguments: args }),
         )) as never;
       } catch (error) {
         // A live token can be revoked after initial discovery. Retired clients
@@ -939,8 +1010,10 @@ export class McpGateway {
       }
       const supplied = req.headers.authorization;
       const expected = this.authorization;
-      if (typeof supplied !== "string" || Buffer.byteLength(supplied) !== Buffer.byteLength(expected) ||
-          !timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) {
+      const own = typeof supplied === "string" && Buffer.byteLength(supplied) === Buffer.byteLength(expected) &&
+        timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
+      const caller = !own && typeof supplied === "string" ? this.callers.callerFor(this.url, supplied) : undefined;
+      if (!own && !caller) {
         res.statusCode = 401;
         res.end();
         return;
@@ -948,16 +1021,17 @@ export class McpGateway {
       const dialect = req.url === "/mcp" ? undefined : req.url === "/mcp?schema=re2" ? "re2" : null;
       if (dialect === null) { res.statusCode = 404; res.end(); return; }
       const sid = req.headers["mcp-session-id"];
-      let transport: StreamableHTTPServerTransport | undefined =
-        typeof sid === "string" ? this.sessions.get(sid) : undefined;
-      if (sid && !transport) { res.statusCode = 404; res.end(); return; }
+      const session = typeof sid === "string" ? this.sessions.get(sid) : undefined;
+      // A session answers only to the chat that opened it.
+      if (sid && (!session || session.caller !== caller?.executionId)) { res.statusCode = 404; res.end(); return; }
+      let transport = session?.transport;
       if (!transport) {
-        const server = this.makeServer(dialect);
+        const server = this.makeServer(dialect, caller);
         const t: StreamableHTTPServerTransport =
           new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
             onsessioninitialized: (id: string) => {
-              this.sessions.set(id, t);
+              this.sessions.set(id, { transport: t, ...(caller ? { caller: caller.executionId } : {}) });
             },
           });
         t.onclose = () => {

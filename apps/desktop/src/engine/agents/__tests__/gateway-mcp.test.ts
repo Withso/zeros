@@ -17,6 +17,7 @@ import path from "node:path";
 
 import { AgentGateway } from "../gateway";
 import { McpServerStartError } from "../mcp-registration";
+import { McpGatewayCallers } from "../gateway/callers";
 import type {
   AgentAdapter,
   InitializeResponse,
@@ -308,5 +309,56 @@ describe("AgentGateway per-session MCP resolution", () => {
     });
     expect(scoped).toHaveBeenCalledExactlyOnceWith(repoDir, []);
     expect(servers).toEqual([{ name: "ctx7", transport: "stdio", command: "npx" }]);
+  });
+  it("gives each chat its own gateway capability, asks in that chat, and ends both with the chat (B16)", async () => {
+    writeUser(`[[mcp.servers]]\nname = "ctx7"\ntransport = "stdio"\ncommand = "npx"\n`);
+    const url = "http://127.0.0.1:39217/mcp", base = `Bearer ${"a".repeat(43)}`;
+    const requests: { agentId: string; permissionId: string; sessionId: string }[] = [];
+    const settled: string[] = [];
+    const gw = new AgentGateway({
+      projectRoot: "/tmp/zeros-test",
+      executionBoundary: testExecutionBoundary(),
+      events: {
+        onSessionUpdate: () => {},
+        onPermissionRequest: (agentId, permissionId, request) => requests.push({ agentId, permissionId, sessionId: request.sessionId }),
+        onPermissionSettled: (_agentId, permissionId) => settled.push(permissionId),
+        onQuestionRequest: () => {},
+        onAgentStderr: () => {},
+        onAgentExit: () => {},
+      },
+    });
+    const callers = new McpGatewayCallers();
+    gw.setMcpCallers(callers);
+    gw.setGatewayServer({ url, authorization: base }, () => "revision");
+    const envs: Record<string, string>[] = [];
+    const adapter = capturingAdapter("claude", {});
+    const newSession = adapter.newSession.bind(adapter);
+    adapter.newSession = (async (opts: { env?: Record<string, string> }) => { envs.push({ ...opts.env }); return newSession(opts as never); }) as never;
+    (gw as unknown as GwInternals).adapters.set("claude", adapter);
+    try {
+      const first = await (gw as unknown as GwInternals).newSession("claude", { cwd: repoDir });
+      const second = await (gw as unknown as GwInternals).newSession("claude", { cwd: repoDir });
+      const [a, b] = envs.map((env) => env.ZEROS_MCP_GATEWAY_CAPABILITY!);
+      expect(a).toMatch(/^Bearer [A-Za-z0-9_-]{43}$/);
+      expect(new Set([a, b, base]).size).toBe(3);
+      expect(callers.callerFor(url, a!)).toEqual({ agentId: "claude", executionId: first.executionId });
+      expect(callers.callerFor(url, b!)).toEqual({ agentId: "claude", executionId: second.executionId });
+
+      const decision = callers.approve({ caller: { agentId: "claude", executionId: first.executionId }, server: "Linear", tool: "create_issue",
+        readOnly: false, arguments: {}, canAlwaysAllow: false, signal: new AbortController().signal });
+      expect(requests).toEqual([{ agentId: "claude", permissionId: expect.any(String), sessionId: first.executionId }]);
+      expect(gw.answerPermission(requests[0]!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } })).toBe(true);
+      await expect(decision).resolves.toBe("allow_once");
+
+      const waiting = callers.approve({ caller: { agentId: "claude", executionId: first.executionId }, server: "Linear", tool: "create_issue",
+        readOnly: false, arguments: {}, canAlwaysAllow: false, signal: new AbortController().signal });
+      await (gw as unknown as { endSession(agentId: string, id: string): Promise<void> }).endSession("claude", first.executionId);
+      await expect(waiting).resolves.toBe("expired");
+      expect(settled).toHaveLength(2);
+      expect(callers.callerFor(url, a!)).toBeUndefined();
+      expect(callers.callerFor(url, b!)).toBeDefined();
+    } finally {
+      await gw.dispose();
+    }
   });
 });

@@ -71,6 +71,13 @@ d("organization MCP both run", () => {
     expect((await routes(member)(`/${sharedId}/mcp/authorization`, { runtime, repository: "org/a" })).status).toBe(404);
   });
 
+  it("sends Ask as tool_permissions only to a desktop that asks (tool-permissions-v1); others get it as Off", async () => {
+    const id = await put(admin, "organization", { ...shared, tool_permissions: { v: 1, tools: { delete: "off", create: "ask" } } });
+    expect((await resolve(member)).body).toEqual({ servers: [{ id, name: "linear", transport: "http", url: shared.url, auth: "none", disabled_tools: ["delete", "create"] }] });
+    expect((await resolve(member, "tool-permissions-v1")).body).toEqual({ servers: [{ id, name: "linear", transport: "http", url: shared.url, auth: "none",
+      disabled_tools: ["delete"], tool_permissions: { v: 1, tools: { delete: "off", create: "ask" } } }] });
+  });
+
   it("runs both with both-run-v1, the organization's named by its owner with its own tool rules and account", async () => {
     store.bothRun = true;
     const sharedId = await put(admin, "organization", shared), ownId = await put(member, "user", own);

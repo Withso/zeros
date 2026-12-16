@@ -2,9 +2,11 @@ import { gatewayRegistration, type McpGatewayEndpoint } from "./capability";
 import { createHash, randomUUID } from "node:crypto";
 import { mcpSecretEnvAlias } from "@zeros/protocol/mcp-secrets";
 import type { McpServerRegistration } from "../types";
+import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend, ResolvedMcpRegistry } from "../mcp-registry";
 import type { McpHostControl } from "./host-control";
 import { githubRemoteRepository } from "../../settings/remote-identity-key";
+import { gatewayToolPermissionsFromCloud } from "./tool-permissions";
 
 export interface McpWorkspaceIdentity {
   organizationId?: string | null;
@@ -104,6 +106,11 @@ function withLocalBackends(organization: OrganizationServers, local?: Organizati
   return { backends: [...own, ...kept], renamed };
 }
 
+function stdioRulesUnenforceable(permissions: RuntimeMcpServer["tool_permissions"]): boolean {
+  return Object.values(permissions?.defaults ?? {}).some((mode) => mode !== "allow") ||
+    Object.values(permissions?.tools ?? {}).some((mode) => mode !== "allow");
+}
+
 interface Admission {
   id: string;
   controller: AbortController;
@@ -150,6 +157,13 @@ export class OrganizationMcpRuntime {
     for (const server of resolved.servers) {
       if (server.transport === "stdio") {
         if (shadow?.has(server.name)) continue;
+        // The agent starts a command server itself, so Zeros can't hold or
+        // hide one of its calls here yet: rather than run tools set to Off
+        // or Ask, this chat goes without that server.
+        if (stdioRulesUnenforceable(server.tool_permissions)) {
+          console.warn(`[mcp] "${server.name}" has tool rules this computer can't apply to a command server yet; starting without it.`);
+          continue;
+        }
         const envFromEnv: Record<string, string> = {};
         for (const [name, value] of Object.entries(server.env ?? {})) {
           if (!/^[A-Za-z_][A-Za-z0-9_]{0,255}$/.test(name) || value.includes("\0")) throw new Error("Invalid MCP variable.");
@@ -162,9 +176,11 @@ export class OrganizationMcpRuntime {
           ...(Object.keys(envFromEnv).length ? { envFromEnv } : {}),
         });
       } else {
+        const toolPermissions = gatewayToolPermissionsFromCloud(server.tool_permissions);
         backends.push({ name: server.name, transport: server.transport, url: server.url,
           auth: server.auth === "oauth" ? "oauth" : "header", source: "user",
           disabledTools: server.disabled_tools,
+          ...(toolPermissions ? { toolPermissions } : {}),
           authorizationKey: JSON.stringify([generation, resolved.accountId, admission.id, createHash("sha256").update(JSON.stringify(server)).digest("hex")]),
           authorization: async (force, signal) => {
             if (!current()) throw new Error("The MCP account or workspace changed. Reopen the session.");

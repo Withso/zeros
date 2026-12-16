@@ -1,6 +1,8 @@
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
-import { gatewayRegistration, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
+import { gatewayRegistration, MCP_GATEWAY_CAPABILITY_ENV, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
+import type { McpGatewayCaller, McpGatewayCallers } from "./gateway/callers";
+import { McpToolApprovals } from "./gateway/tool-approvals";
 import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
 import { mcpServerEnvironment } from "./mcp-process-env";
 import { mcpGatewayAllEnabled } from "../settings/mcp-gateway-all";
@@ -4187,6 +4189,24 @@ export class AgentGateway {
   }
 
   private readonly gatewayCatalogs = new Map<string, () => string>();
+  private mcpCallers?: McpGatewayCallers;
+  private mcpApprovalBroker?: McpToolApprovals;
+  private get mcpApprovals(): McpToolApprovals { return this.mcpApprovalBroker ??= new McpToolApprovals(this.events); }
+  /** Each chat gets its own gateway capability, so a tool set to Ask is
+   * asked in that chat (gateway/callers.ts). */
+  setMcpCallers(callers: McpGatewayCallers): void {
+    this.mcpCallers = callers;
+    callers.setApprover((request) => this.mcpApprovals.request(request));
+  }
+  /** Swap the shared gateway capability in `env` for one bound to this
+   * execution. Only an engine-owned gateway (a registered catalog) qualifies. */
+  private bindMcpGatewayCaller(servers: readonly McpServerRegistration[], env: Record<string, string>, caller: McpGatewayCaller): void {
+    if (!this.mcpCallers) return;
+    const gateway = servers.find((server) => server.name === MCP_GATEWAY_SERVER_NAME);
+    if (gateway?.transport !== "http" || gateway.headersFromEnv?.Authorization !== MCP_GATEWAY_CAPABILITY_ENV) return;
+    if (!this.gatewayCatalogs.has(gateway.url) || !env[MCP_GATEWAY_CAPABILITY_ENV]) return;
+    env[MCP_GATEWAY_CAPABILITY_ENV] = this.mcpCallers.mint(gateway.url, caller);
+  }
   private scopedMcpGateway?: (root: string, backends: import("./mcp-registry").GatewayBackend[]) => Promise<McpGatewayEndpoint | null>;
   setScopedMcpGateway(resolve: NonNullable<AgentGateway["scopedMcpGateway"]>): void { this.scopedMcpGateway = resolve; }
   /** `delivery` is filled in with what the resolve did with This computer's names (D49). */
@@ -5542,6 +5562,7 @@ export class AgentGateway {
         territorySet.contributions,
         async () => {
           let mcpServers = await this.resolveSessionMcp(agentId, cwd, mainRepoRoot, providerEnv, opts.workspaceId, opts.admissionSignal, unavailableMcp, executionId);
+          this.bindMcpGatewayCaller(mcpServers, providerEnv, { agentId, executionId });
           if (actor === "agent-code") {
             mcpServers = await this.sessionTools.admit(
               {
@@ -5880,6 +5901,7 @@ export class AgentGateway {
             unavailableMcp,
             executionId,
           );
+          this.bindMcpGatewayCaller(configuredMcpServers, providerEnv, { agentId, executionId });
           const mcpServers = await this.sessionTools.admit(
             {
               agentId,
@@ -6222,6 +6244,7 @@ export class AgentGateway {
           undefined,
           forkExecutionId,
         );
+        this.bindMcpGatewayCaller(mcpServers, providerEnv, { agentId, executionId: forkExecutionId });
         const preparedBoundary = await this.prepareExecutionBoundary(
           forkExecutionId,
           cwd,
@@ -6406,6 +6429,8 @@ export class AgentGateway {
     this.executionToCwd.delete(sessionId);
     this.executionToMainRepoRoot.delete(sessionId);
     this.executionUnavailableMcp.delete(sessionId);
+    this.mcpCallers?.revoke(sessionId);
+    this.mcpApprovalBroker?.cancelExecution(sessionId);
     this.sessionsCwdHinted.delete(sessionId);
     this.sessionsInstructed.delete(sessionId);
     this.sessionsTerritoryNoticePending.delete(sessionId);
@@ -6928,6 +6953,7 @@ export class AgentGateway {
   async cancel(agentId: string, sessionId: string): Promise<void> {
     for (const prompt of this.promptCancellations.get(sessionId) ?? []) prompt.abort();
     this.sessionTools.cancel(sessionId);
+    this.mcpApprovalBroker?.cancelExecution(sessionId);
     const adapter = this.adapterForSession(sessionId, agentId);
     await adapter.cancel({ sessionId });
   }
@@ -7420,6 +7446,7 @@ export class AgentGateway {
     // Permission IDs are uuids; at most one adapter will have it
     // pending. Fan out rather than tracking a permissionId→agent map
     // — simpler and avoids a second source of truth.
+    if (this.mcpApprovalBroker?.respond(permissionId, response)) return true;
     let handled = false;
     for (const adapter of this.adapters.values()) {
       const delivered = resolveAgentCapabilityPorts(adapter).interaction?.respondToPermission?.({

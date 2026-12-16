@@ -15,6 +15,7 @@ import { importMcpServersFromToml } from "../mcp-import";
 import { MCP_LOCAL_STORE_FLAG } from "../mcp-local-store";
 import { commitMcpCredentials, MCP_SERVER_CHANGED_MESSAGE, MCP_SERVER_NAME_TAKEN_MESSAGE, withMcpSettingsLock, type McpSettingsCommit } from "../mcp-configuration";
 import {
+  allowStoredMcpTool,
   changeStoredMcpAccount,
   deleteMcpServer,
   listStoredMcpAccounts,
@@ -290,6 +291,28 @@ describe("This computer MCP saves with the local store active", () => {
     await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: false })).rejects.toThrow("on this device");
     await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
     await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: true })).resolves.toMatchObject({ id: FILES_ID });
+  });
+});
+
+describe("tools set to Ask on a This computer server (B16)", () => {
+  const linear = () => insertMcpServer({ name: "linear", transport: "http", url: "https://linear.example.test/mcp", auth: "header",
+    headerName: "Authorization", source: "added", toolPermissions: { defaults: { write: "ask" }, tools: { delete_issue: "off", list_issues: "ask" } } });
+
+  it("hands the gateway its Ask and group rules and its row, so the gateway can ask and save Always allow", () => {
+    const row = linear();
+    const backend = resolveMcpServers().gatewayBackends.find((server) => server.name === "linear")!;
+    expect(backend).toMatchObject({ storeId: row.id, disabledTools: ["delete_issue"],
+      toolPermissions: { defaults: { write: "ask" }, tools: { list_issues: "ask" } } });
+  });
+
+  it("Always allow makes that one tool Allow and keeps every other rule", () => {
+    const row = linear();
+    expect(allowStoredMcpTool(row.id, "create_issue")?.toolPermissions).toEqual({ defaults: { write: "ask" },
+      tools: { delete_issue: "off", list_issues: "ask", create_issue: "allow" } });
+    expect(allowStoredMcpTool(row.id, "list_issues")?.toolPermissions.tools?.list_issues).toBe("allow");
+    expect(allowStoredMcpTool(row.id, "delete_issue")).toBeNull();
+    expect(getMcpServer(row.id)!.toolPermissions.tools?.delete_issue).toBe("off");
+    expect(allowStoredMcpTool("6b0f4a52-0000-4000-8000-000000000000", "x")).toBeNull();
   });
 });
 
