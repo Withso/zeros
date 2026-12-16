@@ -580,6 +580,7 @@ function AgentChatBody({
   const navigateFailureRecovery = useCallback((page: "settings" | "customize") => {
     dispatch({ type: "SET_ACTIVE_PAGE", page });
   }, [dispatch]);
+  const manageMcpInCustomize = useCallback(() => dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" }), [dispatch]);
   const chooseModel = useCallback(() => {
     const composer = composerCardRef.current;
     if (!composer || composer.closest("[inert], [hidden]") || getComputedStyle(composer).display === "none") return;
@@ -5846,6 +5847,7 @@ function AgentChatBody({
                       <ComposerTools
                         ownerId={chatId}
                         cloudWorkspace={isCloudWorkspace(chatThread?.folder)}
+                        onManageMcp={manageMcpInCustomize}
                         agentId={session.agentId ?? chatThread?.agentId ?? null}
                         sessionId={session.executionId}
                         workspaceId={session.cwd ?? chatThread?.folder ?? null}
