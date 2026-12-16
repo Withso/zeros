@@ -178,14 +178,15 @@ describe("composer selection at send", () => {
     expect(context.capture()).toMatchObject({ frame: "phone.html" });
   });
 
-  it("uses only the editor's empty state for Send and pending first-turn actions", () => {
+  it("uses the editor's empty state for Send, and the parked turn, not the composer, for pending first turns", () => {
     const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
     const canSend = source.slice(source.indexOf("const canSend ="), source.indexOf("// Attach-time staging"));
     expect(canSend).toContain("!composerEmpty");
-    const autoSend = source.slice(source.indexOf("const queuedContentSeenRef"), source.indexOf("// Append only targets"));
-    expect(autoSend).toContain("if (!composerEmpty)");
-    expect(autoSend).toContain("composerEmpty,");
-    expect(autoSend).not.toContain("composerHasContent");
+    const autoSend = source.slice(source.indexOf("// A dispatcher-seeded or typed first message"), source.indexOf("// Append only targets"));
+    expect(autoSend).toContain("composerDraftHasPayload(parkedFirstTurn)");
+    expect(autoSend).toContain("sendParkedTurn(false)");
+    expect(autoSend).not.toContain("composerEmpty");
+    expect(autoSend).not.toContain("submitRef");
   });
 
   it("keeps Queue-click intent distinct from Enter's saved behavior", () => {

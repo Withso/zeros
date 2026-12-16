@@ -71,7 +71,9 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   await expect.poll(async () => (await snapshot(page)).chats.length).toBe(1);
   const created = await snapshot(page);
   expect(created.page).toBe("workspace");
-  expect(created.drafts[created.activeChatId].text).toBe(prompt);
+  // The prompt waits as the new chat's parked turn, leaving its composer free.
+  expect(created.parked[created.activeChatId].text).toBe(prompt);
+  expect(created.drafts[created.activeChatId]).toBeUndefined();
   await expect.poll(() => page.evaluate(() => window.folderWorkspaceRequests.filter(({ op }) =>
     op === "workspace.create",
   ).length)).toBe(1);
@@ -307,9 +309,11 @@ export async function runFolderCreateSmoke({ page, check }) {
     model: emptyChat.model,
     effort: emptyChat.effort,
   });
-  expect(sent.drafts[sentChat.id].text).toBe(
+  // The first message waits as the chat's parked turn, not as its draft.
+  expect(sent.parked[sentChat.id].text).toBe(
     "Create a todo list in this folder",
   );
+  expect(sent.drafts[sentChat.id]).toBeUndefined();
   expect(Object.keys(sent.pendingAutoSend)).toEqual([sentChat.id]);
   expect(sentChat.folder).not.toBe(emptyChat.folder);
   expect(sentChat.folder).toMatch(
