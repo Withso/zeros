@@ -14,13 +14,16 @@ import { workspaceOp } from "../../platform/bridge/workspace-bridge";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { shellOpenUrl } from "../../platform/app";
 import { toast } from "../../shared/ui/primitives/elements";
-import { getActiveCloudOrganizationIdSnapshot } from "../team/team-store";
-import { cloudMcpCache, cloudMcpKey } from "../agent-extensions/mcp-cloud-api";
+import { getActiveCloudOrganizationIdSnapshot, getTeamStoreState } from "../team/team-store";
+import { cloudOrganizationFor } from "../team/cloud-owner";
+import { desktopOrganizationChoices } from "../team/personal-organization";
+import { cloudMcpCache, cloudMcpKey, readCloudMcpRemoval } from "../agent-extensions/mcp-cloud-api";
 import { claimMcpSignInForChat, mcpSignInToastId } from "../agent-extensions/mcp-sign-in-alerts";
 import { forgetRemovedCloudMcp, removedCloudMcpNamed } from "../agent-extensions/mcp-removed-servers";
 import { restoreCloudServer, restoreLocalServer } from "../agent-extensions/customize/mcp-view-sources";
 import { McpChatToastList } from "./mcp-chat-toast-list";
 import {
+  cloudMcpAddBackAllowed,
   cloudMcpChatToasts,
   cloudMcpToastShown,
   dismissMcpChatToast,
@@ -56,6 +59,17 @@ function claimSignIn(notice: McpChatToast, folder: string | null): void {
     claimMcpSignInForChat(servers!.organizationId, id);
     toast.dismiss(mcpSignInToastId(servers!.organizationId, id));
   }
+}
+
+/** D39: whether this person may add back a Zeros server removed from the
+ * cloud chat's organization: an admin may, a member only one they removed. */
+async function cloudAddBack(organizationId: string, serverId: string): Promise<boolean> {
+  const role = desktopOrganizationChoices(getTeamStoreState().me ?? null)
+    .find((candidate) => cloudOrganizationFor(candidate)?.id === organizationId)?.role ?? null;
+  if (cloudMcpAddBackAllowed({ role, removedBy: null })) return true;
+  // A control plane that can no longer restore it answers 404: no Add back.
+  const removal = await readCloudMcpRemoval(cloudMcpKey(organizationId), serverId).catch(() => null);
+  return cloudMcpAddBackAllowed({ role, removedBy: removal?.removedBy ?? null });
 }
 
 function removedZerosServer(toast: McpChatToast) {
@@ -109,8 +123,15 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
     if (!active || !chatId || !cloud) return;
     const fresh = cloudToasts.filter((candidate) => !cloudMcpToastShown(chatId, candidate.serverKey));
     if (!fresh.length) return;
-    for (const shown of showMcpChatToasts(chatId, fresh)) claimSignIn(shown, folder);
     markCloudMcpToastsShown(chatId, fresh.map((candidate) => candidate.serverKey));
+    for (const shown of showMcpChatToasts(chatId, fresh.filter((candidate) => candidate.reason !== "removed"))) claimSignIn(shown, folder);
+    // A removed server's toast shows once Zeros knows whether this person may add it back.
+    const removed = fresh.filter((candidate) => candidate.reason === "removed");
+    const organizationId = parseCloudWorkspaceKey(folder)?.organizationId;
+    if (!removed.length) return;
+    void Promise.all(removed.map(async (candidate) => ({
+      ...candidate, canAddBack: organizationId ? await cloudAddBack(organizationId, candidate.serverKey) : false,
+    }))).then((toasts) => { showMcpChatToasts(chatId, toasts); });
   }, [active, chatId, cloud, cloudToasts, folder]);
 
   const signInLocally = useCallback(async (target: McpChatToast) => {
@@ -128,6 +149,17 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
   const act = useCallback((target: McpChatToast) => {
     if (!chatId) return;
     dismissMcpChatToast(chatId, target.key);
+    if (target.source === "cloud" && target.reason === "removed") {
+      const organizationId = parseCloudWorkspaceKey(folder)?.organizationId;
+      if (!organizationId || !target.canAddBack) return;
+      void (async () => {
+        await restoreCloudServer(cloudMcpKey(organizationId), target.serverKey);
+        forgetRemovedCloudMcp(target.serverKey);
+        cloudMcpCache.invalidate(cloudMcpKey(organizationId));
+        toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
+      })().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t add ${target.serverName} back.`)));
+      return;
+    }
     if (target.source === "cloud") {
       if (target.cloud) openMcpConnection?.(target.cloud);
       return;
@@ -154,9 +186,10 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
       toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
     };
     void run().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t finish that for ${target.serverName}.`)));
-  }, [chatId, bridge, openMcpConnection, openCustomize, signInLocally]);
+  }, [chatId, bridge, folder, openMcpConnection, openCustomize, signInLocally]);
 
   const canAct = useCallback((target: McpChatToast) => {
+    if (target.source === "cloud" && target.reason === "removed") return target.canAddBack === true;
     if (target.source === "cloud") return !!openMcpConnection && !!target.cloud;
     if (target.reason === "removed") return !!target.restoreId || !!removedZerosServer(target);
     return true;

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, cloudFailureMessage, type CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, cloudFailureMessage, type CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 
 const settings = new Map<string, unknown>();
@@ -11,7 +11,7 @@ vi.mock("../../../platform/settings", () => ({
 }));
 
 const {
-  cloudMcpChatToasts, cloudMcpToastShown, dismissMcpChatToast, localMcpChatToasts, markCloudMcpToastsShown,
+  cloudMcpAddBackAllowed, cloudMcpChatToasts, cloudMcpToastShown, dismissMcpChatToast, localMcpChatToasts, markCloudMcpToastsShown,
   mcpChatToastCopy, mcpChatToastsSnapshot, resetMcpChatToastsForTesting, retryLocalMcpChatServer, showMcpChatToasts,
 } = await import("../mcp-chat-toasts-model");
 const { McpChatToastList } = await import("../mcp-chat-toast-list");
@@ -97,6 +97,22 @@ describe("cloud chat notices", () => {
       .toEqual([["Linear", "sign-in-expired", `${linear.serverId}:sign-in-expired`]]);
     // Only a sign-in waits.
     expect(cloudMcpChatToasts([note(failure("server-error"), "Linear", CLOUD_MCP_SIGN_IN_WAIT_CODE)])).toEqual([]);
+  });
+
+  it("toasts a call to a server removed in Customize with Add back, named as configured (D39)", () => {
+    const removed = failure("removed", "66666666-6666-4666-8666-666666666666");
+    expect(cloudMcpChatToasts([note(removed, "Old docs", CLOUD_MCP_REMOVED_CODE), note(removed, "Old docs", CLOUD_MCP_REMOVED_CODE)])).toEqual([
+      { key: `${removed.serverId}:removed`, serverKey: removed.serverId, reason: "removed", serverName: "Old docs", source: "cloud", cloud: removed },
+    ]);
+  });
+
+  it("offers Add back to whoever may restore the server: an admin, or the person who removed it (D39)", () => {
+    expect(cloudMcpAddBackAllowed({ role: "admin", removedBy: null })).toBe(true);
+    expect(cloudMcpAddBackAllowed({ role: "owner", removedBy: { you: false } })).toBe(true);
+    expect(cloudMcpAddBackAllowed({ role: "member", removedBy: { you: true } })).toBe(true);
+    // A member sees no Add back for a server an admin removed.
+    expect(cloudMcpAddBackAllowed({ role: "member", removedBy: { you: false } })).toBe(false);
+    expect(cloudMcpAddBackAllowed({ role: "member", removedBy: null })).toBe(false);
   });
 
   it("remembers shown toasts per chat on this device", () => {

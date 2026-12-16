@@ -1,4 +1,5 @@
 import {
+  CLOUD_MCP_REMOVED_CODE,
   CLOUD_MCP_SIGN_IN_WAIT_CODE,
   CLOUD_MCP_TOOL_CALL_CODE,
   CloudMcpFailureSchema,
@@ -26,6 +27,8 @@ export interface McpChatToast {
   repoRoot?: string;
   /** A cloud chat's failure, for the same Customize recovery as its note. */
   cloud?: CloudMcpFailure;
+  /** A removed Zeros server the person may restore (cloudMcpAddBackAllowed). */
+  canAddBack?: boolean;
 }
 
 export type McpChatToastAction = "Sign in" | "Retry" | "Add back";
@@ -90,24 +93,35 @@ export async function retryLocalMcpChatServer(
 }
 
 /** A cloud chat's toasts: the worker's note for a failed call of the agent's
- * own (CLOUD_MCP_TOOL_CALL_CODE) or one waiting for an expired sign-in
- * (CLOUD_MCP_SIGN_IN_WAIT_CODE, D36), the first per server. A server that
+ * own (CLOUD_MCP_TOOL_CALL_CODE), one waiting for an expired sign-in
+ * (CLOUD_MCP_SIGN_IN_WAIT_CODE, D36) or a call to a server removed in
+ * Customize (CLOUD_MCP_REMOVED_CODE), the first per server. A server that
  * failed to connect as the chat started keeps its inline note and no toast. */
 export function cloudMcpChatToasts(messages: readonly AgentMessage[]): McpChatToast[] {
   const toasts = new Map<string, McpChatToast>();
   for (const message of messages) {
-    if (message.kind !== "error_notice" || (message.code !== CLOUD_MCP_TOOL_CALL_CODE && message.code !== CLOUD_MCP_SIGN_IN_WAIT_CODE)) continue;
+    if (message.kind !== "error_notice" || (message.code !== CLOUD_MCP_TOOL_CALL_CODE && message.code !== CLOUD_MCP_SIGN_IN_WAIT_CODE
+      && message.code !== CLOUD_MCP_REMOVED_CODE)) continue;
     const failure = CloudMcpFailureSchema.safeParse(message.cloud);
     if (!failure.success || toasts.has(failure.data.serverId)) continue;
     const waits = message.code === CLOUD_MCP_SIGN_IN_WAIT_CODE;
     if (waits && failure.data.reason !== "sign-in-required") continue;
-    const reason: McpChatToastReason = waits ? "sign-in-expired" : failure.data.reason === "sign-in-required" ? "sign-in-needed" : "failed";
+    if ((failure.data.reason === "removed") !== (message.code === CLOUD_MCP_REMOVED_CODE)) continue;
+    const reason: McpChatToastReason = waits ? "sign-in-expired" : failure.data.reason === "removed" ? "removed"
+      : failure.data.reason === "sign-in-required" ? "sign-in-needed" : "failed";
     toasts.set(failure.data.serverId, {
       key: `${failure.data.serverId}:${reason}`, serverKey: failure.data.serverId, reason, source: "cloud", cloud: failure.data,
       serverName: mcpServerNameFromNote(failure.data, message.message) ?? "An MCP server",
     });
   }
   return [...toasts.values()];
+}
+
+/** D39: Add back restores a removed Zeros server through the control plane,
+ * which lets an admin restore any and a member only their own. A member sees
+ * no Add back for a server an admin removed. */
+export function cloudMcpAddBackAllowed(input: { role: string | null | undefined; removedBy: { you: boolean } | null }): boolean {
+  return input.role === "owner" || input.role === "admin" || input.removedBy?.you === true;
 }
 
 /** Cloud chats' shown toasts, kept on this device: `<chat>:<server id>`. */
