@@ -80,7 +80,21 @@ export interface AdmittedChannel {
   close(): void;
 }
 
+export type RelayConfirmation = Omit<PairInput, "ssh" | "sshPin">;
+export type RelayPairInput = RelayConfirmation & {
+  source: "qr" | "copied-text";
+  invitation: unknown;
+  /** A fresh re-entry invitation after a lost verdict's recovery window. */
+  pendingAlias?: string;
+  label: string;
+};
+
 export interface ControllerRelay {
+  invitations: {
+    start(input: RelayPairInput): Promise<PairOutcome>;
+    resume(alias: string, input: RelayConfirmation): Promise<PairOutcome>;
+    stop(target?: { alias: string } | { hostId: string }): void;
+  };
   enable(input: {
     host: PairedHost; principal: RemotePrincipal; transcript: string;
     exchange(proof: { nonce: string; signature: string }): Promise<RemoteCallResult | null>;
@@ -601,6 +615,21 @@ export class RemoteHostController {
     }));
   }
 
+  /** Only the development controller injects an out-of-band invitation handler. */
+  async pairRelay(input: RelayPairInput): Promise<PairOutcome> {
+    return this.deps.relay?.invitations.start(input) ?? { ok: false, reason: "not-available" };
+  }
+
+  async resumeRelay(alias: string, input: RelayConfirmation): Promise<PairOutcome> {
+    return this.deps.relay?.invitations.resume(alias, input) ?? { ok: false, reason: "not-available" };
+  }
+
+  pendingRelayPairings() {
+    return this.deps.store.pending().filter(p => p.carrier === "relay").map(p => ({
+      alias: p.pairingAlias, hostId: p.hostId, name: p.label, expiresAt: p.expiresAt,
+    }));
+  }
+
   /** The names this host's granted repositories were last read under; a repository never read has none. */
   repositoryLabels(hostId: string): Record<string, string> {
     const host = this.deps.store.get(hostId);
@@ -887,7 +916,7 @@ export class RemoteHostController {
   async recoverPairing(alias: string, controllerId: string, options: { mayAct?: () => boolean } = {}): Promise<PairOutcome> {
     const mayAct = () => !options.mayAct || options.mayAct();
     const pending = this.deps.store.getPending(alias);
-    if (!pending) return { ok: false, reason: "not-pending" };
+    if (!pending || pending.carrier !== "ssh") return { ok: false, reason: "not-pending" };
     if (!uuid.safeParse(controllerId).success) return { ok: false, reason: "invalid-controller-id", pending: alias };
     if (this.deps.store.get(pending.hostId)) return { ok: false, reason: "already-paired", pending: alias };
     const generation = this.generationOf(pending.hostId);
@@ -945,6 +974,7 @@ export class RemoteHostController {
    * the pairing's carrier run in flight, its first attempt or a recovery.
    */
   abandonPairing(alias: string): boolean {
+    this.deps.relay?.invitations.stop({ alias });
     this.pairingGenerations.set(alias, this.pairingGenerationOf(alias) + 1);
     this.recoveries.get(alias)?.close();
     this.recoveries.delete(alias);
@@ -969,6 +999,7 @@ export class RemoteHostController {
     if (!record || record.pairingAlias !== alias || !record.carriers[carrier] ||
         (carrier === "relay" && !this.deps.relay)) return false;
     if (record.carrier === carrier) return true;
+    this.deps.relay?.invitations.stop({ hostId });
     try {
       this.deps.store.selectCarrier(hostId, alias, carrier);
     } catch (error) {
@@ -997,6 +1028,7 @@ export class RemoteHostController {
    * published or still in progress, ends here and can no longer act.
    */
   forget(hostId: string): void {
+    this.deps.relay?.invitations.stop({ hostId });
     this.disconnect(hostId);
     this.retryLeftovers();
     const record = this.deps.store.get(hostId);
@@ -1025,6 +1057,7 @@ export class RemoteHostController {
    * later connect admits again under a new generation.
    */
   shutdown(): void {
+    this.deps.relay?.invitations.stop();
     // Moved on before anything closes: a step woken by a close already sees the new generation.
     for (const [hostId, generation] of this.generations) this.generations.set(hostId, generation + 1);
     this.generationBase += 1;

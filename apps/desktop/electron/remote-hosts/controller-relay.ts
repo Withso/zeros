@@ -1,35 +1,17 @@
 // Source harness only. The ordinary controller does not import this network path.
 import { introduce, answerChallenge, transcriptIdentity } from "@zeros/protocol/relay/admission";
-import { randomToken, type RelayCertificate } from "@zeros/protocol/relay/credentials";
-import type { Pass } from "@zeros/protocol/relay/passes";
+import { randomToken } from "@zeros/protocol/relay/credentials";
 import { requestRelay, verifyRelayOffer, verifyReply } from "@zeros/protocol/relay/replies";
 import { decodeRelayFrame, requestLane } from "../../src/engine/transport/relay-wire";
 import { remoteHostStateOf, type RemoteHostEvidence } from "./connection-state";
 import type { AdmittedChannel, ControllerRelay } from "./controller";
-import type { DeviceKeySealing, PairingKeys } from "./controller-identity";
-import type { PairedHost, PairedHostStore } from "./paired-hosts";
+import type { PairedHost } from "./paired-hosts";
 import { latestRelayCertificate, openDevRelay, RelayOpenError, relaySend, type RelayConnection } from "./relay-carrier";
+import { DevRelayInvitations, relayRecord, type Options } from "./controller-invitations";
 
-interface Options {
-  enabled: boolean;
-  port: number;
-  keys: PairingKeys;
-  store: PairedHostStore;
-  sealing: DeviceKeySealing;
-}
-
-type Credentials = { session: Pass; reentry: Pass };
 type Admission = Parameters<ControllerRelay["admit"]>[0];
-const reference = ({ passId, exp }: Pass) => ({ passId, exp });
 function check(condition: unknown): asserts condition {
   if (!condition) throw new Error("relay-unavailable");
-}
-
-export function relayRecord(host: PairedHost, certificate: RelayCertificate, { session, reentry }: Credentials): PairedHost {
-  const { roomId, environment } = certificate;
-  return { ...host, carriers: { ...host.carriers, relay: {
-    environment, roomId, certificate, session: reference(session), reentry: reference(reentry),
-  } } };
 }
 
 function failed(evidence: RemoteHostEvidence = { kind: "relay-unavailable" }) {
@@ -119,7 +101,11 @@ class SessionReader {
 }
 
 export class DevControllerRelay implements ControllerRelay {
-  constructor(private readonly options: Options) {}
+  readonly invitations: DevRelayInvitations;
+
+  constructor(private readonly options: Options) {
+    this.invitations = new DevRelayInvitations(options);
+  }
 
   async enable({ host, principal, transcript, current, exchange }: Parameters<ControllerRelay["enable"]>[0]) {
     const { enabled, store, keys, sealing } = this.options;
