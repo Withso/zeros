@@ -167,7 +167,7 @@ describe("a resync only under the admission it began with", () => {
     const record = c.store.get(HOST)!;
     const asked = service.resync(OWNER, HOST);
     c.store.forget(HOST);
-    c.store.add({ ...record, ssh: { ...record.ssh, hostKeyAlias: `zeros-${uuid(77)}` } });
+    c.store.add({ ...record, pairingAlias: `zeros-${uuid(77)}` });
     expect(await asked).toEqual({ ok: false, reason: "not-paired" });
     await settle(20);
     expect(carrier.opened).toBe(opened);
