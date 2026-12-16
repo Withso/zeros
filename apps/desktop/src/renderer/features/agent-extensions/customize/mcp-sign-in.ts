@@ -47,6 +47,10 @@ export function useMcpSignIn(active: boolean) {
   const [headlessBusy, setHeadlessBusy] = useState(false);
   // The flight's sign-in page is known (cloud, or a pasted-code sign-in).
   const [reopenable, setReopenable] = useState(false);
+  // A sign-out in flight holds the one slot too: a sign-in finishing before
+  // its late DELETE would lose the new grant (Cust-MCP-Accounts #2).
+  const signingOut = useRef(false);
+  const [signOutPending, setSignOutPending] = useState(false);
 
   const settle = useCallback((current: Flight) => {
     if (flight.current !== current) return;
@@ -85,7 +89,7 @@ export function useMcpSignIn(active: boolean) {
   };
 
   const signIn = useCallback(async (target: McpSignInTarget, options: { browser?: boolean } = {}) => {
-    if (!active || flight.current) return;
+    if (!active || flight.current || signingOut.current) return;
     const current: Flight = { target, abort: new AbortController() };
     flight.current = current;
     setSigningIn(target.key);
@@ -179,7 +183,9 @@ export function useMcpSignIn(active: boolean) {
    * tokens; a Zeros server forgets only the caller's own sign-in. Either way
    * the server stays and needs sign-in again. */
   const signOut = useCallback(async (target: McpSignInTarget) => {
-    if (flight.current) return;
+    if (flight.current || signingOut.current) return;
+    signingOut.current = true;
+    setSignOutPending(true);
     try {
       if (target.kind === "local") {
         await bridgeMcpGatewayDisconnect(target.bridge, target.name, target.repoRoot);
@@ -194,8 +200,11 @@ export function useMcpSignIn(active: boolean) {
         cloudMcpCache.invalidate(target.ownerKey);
       }
       toast.success(`Signed out of ${target.name}`);
-    } catch (error) { toast.error(`Couldn’t sign out: ${message(error, "Try again.")}`); }
+    } catch (error) { toast.error(`Couldn’t sign out: ${message(error, "Try again.")}`); } finally {
+      signingOut.current = false;
+      setSignOutPending(false);
+    }
   }, []);
 
-  return { signingIn, busy: signingIn !== null || headless !== null, headless, headlessBusy, reopenable, signIn, cancel, completeHeadless, reconnect, signOut, openAgain };
+  return { signingIn, busy: signingIn !== null || headless !== null || signOutPending, headless, headlessBusy, reopenable, signIn, cancel, completeHeadless, reconnect, signOut, openAgain };
 }

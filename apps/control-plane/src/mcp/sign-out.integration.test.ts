@@ -17,6 +17,7 @@ const service = { name: "service", transport: "http" as const, url: "https://mcp
 
 d("signing out of a Zeros MCP server", () => {
   let pool: pg.Pool, store: McpStore, oauth: McpOAuth, org: string, admin: string, member: string;
+  let tokenGate: Promise<void> = Promise.resolve();
   const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
   const fetcher: FetchLike = async (input, init) => {
     const request = new Request(input, init), url = new URL(request.url);
@@ -28,8 +29,10 @@ d("signing out of a Zeros MCP server", () => {
       token_endpoint: "https://auth.example.test/token", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"], client_id_metadata_document_supported: true, token_endpoint_auth_methods_supported: ["none"],
     });
-    if (url.href === "https://auth.example.test/token")
+    if (url.href === "https://auth.example.test/token") {
+      await tokenGate;
       return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600 });
+    }
     throw new Error("Unexpected fixture OAuth endpoint");
   };
   const save = async (user: string, owner: "organization" | "user") => {
@@ -80,6 +83,23 @@ d("signing out of a Zeros MCP server", () => {
     await expect(oauth.authorization(org, member, id)).rejects.toMatchObject({ status: 409 });
     // Signing out again changes nothing.
     expect((await signOut(member, id)).status).toBe(200);
+  });
+
+  it("fences a sign-in still finishing, so it can't bring the sign-in back", async () => {
+    const id = await save(admin, "organization");
+    await signedIn(member, id);
+    const attempt = await oauth.start(org, member, { config: service, extensionId: id, expectedRevision: 1 });
+    let release = () => {};
+    tokenGate = new Promise((done) => { release = done; });
+    const finishing = oauth.callback(new URL(attempt.authorizationUrl).searchParams.get("state")!, "fixture-code");
+    await expect.poll(async () => (await pool.query("SELECT status FROM organization_mcp_oauth_attempts WHERE id=$1", [attempt.attemptId])).rows[0]?.status).toBe("exchanging");
+    expect((await signOut(member, id)).status).toBe(200);
+    release();
+    await expect(finishing).rejects.toThrow();
+    expect(await status(member, id)).toEqual(["needs-auth", ["needs-auth"]]);
+    // No finished attempt keeps the old sign-in's tokens either.
+    expect((await pool.query("SELECT 1 FROM organization_mcp_oauth_attempts WHERE extension_id=$1 AND owner_user_id=$2", [id, member])).rowCount).toBe(0);
+    tokenGate = Promise.resolve();
   });
 
   it("signs an admin out of their own server, and finds no one else's", async () => {

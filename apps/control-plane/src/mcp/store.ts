@@ -362,6 +362,9 @@ export class McpStore {
     await withSystemTx(this.pool, async tx => {
       await this.mutation(tx, organizationId, userId);
       const row = await this.read(tx, organizationId, userId, id);
+      // The caller's sign-in attempts for it go too: one still finishing can't
+      // bring the sign-in back, and a finished one keeps no tokens.
+      await tx.query("DELETE FROM organization_mcp_oauth_attempts WHERE extension_id=$1 AND owner_user_id=$2", [row.id, uuid(userId)]);
       await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2", [row.id, uuid(userId)]);
     });
   }
