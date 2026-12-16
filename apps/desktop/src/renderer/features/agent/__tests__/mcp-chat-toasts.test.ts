@@ -120,6 +120,9 @@ describe("cloud chat notices", () => {
     // Another server's note after it does not end it.
     expect(cloudMcpChatToasts([wait, note(failure("server-error", "44444444-4444-4444-8444-444444444444"), "Figma", CLOUD_MCP_TOOL_CALL_CODE)])
       .map((toast) => toast.reason)).toEqual(["sign-in-expired", "failed"]);
+    // Stop: the turn ended with nothing after the note.
+    expect(cloudMcpChatToasts([wait], { running: false })).toEqual([]);
+    expect(cloudMcpChatToasts([wait], { running: true }).map((toast) => toast.reason)).toEqual(["sign-in-expired"]);
     // A shown wait toast goes once the wait is no longer current.
     const shown = cloudMcpChatToasts([wait]);
     expect(retiredCloudMcpWaits(shown, cloudMcpChatToasts([wait]))).toEqual([]);

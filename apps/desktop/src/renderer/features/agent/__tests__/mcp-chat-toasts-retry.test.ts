@@ -1,0 +1,91 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const fixture = vi.hoisted(() => ({
+  retry: null as null | ((value: unknown) => void),
+  workspaceOp: vi.fn(),
+}));
+const settings = new Map<string, unknown>();
+vi.mock("../../../platform/settings", () => ({
+  getSetting: (key: string, fallback: unknown) => settings.has(key) ? settings.get(key) : fallback,
+  setSetting: (key: string, value: unknown) => { settings.set(key, value); return true; },
+  removeSetting: (key: string) => { settings.delete(key); },
+}));
+vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => ({}) }));
+vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
+  ...await original<typeof import("../../../platform/bridge/workspace-bridge")>(),
+  workspaceOp: fixture.workspaceOp,
+}));
+
+const { McpChatToasts } = await import("../mcp-chat-toasts");
+const { resetMcpChatToastsForTesting } = await import("../mcp-chat-toasts-model");
+
+let host: HTMLDivElement;
+let root: Root;
+const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+const render = (props: { chatId: string; folder: string; active?: boolean }, openCustomize: () => void) =>
+  act(async () => root.render(createElement(McpChatToasts, {
+    chatId: props.chatId, active: props.active ?? true, cloud: false, folder: props.folder, messages: [], sessionQuery: null, openCustomize,
+  })));
+const retryButton = () => [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Retry");
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  fixture.workspaceOp.mockReset();
+  fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => {
+    if (op === "mcp.chatNotices.list") return { notices: [{ serverKey: "Acme_Wiki", reason: "failed", payload: null }] };
+    if (op === "mcp.chatNotices.retry") return new Promise((resolve) => { fixture.retry = resolve; });
+    return {};
+  });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  settings.clear();
+  resetMcpChatToastsForTesting();
+  vi.unstubAllGlobals();
+});
+
+describe("Retry on a Local chat's toast (C5)", () => {
+  it("opens Customize for a server nothing runs when the chat is still shown", async () => {
+    const openCustomize = vi.fn();
+    await render({ chatId: "chat-a", folder: "/code/app" }, openCustomize);
+    await flush();
+    await act(async () => retryButton()!.click());
+    await act(async () => fixture.retry!({ retried: false }));
+    await flush();
+    expect(openCustomize).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["another chat", { chatId: "chat-b", folder: "/code/app" }],
+    ["another owner's workspace", { chatId: "chat-a", folder: "/code/other" }],
+    ["a hidden surface", { chatId: "chat-a", folder: "/code/app", active: false }],
+  ])("opens nothing when Retry answers after you moved to %s", async (_name, next) => {
+    const openCustomize = vi.fn();
+    await render({ chatId: "chat-a", folder: "/code/app" }, openCustomize);
+    await flush();
+    await act(async () => retryButton()!.click());
+    await render(next, openCustomize);
+    await act(async () => fixture.retry!({ retried: false }));
+    await flush();
+    expect(openCustomize).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing when Retry answers after the chat closed", async () => {
+    const openCustomize = vi.fn();
+    await render({ chatId: "chat-a", folder: "/code/app" }, openCustomize);
+    await flush();
+    await act(async () => retryButton()!.click());
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => fixture.retry!({ retried: false }));
+    await flush();
+    expect(openCustomize).not.toHaveBeenCalled();
+  });
+});

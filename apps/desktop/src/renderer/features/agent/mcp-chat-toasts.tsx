@@ -85,10 +85,12 @@ function removedZerosServer(toast: McpChatToast) {
  * notices come from the engine, which records them as calls fail, so one that
  * failed while you were away waits for you here; a cloud chat's come from its
  * worker's notes. Nothing shows for a chat you aren't looking at. */
-export function McpChatToasts({ chatId, active, cloud, folder, messages, sessionQuery, openMcpConnection, openCustomize, className }: {
+export function McpChatToasts({ chatId, active, cloud, running = true, folder, messages, sessionQuery, openMcpConnection, openCustomize, className }: {
   chatId: string | null;
   active: boolean;
   cloud: boolean;
+  /** Whether the chat's turn is running: a cloud wait for sign-in lasts no longer (D36). */
+  running?: boolean;
   folder: string | null;
   messages: readonly AgentMessage[];
   sessionQuery: SessionToolQuery | null;
@@ -102,12 +104,12 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
   // A failed MCP row is when the engine may have recorded a notice.
   const failedCalls = useMemo(() => cloud ? 0 : messages.reduce((count, message) =>
     message.kind === "tool" && message.toolKind === "mcp" && message.status === "failed" ? count + 1 : count, 0), [cloud, messages]);
-  const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages) : [], [cloud, messages]);
+  const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages, { running }) : [], [cloud, messages, running]);
   const current = useRef(chatId);
   current.current = chatId;
   // Whether this chat's toasts are still the ones shown, for actions that finish later.
-  const shownNow = useRef({ active, mounted: false });
-  shownNow.current = { ...shownNow.current, active };
+  const shownNow = useRef({ active, folder, mounted: false });
+  shownNow.current = { ...shownNow.current, active, folder };
   useEffect(() => {
     shownNow.current = { ...shownNow.current, mounted: true };
     return () => { shownNow.current = { ...shownNow.current, mounted: false }; };
@@ -184,9 +186,9 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
         if (!bridge) throw new Error("Connect to the local engine to retry.");
         // Nothing runs it now (a server the agent starts itself): check it in
         // Customize, unless you have left this chat meanwhile.
-        const origin = chatId;
+        const origin = { chatId, folder };
         await retryLocalMcpChatServerOrCustomize((name, params) => workspaceOp(bridge, name, params, 120_000), target.serverKey, openCustomize,
-          () => shownNow.current.mounted && shownNow.current.active && current.current === origin);
+          () => shownNow.current.mounted && shownNow.current.active && current.current === origin.chatId && shownNow.current.folder === origin.folder);
         return;
       }
       if (target.restoreId) {
