@@ -126,6 +126,11 @@ describe("McpGateway Ask", () => {
     expect(gateway.getStatuses()[0]!.toolCount).toBe(1);
   });
 
+  it("names the tools the server marks read-only, for Customize's groups", async () => {
+    const { gateway } = await setup({}, async () => "allow_once");
+    expect(gateway.getStatuses()[0]).toMatchObject({ tools: ["list_issues", "create_issue", "delete_issue"], readOnlyTools: ["list_issues"] });
+  });
+
   it("saves Always allow for a stored server and stops asking for that tool", async () => {
     const saved: string[] = [];
     const { backend, gateway, callers, asked } = await setup({ storeId: "row-1", toolPermissions: { tools: { create_issue: "ask" } } },

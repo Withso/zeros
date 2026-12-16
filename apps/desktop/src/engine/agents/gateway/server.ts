@@ -77,6 +77,11 @@ const GATEWAY_VERSION = "0.1.0";
 
 class ConnectionTimeoutError extends Error {}
 
+function readOnlyToolNames(tools: readonly McpToolLike[]): { readOnlyTools?: string[] } {
+  const names = tools.filter(isReadOnlyTool).map((tool) => tool.name);
+  return names.length ? { readOnlyTools: names } : {};
+}
+
 function toolText(text: string) {
   return { isError: true, content: [{ type: "text" as const, text }] };
 }
@@ -125,6 +130,9 @@ export interface GatewayBackendStatus {
   toolCount: number;
   /** ALL tool names the backend exposes (pre-filter), for the allowlist UI. */
   tools?: string[];
+  /** The names in `tools` the backend marks read-only (`readOnlyHint`), for
+   * Customize's Read-only and Can make changes groups. */
+  readOnlyTools?: string[];
   detail?: string;
   /** Icons the backend reported when it connected (`serverInfo.icons`). */
   icons?: McpServerIcon[];
@@ -549,6 +557,7 @@ export class McpGateway {
           state: "connected",
           toolCount: enabled.length,
           tools: allNames,
+          ...readOnlyToolNames(tools),
           ...(icons ? { icons } : {}),
         });
       } catch (err) {
@@ -652,6 +661,7 @@ export class McpGateway {
             name: status.name, url: status.url, state: "connected",
             toolCount: tools.filter((tool) => this.toolMode(catalog.backend, tool) !== "off").length,
             tools: names,
+            ...readOnlyToolNames(tools),
             ...(status.icons ? { icons: status.icons } : {}),
           } : status);
           this.publishCatalog();

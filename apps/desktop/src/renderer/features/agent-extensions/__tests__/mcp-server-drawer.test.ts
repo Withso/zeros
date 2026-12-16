@@ -19,7 +19,7 @@ let actions: { [K in Exclude<keyof McpServerDrawerActions, "onOpenLogs" | "accou
 let accountActions: { [K in keyof McpAccountsActions]-?: ReturnType<typeof vi.fn> };
 
 const render = (row: McpRow, extra: {
-  tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
+  tools?: string[]; readOnlyTools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; waitingForCode?: boolean;
   toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
@@ -30,7 +30,7 @@ const render = (row: McpRow, extra: {
     createElement(McpServerDrawerContent, {
       row, organizationName: "Acme", busy: false, signingIn: extra.signingIn ?? false, signInWaiting: false, checking: extra.checking ?? false,
       waitingForCode: extra.waitingForCode ?? false,
-      tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
+      tools: extra.tools, readOnlyTools: extra.readOnlyTools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, lastCheck: extra.lastCheck, moveDestination: extra.moveDestination ?? null,
       callbackUrl: extra.callbackUrl ?? null, localAccounts: extra.localAccounts ?? null,
@@ -78,7 +78,7 @@ const localRow = (server: Record<string, unknown>) => localRows({
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   actions = {
-    onToggle: vi.fn(), onToolChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
+    onToggle: vi.fn(), onToolChange: vi.fn(), onToolGroupChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onOpenBrowserAgain: vi.fn(), onAddToMine: vi.fn(),
     onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
   };
@@ -127,20 +127,45 @@ describe("the server drawer", () => {
     expect(host.querySelector('[role="alert"]')!.textContent).toContain("valid HTTP or HTTPS");
   });
 
-  it("switches Use, sets tools Off or Allow, and removes", async () => {
+  it("switches Use, sets tools Off or Allow on a settings-file server, and removes", async () => {
     // The gateway enforces tool access for servers it fronts (API key, sign-in).
     await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "header", disabled_tools: ["write"] }), { tools: ["read", "write"] });
     await act(async () => host.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
     expect(actions.onToggle).toHaveBeenCalledWith(false);
     const groups = [...host.querySelectorAll('[role="radiogroup"]')].filter((node) => node.getAttribute("aria-label") !== "Server type");
     expect(groups.map((group) => group.querySelector('[aria-checked="true"]')!.textContent)).toEqual(["Allow", "Off"]);
-    // Ask is not offered yet.
+    // The settings file keeps no Ask rules: Ask and the groups need Zeros' MCP store.
     expect(groups[0]!.textContent).toBe("OffAllow");
+    expect(section("Tool groups")).toBeUndefined();
     await act(async () => groups[0]!.querySelector<HTMLButtonElement>('[role="radio"]')!.click());
-    expect(actions.onToolChange).toHaveBeenCalledWith("read", false);
+    expect(actions.onToolChange).toHaveBeenCalledWith("read", "off");
     await menu("Remove");
     expect(actions.onRemove).toHaveBeenCalled();
     expect(host.querySelector("dl")!.textContent).toContain("This computer");
+  });
+
+  it("offers Off, Ask and Allow by group and by tool once Zeros asks (B16, Q9)", async () => {
+    await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "header",
+      tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { drop: "off", publish: "allow" } } }),
+    { tools: ["drop", "list", "publish", "update"], readOnlyTools: ["list"] });
+    const groupList = host.querySelector('[aria-label="Tool groups"]')!;
+    const groupControls = [...groupList.querySelectorAll('[role="radiogroup"]')];
+    expect(groupControls.map((group) => [group.getAttribute("aria-label"), group.textContent, group.querySelector('[aria-checked="true"]')!.textContent]))
+      .toEqual([["Read-only", "OffAskAllow", "Allow"], ["Can make changes", "OffAskAllow", "Ask"]]);
+    // A tool's own rule wins; the rest follow their group.
+    const toolControls = [...section("Tools")!.querySelectorAll("li [role='radiogroup']")];
+    expect(toolControls.map((group) => [group.getAttribute("aria-label"), group.querySelector('[aria-checked="true"]')!.textContent]))
+      .toEqual([["Drop", "Off"], ["List", "Allow"], ["Publish", "Allow"], ["Update", "Ask"]]);
+    await act(async () => [...groupControls[0]!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((node) => node.textContent === "Ask")!.click());
+    expect(actions.onToolGroupChange).toHaveBeenCalledExactlyOnceWith("read_only", "ask");
+    await act(async () => [...toolControls[3]!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((node) => node.textContent === "Off")!.click());
+    expect(actions.onToolChange).toHaveBeenCalledExactlyOnceWith("update", "off");
+  });
+
+  it("treats every tool as one that can make changes when the server marks none read-only", async () => {
+    await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "header",
+      tool_permissions: { v: 1, defaults: { read_only: "allow", changes: "ask" } } }), { tools: ["list"] });
+    expect(section("Tools")!.querySelector("li [role='radiogroup'] [aria-checked='true']")!.textContent).toBe("Ask");
   });
 
   it.each([
@@ -514,6 +539,20 @@ describe("the server drawer", () => {
       expect(section("Your account")!.textContent).toContain("Each member signs in with their own account.");
       expect(section("Your account")!.textContent).toContain("Signed in");
       expect(section("Tools")!.textContent).toContain("Admins set the most it can do. You can make it stricter.");
+    });
+
+    it("offers an admin Off, Ask and Allow by group on a shared server that lists only Off tools (B16, Q9)", async () => {
+      await render(shared({ canEdit: true, config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", disabled_tools: ["update"] } }),
+        { repositories, tools: ["search", "update"] });
+      const groupControls = [...host.querySelector('[aria-label="Tool groups"]')!.querySelectorAll('[role="radiogroup"]')];
+      expect(groupControls.map((group) => [group.textContent, group.querySelector('[aria-checked="true"]')!.textContent]))
+        .toEqual([["OffAskAllow", "Allow"], ["OffAskAllow", "Allow"]]);
+      const toolControls = [...section("Tools")!.querySelectorAll("li [role='radiogroup']")];
+      expect(toolControls.map((group) => group.querySelector('[aria-checked="true"]')!.textContent)).toEqual(["Allow", "Off"]);
+      // Members read the limits but can't change them.
+      await render(shared({ config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", tool_permissions: { v: 1, defaults: { changes: "ask" } } } }),
+        { repositories, tools: ["search"] });
+      expect([...host.querySelectorAll<HTMLButtonElement>('[aria-label="Tool groups"] [role="radio"]')].every((node) => node.disabled)).toBe(true);
     });
 
     it("shows Off for you while the member's own copy is off, and says why (D57)", async () => {

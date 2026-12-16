@@ -1,7 +1,7 @@
 import { mcpAccountKey, mcpCredentialKey } from "./gateway/credential-key";
 import { isLoopbackHost } from "./gateway/oauth-url";
 import { mcpUrlHasSealedParams } from "./gateway/resource-headers";
-import type { GatewayToolPermissions } from "./gateway/tool-permissions";
+import { cloudToolPermissions, type GatewayToolPermissions } from "./gateway/tool-permissions";
 // ──────────────────────────────────────────────────────────
 // MCP registry helpers — normalize before handing to adapters.
 // ──────────────────────────────────────────────────────────
@@ -529,6 +529,9 @@ function mcpOffTools(row: McpServerRecord): string[] {
  *  same shape, so a save compares against exactly what the registry runs. */
 export function mcpStoredServerSettings(row: McpServerRecord, hasAccount: boolean): Record<string, unknown> {
   const off = mcpOffTools(row);
+  // Customize edits Off, Ask and group defaults in the control plane's form.
+  // Only stored rows carry it, which is how Customize knows a save keeps them.
+  const permissions = { tool_permissions: cloudToolPermissions(row.toolPermissions) };
   const common = {
     ...(hasAccount ? { credential_id: row.id } : {}),
     name: row.name,
@@ -543,6 +546,7 @@ export function mcpStoredServerSettings(row: McpServerRecord, hasAccount: boolea
         ...(row.cwd ? { cwd: row.cwd } : {}),
         ...(row.listenUrl ? { listen_url: row.listenUrl } : {}),
         ...(row.args ? { args: row.args } : {}),
+        ...permissions,
       }
     : {
         ...common,
@@ -556,6 +560,7 @@ export function mcpStoredServerSettings(row: McpServerRecord, hasAccount: boolea
         ...(row.oauthClientId ? { oauth_client_id: row.oauthClientId } : {}),
         ...(row.oauthScopes ? { oauth_scopes: row.oauthScopes } : {}),
         ...(off.length ? { disabled_tools: off } : {}),
+        ...permissions,
       };
 }
 

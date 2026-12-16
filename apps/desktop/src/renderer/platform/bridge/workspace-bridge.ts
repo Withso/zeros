@@ -2759,6 +2759,8 @@ export interface GatewayBackendStatusWire {
   toolCount: number;
   /** Pre-filter tool names are needed so users can re-enable excluded tools. */
   tools?: string[];
+  /** Tools the server marks read-only (`readOnlyHint`); they follow the Read-only group. */
+  readOnlyTools?: string[];
   detail?: string;
   /** Icons the server reported when it connected (`serverInfo.icons`). */
   icons?: McpServerIconWire[];

@@ -1,4 +1,4 @@
-import { asString, endpointSummary, MCP_SECRET_SENTINEL, transportOf, type RawServer } from "../mcp-server-model";
+import { asString, disabledToolsOf, endpointSummary, MCP_SECRET_SENTINEL, transportOf, type RawServer } from "../mcp-server-model";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
@@ -108,8 +108,75 @@ export function mcpRowIds(servers: readonly RawServer[], prefix: string): string
  * carry them yet (engine `mcp-registry` toRegistration), so its tool access
  * is shown read-only rather than claiming a restriction. */
 export function toolAccessEnforced(row: { storage: McpAvailability["storage"]; server: RawServer }): boolean {
-  if (row.storage === "cloud") return true;
+  // A Zeros command server with tool rules stops running in this Mac's chats
+  // (organization-runtime) until the gateway starts command servers (task 9).
+  if (row.storage === "cloud") return transportOf(row.server) !== "stdio";
   return transportOf(row.server) !== "stdio" && (row.server.auth === "oauth" || row.server.auth === "header");
+}
+
+// ── Tool rules: Off, Ask, Allow (B16) ─────────────────────
+
+export type McpToolMode = "off" | "ask" | "allow";
+/** Read-only (the server's `readOnlyHint`) and Can make changes (every other tool). */
+export type McpToolGroup = "read_only" | "changes";
+/** The control plane's form, which This computer entries from Zeros' MCP store use too. */
+export interface McpToolRules {
+  v: 1;
+  defaults?: Partial<Record<McpToolGroup, McpToolMode>>;
+  tools?: Record<string, McpToolMode>;
+}
+const TOOL_MODES: ReadonlySet<unknown> = new Set(["off", "ask", "allow"]);
+
+/** D4: a new server's changing tools ask first. */
+export const NEW_SERVER_TOOL_RULES: McpToolRules = { v: 1, defaults: { changes: "ask" } };
+
+/** The server's rules, or null for an entry that carries only `disabled_tools`. */
+export function toolRulesOf(server: RawServer): McpToolRules | null {
+  const rules = server.tool_permissions;
+  if (!rules || typeof rules !== "object" || Array.isArray(rules)) return null;
+  const { defaults, tools } = rules as { defaults?: unknown; tools?: unknown };
+  const modes = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).filter(([, mode]) => TOOL_MODES.has(mode))) as Record<string, McpToolMode> : undefined;
+  const groups = modes(defaults), own = modes(tools);
+  return { v: 1, ...(groups && Object.keys(groups).length ? { defaults: groups } : {}), ...(own && Object.keys(own).length ? { tools: own } : {}) };
+}
+
+/** What a tool does now: its own rule, then its group's default, then Allow. */
+export function toolModeOf(server: RawServer, tool: string, readOnly: boolean): McpToolMode {
+  const rules = toolRulesOf(server);
+  if (!rules) return disabledToolsOf(server).includes(tool) ? "off" : "allow";
+  if (rules.tools && Object.hasOwn(rules.tools, tool)) return rules.tools[tool]!;
+  return rules.defaults?.[readOnly ? "read_only" : "changes"] ?? "allow";
+}
+
+export function withToolMode(rules: McpToolRules, tool: string, mode: McpToolMode): McpToolRules {
+  return { ...rules, tools: { ...rules.tools, [tool]: mode } };
+}
+
+/** Allow is the implicit default, so it clears the group's rule. */
+export function withGroupMode(rules: McpToolRules, group: McpToolGroup, mode: McpToolMode): McpToolRules {
+  const { [group]: _previous, ...others } = rules.defaults ?? {};
+  const defaults = mode === "allow" ? others : { ...others, [group]: mode };
+  const { defaults: _defaults, ...rest } = rules;
+  return { ...rest, ...(Object.keys(defaults).length ? { defaults } : {}) };
+}
+
+/** Where a tool set to Ask asks: the gateway here, for servers it fronts in
+ * Zeros' MCP store, and the gateway or cloud worker for Zeros servers. */
+export function askEnforced(row: { storage: McpAvailability["storage"]; server: RawServer }): boolean {
+  if (!toolAccessEnforced(row)) return false;
+  return row.storage === "cloud" || toolRulesOf(row.server) !== null;
+}
+
+/** The rules Customize edits, or null where only the Off list applies. A Zeros
+ * server keeps rules only once one asks or a group has a default; until then
+ * its Off list is its rules, which the control plane takes either way. */
+export function editableToolRules(row: { storage: McpAvailability["storage"]; server: RawServer }): McpToolRules | null {
+  if (!askEnforced(row)) return null;
+  const rules = toolRulesOf(row.server);
+  if (rules) return rules;
+  const off = disabledToolsOf(row.server);
+  return { v: 1, ...(off.length ? { tools: Object.fromEntries(off.map((tool) => [tool, "off" as const])) } : {}) };
 }
 
 // ── This computer only (D18–D20) ─────────────────────────

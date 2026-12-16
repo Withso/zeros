@@ -373,7 +373,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await page.keyboard.press("Escape");
     await expect(shared.getByText("Connection", { exact: true })).toHaveCount(0);
     await expect(shared.getByRole("radiogroup", { name: "search" })).toBeVisible();
-    await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio")).toHaveText(["Off", "Allow"]);
+    await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio")).toHaveText(["Off", "Ask", "Allow"]);
     await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio", { name: "Off" })).toBeDisabled();
     await expect(shared.locator("dl")).toContainText("Everyone in Acme");
     await expect(shared.locator("[data-mcp-status]")).toHaveText("Connected");
