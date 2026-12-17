@@ -38,7 +38,7 @@ import {
   type SettingsLayerName,
 } from "../settings/schema";
 import { projectIdForRoot } from "../db/projects";
-import { listMcpServers, mcpAccountForRepo, mcpServerIdsExcludedInRepo, type McpServerRecord } from "../db/mcp-servers";
+import { listMcpServers, mcpAccountForRepo, mcpServerIdsOffInRepo, type McpServerRecord } from "../db/mcp-servers";
 import { mcpLocalStoreActive } from "../settings/mcp-local-store";
 import type { McpServerRegistration } from "./types";
 import { INVALID_SAVED_VARIABLE_NAME, type UnavailableMcpServer } from "./mcp-registration";
@@ -219,6 +219,9 @@ export interface GatewayBackend {
   /** Off, Ask and Allow per tool and per group (gateway/tool-permissions.ts).
    *  Off hides a tool; Ask waits for the person in the calling chat. */
   toolPermissions?: GatewayToolPermissions;
+  /** An organization server: the person's own rules (U9), applied beside
+   *  `toolPermissions`, the stricter mode winning for each tool. */
+  memberToolPermissions?: GatewayToolPermissions;
   /** The zeros.db row of a This computer server, so "Always allow" can be saved. */
   storeId?: string;
   source: SettingsLayerName;
@@ -243,6 +246,10 @@ export interface ResolvedMcpRegistry {
   /** Tools turned Off, by direct server name. Only a gateway route can apply
    *  them; a direct registration cannot hide a tool. */
   directDisabledTools?: Record<string, string[]>;
+  /** This computer servers for every repository that Used in leaves out of
+   *  this one, by name, unless another source runs or turns off that name.
+   *  The chat's Tools list shows them as Off for this repository (U6). */
+  offHere?: string[];
 }
 
 /** Read a settings file's parsed doc for resolution — a malformed layer
@@ -460,8 +467,8 @@ function isLoopbackUrl(raw: string): boolean {
  *  The per-layer file model is kept local here to isolate it from this
  *  security-sensitive resolver. */
 /** With the local store on and imported, This computer servers come from
- *  zeros.db: the repository's rows, then rows for every repository minus that
- *  repository's exclusions. Managed policy is still read live and wins. The
+ *  zeros.db: the repository's rows, then rows for every repository minus those
+ *  Used in leaves out there (excluded, or New repositories off and not named). Managed policy is still read live and wins. The
  *  user, repository and workspace TOML layers are not read. Null keeps TOML
  *  as the source, including when the database cannot be read. */
 function resolveStoredMcpServers(repoRoot?: string): ResolvedMcpRegistry | null {
@@ -469,16 +476,29 @@ function resolveStoredMcpServers(repoRoot?: string): ResolvedMcpRegistry | null 
   try {
     const repoId = repoRoot ? projectIdForRoot(personalRepoRoot(repoRoot)) : null;
     const rows = listMcpServers({ repoId, order: "created" });
-    const excluded = new Set(repoId ? mcpServerIdsExcludedInRepo(repoId) : []);
+    const excluded = new Set(repoId ? mcpServerIdsOffInRepo(repoId) : []);
     const stored = [
       ...rows.filter((row) => row.repoId !== null),
       ...rows.filter((row) => row.repoId === null && !excluded.has(row.id)),
     ].map((row) => storedEntry(row, repoId));
-    return composeEntries([...layerEntries("managed", readLayerDoc(managedSettingsPath())), ...stored], []);
+    const registry = composeEntries([...layerEntries("managed", readLayerDoc(managedSettingsPath())), ...stored], []);
+    const offHere = excludedHere(rows.filter((row) => row.repoId === null && row.enabled && excluded.has(row.id)), registry);
+    return offHere.length ? { ...registry, offHere } : registry;
   } catch (error) {
     console.warn("[agents] MCP store unavailable; reading settings files:", error instanceof Error ? error.message : String(error));
     return null;
   }
+}
+
+/** The names of `rows` no resolved entry uses, once each. */
+function excludedHere(rows: readonly McpServerRecord[], registry: ResolvedMcpRegistry): string[] {
+  const used = new Set([
+    ...registry.servers.map((server) => server.name), ...registry.gatewayBackends.map((backend) => backend.name),
+    ...registry.unavailable.map((server) => server.name), ...(registry.disabled ?? []),
+  ].map((name) => name.toLowerCase()));
+  const names = new Map<string, string>();
+  for (const row of rows) if (!used.has(row.name.toLowerCase()) && !names.has(row.name.toLowerCase())) names.set(row.name.toLowerCase(), row.name);
+  return [...names.values()];
 }
 
 function storedSource(row: McpServerRecord): SettingsLayerName {

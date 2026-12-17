@@ -13,6 +13,8 @@ function server() {
   }) }] }));
   return mcp;
 }
+// Output a worker may keep, masked (U11).
+console.error(`fixture starting with ${process.env.MCP_TEST_VALUE}`);
 if (process.argv[2] === "http") {
   const sessions = new Map();
   createServer(async (req, res) => {

@@ -82,6 +82,7 @@ vi.mock("../mcp-cloud-api", async () => {
       return {};
     },
     setCloudMcpAccountRepository: async (...args: unknown[]) => { fixture.choices.push(["account", ...args]); return {}; },
+    setCloudMcpMemberToolRules: async (...args: unknown[]) => { fixture.choices.push(["tool-rules", ...args]); return args[2]; },
   };
 });
 
@@ -454,6 +455,20 @@ describe("tool checks in the redesign", () => {
     expect(probe).toHaveBeenCalledTimes(2);
   });
 
+  it("a member makes a shared server's tool stricter for themselves, never looser (U9)", async () => {
+    fixture.rows = [{ ...oauthServer, owner: "organization", canEdit: false, memberToolPermissions: null,
+      config: { ...oauthServer.config, tool_permissions: { v: 1, defaults: { changes: "ask" } } } }];
+    setSetting(`customize:view:${ORG}`, "org");
+    fixture.probe = vi.fn(async () => ({ status: "connected", stages: [], toolCount: 1, tools: ["create_issue"] }));
+    await openServer();
+    const segment = (label: string) => host.querySelector<HTMLButtonElement>(`[role="dialog"] li [aria-label="Create issue"] [role="radio"]:nth-child(${["Off", "Ask", "Allow"].indexOf(label) + 1})`)!;
+    expect(segment("Allow").getAttribute("aria-disabled")).toBe("true");
+    await act(async () => segment("Allow").click());
+    await act(async () => segment("Off").click());
+    await flush();
+    expect(fixture.choices).toEqual([["tool-rules", KEY, SERVER, { v: 1, tools: { create_issue: "off" } }]]);
+  });
+
   it("reads the list again only when the drawer's check differs from the listed one", async () => {
     const reads: string[] = [];
     fixture.readCloudMcp = async (key) => { reads.push(key); return fixture.rows; };
@@ -710,3 +725,43 @@ describe("member choices and repository views in the redesign", () => {
   });
 });
 
+
+describe("a Zeros server saved without sign-in whose check says it needs one", () => {
+  const flora = (owner: "user" | "organization", canEdit: boolean) => ({
+    id: SERVER, kind: "mcp", owner, repository: null, revision: 1,
+    config: { name: "FLORA", transport: "http", url: "https://agents.flora.ai/mcp" },
+    secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit, updatedAt: "2026-12-17T05:00:00Z",
+    // The control plane keeps the last check (PR 2364), so a restart reads it again.
+    lastCheck: { status: "needs-auth", checkedAt: "2026-12-17T05:00:00Z" },
+  });
+  const rowEnd = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes("FLORA"))!.parentElement!;
+  beforeEach(() => {
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    // Saved as sign-in: the list reads it back that way.
+    fixture.readCloudMcp = async () => fixture.saved.length
+      ? fixture.rows.map((row) => ({ ...(row as object), revision: 2, config: (fixture.saved.at(-1) as { config: unknown }).config, oauth: { status: "needs-auth" }, lastCheck: null }))
+      : fixture.rows;
+  });
+
+  it.each([["Myself", "user", "member"], ["the organization, for an admin", "organization", "admin"]] as const)("signs in from the list in %s, switching it to sign-in first", async (_place, owner, role) => {
+    fixture.role = role;
+    fixture.rows = [flora(owner, true)];
+    setSetting(`customize:view:${ORG}`, owner === "user" ? "user" : "org");
+    await render();
+    expect(rowEnd().textContent).toContain(owner === "user" ? "Sign-in needed" : "Sign in with your account");
+    await act(async () => [...rowEnd().querySelectorAll("button")].find((button) => button.textContent === "Sign in")!.click());
+    await flush();
+    expect(fixture.saved).toEqual([expect.objectContaining({ id: SERVER, owner, expectedRevision: 1,
+      config: expect.objectContaining({ name: "FLORA", url: "https://agents.flora.ai/mcp", auth: "oauth" }) })]);
+    await flush();
+    expect(fixture.authStarts).toBe(1);
+  });
+
+  it("offers a member no Sign in that would change a shared server", async () => {
+    fixture.rows = [flora("organization", false)];
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    expect([...rowEnd().querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Sign in");
+    expect(fixture.authStarts).toBe(0);
+  });
+});

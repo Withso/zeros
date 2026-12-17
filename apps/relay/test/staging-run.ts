@@ -2,7 +2,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encode, registrationMessage } from "../src/ticket";
 import { issueHostTicket, type ReservationResult } from "../src/issuer";
-import { proofBytes, duration, syntheticSlot } from "../src/staging-proof";
+import {
+  proofBytes,
+  duration,
+  stagingTarget,
+  syntheticSlot,
+} from "../src/staging-proof";
 
 // Reserve for a fully awake fleet for the entire window and charge the
 // harness a deliberately high internal allowance per interaction. This
@@ -26,23 +31,21 @@ export function checkBudget(
     throw Error("run budget");
 }
 
-export function provision() {
+export const concurrency = 6;
+export type Plan = "paid" | "free";
+export const runDuration = (plan: Plan) =>
+  plan === "free" ? 6 * 60_000 : duration;
+
+export function provision(plan: Plan = "paid") {
   return {
+    plan,
     issuer: ed25519.keygen(),
     operator: ed25519.keygen(),
-    until: Date.now() + duration,
+    until: Date.now() + runDuration(plan),
   };
 }
 
-export function stagingTarget(origin: string) {
-  if (
-    !/^https:\/\/zeros-relay-staging\.[a-z0-9-]+\.workers\.dev$/.test(origin) &&
-    !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)
-  )
-    throw Error("invalid staging target");
-  if (new URL(origin).origin !== origin) throw Error("invalid staging origin");
-  return origin;
-}
+export { stagingTarget };
 
 export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
   stagingTarget(origin);
@@ -74,31 +77,45 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
     index = "",
     arg = "",
     more?: Record<string, string>,
+    deadline?: AbortSignal,
   ) =>
     fetch(origin + path, {
       method: "POST",
       headers: headers(path, index, arg, more),
       redirect: "error",
-      signal: AbortSignal.timeout(10000),
+      signal: deadline
+        ? AbortSignal.any([deadline, AbortSignal.timeout(10000)])
+        : AbortSignal.timeout(10000),
     });
   // Wrangler can announce a bound port before workerd accepts requests.
   // Only the side-effect-free probe can be retried during version cutover.
   async function ready(mode: "1" | "drain") {
-    const end = performance.now() + 20000;
+    const live = origin.startsWith("https:");
+    const end = performance.now() + (live ? 45000 : 20000);
+    let consecutive = 0;
     do {
-      const response = await post("/ready", "", mode).catch(() => undefined);
-      if (response?.status === 204) return;
-      await response?.body?.cancel();
-      await delay(200);
+      // A single keep-alive connection can repeatedly reach the new
+      // version while other connections still reach the previous Worker.
+      const results = await Promise.all(
+        Array.from({ length: live ? concurrency : 1 }, async () => {
+          const response = await post("/ready", "", mode).catch(
+            () => undefined,
+          );
+          await response?.body?.cancel();
+          return response?.status === 204;
+        }),
+      );
+      consecutive = results.every(Boolean) ? consecutive + 1 : 0;
+      if (consecutive >= (live ? 3 : 1)) return;
+      await delay(live ? 2000 : 200);
     } while (performance.now() < end);
     throw Error("staging version unavailable");
   }
-  async function reserve(index: number) {
+  async function reserveFor(index: number, publicKey: string) {
     const { owner, roomId } = await syntheticSlot(
       encode(keys.issuer.publicKey),
       index,
     );
-    const pair = ed25519.keygen();
     const result = await issueHostTicket(
       {
         environment: "staging",
@@ -112,18 +129,22 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
         sign: (message) => ed25519.sign(message, keys.issuer.secretKey),
       },
       roomId,
-      encode(pair.publicKey),
+      publicKey,
     );
     if (result.status !== "issued") throw Error("ticket refused");
     const { slot, ticket } = result;
-    const register = () =>
-      post("/register", "", "", {
-        authorization: "Bearer " + ticket,
-        "x-zeros-room-proof": encode(
-          ed25519.sign(registrationMessage(ticket), pair.secretKey),
-        ),
-      });
-    const remove = () => post("/remove", String(index), slot);
+    const close = (signal: AbortSignal) =>
+      post("/close", String(index), slot, undefined, signal);
+    const remove = async () => {
+      const attempt = () => post("/remove", String(index), slot);
+      const response = await attempt();
+      // The original slot fences this retry against a replacement. Never
+      // treat a conflict as evidence that the first request succeeded.
+      if (response.status !== 503) return response;
+      await response.body?.cancel();
+      await delay(500);
+      return attempt();
+    };
     const counters = async () => {
       const res = await post("/counters", String(index), slot);
       if (!res.ok) throw Error("meter unavailable");
@@ -133,7 +154,22 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
         unsettled: boolean;
       };
     };
-    return { register, remove, pair, roomId, slot, counters };
+    return { ticket, remove, close, roomId, slot, counters };
+  }
+  async function reserve(index: number) {
+    const pair = ed25519.keygen();
+    const { ticket, ...receipt } = await reserveFor(
+      index,
+      encode(pair.publicKey),
+    );
+    const register = () =>
+      post("/register", "", "", {
+        authorization: "Bearer " + ticket,
+        "x-zeros-room-proof": encode(
+          ed25519.sign(registrationMessage(ticket), pair.secretKey),
+        ),
+      });
+    return { ...receipt, register, pair };
   }
   return {
     origin,
@@ -141,6 +177,7 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
     headers,
     post,
     reserve,
+    reserveFor,
     get requests() {
       return requests;
     },

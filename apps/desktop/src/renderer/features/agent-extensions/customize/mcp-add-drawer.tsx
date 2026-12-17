@@ -318,7 +318,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
                     label="Members can turn it off" hint={membersCanTurnOff ? undefined : `On for everyone in ${shareWith}`} />
                 </SettingsField>
                 {connection.draft.transport !== "stdio" ? (
-                  <SettingsField label="Most it may do">
+                  <SettingsField label="Most it may do" hint="Members can be stricter, never looser">
                     <SegmentedControl aria-label="Most it may do" value={ceiling} options={TOOL_CEILINGS} disabled={saving} onValueChange={setCeiling} />
                   </SettingsField>
                 ) : null}

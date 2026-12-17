@@ -1,6 +1,7 @@
 // Host-only state (operation receipts, workspace bindings) lives in its own
 // database so the desktop's zeros.db schema and migration chain never change.
 
+import type { Room } from "@zeros/protocol/relay/credentials";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { DatabaseCloseUncertainError, MigrationBackupRequiredError, UnsupportedDatabaseSchemaError } from "../db/database";
@@ -532,7 +533,36 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'A relay pass cannot change generations'); END;
     `,
   },
+  {
+    version: 11,
+    name: "relay certificate generations",
+    sql: `
+      CREATE TABLE host_relay_generations (
+        environment TEXT NOT NULL CHECK (environment IN ('dev', 'staging')),
+        room_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 4294967295),
+        issued_at INTEGER NOT NULL CHECK (issued_at >= 0),
+        PRIMARY KEY (environment, room_id)
+      ) STRICT, WITHOUT ROWID;
+    `,
+  },
 ]);
+
+/** Commit before signing. A crash after allocation skips a number, never
+ * reusing a generation for a different key after a process restart. */
+export function reserveRelayGeneration(db: Database.Database, room: Room, now: number): number {
+  if (db.inTransaction) throw new Error("relay-generation-not-durable");
+  const row = db.prepare(`
+    INSERT INTO host_relay_generations (environment, room_id, generation, issued_at)
+    VALUES (?, ?, 1, ?)
+    ON CONFLICT (environment, room_id) DO UPDATE SET
+      generation = generation + 1, issued_at = excluded.issued_at
+    WHERE issued_at <= excluded.issued_at AND generation < 4294967295
+    RETURNING generation
+  `).get(room.environment, room.roomId, now) as { generation: number } | undefined;
+  if (!row) throw new Error("relay-generation-unavailable");
+  return row.generation;
+}
 
 /** The host's migrations, in order. A shipped migration never changes: a
  * database that already applied it would never see the change. */

@@ -608,24 +608,74 @@ export function moveMcpRepository(fromRepoId: string, toRepoId: string): McpRepo
     db.prepare("DELETE FROM mcp_account_repos WHERE repo_id = ?").run(fromRepoId);
     db.prepare("UPDATE OR IGNORE mcp_server_repo_exclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
     db.prepare("DELETE FROM mcp_server_repo_exclusions WHERE repo_id = ?").run(fromRepoId);
+    db.prepare("UPDATE OR IGNORE mcp_server_repo_inclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    db.prepare("DELETE FROM mcp_server_repo_inclusions WHERE repo_id = ?").run(fromRepoId);
     return { removed };
   })();
 }
 
 // ── Used in ─────────────────────────────────────────────────────────────────
 
-/** Used in: false turns the server off for that repository only. */
+/** Used in: false turns the server off for that repository only. While new repositories are off, true also names
+ *  the repository, which keeps it on there; false stops naming it, so turning new repositories on leaves it off. */
 export function setMcpServerUsedInRepo(serverId: string, repoId: string, used: boolean): void {
   const db = openZerosDb();
   db.transaction(() => {
     assertServerExists(db, serverId);
-    if (used) db.prepare("DELETE FROM mcp_server_repo_exclusions WHERE server_id = ? AND repo_id = ?").run(serverId, repoId);
-    else
+    if (used) {
+      db.prepare("DELETE FROM mcp_server_repo_exclusions WHERE server_id = ? AND repo_id = ?").run(serverId, repoId);
+      if (db.prepare("SELECT 1 FROM mcp_server_new_repos_off WHERE server_id = ?").get(serverId))
+        db.prepare("INSERT INTO mcp_server_repo_inclusions (server_id, repo_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(serverId, repoId);
+    } else {
+      db.prepare("DELETE FROM mcp_server_repo_inclusions WHERE server_id = ? AND repo_id = ?").run(serverId, repoId);
       db.prepare("INSERT INTO mcp_server_repo_exclusions (server_id, repo_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(
         serverId,
         repoId,
       );
+    }
   })();
+}
+
+/** Used in's New repositories. Off keeps the server in `usedRepoIds` (those Customize shows as used, unless
+ *  excluded) and out of every repository added later; on again clears those names, so every repository but the
+ *  excluded ones uses it. Turning it off while already off changes nothing. */
+export function setMcpServerNewReposUsed(serverId: string, used: boolean, usedRepoIds: readonly string[] = []): void {
+  const db = openZerosDb();
+  db.transaction(() => {
+    assertServerExists(db, serverId);
+    if (used) {
+      db.prepare("DELETE FROM mcp_server_new_repos_off WHERE server_id = ?").run(serverId);
+      db.prepare("DELETE FROM mcp_server_repo_inclusions WHERE server_id = ?").run(serverId);
+      return;
+    }
+    if (!db.prepare("INSERT INTO mcp_server_new_repos_off (server_id) VALUES (?) ON CONFLICT DO NOTHING").run(serverId).changes) return;
+    const name = db.prepare(
+      `INSERT INTO mcp_server_repo_inclusions (server_id, repo_id) SELECT ?, ? WHERE NOT EXISTS (
+         SELECT 1 FROM mcp_server_repo_exclusions WHERE server_id = ? AND repo_id = ?) ON CONFLICT DO NOTHING`,
+    );
+    for (const repoId of new Set(usedRepoIds)) name.run(serverId, repoId, serverId, repoId);
+  })();
+}
+
+/** Servers whose New repositories is off. */
+export function mcpServerIdsWithNewReposOff(): string[] {
+  return (
+    openZerosDb().prepare("SELECT server_id FROM mcp_server_new_repos_off ORDER BY server_id").all() as { server_id: string }[]
+  ).map((row) => row.server_id);
+}
+
+/** Servers Used in leaves out of a repository: excluded there, or New repositories is off and nothing names it. */
+export function mcpServerIdsOffInRepo(repoId: string): string[] {
+  return (
+    openZerosDb()
+      .prepare(
+        `SELECT server_id FROM mcp_server_repo_exclusions WHERE repo_id = ?
+         UNION SELECT n.server_id FROM mcp_server_new_repos_off n WHERE NOT EXISTS (
+           SELECT 1 FROM mcp_server_repo_inclusions i WHERE i.server_id = n.server_id AND i.repo_id = ?)
+         ORDER BY server_id`,
+      )
+      .all(repoId, repoId) as { server_id: string }[]
+  ).map((row) => row.server_id);
 }
 
 export function listMcpServerExclusions(serverId: string): string[] {
@@ -642,6 +692,78 @@ export function mcpServerIdsExcludedInRepo(repoId: string): string[] {
       .prepare("SELECT server_id FROM mcp_server_repo_exclusions WHERE repo_id = ? ORDER BY server_id")
       .all(repoId) as { server_id: string }[]
   ).map((row) => row.server_id);
+}
+
+// ── Last connection checks (v55) ────────────────────────────────────────────
+
+export type McpCheckStage = "validation" | "transport" | "initialize" | "tools";
+/** A server's last connection check as Customize lists it; the tool names stay in memory. */
+export interface McpServerCheck {
+  status: "connected" | "needs-auth" | "failed";
+  toolCount?: number;
+  failedStage?: McpCheckStage;
+  /** UTC, as zeros.db keeps it. */
+  checkedAt: string;
+}
+
+type ConnectionFields = Pick<McpServerRecord, "transport" | "url" | "headers" | "auth" | "headerName" | "headerNames" | "oauthClientId" | "oauthScopes" | "oauthClientMode">;
+
+function sortedKeys(value: Record<string, string> | null | undefined): [string, string][] | null {
+  return value ? Object.entries(value).sort(([a], [b]) => a.localeCompare(b)) : null;
+}
+
+/** What a connection check depends on: the address and how the server signs in. */
+export function mcpServerConnection(server: ConnectionFields): string {
+  return JSON.stringify([
+    server.transport, server.url, server.auth, sortedKeys(server.headers), server.headerName ?? null,
+    server.headerNames ?? null, server.oauthClientId ?? null, server.oauthScopes ?? null, server.oauthClientMode ?? null,
+  ]);
+}
+
+export function recordMcpServerCheck(serverId: string, connection: string, check: Omit<McpServerCheck, "checkedAt">): void {
+  openZerosDb()
+    .prepare(
+      `INSERT INTO mcp_server_checks (server_id, connection, status, tool_count, failed_stage, checked_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(server_id) DO UPDATE SET connection = excluded.connection, status = excluded.status,
+         tool_count = excluded.tool_count, failed_stage = excluded.failed_stage, checked_at = excluded.checked_at`,
+    )
+    .run(serverId, connection, check.status, check.toolCount ?? null, check.failedStage ?? null);
+}
+
+export function clearMcpServerCheck(serverId: string): void {
+  openZerosDb().prepare("DELETE FROM mcp_server_checks WHERE server_id = ?").run(serverId);
+}
+
+/** Each server's last check, only while it still has the connection that was checked. */
+export function mcpServerChecks(servers: readonly McpServerRecord[]): Map<string, McpServerCheck> {
+  const checks = new Map<string, McpServerCheck>();
+  if (!servers.length) return checks;
+  const rows = openZerosDb()
+    .prepare(
+      `SELECT server_id, connection, status, tool_count, failed_stage, checked_at FROM mcp_server_checks
+        WHERE server_id IN (${servers.map(() => "?").join(", ")})`,
+    )
+    .all(...servers.map((server) => server.id)) as {
+    server_id: string;
+    connection: string;
+    status: McpServerCheck["status"];
+    tool_count: number | null;
+    failed_stage: McpCheckStage | null;
+    checked_at: string;
+  }[];
+  const byId = new Map(servers.map((server) => [server.id, server]));
+  for (const row of rows) {
+    const server = byId.get(row.server_id);
+    if (!server || row.connection !== mcpServerConnection(server)) continue;
+    checks.set(row.server_id, {
+      status: row.status,
+      ...(row.tool_count !== null ? { toolCount: row.tool_count } : {}),
+      ...(row.failed_stage !== null ? { failedStage: row.failed_stage } : {}),
+      checkedAt: row.checked_at,
+    });
+  }
+  return checks;
 }
 
 // ── Chat notices ────────────────────────────────────────────────────────────

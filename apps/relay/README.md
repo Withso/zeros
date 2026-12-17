@@ -47,6 +47,13 @@ base64url JSON proof in the Authorization bearer header for each GET.
   connector can report verified pairing, admission, revocation and end of stream
   for the transport. The room never infers a device grant from a pass.
 
+Each host process generates its own in-memory tunnel key. Before signing a
+certificate it commits the next generation and issue time in `host.db`, scoped
+to the environment and room. A restart may skip a generation. A clock rollback
+or exhausted counter blocks issuance. Keep the host profile across restarts.
+Disposable rooms created before schema 11 have no saved counter and may need
+reprovisioning if the room already holds a newer or conflicting certificate.
+
 The directory is a private binding within each environment. It maps a room to
 its public key and registration slot so invalid requests can be rejected before
 opening a room. Its global enable and budget switches invalidate old connections
@@ -130,6 +137,13 @@ requires a reading within five minutes and at least 31,104 GB-seconds
 (135 objects awake for 15 minutes plus 15 minutes for outstanding I/O).
 Stop if usage or the other billable dimensions cannot be verified.
 
+For a verified Workers Free account only, set `RELAY_STAGING_PLAN=free`.
+Use the remaining **daily** allowance after deducting other usage and lag.
+The driver requires 12,442–13,000 GB-seconds, limits the run to six minutes
+with six more minutes reserved for outstanding I/O, and uses the Free CPU
+limit. It never changes the account plan. The default paid configuration
+keeps its 15-minute deadline and requires the monthly reading above.
+
 The only clients are in the test process. It signs requests with a fresh key
 and reserves 100 deterministic room slots across 34 synthetic owners through
 the private issuer. The Worker gets only public keys. The origin is fixed to
@@ -149,12 +163,18 @@ or the provider invoice. Check account usage before and after the run.
 
 The staging gate blocks new connections first. The directory then disables
 forwarding at lease expiry or on wake. Finally the live harness requests an
-immediate Durable Object update and waits for every remaining connection to
-end. If the process is lost, set the dedicated Worker’s `ENABLED` variable to
+immediate Durable Object update. [Hibernated sockets can survive a code
+update](https://developers.cloudflare.com/durable-objects/best-practices/websockets/).
+The harness records how many sockets remain, then explicitly wakes and closes
+every current slot. The signed close command requires both the freeze and the
+pause. The harness waits for every connection to end before reading meters
+and removing the slots.
+
+If the process is lost, set the dedicated Worker’s `ENABLED` variable to
 `0` and publish the change with immediate updates. Disable its workers.dev
-endpoint if necessary. Keep the namespaces until the
-room alarms have cleaned up. Each room retains the original run deadline.
-Check room deletion and connection counts before declaring cleanup complete.
+endpoint if necessary. Keep the namespaces until the room alarms have cleaned
+up. Each room retains the original run deadline. Verify room deletion and
+connection counts before declaring cleanup complete.
 
 The CLI reports aggregate counts and durations in milliseconds. Cold and
 reconnect times include the client's full exchange. They are not billed CPU
@@ -163,3 +183,23 @@ and billed GB-seconds for the three staging namespaces with the cost model,
 and verify the absence of content or credentials in observability. Missing
 provider data is inconclusive. A local run cannot measure live deployment
 drain time or Cloudflare charges.
+
+
+### Two-Mac staging proof
+
+The source harness accepts a separate staging target for each test Mac. Each
+Mac generates a fresh request signer and gives the operator only its public
+key. The host also supplies its independent room public key. The operator
+sets both participants on the same fresh run and calls `reserveFor(0, roomKey)`.
+Only slot zero can be reserved. The operator keeps the issuer, administrative
+signer and deployment credentials. Never copy them to the test machines.
+
+The host signs registration and host upgrades. The controller signs certificate
+reads and stream upgrades. Both still require normal room proofs and v4
+admission. Both use the exact operator-selected staging origin over HTTPS and
+WSS. Loopback tests may instead select an explicit numeric loopback port.
+Invitations cannot supply a network destination. Disabling the Worker removes
+the two test signer bindings. Production and CLI startup are unchanged.
+
+Run `pnpm test:git staging-relay.test apps/relay/test/staging.test.ts` to test
+the separate roles, scope, admission and cleanup on local workerd.

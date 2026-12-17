@@ -10,6 +10,11 @@ import {
   toolRulesOf,
   withGroupMode,
   withToolMode,
+  memberToolRulesOf,
+  withMemberGroupMode,
+  withMemberToolMode,
+  stricterMode,
+  cappedToolOptions,
   cloudSecretChanges,
   cloudSecretFieldId,
   cloudSecretFields,
@@ -304,6 +309,20 @@ describe("Used in and the account per repository", () => {
     expect(usedInSummary(["a/a", "a/b", "a/c"])).toBe("All but 3 repositories");
   });
 
+  it("with New repositories off, uses only the repositories it names, and lists a named one the catalog lost", () => {
+    const listed = [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }, { value: "acme/new", label: "acme/new" }];
+    expect(usedInChoices(listed, ["acme/web"], ["Acme/App", "acme/web", "acme/gone"])).toEqual([
+      { repository: "acme/app", label: "acme/app", used: true },
+      { repository: "acme/web", label: "acme/web", used: false },
+      { repository: "acme/new", label: "acme/new", used: false },
+      { repository: "acme/gone", label: "acme/gone", used: true },
+    ]);
+    expect(usedInSummary(["acme/web"], ["acme/app", "acme/web"])).toBe("acme/app");
+    expect(usedInSummary([], ["a/b", "a/a"])).toBe("a/a and a/b");
+    expect(usedInSummary([], ["a/a", "a/b", "a/c"])).toBe("3 repositories");
+    expect(usedInSummary([], [])).toBe("No repositories");
+  });
+
   it("chooses a repository's account, otherwise the Default, and nothing before any account", () => {
     const accounts = [
       { id: "default", label: null, identity: "ada@example.test", isDefault: true, status: "connected" as const },
@@ -404,6 +423,43 @@ describe("tool rules: Off, Ask and Allow by group and by tool (B16)", () => {
   });
 });
 
+describe("a member's own stricter tool rules (U9)", () => {
+  it("reads them only from a control plane that keeps them", () => {
+    expect(memberToolRulesOf({ memberToolPermissions: { v: 1, tools: { search: "off" } } })).toEqual({ v: 1, tools: { search: "off" } });
+    expect(memberToolRulesOf({ memberToolPermissions: null })).toBeNull();
+    expect(memberToolRulesOf({})).toBeUndefined();
+    expect(memberToolRulesOf(undefined)).toBeUndefined();
+  });
+
+  it("orders the modes Off, Ask, Allow and never offers a looser one than the admins'", () => {
+    expect(stricterMode("allow", "ask")).toBe("ask");
+    expect(stricterMode("off", "ask")).toBe("off");
+    const options = [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }, { value: "allow", label: "Allow" }] as const;
+    expect(cappedToolOptions(options, "allow")).toEqual(options);
+    expect(cappedToolOptions(options, "ask")).toEqual([options[0], options[1], { ...options[2], disabled: true, disabledReason: "Admins allow Ask at most" }]);
+    expect(cappedToolOptions(options, "off").filter((option) => "disabled" in option).map((option) => [option.value, option.disabledReason]))
+      .toEqual([["ask", "Admins turned this off"], ["allow", "Admins turned this off"]]);
+  });
+
+  it("keeps a group's rule only while it is stricter than the admins'", () => {
+    expect(withMemberGroupMode(null, "changes", "off", "ask")).toEqual({ v: 1, defaults: { changes: "off" } });
+    expect(withMemberGroupMode({ v: 1, defaults: { changes: "off" } }, "changes", "ask", "ask")).toBeNull();
+    expect(withMemberGroupMode({ v: 1, defaults: { changes: "off" }, tools: { drop: "off" } }, "read_only", "ask", "allow"))
+      .toEqual({ v: 1, defaults: { changes: "off", read_only: "ask" }, tools: { drop: "off" } });
+  });
+
+  it("keeps a tool's rule only where it differs from what the tool gets without it", () => {
+    // Without a rule of the member's, `create` runs at the admins' Allow.
+    expect(withMemberToolMode(null, "create", false, "off", "allow")).toEqual({ v: 1, tools: { create: "off" } });
+    expect(withMemberToolMode({ v: 1, tools: { create: "off" } }, "create", false, "allow", "allow")).toBeNull();
+    // Under the member's own Ask for changing tools, Allow (as far as admins allow) is kept as an exception.
+    expect(withMemberToolMode({ v: 1, defaults: { changes: "ask" } }, "create", false, "allow", "allow"))
+      .toEqual({ v: 1, defaults: { changes: "ask" }, tools: { create: "allow" } });
+    expect(withMemberToolMode({ v: 1, defaults: { changes: "ask" }, tools: { create: "allow" } }, "create", false, "ask", "allow"))
+      .toEqual({ v: 1, defaults: { changes: "ask" } });
+  });
+});
+
 describe("the callback URL a server's own OAuth app allows (D33)", () => {
   it("is the control plane's, under its base path", () => {
     expect(cloudMcpCallbackUrl("https://api.zeros.build")).toBe("https://api.zeros.build/mcp/oauth/callback");
@@ -428,5 +484,12 @@ describe("Used in for a This computer server (D45, D85)", () => {
     expect(usedInChoicesSummary([choice("app", true)])).toBe("All repositories");
     expect(usedInChoicesSummary([choice("To-do app", false), choice("web", false)])).toBe("All but To-do app and web");
     expect(usedInChoicesSummary([choice("a", false), choice("b", false), choice("c", false)])).toBe("All but 3 repositories");
+  });
+
+  it("names the repositories it is used in while New repositories is off", () => {
+    const choice = (label: string, used: boolean) => ({ repository: `/r/${label}`, label, used });
+    expect(usedInChoicesSummary([choice("0kit", true), choice("web", false)], false)).toBe("0kit");
+    expect(usedInChoicesSummary([choice("a", true), choice("b", true), choice("c", true)], false)).toBe("3 repositories");
+    expect(usedInChoicesSummary([choice("a", false)], false)).toBe("No repositories");
   });
 });

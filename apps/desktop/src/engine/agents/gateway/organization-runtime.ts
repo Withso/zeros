@@ -14,13 +14,40 @@ export interface McpWorkspaceIdentity {
   repoRoot: string;
   path: string;
 }
+/** What this reads of a gateway backend's status (server.ts's
+ * GatewayBackendStatus). Kept here: the Electron main process reaches this
+ * file through the settings code, and the gateway server isn't part of it. */
+interface GatewayBackendStatus {
+  name: string;
+  url: string;
+  state: "connected" | "needs-auth" | "error";
+  toolCount: number;
+  detail?: string;
+  reason?: "expired" | "client";
+}
+
 interface Dependencies {
   host: Pick<McpHostControl, "generation" | "isCurrent" | "resolve" | "authorize">;
   workspace: (id: string) => McpWorkspaceIdentity | undefined;
   repository: (repoRoot: string) => Promise<string>;
   gateway: (key: string, backends: GatewayBackend[], force?: boolean) => Promise<McpGatewayEndpoint>;
   removeGateway: (key: string) => Promise<void>;
+  /** The open gateway's per-backend statuses, by gateway key. */
+  statuses?: (key: string) => readonly GatewayBackendStatus[] | undefined;
 }
+
+/** How an organization or Myself server runs on this computer (U1): its
+ * state in the gateway of an organization-owned Local workspace, by the
+ * control plane's id. Customize shows it beside the cloud's last check. */
+export interface OrganizationMcpStatus {
+  organizationId: string;
+  id: string;
+  state: GatewayBackendStatus["state"];
+  toolCount: number;
+  detail?: string;
+  reason?: GatewayBackendStatus["reason"];
+}
+const STATE_RANK: Record<GatewayBackendStatus["state"], number> = { connected: 0, "needs-auth": 1, error: 2 };
 
 /** The repository a checkout's organization servers resolve for: its origin, read as Customize matches a checkout
  * (D84, D93), so the servers a view lists for a checkout are the ones its agents get. */
@@ -50,6 +77,9 @@ export interface OrganizationMcpDelivery {
    * generated name, by that name: "Linear · Acme" as the control plane labels
    * the organization's copy (D21), "Linear · This computer" (D49). */
   labels?: ReadonlyMap<string, string>;
+  /** Organization and Myself servers this person's Used in leaves out of the
+   * repository, by name, for the chat's Tools list (U6). */
+  offHere?: readonly string[];
 }
 
 /** D49: what a renamed This computer server shows as. */
@@ -100,17 +130,26 @@ export function organizationLocalServers(
  * servers, the names of its directly launched ones, and whether both run applied. */
 interface OrganizationServers { backends: readonly GatewayBackend[]; direct: readonly string[]; bothRun: boolean }
 
+type DeliveredServers = ReadonlyMap<string, { id: string; url: string }>;
+/** The delivered sign-in and API-key servers, by name: the ones a gateway can run. */
+const deliveredServers = (servers: readonly RuntimeMcpServer[]): DeliveredServers =>
+  new Map(servers.flatMap(server => server.transport !== "stdio" ? [[server.name, { id: server.id, url: server.url }] as const] : []));
+/** Those the gateway runs now, among `kept`. */
+const runningServers = (delivered: DeliveredServers, kept: ReadonlySet<string>): DeliveredServers =>
+  new Map([...delivered].filter(([name]) => kept.has(name)));
+
 /** This computer's sign-in servers first. Before both run, an organization
  * one runs only while its name is free. With both run (D2, D49), only a
  * turned-off This computer name keeps it off, as before; a running This
  * computer server of its name is renamed instead. */
-function withLocalBackends(organization: OrganizationServers, local?: OrganizationMcpLocalServers): { backends: GatewayBackend[]; renamed: Map<string, string> } {
+function withLocalBackends(organization: OrganizationServers, local?: OrganizationMcpLocalServers): { backends: GatewayBackend[]; renamed: Map<string, string>; kept: ReadonlySet<string> } {
   const shadow = organization.bothRun ? local?.off : local?.names;
   const kept = organization.backends.filter(backend => !shadow?.has(backend.name));
-  if (!organization.bothRun || !local) return { backends: [...(local?.backends ?? []), ...kept], renamed: new Map() };
+  const keptNames = new Set(kept.map(backend => backend.name));
+  if (!organization.bothRun || !local) return { backends: [...(local?.backends ?? []), ...kept], renamed: new Map(), kept: keptNames };
   const renamed = thisComputerNames(local, [...organization.direct, ...kept.map(backend => backend.name)]);
   const own = local.backends.map(backend => renamed.has(backend.name) ? { ...backend, name: renamed.get(backend.name)! } : backend);
-  return { backends: [...own, ...kept], renamed };
+  return { backends: [...own, ...kept], renamed, kept: keptNames };
 }
 
 function stdioRulesUnenforceable(permissions: RuntimeMcpServer["tool_permissions"]): boolean {
@@ -124,7 +163,10 @@ interface Admission {
   identity: string;
   /** The open gateway's organization backends and the checkout its This
    * computer servers are read for, so a This computer change reaches it. */
-  gateway?: { organization: OrganizationServers; repoRoot: string };
+  gateway?: { organization: OrganizationServers; repoRoot: string; organizationId: string;
+    delivered: DeliveredServers;
+    /** The organization's servers this gateway runs now, by name: their control-plane id and URL. */
+    running: DeliveredServers };
 }
 
 /** Organisation definitions and per-user authorizations come only from the
@@ -167,7 +209,7 @@ export class OrganizationMcpRuntime {
         // The agent starts a command server itself, so Zeros can't hold or
         // hide one of its calls here yet: rather than run tools set to Off
         // or Ask, this chat goes without that server.
-        if (stdioRulesUnenforceable(server.tool_permissions)) {
+        if (stdioRulesUnenforceable(server.tool_permissions) || stdioRulesUnenforceable(server.member_tool_permissions)) {
           console.warn(`[mcp] "${server.name}" has tool rules this computer can't apply to a command server yet; starting without it.`);
           continue;
         }
@@ -184,10 +226,13 @@ export class OrganizationMcpRuntime {
         });
       } else {
         const toolPermissions = gatewayToolPermissionsFromCloud(server.tool_permissions);
+        // U9: the person's own rules for this server, applied beside the admin's.
+        const memberToolPermissions = gatewayToolPermissionsFromCloud(server.member_tool_permissions);
         backends.push({ name: server.name, transport: server.transport, url: server.url,
           auth: server.auth === "oauth" ? "oauth" : "header", source: "user",
           disabledTools: server.disabled_tools,
           ...(toolPermissions ? { toolPermissions } : {}),
+          ...(memberToolPermissions ? { memberToolPermissions } : {}),
           authorizationKey: JSON.stringify([generation, resolved.accountId, admission.id, createHash("sha256").update(JSON.stringify(server)).digest("hex")]),
           authorization: async (force, signal) => {
             if (!current()) throw new Error("The MCP account or workspace changed. Reopen the session.");
@@ -203,10 +248,12 @@ export class OrganizationMcpRuntime {
     // Every organization sign-in server is kept, so one whose name This
     // computer frees later can join the open gateway.
     const organization: OrganizationServers = { backends, direct: servers.map(server => server.name), bothRun };
-    const { backends: gateway, renamed } = withLocalBackends(organization, local);
+    const { backends: gateway, renamed, kept } = withLocalBackends(organization, local);
     if (gateway.length) {
       const endpoint = await this.deps.gateway(key, gateway);
-      admission.gateway = { organization, repoRoot: workspace.repoRoot };
+      const delivered = deliveredServers(resolved.servers);
+      admission.gateway = { organization, repoRoot: workspace.repoRoot, organizationId: workspace.organizationId,
+        delivered, running: runningServers(delivered, kept) };
       servers.unshift(gatewayRegistration(endpoint, variables));
     } else { admission.gateway = undefined; await this.deps.removeGateway(key); }
     if (!current()) { await this.deps.removeGateway(key); throw new Error("The MCP account or workspace changed. Try again."); }
@@ -223,6 +270,10 @@ export class OrganizationMcpRuntime {
       }
     }
     delivery.labels = labels;
+    const delivered = new Set(resolved.servers.map(server => server.name.toLowerCase()));
+    const offHere = [...new Set((resolved.omitted ?? []).filter(server => server.reason === "excluded" && !delivered.has(server.name.toLowerCase()))
+      .map(server => server.name))];
+    if (offHere.length) delivery.offHere = offHere;
     return servers;
   }
   /** After This computer's servers or sign-ins change, re-read them for each
@@ -236,9 +287,31 @@ export class OrganizationMcpRuntime {
       try {
         const servers = await local(open.repoRoot);
         if (this.admissions.get(workspaceId) !== admission || admission.gateway !== open || admission.controller.signal.aborted) continue;
-        await this.deps.gateway(`organization:${workspaceId}`, withLocalBackends(open.organization, servers).backends, force);
+        const { backends, kept } = withLocalBackends(open.organization, servers);
+        await this.deps.gateway(`organization:${workspaceId}`, backends, force);
+        if (admission.gateway === open) open.running = runningServers(open.delivered, kept);
       } catch { /* A failed refresh is reported by that chat's next operation. */ }
     }
+  }
+  /** Each organization and Myself server an open gateway runs, as it runs
+   * now. One that several workspaces run reports its worst state, so it
+   * reads as working only where it works for each. */
+  statuses(): OrganizationMcpStatus[] {
+    const merged = new Map<string, OrganizationMcpStatus>();
+    for (const [workspaceId, admission] of this.admissions) {
+      const open = admission.gateway;
+      if (!open || admission.controller.signal.aborted) continue;
+      for (const status of this.deps.statuses?.(`organization:${workspaceId}`) ?? []) {
+        const server = open.running.get(status.name);
+        if (!server || server.url !== status.url) continue;
+        const entry: OrganizationMcpStatus = { organizationId: open.organizationId, id: server.id, state: status.state, toolCount: status.toolCount,
+          ...(status.detail ? { detail: status.detail } : {}), ...(status.reason ? { reason: status.reason } : {}) };
+        const key = `${open.organizationId}:${server.id}`;
+        const previous = merged.get(key);
+        if (!previous || STATE_RANK[entry.state] > STATE_RANK[previous.state]) merged.set(key, entry);
+      }
+    }
+    return [...merged.values()];
   }
   async remove(workspaceId: string): Promise<void> {
     this.admissions.get(workspaceId)?.controller.abort();

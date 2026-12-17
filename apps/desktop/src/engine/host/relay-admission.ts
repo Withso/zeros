@@ -16,6 +16,7 @@ import { RelayRoutes, type RelayBroker } from "./relay-routes";
 
 type Approval = Pick<RemoteGrant, "repositories" | "expiresAt">;
 interface Options {
+  environment?: "dev" | "staging";
   enabled: boolean;
   db: Database.Database;
   controllers: HostControllers;
@@ -58,8 +59,8 @@ export class HostRelayAdmission {
   constructor(private readonly options: Options) {
     check(options.enabled === true && options.signer.publicKey === options.host.hostKey);
     this.now = options.now ?? Date.now;
-    this.room = { environment: "dev" as const, roomId: encoded(16).parse(options.roomId) };
-    this.routes = new RelayRoutes(options.db, this.room.roomId, options.invitationKey, options.broker, this.now);
+    this.room = { environment: options.environment ?? "dev", roomId: encoded(16).parse(options.roomId) };
+    this.routes = new RelayRoutes(options.db, this.room.roomId, options.invitationKey, options.broker, this.now, this.room.environment);
   }
 
   /** Local owner only. Never written into the authority database. */

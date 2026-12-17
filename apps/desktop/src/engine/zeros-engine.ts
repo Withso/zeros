@@ -15,7 +15,7 @@ import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
-import { allowStoredMcpTool, purgeExpiredMcpServers } from "./settings/mcp-local-saves";
+import { allowStoredMcpTool, purgeExpiredMcpServers, recordStoredMcpCheck } from "./settings/mcp-local-saves";
 import { McpGatewayCallers } from "./agents/gateway/callers";
 import { probeMcpServer } from "./agents/gateway/probe";
 import { claudeOrganizationStartupCode } from "@zeros/protocol/claude-startup-notice";
@@ -864,6 +864,7 @@ export class ZerosEngine {
       return { url: gateway.url, authorization: gateway.authorization };
     },
     removeGateway: key => this.scopedMcpGateways.remove(key),
+    statuses: key => this.scopedMcpGateways.statuses(key),
   });
   private readonly vaultConfirmation = new McpVaultConfirmation(line => {
     const fd = Number(process.env.ZEROS_CONTROL_FD);
@@ -1303,8 +1304,14 @@ export class ZerosEngine {
       if (this.mcpProbes.size >= 4) throw new Error("Wait for the current connection checks to finish.");
       const secrets = mcpSaveInputSchema.shape.secrets.parse(changes) ?? {};
       const abort = new AbortController(); this.mcpProbes.set(id, abort);
-      try { return await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal); }
-      finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
+      try {
+        const result = await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal);
+        // A saved server's check outlives a restart (zeros.db); a cancelled one is no answer.
+        if (!abort.signal.aborted) {
+          try { recordStoredMcpCheck(server, secrets, root, result); } catch (error) { console.warn("[mcp] could not keep a connection check", error); }
+        }
+        return result;
+      } finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
     });
     this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({
@@ -1327,6 +1334,7 @@ export class ZerosEngine {
     });
     this.workspace.setGatewayErrorAccessor(() => this.gatewayError);
     this.workspace.setMcpServerLogs(() => this.mcpServerLogs.list());
+    this.workspace.setMcpOrganizationStatus(() => this.organizationMcp.statuses());
     this.workspace.setGatewayHeaderSecretSetter((url, name, value) =>
       this.setMcpHeaderSecret(url, name, value),
     );

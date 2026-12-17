@@ -409,6 +409,19 @@ database("execution material ownership and pins", () => {
       expect(await configuration()).not.toHaveProperty("mcpKeepRunning");
     });
 
+    it("names a server its creator's Used in leaves out of the repository, by name, to a worker that lists it (U6)", async () => {
+      const { mcp, shared } = await setup();
+      const kept = await shared("kept"), excluded = await shared("Notion"), off = await shared("off");
+      await mcp.setUsedIn(f.organizationId, f.creator.id, excluded, { repository: "example/project", used: false });
+      // Turned off for yourself is not off for this repository.
+      await mcp.setUse(f.organizationId, f.creator.id, off, { use: false });
+      const response = await f.worker("config", undefined, { method: "GET", features: `${features()},mcp-off-here-v1` });
+      const config = (await response.json()).config as { mcpServers?: { id: string }[]; mcpOffHere?: string[] };
+      expect(config.mcpServers!.map(server => server.id)).toEqual([kept]);
+      expect(config.mcpOffHere).toEqual(["Notion"]);
+      expect(await configuration()).not.toHaveProperty("mcpOffHere");
+    });
+
     it("refuses a kept server once an admin turns it off", async () => {
       const { mcp, shared } = await setup();
       const id = await shared("service");

@@ -558,7 +558,7 @@ function Harness() {
   const activeChatId = useWorkspaceStore((state) => state.activeChatId);
   const drafts = useWorkspaceStore((state) => state.chatComposerDrafts);
   const pendingAutoSend = useWorkspaceStore((state) => state.pendingAutoSend);
-  const parked = useWorkspaceStore((state) => state.parkedFirstTurns);
+  const parked = useWorkspaceStore((state) => state.parkedTurns);
   const pendingValidation = useWorkspaceStore(
     (state) => state.pendingWorkspaceValidationFolder,
   );

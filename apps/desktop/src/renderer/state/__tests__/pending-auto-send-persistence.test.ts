@@ -58,6 +58,10 @@ function draft(text: string) {
   return { text, attachments: [], json: null };
 }
 
+function row(id: string, text: string) {
+  return { id, ...draft(text) };
+}
+
 function stateWith(
   chats: Record<string, ReturnType<typeof draft>>,
   pendingAutoSend: Record<string, number>,
@@ -146,16 +150,17 @@ describe("pending auto-send persistence", () => {
     expect(loaded.autoSend).toEqual({});
   });
 
-  it("writes the parked turn with its arm, not as the composer draft", () => {
+  it("writes the parked rows in order with their arm, not as the composer draft", () => {
     const { store } = installStorage();
     persistDraftsNow({
       chatComposerDrafts: { "chat-1": draft("the next message") },
       editComposerDrafts: {},
       pendingAutoSend: { "chat-1": 500 },
-      parkedFirstTurns: { "chat-1": draft("the message I queued") },
+      parkedTurns: { "chat-1": [row("a", "the message I queued"), row("b", "and the one after it")] },
     } as unknown as WorkspaceState);
     const written = JSON.parse(store.get(KEY)!);
-    expect(written.parked["chat-1"].text).toBe("the message I queued");
+    expect(written.parked["chat-1"]).toEqual([row("a", "the message I queued"), row("b", "and the one after it")]);
+    expect(loadPersistedDrafts().parked["chat-1"]).toEqual([row("a", "the message I queued"), row("b", "and the one after it")]);
     expect(written.chats["chat-1"].text).toBe("the next message");
     expect(written.autoSend).toEqual({ "chat-1": 500 });
   });
@@ -171,9 +176,24 @@ describe("pending auto-send persistence", () => {
       autoSend: { fresh: 10_000_000 - 2_000, stale: 10_000_000 - PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS - 1 },
     }));
     const loaded = loadPersistedDrafts();
-    expect(loaded.parked).toEqual({ fresh: draft("send me when ready") });
+    expect(loaded.parked).toEqual({ fresh: [row("restored-0", "send me when ready")] });
     expect(Object.keys(loaded.chats).sort()).toEqual(["stale", "typed"]);
     expect(recoverPendingAutoSend(loaded, 10_000_000)).toEqual({ fresh: 10_000_000 - 2_000 });
+  });
+
+  it("reads the single parked turn an earlier build wrote as one row, and keeps the composer draft", () => {
+    const { store } = installStorage();
+    vi.setSystemTime(10_000_000);
+    store.set(KEY, JSON.stringify({
+      chats: { "chat-1": draft("the next message") },
+      edits: {},
+      autoSend: { "chat-1": 10_000_000 - 2_000 },
+      parked: { "chat-1": draft("the message I queued"), empty: [], broken: { text: 3 } },
+    }));
+    const loaded = loadPersistedDrafts();
+    expect(loaded.parked).toEqual({ "chat-1": [row("restored-0", "the message I queued")] });
+    expect(loaded.chats["chat-1"].text).toBe("the next message");
+    expect(recoverPendingAutoSend(loaded, 10_000_000)).toEqual({ "chat-1": 10_000_000 - 2_000 });
   });
 
   it("ignores malformed intent entries instead of failing the boot read", () => {
@@ -200,7 +220,7 @@ describe("recoverPendingAutoSend", () => {
       recoverPendingAutoSend(
         {
           chats: {},
-          parked: { "chat-1": draft("send me when ready") },
+          parked: { "chat-1": [row("a", "send me when ready")] },
           edits: {},
           autoSend: { "chat-1": now - 2_000 },
         },
@@ -223,7 +243,7 @@ describe("recoverPendingAutoSend", () => {
       recoverPendingAutoSend(
         {
           chats: {},
-          parked: { "chat-1": draft("   ") },
+          parked: { "chat-1": [row("a", "   ")] },
           edits: {},
           autoSend: { "chat-1": now - 2_000 },
         },
@@ -243,7 +263,7 @@ describe("recoverPendingAutoSend", () => {
       recoverPendingAutoSend(
         {
           chats: {},
-          parked: { "chat-1": attachmentOnly },
+          parked: { "chat-1": [{ id: "a", ...attachmentOnly }] },
           edits: {},
           autoSend: { "chat-1": now - 2_000 },
         },
@@ -260,7 +280,7 @@ describe("recoverPendingAutoSend", () => {
       recoverPendingAutoSend(
         {
           chats: {},
-          parked: { "chat-1": draft("yesterday's idea") },
+          parked: { "chat-1": [row("a", "yesterday's idea")] },
           edits: {},
           autoSend: {
             "chat-1": now - PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS - 1,
@@ -278,7 +298,7 @@ describe("recoverPendingAutoSend", () => {
       recoverPendingAutoSend(
         {
           chats: {},
-          parked: { "chat-1": draft("hello") },
+          parked: { "chat-1": [row("a", "hello")] },
           edits: {},
           autoSend: {
             "chat-1": now + PENDING_AUTO_SEND_RECOVERY_MAX_AGE_MS + 1,
@@ -297,9 +317,9 @@ describe("recoverPendingAutoSend", () => {
         {
           chats: {},
           parked: {
-            fresh: draft("keep me"),
-            stale: draft("too old"),
-            gone: draft(""),
+            fresh: [row("a", "keep me")],
+            stale: [row("a", "too old")],
+            gone: [row("a", "")],
           },
           edits: {},
           autoSend: {

@@ -1,4 +1,5 @@
 // Local source harness only. No invitation field chooses a network endpoint.
+import { relayEndpoint, type TestRelayTarget } from "./relay-target";
 import { randomUUID } from "node:crypto";
 import { RemoteDeviceNameSchema, type RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { introduce, answerChallenge } from "@zeros/protocol/relay/admission";
@@ -12,9 +13,8 @@ import type { DeviceKeySealing, PairingKeys } from "./controller-identity";
 import { PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import { latestRelayCertificate, openDevRelay, relaySend, type RelayConnection } from "./relay-carrier";
 
-export interface Options {
+export interface Options extends TestRelayTarget {
   enabled: boolean;
-  port: number;
   keys: PairingKeys;
   store: PairedHostStore;
   sealing: DeviceKeySealing;
@@ -91,7 +91,7 @@ export class DevRelayInvitations {
       if (input.pendingAlias !== undefined && (host || pending?.carrier !== "relay")) return failure("not-pending");
       const previous = host ?? pending;
       const prior = previous?.carriers.relay;
-      const invite = openInvitation(input.invitation, { roomId, environment: "dev" }, prior?.certificate, Date.now(), previous);
+      const invite = openInvitation(input.invitation, { roomId, environment: relayEndpoint(this.options).environment }, prior?.certificate, Date.now(), previous);
       if (invite.mode === "reentry") {
         if (!previous || prior?.roomId !== invite.roomId) return failure("not-paired");
         return await this.run(input, previous, invite);
@@ -175,11 +175,11 @@ export class DevRelayInvitations {
     record: Pairing, signer: RemoteDeviceSigner, invite: Invitation, input: RelayConfirmation,
     signal: AbortSignal, current: () => boolean, claiming: () => void,
   ): Promise<PairOutcome> {
-    const { enabled, port, store, sealing } = this.options;
+    const { enabled, port, staging, store, sealing } = this.options;
     const { hostId, profileId, hostKey, controllerKey, label, pairingAlias } = record;
     const { roomId, pass, invitationId, secret } = invite;
     const pin = { hostId, profileId, hostKey };
-    const opts = { enabled, port, roomId, certificate: invite.certificate, pin, pass, signal,
+    const opts = { enabled, port, staging, roomId, certificate: invite.certificate, pin, pass, signal,
       mayAct: () => current() && !input.signal?.aborted };
     opts.certificate = await latestRelayCertificate(opts);
     const reader = new PairReader();
@@ -191,7 +191,7 @@ export class DevRelayInvitations {
       relaySend(link, intro);
       const challenge = await reader.wait(link);
       check(opts.mayAct() && !link.closed);
-      const { transcript, frame } = answerChallenge(link.channel, { roomId, environment: "dev" },
+      const { transcript, frame } = answerChallenge(link.channel, { roomId, environment: relayEndpoint(this.options).environment },
         opts.certificate.generation, pin, signer, identity, intro, challenge);
       claiming();
       relaySend(link, frame);

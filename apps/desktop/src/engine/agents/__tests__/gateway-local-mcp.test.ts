@@ -215,6 +215,22 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     await organization.reset();
   });
 
+  it("keeps the organization's and Myself servers Used in leaves out of the repository for the chat's Tools list (U6)", async () => {
+    const { gateway, host, organization } = fixture();
+    host.resolve.mockResolvedValue({ accountId: "account", servers: DELIVERED,
+      omitted: [{ id: "55555555-5555-4555-8555-555555555555", name: "Notion", reason: "excluded" }] } as never);
+    const owned = workspace("ws_off_here", ORG_A);
+    const personal = workspace("ws_personal_off_here", null);
+    const internal = gateway as unknown as { executionMcpOffHere: Map<string, readonly string[]>;
+      resolveSessionMcp: (...args: unknown[]) => Promise<McpServerRegistration[]> };
+    await internal.resolveSessionMcp("codex", owned.path, owned.repoRoot, {}, owned.id, undefined, [], "exec-org");
+    expect(internal.executionMcpOffHere.get("exec-org")).toEqual(["Notion"]);
+    // A Local workspace this Mac owns reads only This computer's Used in.
+    await internal.resolveSessionMcp("codex", personal.path, personal.repoRoot, {}, personal.id, undefined, [], "exec-personal");
+    expect(internal.executionMcpOffHere.has("exec-personal")).toBe(false);
+    await organization.reset();
+  });
+
   it("drops the organization's and Myself server of a name turned off on This computer", async () => {
     const { organizationGateways, resolve, organization } = fixture();
     writeSettings(`${USER_SETTINGS}

@@ -123,6 +123,11 @@ export function buildMcpElicitationQuestion(
     request.mode === "url"
       ? [buildUrlQuestion(request)]
       : buildFormQuestions(request);
+  // A form whose every field the card can show as a labelled field
+  // (Cust-MCP-Chat #4); URL and unsupported requests keep the question card.
+  const server = boundedRequesterName(request);
+  const message = boundedNonEmpty(request.message, MAX_MCP_COPY_CHARS);
+  const form = questions.length > 0 && questions.every((question) => question.mcpField);
   return {
     sessionId: options.sessionId as never,
     questionId: options.questionId,
@@ -135,6 +140,9 @@ export function buildMcpElicitationQuestion(
       ? { expiresAt: options.expiresAt }
       : {}),
     questions,
+    ...(form
+      ? { mcpForm: { ...(server ? { server } : {}), ...(message ? { message } : {}) } }
+      : {}),
   };
 }
 
@@ -525,6 +533,7 @@ function buildFormQuestions(
       id: key,
       prompt,
       header: requester,
+      mcpField: { label: title, ...(description ? { description } : {}) },
       multiSelect: isArray,
       options,
       allowOther: freeText,

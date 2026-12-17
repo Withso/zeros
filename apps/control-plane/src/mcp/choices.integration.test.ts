@@ -74,7 +74,7 @@ d("organization MCP member choices", () => {
   describe("member turn-off (D5)", () => {
     it("turns a shared server off for one member only, in every repository, and back on", async () => {
       const id = await shared();
-      expect(await store.setUse(org, member, id, { use: false })).toEqual({ use: false, required: false, usedIn: { excluded: [] }, accountRepositories: [] });
+      expect(await store.setUse(org, member, id, { use: false })).toEqual({ use: false, required: false, usedIn: { excluded: [], included: [], newRepositories: true }, accountRepositories: [] });
       expect(await ids(member, "org/a")).toEqual([]);
       expect(await ids(member, "org/b")).toEqual([]);
       expect(await ids(other, "org/a")).toEqual([id]);
@@ -130,14 +130,14 @@ d("organization MCP member choices", () => {
   describe("Used in exclusions (D45)", () => {
     it("excludes a shared server from repository A and keeps it in B, for every member, Local and cloud", async () => {
       const id = await shared();
-      expect(await store.setUsedIn(org, admin, id, { repository: "Org/A", used: false })).toEqual({ use: true, required: false, usedIn: { excluded: ["org/a"] }, accountRepositories: [] });
+      expect(await store.setUsedIn(org, admin, id, { repository: "Org/A", used: false })).toEqual({ use: true, required: false, usedIn: { excluded: ["org/a"], included: [], newRepositories: true }, accountRepositories: [] });
       for (const user of [admin, member]) {
         expect(await ids(user, "org/a")).toEqual([]);
         expect(await ids(user, "org/b")).toEqual([id]);
         expect(await ids(user, "org/a", { repositoryId: "42" })).toEqual([]);
         expect(await ids(user, "org/b", { repositoryId: "43" })).toEqual([id]);
       }
-      expect((await listed(member, id)).usedIn).toEqual({ excluded: ["org/a"] });
+      expect((await listed(member, id)).usedIn).toEqual({ excluded: ["org/a"], included: [], newRepositories: true });
       expect((await pool.query("SELECT repository,repository_id::text FROM organization_mcp_repository_exclusions")).rows).toEqual([{ repository: "org/a", repository_id: "42" }]);
       await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
       expect(await ids(member, "org/a")).toEqual([id]);
@@ -175,7 +175,7 @@ d("organization MCP member choices", () => {
       await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
       expect(await ids(member, "org/renamed")).toEqual([]);
       expect(await ids(member, "org/a")).toEqual([]);
-      expect((await listed(member, id)).usedIn).toEqual({ excluded: ["org/a"] });
+      expect((await listed(member, id)).usedIn).toEqual({ excluded: ["org/a"], included: [], newRepositories: true });
       await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
       expect(await ids(member, "org/a")).toEqual([id]);
       expect(await ids(member, "org/a", { repositoryId: "99" })).toEqual([id]);
@@ -189,7 +189,7 @@ d("organization MCP member choices", () => {
       await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
       catalog = [];
       await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
-      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [] });
+      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [], included: [], newRepositories: true });
     });
     it("includes a renamed repository again by its new name once it is no longer available", async () => {
       const id = await shared(), scoped = await shared({ ...tools, name: "scoped" }, "org/a");
@@ -199,7 +199,113 @@ d("organization MCP member choices", () => {
       await store.put(org, admin, scoped, { kind: "mcp", owner: "organization", repository: "org/renamed", expectedRevision: 1, config: { ...tools, name: "scoped" } });
       catalog = [];
       await store.setUsedIn(org, admin, id, { repository: "org/renamed", used: true });
-      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [] });
+      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [], included: [], newRepositories: true });
+    });
+  });
+
+  describe("Used in: new repositories (Cust-MCP-Repos #1)", () => {
+    it("keeps a shared server in the repositories listed as used and out of ones added later, Local and cloud, and back", async () => {
+      const id = await shared();
+      await store.setUsedIn(org, admin, id, { repository: "org/b", used: false });
+      expect(await store.setUsedIn(org, admin, id, { newRepositories: false, repositories: ["Org/A"] }))
+        .toEqual({ use: true, required: false, usedIn: { excluded: ["org/b"], included: ["org/a"], newRepositories: false }, accountRepositories: [] });
+      // The inclusion records the admitted repository's ID.
+      expect((await pool.query("SELECT repository,repository_id::text FROM organization_mcp_repository_inclusions")).rows).toEqual([{ repository: "org/a", repository_id: "42" }]);
+      for (const user of [admin, member]) {
+        expect(await ids(user, "org/a")).toEqual([id]);
+        expect(await ids(user, "org/a", { repositoryId: "42" })).toEqual([id]);
+        expect(await ids(user, "org/b")).toEqual([]);
+      }
+      // A repository added later leaves it out, Local and cloud, and resolve names why.
+      catalog = [...catalog, { repository: "org/c", repositoryId: "44" }];
+      expect(await ids(member, "org/c")).toEqual([]);
+      expect(await ids(member, "org/c", { repositoryId: "44" })).toEqual([]);
+      expect((await store.resolution(org, member, "org/c")).omitted).toEqual([{ id, name: "tools", reason: "excluded" }]);
+      expect((await listed(member, id)).usedIn).toEqual({ excluded: ["org/b"], included: ["org/a"], newRepositories: false });
+      // Choosing it there includes it; leaving one out again names it no more.
+      await store.setUsedIn(org, admin, id, { repository: "org/c", used: true });
+      expect(await ids(member, "org/c")).toEqual([id]);
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect((await listed(admin, id)).usedIn).toEqual({ excluded: ["org/a", "org/b"], included: ["org/c"], newRepositories: false });
+      // New repositories on again: every repository but the excluded ones.
+      catalog = [...catalog, { repository: "org/d", repositoryId: "45" }];
+      expect((await store.setUsedIn(org, admin, id, { newRepositories: true })).usedIn).toEqual({ excluded: ["org/a", "org/b"], included: [], newRepositories: true });
+      expect(await ids(member, "org/d")).toEqual([id]);
+      expect(await ids(member, "org/c")).toEqual([id]);
+      expect(await ids(member, "org/a")).toEqual([]);
+    });
+
+    it("keeps an inclusion through a rename by its ID, and one without an ID by its name", async () => {
+      const id = await shared();
+      await store.setUsedIn(org, admin, id, { newRepositories: false, repositories: ["org/a", "other/x"] });
+      expect((await pool.query("SELECT repository,repository_id::text AS id FROM organization_mcp_repository_inclusions ORDER BY repository")).rows)
+        .toEqual([{ repository: "org/a", id: "42" }, { repository: "other/x", id: null }]);
+      catalog = [{ repository: "org/renamed", repositoryId: "42" }, { repository: "org/a", repositoryId: "99" }, { repository: "other/x", repositoryId: "7" }];
+      expect(await ids(member, "org/renamed")).toEqual([id]);
+      expect(await ids(member, "org/renamed", { repositoryId: "42" })).toEqual([id]);
+      // A different repository that took the name is new.
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect(await ids(member, "org/a", { repositoryId: "99" })).toEqual([]);
+      expect(await ids(member, "other/x")).toEqual([id]);
+      expect(await ids(member, "other/x", { repositoryId: "7" })).toEqual([id]);
+    });
+
+    it("lets only those who can edit it change it, for shared and personal servers, and not for a repository's own server", async () => {
+      const id = await shared();
+      await expect(store.setUsedIn(org, member, id, { newRepositories: false, repositories: [] })).rejects.toMatchObject({ status: 403 });
+      const mine = randomUUID();
+      await store.put(org, member, mine, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: tools });
+      await store.setUsedIn(org, member, mine, { newRepositories: false, repositories: [] });
+      expect(await ids(member, "org/a")).toEqual([]);
+      await expect(store.setUsedIn(org, admin, mine, { newRepositories: true })).rejects.toMatchObject({ status: 404 });
+      const scoped = await shared({ ...tools, name: "scoped" }, "org/a");
+      await expect(store.setUsedIn(org, admin, scoped, { newRepositories: false })).rejects.toMatchObject({ status: 422 });
+      await expect(store.setUsedIn(org, admin, id, { newRepositories: "off" })).rejects.toMatchObject({ status: 422 });
+      await expect(store.setUsedIn(org, admin, id, { newRepositories: false, repositories: ["not a repository"] })).rejects.toMatchObject({ status: 422 });
+    });
+
+    it("treats a repeated choice (a retry) as done, keeping the first list", async () => {
+      const id = await shared();
+      await store.setUsedIn(org, admin, id, { newRepositories: false, repositories: ["org/a"] });
+      await store.setUsedIn(org, admin, id, { newRepositories: false, repositories: ["org/b"] });
+      expect((await listed(admin, id)).usedIn.included).toEqual(["org/a"]);
+      await store.setUsedIn(org, admin, id, { newRepositories: true });
+      await store.setUsedIn(org, admin, id, { newRepositories: true });
+      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [], included: [], newRepositories: true });
+    });
+
+    it("comes back with Undo after a remove", async () => {
+      const id = await shared();
+      await store.setUsedIn(org, admin, id, { newRepositories: false, repositories: ["org/a"] });
+      await store.remove(org, admin, id, 1);
+      expect(await ids(member, "org/a")).toEqual([]);
+      await store.restore(org, admin, id);
+      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [], included: ["org/a"], newRepositories: false });
+      expect(await ids(member, "org/a")).toEqual([id]);
+      expect(await ids(member, "org/b")).toEqual([]);
+    });
+
+    it("comes back with Undo when a replica released before 0328 removes and restores", async () => {
+      const id = await shared();
+      await store.setUsedIn(org, admin, id, { newRepositories: false, repositories: ["org/a"] });
+      // The older replica's Remove names neither new column.
+      await pool.query(`INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server,exclusions,required,removed_by)
+        SELECT e.id,e.org_id,e.owner_user_id,to_jsonb(e),'[]'::jsonb,false,$2::uuid FROM organization_extensions e WHERE e.id=$1`, [id, admin]);
+      const server = (await pool.query("SELECT server FROM organization_mcp_removed WHERE id=$1", [id])).rows[0].server;
+      await pool.query("DELETE FROM organization_extensions WHERE id=$1", [id]);
+      expect((await pool.query("SELECT new_repositories_off,jsonb_array_length(inclusions) AS n FROM organization_mcp_removed WHERE id=$1", [id])).rows[0])
+        .toEqual({ new_repositories_off: true, n: 1 });
+      // Its Undo puts the server back and deletes the snapshot.
+      await pool.query(`INSERT INTO organization_extensions SELECT * FROM jsonb_populate_record(NULL::organization_extensions, $1::jsonb)`, [server]);
+      await pool.query("DELETE FROM organization_mcp_removed WHERE id=$1", [id]);
+      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [], included: ["org/a"], newRepositories: false });
+      // A purge leaves nothing behind.
+      const other = await shared({ ...tools, name: "other" });
+      await store.setUsedIn(org, admin, other, { newRepositories: false, repositories: ["org/a"] });
+      await store.remove(org, admin, other, 1);
+      await pool.query("DELETE FROM organization_mcp_removed WHERE id=$1", [other]);
+      expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_new_repositories_off WHERE extension_id=$1", [other])).rows[0].n).toBe(0);
     });
   });
 
@@ -294,7 +400,7 @@ d("organization MCP member choices", () => {
       // The sign-in is now the second account's; the Default has none.
       await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
       expect(await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second }))
-        .toEqual({ use: true, required: false, usedIn: { excluded: [] }, accountRepositories: [{ repository: "org/a", accountId: second }] });
+        .toEqual({ use: true, required: false, usedIn: { excluded: [], included: [], newRepositories: true }, accountRepositories: [{ repository: "org/a", accountId: second }] });
       expect((await authorize("org/a", id)).headers.Authorization).toBe("Bearer fixture-access");
       expect((await oauth.authorizationForRepository(org, admin, "org/a", id, false, { repositoryId: "42" })).headers.Authorization).toBe("Bearer fixture-access");
       await expect(authorize("org/b", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
@@ -461,17 +567,21 @@ d("organization MCP member choices", () => {
       expect(await (await request("PUT", `/${id}/mcp/use`, { use: false })).json()).toMatchObject({ use: false });
       expect(await (await request("PUT", `/${id}/mcp/used-in`, { repository: "org/b", used: false })).json()).toMatchObject({ usedIn: { excluded: ["org/b"] } });
       expect(await (await request("PUT", `/${id}/mcp/account-repositories`, { repository: "org/a", accountId: account })).json())
-        .toEqual({ use: false, required: false, usedIn: { excluded: ["org/b"] }, accountRepositories: [{ repository: "org/a", accountId: account }] });
+        .toEqual({ use: false, required: false, usedIn: { excluded: ["org/b"], included: [], newRepositories: true }, accountRepositories: [{ repository: "org/a", accountId: account }] });
       expect((await request("PUT", `/${id}/mcp/used-in?githubPlacement=elsewhere`, { repository: "org/b", used: true })).status).toBe(422);
       const [extension] = (await (await request("GET", "")).json()).extensions;
       expect(extension).toMatchObject({ id, use: false, usedIn: { excluded: ["org/b"] }, accountRepositories: [{ repository: "org/a", accountId: account }] });
+      // New repositories, through the same route (0328).
+      expect(await (await request("PUT", `/${id}/mcp/used-in?githubPlacement=cloud`, { newRepositories: false, repositories: ["org/a"] })).json())
+        .toMatchObject({ usedIn: { excluded: ["org/b"], included: ["org/a"], newRepositories: false } });
+      expect((await request("PUT", `/${id}/mcp/used-in`, { newRepositories: false, repository: "org/a" })).status).toBe(422);
     });
   });
 
   describe("required servers (D81)", () => {
     it("keeps a required server on for every member, admins included, and refuses turning it off", async () => {
       const id = await shared();
-      expect(await store.setRequired(org, admin, id, { required: true })).toEqual({ use: true, required: true, usedIn: { excluded: [] }, accountRepositories: [] });
+      expect(await store.setRequired(org, admin, id, { required: true })).toEqual({ use: true, required: true, usedIn: { excluded: [], included: [], newRepositories: true }, accountRepositories: [] });
       for (const user of [member, admin])
         await expect(store.setUse(org, user, id, { use: false })).rejects.toMatchObject({ status: 409, code: "mcp_server_required" });
       expect((await store.setUse(org, member, id, { use: true })).use).toBe(true);

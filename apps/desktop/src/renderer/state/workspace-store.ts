@@ -51,6 +51,7 @@ import {
   schedulePersistDrafts,
 } from "./persist-composer-drafts";
 import { composerDraftHasPayload } from "./composer-draft-payload";
+import { MAX_PARKED_TURNS, newParkedTurnId } from "./parked-turns";
 import { subscribeToLiveChatDrafts, liveChatDraftEntries } from "../features/agent/composer-live-drafts";
 import { liveEditDraftEntries, subscribeToLiveEditDrafts, pruneLiveEditDrafts } from "../features/agent/edit-live-drafts";
 import { onNativeBeforeQuit } from "../platform/runtime";
@@ -86,6 +87,7 @@ import type {
   BrowserPickerSelection,
   ChatThread,
   ComposerDraft,
+  ParkedTurn,
   EditDraftStash,
   HomePage,
   PendingChatSubmission,
@@ -294,14 +296,15 @@ export type Action =
   // Auto-send a new chat's first turn once its session is ready. Unlike
   // ENQUEUE_CHAT_SUBMISSION, the turn keeps its editor document, so inline
   // mentions and attachments keep full fidelity. The chat's composer draft, if
-  // it has one, becomes the parked turn.
+  // it has one and no rows wait yet, becomes the first parked row.
   | { type: "REQUEST_AUTO_SEND"; chatId: string }
-  // Disarms only: the parked turn stays as a row until it is sent or removed.
+  // Disarms only: the parked rows stay until they are sent or removed.
   | { type: "CONSUME_AUTO_SEND"; chatId: string }
-  // Parks this exact turn (replacing any parked one) and arms it.
-  | { type: "PARK_FIRST_TURN"; chatId: string; draft: ComposerDraft }
-  // The parked turn was sent, deleted or returned to the composer.
-  | { type: "CLEAR_PARKED_FIRST_TURN"; chatId: string }
+  // Adds this exact message as the chat's last parked row and arms the chat.
+  | { type: "PARK_TURN"; chatId: string; turn: ParkedTurn }
+  // This parked row was sent, deleted or returned to the composer. The last
+  // row takes the arm with it.
+  | { type: "CLEAR_PARKED_TURN"; chatId: string; id: string }
   | { type: "ENQUEUE_COMPOSER_APPEND"; append: PendingComposerAppend }
   | { type: "CONSUME_COMPOSER_APPEND"; id: string }
   | { type: "SET_NEW_AGENT_FOLDER"; folder: string | null }
@@ -554,7 +557,7 @@ const initialState: WorkspaceState = {
   // A reload during workspace setup still sends the first turn the user was
   // shown; recoverPendingAutoSend drops stale or draftless arms.
   pendingAutoSend: recoverPendingAutoSend(persistedDrafts, Date.now()),
-  parkedFirstTurns: persistedDrafts.parked,
+  parkedTurns: persistedDrafts.parked,
   pendingComposerAppend: null,
   // Restored so the Repository panel, topbar, tabs and EmptyComposer agree on the
   // workspace after a reload.
@@ -1433,13 +1436,13 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           ...state.chats.filter(chat => removed(chat.folder)).map(chat => chat.id),
           ...Object.keys(state.chatComposerDrafts).filter(removedChat),
           ...Object.keys(state.pendingAutoSend).filter(removedChat),
-          ...Object.keys(state.parkedFirstTurns).filter(removedChat),
+          ...Object.keys(state.parkedTurns).filter(removedChat),
         ]),
         chats: next.chats.filter(chat => !removed(chat.folder)),
         chatComposerDrafts: removeRecordKeysMatching(next.chatComposerDrafts, removedChat),
         editComposerDrafts: removeRecordKeysMatching(next.editComposerDrafts, key => removedChat(editDraftChatId(key))),
         pendingAutoSend: removeRecordKeysMatching(next.pendingAutoSend, removedChat),
-        parkedFirstTurns: removeRecordKeysMatching(next.parkedFirstTurns, removedChat),
+        parkedTurns: removeRecordKeysMatching(next.parkedTurns, removedChat),
         pendingComposerAppend: next.pendingComposerAppend?.chatId && removedChat(next.pendingComposerAppend.chatId)
           ? null : next.pendingComposerAppend,
         pendingWorkspaceValidationFolder:
@@ -1652,7 +1655,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         chatComposerDrafts: nextDrafts,
         editComposerDrafts: nextEditDrafts,
         pendingAutoSend: removeRecordKey(state.pendingAutoSend, action.id),
-        parkedFirstTurns: removeRecordKey(state.parkedFirstTurns, action.id),
+        parkedTurns: removeRecordKey(state.parkedTurns, action.id),
         workbenchByScope: removeConversationBrowserTabs(
           state.workbenchByScope,
           action.id,
@@ -1879,14 +1882,14 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       // indefinitely.
       if (state.pendingAutoSend[action.chatId] !== undefined || state.retiredDraftChatIds?.includes(action.chatId)) return state;
       // A seeded draft (dispatcher, plan hand-off, reconnect park) leaves the
-      // composer for the queue row; an existing parked turn is simply re-armed.
+      // composer for the queue row; existing parked rows are simply re-armed.
       const draft = state.chatComposerDrafts[action.chatId];
-      const move = !state.parkedFirstTurns[action.chatId] && composerDraftHasPayload(draft);
+      const move = !state.parkedTurns[action.chatId]?.length && composerDraftHasPayload(draft);
       return {
         ...state,
         pendingAutoSend: { ...state.pendingAutoSend, [action.chatId]: Date.now() },
         ...(move ? {
-          parkedFirstTurns: { ...state.parkedFirstTurns, [action.chatId]: draft! },
+          parkedTurns: { ...state.parkedTurns, [action.chatId]: [{ ...draft!, id: newParkedTurnId() }] },
           chatComposerDrafts: removeRecordKey(state.chatComposerDrafts, action.chatId),
         } : {}),
       };
@@ -1897,24 +1900,33 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       delete next[action.chatId];
       return { ...state, pendingAutoSend: next };
     }
-    case "PARK_FIRST_TURN":
+    case "PARK_TURN": {
       if (state.retiredDraftChatIds?.includes(action.chatId)) return state;
+      const rows = state.parkedTurns[action.chatId] ?? [];
+      // The composer refuses a Send past the bound and keeps its text.
+      if (rows.length >= MAX_PARKED_TURNS || rows.some(row => row.id === action.turn.id)) return state;
       return {
         ...state,
         // Keep the original stamp, as REQUEST_AUTO_SEND does.
         pendingAutoSend: state.pendingAutoSend[action.chatId] !== undefined
           ? state.pendingAutoSend
           : { ...state.pendingAutoSend, [action.chatId]: Date.now() },
-        parkedFirstTurns: { ...state.parkedFirstTurns, [action.chatId]: action.draft },
+        parkedTurns: { ...state.parkedTurns, [action.chatId]: [...rows, action.turn] },
         chatComposerDrafts: removeRecordKey(state.chatComposerDrafts, action.chatId),
       };
-    case "CLEAR_PARKED_FIRST_TURN":
-      if (state.parkedFirstTurns[action.chatId] === undefined && state.pendingAutoSend[action.chatId] === undefined) return state;
-      return {
-        ...state,
-        parkedFirstTurns: removeRecordKey(state.parkedFirstTurns, action.chatId),
-        pendingAutoSend: removeRecordKey(state.pendingAutoSend, action.chatId),
-      };
+    }
+    case "CLEAR_PARKED_TURN": {
+      const rows = state.parkedTurns[action.chatId];
+      if (!rows?.some(row => row.id === action.id)) return state;
+      const rest = rows.filter(row => row.id !== action.id);
+      return rest.length > 0
+        ? { ...state, parkedTurns: { ...state.parkedTurns, [action.chatId]: rest } }
+        : {
+            ...state,
+            parkedTurns: removeRecordKey(state.parkedTurns, action.chatId),
+            pendingAutoSend: removeRecordKey(state.pendingAutoSend, action.chatId),
+          };
+    }
     case "SET_NEW_AGENT_FOLDER":
       return { ...state, newAgentFolder: action.folder };
     case "BUMP_PROJECT_GENERATION":
@@ -2621,7 +2633,7 @@ useWorkspaceStore.subscribe((s, prev) => {
   if (s.activeChatId !== prev.activeChatId) {
     setSetting(ACTIVE_CHAT_KEY, s.activeChatId);
   }
-  if (s.pendingAutoSend !== prev.pendingAutoSend || s.parkedFirstTurns !== prev.parkedFirstTurns) {
+  if (s.pendingAutoSend !== prev.pendingAutoSend || s.parkedTurns !== prev.parkedTurns) {
     // Parking, arming and consuming a turn are the transitions the 500 ms
     // draft debounce must not swallow — see persistDraftsNow. The drafts ride
     // the same snapshot, so this also flushes whatever the composer had.
@@ -2719,11 +2731,11 @@ export function usePendingAutoSendAt(
   );
 }
 
-/** This chat's parked first turn, armed or not, or undefined. */
-export function useParkedFirstTurn(
+/** This chat's parked rows in send order, armed or not, or undefined. */
+export function useParkedTurns(
   chatId: string | null | undefined,
-): ComposerDraft | undefined {
-  return useWorkspaceStore((s) => (chatId ? s.parkedFirstTurns[chatId] : undefined));
+): ParkedTurn[] | undefined {
+  return useWorkspaceStore((s) => (chatId ? s.parkedTurns[chatId] : undefined));
 }
 
 /** One-shot append-to-composer hand-off (⌥+click element), or null. */

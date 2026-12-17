@@ -313,6 +313,27 @@ describe("worker MCP gateway", () => {
     await vi.waitFor(() => expect(() => process.kill(child.pid, 0)).toThrow(), { timeout: 3000 });
   });
 
+  it.each(["stdio", "http"])("hands a %s server's output to the sink with its secrets to mask (U11)", async mode => {
+    const socket = createServer(); await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve));
+    const port = (socket.address() as { port: number }).port;
+    await new Promise<void>(resolve => socket.close(() => resolve()));
+    const seen: Array<{ serverId: string; secrets: readonly string[]; text: string[] }> = [];
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), output: (serverId, streams, secrets) => {
+      const record = { serverId, secrets, text: [] as string[] }; seen.push(record);
+      for (const stream of streams) stream.on("data", (chunk: Buffer) => record.text.push(chunk.toString()));
+    } });
+    cleanups.push(() => gateway.dispose());
+    const id = randomUUID();
+    await gateway.configure([{ id, name: "child", transport: "stdio", command: process.execPath,
+      args: [fileURLToPath(new URL("./__fixtures__/server.mjs", import.meta.url)), ...(mode === "http" ? ["http", String(port)] : [])],
+      env: { MCP_TEST_VALUE: "fixture-output-secret" }, ...(mode === "http" ? { listen_url: `http://127.0.0.1:${port}/mcp` } : {}) }]);
+    const [entry] = Object.values(await gateway.providers()), client = new Client({ name: "test-agent", version: "1" }); cleanups.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    await client.listTools();
+    await vi.waitFor(() => expect(seen.flatMap(record => record.text).join("")).toContain("fixture starting with"));
+    expect(seen.every(record => record.serverId === id && record.secrets.includes("fixture-output-secret"))).toBe(true);
+  });
+
   it("redacts repeated values in one pass without expanding its own replacement", async () => {
     const gateway = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => gateway.dispose());
     await gateway.configure([{ id: randomUUID(), name: "redaction", transport: "stdio", command: process.execPath,
@@ -584,7 +605,7 @@ describe("worker MCP gateway tool permissions (B16)", () => {
     expect(denied.isError).toBe(true);
     expect(text(denied)).toMatch(/declined/i);
     expect(remote.calls).toEqual(["read"]);
-    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" } }, expect.any(AbortSignal));
+    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" }, url: remote.url }, expect.any(AbortSignal));
     expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
     expect(remote.calls).toEqual(["read", "write"]);
     await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
@@ -612,6 +633,21 @@ describe("worker MCP gateway tool permissions (B16)", () => {
     expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["read", "write"]);
     expect(text(await client.callTool({ name: "write" }))).toBe("write");
     expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies a member's own rules beside the admin's, the stricter mode winning for each tool (U9)", async () => {
+    const remote = await annotated(), approve = vi.fn<NonNullable<ConstructorParameters<typeof McpGateway>[0]["approve"]>>(async () => "allow");
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    // The admin allows everything but asks before `write`; the member asks before reading and turns `plain` off.
+    // Their Allow for `write` can't loosen the admin's Ask.
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, tools: { write: "ask" } },
+      member_tool_permissions: { v: 1, defaults: { read_only: "ask" }, tools: { plain: "off", write: "allow" } } }]);
+    const client = await connect(gateway, randomUUID());
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["read", "write"]);
+    expect(text(await client.callTool({ name: "read" }))).toBe("read");
+    expect(text(await client.callTool({ name: "write" }))).toBe("write");
+    expect(approve.mock.calls.map(([, request]) => request.tool)).toEqual(["read", "write"]);
+    await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
   });
 
   it("treats a tool it has not listed by the stricter group default", async () => {

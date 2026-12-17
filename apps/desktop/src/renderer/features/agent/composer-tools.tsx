@@ -9,8 +9,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
-import { Blocks, RefreshCw } from "lucide-react";
-import { ComposerToolGroups } from "./composer-tool-groups";
+import { RefreshCw } from "lucide-react";
+import { CustomizeIcon } from "../../shared/ui/customize-icon";
+import { ComposerToolGroups, countedMcpServers } from "./composer-tool-groups";
 import { NativeBrowserAvailability } from "./native-browser-availability";
 import {
   sessionToolGroups,
@@ -23,7 +24,7 @@ import { cloudMcpCache, cloudMcpKey, readCloudMcp } from "../agent-extensions/mc
 import { getTeamStoreState } from "../team/team-store";
 import { cloudOrganizationFor } from "../team/cloud-owner";
 import { desktopOrganizationChoices } from "../team/personal-organization";
-import { mcpOwnerNames } from "./composer-tool-owners";
+import { mcpOwnerNames, mcpRowUrls } from "./composer-tool-owners";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import {
   Popover,
@@ -151,6 +152,17 @@ function ToolsPopover({
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
     return mcpOwnerNames(entries, cloudList.data, organizationName);
   }, [read.data, cloudList.data, cloudOrganizationId]);
+  const serverUrls = useMemo(() => {
+    if (!cloudList.data || !read.data) return undefined;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return mcpRowUrls(entries, cloudList.data);
+  }, [read.data, cloudList.data]);
+  // The trigger's name counts the servers this chat gets once a read has listed them.
+  const serverCount = useMemo(() => {
+    if (!read.data) return null;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return countedMcpServers(entries);
+  }, [read.data]);
   const refreshTools = read.refresh;
   useEffect(() => {
     if (concealed) setOpen(false);
@@ -234,13 +246,13 @@ function ToolsPopover({
           <IconButton
             type="button"
             size="standard"
-            label="Tools"
+            label={serverCount ? `Tools, ${serverCount} ${serverCount === 1 ? "MCP server" : "MCP servers"}` : "Tools"}
             data-composer-tools-trigger=""
             ref={trigger}
             onPointerEnter={warm}
             onFocus={warm}
           >
-            <Blocks className="size-4" />
+            <CustomizeIcon />
           </IconButton>
         </PopoverTrigger>
       </Tooltip>
@@ -270,9 +282,9 @@ function ToolsPopover({
           escaped.current = false;
         }}
       >
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <h2 id={titleId} className="text-fg1 text-xs leading-4.5 font-medium">
-            Tools
+        <div className="mb-1 flex items-center justify-between gap-2 pl-1.5">
+          <h2 id={titleId} className="text-fg3 text-xs leading-4.5">
+            MCP servers in this chat
           </h2>
           <IconButton
             type="button"
@@ -333,6 +345,7 @@ function ToolsPopover({
             authFailed={authState?.key === key && authState.error ? (authState.toolId ?? null) : null}
             onAuthenticate={authenticate}
             displayNames={displayNames}
+            serverUrls={serverUrls}
           />
         )}
         {(read.error || authError) && (
@@ -344,18 +357,21 @@ function ToolsPopover({
           </p>
         )}
         {onManageMcp && (
+          <div className="border-border1 mt-1 border-t pt-1">
           <Button
             type="button"
             variant="ghost"
-            className="mt-2 w-full justify-start"
+            className="w-full justify-start"
             data-composer-tools-manage=""
             onClick={() => {
               setOpen(false);
               onManageMcp();
             }}
           >
+            <CustomizeIcon />
             Manage in Customize
           </Button>
+          </div>
         )}
       </PopoverContent>
     </Popover>

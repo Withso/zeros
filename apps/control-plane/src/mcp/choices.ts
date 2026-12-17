@@ -9,8 +9,12 @@ export interface McpChoices {
   /** An organization admin requires this shared server: members cannot turn
    * it off for themselves (D81). Always false for a personal server. */
   required: boolean;
-  /** Repositories this server is not used in, for everyone it reaches (D45). */
-  usedIn: { excluded: string[] };
+  /** Repositories this server is not used in, for everyone it reaches (D45).
+   * `newRepositories` (migration 0328): false when it is used only in the
+   * repositories `included` names, so a repository added later starts
+   * without it; an exclusion still wins. `included` is empty while true.
+   * Clients in the field parse `usedIn` loosely and ignore both. */
+  usedIn: { excluded: string[]; included: string[]; newRepositories: boolean };
   /** The caller's account for a repository; any other repository uses the Default account (D21, D22). */
   accountRepositories: { repository: string; accountId: string }[];
   /** D57, sent only while MCP_BOTH_RUN is on: the caller's own copy of this
@@ -42,10 +46,21 @@ export const mcpRepositoryChoiceTarget = (row: string, name: string, id: string,
   `(CASE WHEN ${id}::bigint IS NOT NULL THEN ${row}.repository_id=${id}::bigint OR (${row}.repository_id IS NULL AND ${row}.repository=${name})
     ELSE ${row}.repository=${name} OR ${row}.repository_id=ANY(${recorded}::bigint[]) END)`;
 
+/** The choices of a server nobody has made any about. */
+export const noMcpChoices = (): McpChoices => ({ use: true, required: false, usedIn: { excluded: [], included: [], newRepositories: true }, accountRepositories: [] });
+
+/** Whether a server is left out of the repository `$name` with GitHub ID `$id`
+ * by Used in: excluded there, or new repositories are off (0328) and no
+ * inclusion names it. `$server` is the server's ID. */
+export const mcpExcludedIn = (server: string, name: string, id: string) =>
+  `(EXISTS(SELECT 1 FROM organization_mcp_repository_exclusions x WHERE x.extension_id=${server} AND ${mcpRepositoryChoice("x", name, id)})
+    OR (EXISTS(SELECT 1 FROM organization_mcp_new_repositories_off n WHERE n.extension_id=${server})
+      AND NOT EXISTS(SELECT 1 FROM organization_mcp_repository_inclusions i WHERE i.extension_id=${server} AND ${mcpRepositoryChoice("i", name, id)})))`;
+
 export async function mcpChoices(tx: Tx, userId: string, extensionIds: readonly string[]): Promise<Map<string, McpChoices>> {
-  const result = new Map<string, McpChoices>(extensionIds.map(id => [id, { use: true, required: false, usedIn: { excluded: [] }, accountRepositories: [] }]));
+  const result = new Map<string, McpChoices>(extensionIds.map(id => [id, noMcpChoices()]));
   if (!extensionIds.length) return result;
-  const rows = (await tx.query<{ kind: "off" | "required" | "excluded" | "account"; extension_id: string; repository: string | null; account_id: string | null }>(
+  const rows = (await tx.query<{ kind: "off" | "required" | "excluded" | "included" | "new_off" | "account"; extension_id: string; repository: string | null; account_id: string | null }>(
     // A turn-off applies only while the server is organization-shared and not
     // required, as in resolve: a server saved as personal since then, or
     // required, lists as used. The turn-off itself is kept.
@@ -55,6 +70,8 @@ export async function mcpChoices(tx: Tx, userId: string, extensionIds: readonly 
      UNION ALL SELECT 'required',r.extension_id,NULL,NULL FROM organization_mcp_required r
        JOIN organization_extensions e ON e.id=r.extension_id AND e.owner_user_id IS NULL WHERE r.extension_id=ANY($2::uuid[])
      UNION ALL SELECT 'excluded',extension_id,repository,NULL FROM organization_mcp_repository_exclusions WHERE extension_id=ANY($2::uuid[])
+     UNION ALL SELECT 'included',extension_id,repository,NULL FROM organization_mcp_repository_inclusions WHERE extension_id=ANY($2::uuid[])
+     UNION ALL SELECT 'new_off',extension_id,NULL,NULL FROM organization_mcp_new_repositories_off WHERE extension_id=ANY($2::uuid[])
      UNION ALL SELECT 'account',extension_id,repository,account_id FROM organization_mcp_account_repositories WHERE owner_user_id=$1 AND extension_id=ANY($2::uuid[])
      ORDER BY 2,1,3`, [userId, extensionIds])).rows;
   for (const row of rows) {
@@ -64,6 +81,8 @@ export async function mcpChoices(tx: Tx, userId: string, extensionIds: readonly 
     else if (row.kind === "required") choices.required = true;
     // Two repositories that held one name each keep their own row; the list names it once.
     else if (row.kind === "excluded") { if (!choices.usedIn.excluded.includes(row.repository!)) choices.usedIn.excluded.push(row.repository!); }
+    else if (row.kind === "included") { if (!choices.usedIn.included.includes(row.repository!)) choices.usedIn.included.push(row.repository!); }
+    else if (row.kind === "new_off") choices.usedIn.newRepositories = false;
     else choices.accountRepositories.push({ repository: row.repository!, accountId: row.account_id! });
   }
   return result;

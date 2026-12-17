@@ -153,7 +153,9 @@ async function installCloudFixture(page, { role }) {
   const me = { user: { id: USER, email: "fixture@example.test", displayName: "Fixture", staffRole: null }, teams: [organization], organizations: [organization] };
   const extension = (id, owner, config, extra = {}) => ({ id, kind: "mcp", owner, repository: null, revision: 1, config,
     secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: owner === "user" || role !== "member",
-    updatedAt: new Date(0).toISOString(), ...extra });
+    updatedAt: new Date(0).toISOString(),
+    // A control plane that keeps members' own tool rules (U9) sends them on every organization row, null for none.
+    ...(owner === "organization" ? { memberToolPermissions: null } : {}), ...extra });
   const state = {
     rows: [
       extension("66666666-6666-4666-8666-666666666661", "user", { name: "my-tracker", transport: "http", url: "https://tracker.example.test/mcp", auth: "oauth" }, { oauth: { status: "needs-auth" }, usedIn: { excluded: [] } }),
@@ -161,6 +163,7 @@ async function installCloudFixture(page, { role }) {
       extension("66666666-6666-4666-8666-666666666663", "organization", { name: "app-search", transport: "http", url: "https://search.example.test/mcp" }, { repository: "acme/app" }),
     ],
     writes: [],
+    memberToolRules: [],
     authStarts: 0,
   };
   await page.addInitScript(({ user }) => {
@@ -198,6 +201,13 @@ async function installCloudFixture(page, { role }) {
       return json({ status: "connected" });
     }
     if (url.pathname.endsWith("/extensions") && request.method() === "GET") return json({ extensions: structuredClone(state.rows) });
+    if (url.pathname.endsWith("/mcp/tool-rules") && request.method() === "PUT") {
+      const { toolPermissions } = request.postDataJSON();
+      const ruled = state.rows.find((row) => url.pathname.includes(`/${row.id}/`));
+      state.memberToolRules.push(toolPermissions);
+      if (ruled) ruled.memberToolPermissions = toolPermissions;
+      return json({ memberToolPermissions: toolPermissions });
+    }
     const id = url.pathname.split("/").at(-1);
     if (request.method() === "PUT") {
       const input = request.postDataJSON();
@@ -374,17 +384,22 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(page.getByRole("menuitem")).toHaveText(["Reconnect", "Copy configuration"]);
     await page.keyboard.press("Escape");
     await expect(shared.getByText("Connection", { exact: true })).toHaveCount(0);
-    // A member reads each tool's limit as a locked mode, not controls (Cust-MCP-Roles #2).
+    // A member makes a tool stricter for themselves, never looser (Cust-MCP-Roles #2, U9); the
+    // control plane keeps their own rules. One without them shows locked modes (unit tests).
+    await expect(shared).toContainText("Admins set the most it can do. You can make it stricter.");
     const searchTool = shared.getByRole("list", { name: "Tools" }).getByRole("listitem").filter({ hasText: "Search" });
-    await expect(searchTool.locator("[data-mcp-tool-locked]")).toHaveText(/^(Off|Ask|Allow)$/);
-    await expect(searchTool.getByRole("radiogroup")).toHaveCount(0);
+    await expect(searchTool.locator("[data-mcp-tool-locked]")).toHaveCount(0);
+    await searchTool.getByRole("radio", { name: "Off", exact: true }).click();
+    await expect.poll(() => cloud.state.memberToolRules.length).toBe(1);
+    expect(cloud.state.memberToolRules[0]?.tools?.search).toBe("off");
+    await expect(searchTool.getByRole("radio", { name: "Off", exact: true })).toBeChecked();
     await expect(shared.locator("dl")).toContainText("Everyone in Acme");
     await expect(shared.locator("[data-mcp-status]")).toHaveText("Connected");
     // The tools say when they were read, and what a member's limits mean (Cust-MCP-States #1, Roles #2).
     await expect(shared.getByRole("heading", { name: "Tools" })).toContainText("Updated just now");
     await settled(shared);
     await shot(page, "org-member");
-    check("Members see the organization's servers read-only, without Add", true);
+    check("Members see the organization's servers read-only, without Add, and can make a tool stricter for themselves", true);
     await page.keyboard.press("Escape");
 
     // The last view is remembered for this organization.

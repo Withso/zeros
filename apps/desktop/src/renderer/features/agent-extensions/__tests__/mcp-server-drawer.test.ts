@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpServerDrawerContent, type McpDrawerRepositories, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
+import type { McpCloudLogs } from "../customize/mcp-cloud-logs";
 import type { LocalMcpAccounts } from "../customize/mcp-local-accounts";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
@@ -23,9 +24,9 @@ const render = (row: McpRow, extra: {
   tools?: string[]; readOnlyTools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; waitingForCode?: boolean; signInWaitingFor?: string;
-  toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
+  toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; localNewRepositories?: boolean | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
   callbackUrl?: string | null;
-  accounts?: boolean; localAccounts?: LocalMcpAccounts | null;
+  accounts?: boolean; localAccounts?: LocalMcpAccounts | null; cloudLogs?: McpCloudLogs | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
@@ -33,9 +34,9 @@ const render = (row: McpRow, extra: {
       signInWaiting: !!extra.signInWaitingFor, signInWaitingFor: extra.signInWaitingFor ?? null, checking: extra.checking ?? false,
       waitingForCode: extra.waitingForCode ?? false,
       tools: extra.tools, readOnlyTools: extra.readOnlyTools, locked: extra.locked ?? null, placement: extra.placement ?? null,
-      repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
+      repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null, localNewRepositories: extra.localNewRepositories ?? null,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, lastCheck: extra.lastCheck, moveDestination: extra.moveDestination ?? null,
-      callbackUrl: extra.callbackUrl ?? null, localAccounts: extra.localAccounts ?? null,
+      callbackUrl: extra.callbackUrl ?? null, localAccounts: extra.localAccounts ?? null, cloudLogs: extra.cloudLogs ?? null,
       actions: {
         ...Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))),
         ...(extra.accounts ? { accounts: accountActions } : {}),
@@ -82,7 +83,7 @@ beforeEach(() => {
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onToolGroupChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onOpenBrowserAgain: vi.fn(), onAddToMine: vi.fn(),
-    onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
+    onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onUsedInNew: vi.fn(), onRepositoryAccount: vi.fn(), onMemberToolRules: vi.fn(),
   };
   accountActions = { onSignIn: vi.fn(), onAdd: vi.fn(), onMakeDefault: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), onSignOut: vi.fn(), onRepository: vi.fn() };
   host = document.createElement("div");
@@ -586,7 +587,55 @@ describe("the server drawer", () => {
       expect(section("Account")).toBeUndefined();
       expect(section("Your account")!.textContent).toContain("Each member signs in with their own account.");
       expect(section("Your account")!.textContent).toContain("Signed in");
-      expect(section("Tools")!.textContent).toContain("Admins set the most it can do. You can make it stricter.");
+      // A control plane that keeps no member rules: the limits are the admins' alone.
+      expect(section("Tools")!.textContent).toContain("Set by admins");
+      expect(section("Tools")!.textContent).not.toContain("stricter");
+    });
+
+    describe("a member's own stricter tool rules (U9, Cust-MCP-Roles #2)", () => {
+      const notion = { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", tool_permissions: { v: 1, defaults: { changes: "ask" } } };
+      const groups = () => [...host.querySelector('[aria-label="Tool groups"]')!.querySelectorAll<HTMLElement>('[role="radiogroup"]')];
+      const toolGroup = (name: string) => host.querySelector<HTMLElement>(`li [role='radiogroup'][aria-label='${name}']`)!;
+      const segments = (group: HTMLElement) => [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+        .map((node) => [node.textContent, node.getAttribute("aria-checked") === "true", node.getAttribute("aria-disabled") === "true" || node.disabled]);
+      const pick = (group: HTMLElement, label: string) => act(async () => [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((node) => node.textContent === label)!.click());
+
+      it("lets a member choose up to the admins' level and never past it, showing that level", async () => {
+        await render(shared({ config: notion, memberToolPermissions: null }), { repositories, tools: ["search", "update"], readOnlyTools: ["search"] });
+        expect(section("Tools")!.textContent).toContain("Admins set the most it can do. You can make it stricter.");
+        expect(groups().map(segments)).toEqual([
+          [["Off", false, false], ["Ask", false, false], ["Allow", true, false]],
+          [["Off", false, false], ["Ask", true, false], ["Allow", false, true]],
+        ]);
+        expect(host.querySelector('[aria-label="Tool groups"]')!.textContent).toContain("Admins allow Ask at most");
+        expect(segments(toolGroup("Update"))).toEqual([["Off", false, false], ["Ask", true, false], ["Allow", false, true]]);
+        // Allow past the admins' Ask does nothing.
+        await pick(groups()[1]!, "Allow");
+        expect(actions.onMemberToolRules).not.toHaveBeenCalled();
+        await pick(groups()[1]!, "Off");
+        expect(actions.onMemberToolRules).toHaveBeenLastCalledWith({ v: 1, defaults: { changes: "off" } });
+        await pick(toolGroup("Search"), "Ask");
+        expect(actions.onMemberToolRules).toHaveBeenLastCalledWith({ v: 1, tools: { search: "ask" } });
+        expect(actions.onToolGroupChange).not.toHaveBeenCalled();
+        expect(actions.onToolChange).not.toHaveBeenCalled();
+      });
+
+      it("shows the member's own rules where they are stricter, and clears one set back to the admins' level", async () => {
+        await render(shared({ config: notion, memberToolPermissions: { v: 1, defaults: { read_only: "ask" }, tools: { update: "off" } } }),
+          { repositories, tools: ["search", "update"], readOnlyTools: ["search"] });
+        expect(groups().map((group) => group.querySelector('[aria-checked="true"]')!.textContent)).toEqual(["Ask", "Ask"]);
+        expect(segments(toolGroup("Search"))).toEqual([["Off", false, false], ["Ask", true, false], ["Allow", false, false]]);
+        expect(segments(toolGroup("Update"))).toEqual([["Off", true, false], ["Ask", false, false], ["Allow", false, true]]);
+        await pick(toolGroup("Update"), "Ask");
+        expect(actions.onMemberToolRules).toHaveBeenLastCalledWith({ v: 1, defaults: { read_only: "ask" } });
+        await pick(groups()[0]!, "Allow");
+        expect(actions.onMemberToolRules).toHaveBeenLastCalledWith({ v: 1, tools: { update: "off" } });
+      });
+
+      it("keeps everything fixed while offline or saving", async () => {
+        await render(shared({ config: notion, memberToolPermissions: null }), { repositories, tools: ["search"], locked: "You’re offline." });
+        expect([...host.querySelectorAll<HTMLButtonElement>('[aria-label="Tool groups"] [role="radio"]')].every((node) => node.disabled)).toBe(true);
+      });
     });
 
     it("offers an admin Off, Ask and Allow by group on a shared server that lists only Off tools (B16, Q9)", async () => {
@@ -646,6 +695,30 @@ describe("the server drawer", () => {
       await act(async () => boxes()[0]!.click());
       await act(async () => boxes()[1]!.click());
       expect(actions.onUsedIn.mock.calls).toEqual([["acme/app", false], ["acme/old", true]]);
+    });
+
+    it("offers New repositories under the list, sending the repositories shown as used (Cust-MCP-Repos #1)", async () => {
+      const mine = (usedIn: NonNullable<CloudMcpExtension["usedIn"]>) => shared({ owner: "user", canEdit: true, usedIn });
+      const newBox = () => usedInList()!.querySelector<HTMLInputElement>("[data-mcp-used-in-new] input[type=checkbox]");
+      await render(mine({ excluded: ["acme/old"], included: [], newRepositories: true }), { repositories });
+      await openUsedIn();
+      expect(newBox()!.checked).toBe(true);
+      expect(newBox()!.closest("label, div")!.textContent).toContain("New repositories");
+      await act(async () => newBox()!.click());
+      expect(actions.onUsedInNew).toHaveBeenCalledExactlyOnceWith(false, ["acme/app"]);
+      // Off: only the named ones are used, and the row says so.
+      await render(mine({ excluded: [], included: ["acme/app"], newRepositories: false }), { repositories });
+      expect(section("Repositories")!.textContent).toContain("Only these repositories");
+      expect(section("Repositories")!.querySelector("button[aria-label^='Used in']")!.getAttribute("aria-label")).toBe("Used in: acme/app");
+      expect(boxes().map((box) => box.checked)).toEqual([true, false, false]);
+      await act(async () => newBox()!.click());
+      expect(actions.onUsedInNew).toHaveBeenLastCalledWith(true, ["acme/app"]);
+      // A control plane before it: no row. A member reads it.
+      await render(mine({ excluded: [] }), { repositories });
+      expect(newBox()).toBeNull();
+      await render(shared({ usedIn: { excluded: [], included: ["acme/app"], newRepositories: false } }), { repositories });
+      expect(newBox()!.disabled).toBe(true);
+      expect(section("Repositories")!.textContent).toContain("Set by whoever manages it");
     });
 
     it("shows a member's Use as On while admins require it (D81)", async () => {
@@ -926,6 +999,49 @@ describe("the server drawer", () => {
     expect(onOpenLogs).toHaveBeenCalledOnce();
   });
 
+  it("shows a Zeros server's output from a connected cloud workspace in the drawer, for members too (U11, Accounts #3)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "organization", repository: null, revision: 1,
+      config: { name: "shared", transport: "stdio", command: "npx", args: ["shared-mcp"] },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: false, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    // No connected cloud workspace keeps logs: nothing to open.
+    await render(row, { cloudLogs: { places: [], read: vi.fn() } });
+    expect(await menuItems()).toEqual(["Reconnect", "Copy configuration"]);
+
+    const read = vi.fn(async (key: string) => key.endsWith("/one")
+      ? { lines: ["npm warn deprecated", "listening on stdio"], updatedAt: "2026-12-16T10:00:00.000Z" }
+      : { lines: [], updatedAt: null });
+    const places = [{ key: "cloud://org/one", label: "atlanta" }, { key: "cloud://org/two", label: "boston" }];
+    await render(row, { cloudLogs: { places, read } });
+    expect(await menuItems()).toEqual(["Reconnect", "Copy configuration", "Open logs"]);
+    await menu("Open logs");
+    const logs = section("Logs")!;
+    expect(read).toHaveBeenCalledWith("cloud://org/one");
+    expect(logs.querySelector("[data-mcp-log]")!.textContent).toBe("npm warn deprecated\nlistening on stdio");
+    // Several workspaces: pick the one to read.
+    expect(logs.querySelector<HTMLButtonElement>('[aria-label="Workspace"]')!.textContent).toContain("atlanta");
+    await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Close logs']")!.click());
+    expect(section("Logs")).toBeUndefined();
+  });
+
+  it("says when a cloud workspace has no output for a server, and offers Retry when it can't be read (U11)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "mine", transport: "stdio", command: "npx", args: ["mine-mcp"] },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    let fail = true;
+    const read = vi.fn(async () => { if (fail) throw new Error("Cloud workspace is disconnected"); return { lines: [], updatedAt: null }; });
+    await render(row, { cloudLogs: { places: [{ key: "cloud://org/one", label: "atlanta" }], read } });
+    await menu("Open logs");
+    expect(section("Logs")!.textContent).toContain("Couldn’t read the logs.");
+    expect(section("Logs")!.querySelector('[aria-label="Workspace"]')).toBeNull();
+    fail = false;
+    await act(async () => button("Retry")!.click());
+    expect(section("Logs")!.textContent).toContain("No output yet");
+  });
+
   it("offers Edit, Reconnect, Copy configuration and Remove <name>, and copies no secret values", async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -940,6 +1056,51 @@ describe("the server drawer", () => {
     expect(writeText).toHaveBeenCalledOnce();
     const copied = (writeText.mock.calls[0] as unknown as [string])[0];
     expect(JSON.parse(copied)).toEqual({ mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "" } } } });
+  });
+
+  // ── A server saved without sign-in whose check says it needs one ──
+
+  const FLORA = { name: "FLORA", transport: "http", url: "https://agents.flora.ai/mcp" };
+  const checkedAt = "2026-12-17T05:00:00Z";
+  const needsSignIn = {
+    "This computer": () => localRows({ servers: [FLORA], gateway: { running: true, error: null, servers: [] }, view: "local", storage: "local", canEdit: true,
+      lastCheck: { flora: { status: "needs-auth", checkedAt } } })[0]!,
+    "a checkout": () => localRows({ servers: [FLORA], gateway: { running: true, error: null, servers: [] }, view: "repo:/repos/app", storage: "repo-local",
+      repoRoot: "/repos/app", canEdit: true, lastCheck: { flora: { status: "needs-auth", checkedAt } } })[0]!,
+    Myself: () => cloudRows([{ id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1, config: FLORA,
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: checkedAt, lastCheck: { status: "needs-auth", checkedAt } }], { editable: true })[0]!,
+    "an organization admin": () => cloudRows([{ id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "organization", repository: null, revision: 1, config: FLORA,
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: checkedAt, lastCheck: { status: "needs-auth", checkedAt } }], { editable: true })[0]!,
+  };
+
+  it.each(Object.keys(needsSignIn) as (keyof typeof needsSignIn)[])("offers Sign in in the status card when %s's check says it needs sign-in", async (place) => {
+    const row = needsSignIn[place]();
+    expect(row.server.auth).toBeUndefined();
+    await render(row);
+    const status = section("Status")!;
+    // An organization's server asks each member for their own account.
+    expect(status.textContent).toContain(place === "an organization admin" ? "Sign in with your account" : "Sign-in needed");
+    expect(status.textContent).toContain("Connect your account to use this server.");
+    const signIn = [...status.querySelectorAll("button")].find((node) => node.textContent === "Sign in")!;
+    expect(signIn.disabled).toBe(false);
+    await act(async () => signIn.click());
+    expect(actions.onSignIn).toHaveBeenCalledOnce();
+    // One next step: the check already answered.
+    expect([...status.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Sign in"]);
+  });
+
+  it("tells a member to ask an admin when an organization server without sign-in needs one", async () => {
+    const row = cloudRows([{ id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "organization", repository: null, revision: 1, config: FLORA,
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: false, updatedAt: checkedAt, lastCheck: { status: "needs-auth", checkedAt } }], { editable: true })[0]!;
+    await render(row);
+    const status = section("Status")!;
+    expect(status.textContent).toContain("Ask an admin of Acme to turn on sign-in.");
+    expect(button("Sign in")).toBeUndefined();
+  });
+
+  it("greys Sign in while the page is offline", async () => {
+    await render(needsSignIn.Myself(), { locked: "Offline · using saved settings" });
+    expect(button("Sign in")!.disabled).toBe(true);
   });
 
   // ── Sign-in edge cases (Cust-MCP-Signin-2 #1, #2; Cust-MCP-Signin #3) ──
@@ -1072,6 +1233,21 @@ describe("Used in for a This computer server (D45, D85)", () => {
     })[0]!;
     await render(repoRow, { localUsedIn: choices });
     expect(section("Repositories")).toBeUndefined();
+  });
+
+  it("offers New repositories for this Mac once the engine keeps it, sending the folders shown as used", async () => {
+    const newBox = () => usedInList()!.querySelector<HTMLInputElement>("[data-mcp-used-in-new] input[type=checkbox]");
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices });
+    await openUsedIn();
+    expect(newBox()).toBeNull();
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices, localNewRepositories: true });
+    expect(newBox()!.checked).toBe(true);
+    await act(async () => newBox()!.click());
+    expect(actions.onUsedInNew).toHaveBeenCalledExactlyOnceWith(false, ["/Users/me/app"]);
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices, localNewRepositories: false });
+    expect(section("Repositories")!.textContent).toContain("Only these repositories");
+    expect(section("Repositories")!.querySelector("button[aria-label^='Used in']")!.getAttribute("aria-label")).toBe("Used in: app");
+    expect(newBox()!.checked).toBe(false);
   });
 
   it("says when there are no repositories on this Mac yet", async () => {

@@ -1,7 +1,6 @@
 // Runs in the network-denied engine child. The controller and connector
 // live in the parent process, with only the connector allowed to dial out.
 import { randomBytes } from "node:crypto";
-import { RelayKeys } from "@zeros/protocol/relay/rotation";
 import { RelayIngress } from "../../../transport/relay-ingress";
 import { principalOf } from "../../controllers";
 import { HOST_DEVICE_ADMISSION_FLAG, hostServeSteps, resolveHostAdmission, serveHost } from "../../serve";
@@ -28,7 +27,7 @@ async function start({ dir, token, roomId, roomKey, controllerKey }: Probe) {
           hostKey = signer.publicKey;
           return relay = new RelayIngress({
             enabled: true, token, roomId, roomKey, db, controllers,
-            keys: new RelayKeys(signer, { roomId, environment: "dev" }), invitationKey: randomBytes(32),
+            invitationKey: randomBytes(32),
           });
         },
       };

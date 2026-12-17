@@ -596,7 +596,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       state.dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append: { id: "fixture-append", chatId, text: "Fixture append", source: "manual" } });
       useSessionsStore.getState().setSession(chatId, BLANK);
       useSessionsStore.getState().setPendingLocalTurn(chatId, "fixture-turn");
-      return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, parked: Boolean(state.parkedFirstTurns[chatId]),
+      return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, parked: Boolean(state.parkedTurns[chatId]?.length),
         draft: Boolean(state.chatComposerDrafts[chatId]) };
     }, initial.id);
     expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, parked: true, draft: false });
@@ -629,7 +629,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       return {
         chat: state.chats.some(chat => chat.id === chatId),
         autoSend: state.pendingAutoSend[chatId] !== undefined,
-        parked: state.parkedFirstTurns[chatId] !== undefined,
+        parked: state.parkedTurns[chatId] !== undefined,
         draft: state.chatComposerDrafts[chatId] !== undefined,
         liveDraft: getLiveChatDraft(chatId) !== null,
         editDraft: Object.keys(state.editComposerDrafts).some(key => key.startsWith(`${chatId}:`)),

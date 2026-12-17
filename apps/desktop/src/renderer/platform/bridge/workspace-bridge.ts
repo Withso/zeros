@@ -16,6 +16,7 @@ import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
+import { MCP_SERVER_OUTPUT_OP, mcpServerOutputSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
 import { requestCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrRoute } from "../cloud-github-pr";
 import { cloudRepositoryRoute } from "./cloud-repository-routing";
 import { prepareCloudPromptErasure } from "../cloud-prompt-erasure";
@@ -2538,6 +2539,15 @@ export interface ResolvedSettingsWire {
   warnings: string[];
 }
 
+/** A This computer server's last connection check, as the engine keeps it; the cloud's lastCheck has the same shape. */
+export interface McpStoredCheckWire {
+  status: "connected" | "needs-auth" | "failed";
+  toolCount?: number;
+  failedStage?: "validation" | "transport" | "initialize" | "tools";
+  /** ISO 8601. */
+  checkedAt: string;
+}
+
 export interface SettingsReadWire {
   layer: SettingsLayer;
   /** The managed file's path; for the other layers, where in zeros.db the layer lives (not a file). */
@@ -2554,6 +2564,8 @@ export interface SettingsReadWire {
   mcpServersAddedAt?: Record<string, string>;
   /** The tool each imported server came from, by lowercase name ("Cursor"). */
   mcpServersImportedFrom?: Record<string, string>;
+  /** Each server's last connection check (zeros.db), by lowercase name, while its address and sign-in are unchanged. */
+  mcpServersLastCheck?: Record<string, McpStoredCheckWire>;
   /** Raw TOML; layers kept in zeros.db no longer send it. Stays on desktop either way. */
   text?: string;
 }
@@ -2700,6 +2712,8 @@ export interface DiscoveredMcpSourceWire {
 export interface McpUsedInWire {
   available: boolean;
   repositories: Array<{ repoRoot: string; off: string[] }>;
+  /** Servers for every repository that new repositories don't use, by name. Engines before it send none. */
+  newRepositoriesOff?: string[];
 }
 
 /** Local engine only: where This computer servers are off, for these repository folders. */
@@ -2708,15 +2722,18 @@ export async function bridgeMcpUsedIn(bridge: RuntimeClient, repoRoots: readonly
   return {
     available: res?.available === true,
     repositories: Array.isArray(res?.repositories) ? res.repositories : [],
+    ...(Array.isArray(res?.newRepositoriesOff) ? { newRepositoriesOff: res.newRepositoriesOff.filter((name) => typeof name === "string") } : {}),
   };
 }
 
-/** Local engine only: turn a This computer server off (or on again) in these repositories only. */
+/** Local engine only: turn a This computer server off (or on again) in these repositories only; or, with
+ *  `newRepositories`, in repositories added later, keeping it in `repoRoots` (the folders shown as used). */
 export async function bridgeMcpSetUsedIn(
   bridge: RuntimeClient,
-  input: { name: string; repoRoots: readonly string[]; used: boolean },
+  input: { name: string; repoRoots: readonly string[]; used: boolean } | { name: string; repoRoots: readonly string[]; newRepositories: boolean },
 ): Promise<void> {
-  await workspaceOp(bridge, "mcp.setUsedIn", { name: input.name, repoRoots: [...input.repoRoots], used: input.used }, 10_000, true);
+  const choice = "newRepositories" in input ? { newRepositories: input.newRepositories } : { used: input.used };
+  await workspaceOp(bridge, "mcp.setUsedIn", { name: input.name, repoRoots: [...input.repoRoots], ...choice }, 10_000, true);
 }
 
 /** Scanning home MCP configs is host-local: remote calls fail; a reply without sources reads as empty. */
@@ -2818,6 +2835,37 @@ export interface McpServerLogWire {
 export async function bridgeMcpServerLogs(bridge: RuntimeClient): Promise<McpServerLogWire[]> {
   const r = (await workspaceOp(bridge, "mcp.serverLogs", {})) as { servers?: McpServerLogWire[] };
   return Array.isArray(r.servers) ? r.servers : [];
+}
+
+/** U11: one Myself or organization server's output kept by a cloud
+ *  workspace's worker, from the asking person's own runs. Connected
+ *  workspaces only: reading logs never wakes a machine. */
+export async function bridgeMcpServerOutput(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; serverId: string },
+): Promise<McpServerOutput> {
+  return mcpServerOutputSchema.parse(await workspaceOp(bridge, MCP_SERVER_OUTPUT_OP, args, 10_000, true));
+}
+
+/** How a Myself or organization server runs on this Mac, in an
+ * organization-owned Local workspace's gateway (U1), by its control-plane id. */
+export interface McpOrganizationStatusWire {
+  organizationId: string;
+  id: string;
+  state: "connected" | "needs-auth" | "error";
+  toolCount: number;
+  detail?: string;
+  reason?: "expired" | "client";
+}
+
+/** This Mac's runtime state of Zeros servers. Local-only: a paired or cloud
+ *  client, and an engine without the op, read none. */
+export async function bridgeMcpOrganizationStatus(bridge: RuntimeClient): Promise<McpOrganizationStatusWire[]> {
+  const r = (await workspaceOp(bridge, "mcp.organizationStatus", {})) as { servers?: unknown };
+  if (!Array.isArray(r.servers)) return [];
+  return r.servers.filter((entry): entry is McpOrganizationStatusWire => !!entry && typeof entry === "object"
+    && typeof (entry as McpOrganizationStatusWire).organizationId === "string" && typeof (entry as McpOrganizationStatusWire).id === "string"
+    && ["connected", "needs-auth", "error"].includes((entry as McpOrganizationStatusWire).state));
 }
 
 /** Start the interactive OAuth sign-in for a gateway backend (opens the system

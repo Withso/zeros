@@ -4,22 +4,23 @@ export async function runToolsSmoke({ page, check }) {
   await page.goto(
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-tools.html`,
   );
-  const trigger = page.getByRole("button", { name: "Tools", exact: true });
+  const trigger = page.locator("[data-composer-tools-trigger]");
   const panel = page.locator("[data-composer-tools]");
-  const mcpGroup = panel.locator('[data-tool-group="mcp"]');
-  const expandMcp = async () => {
-    const button = mcpGroup.getByRole("button", { name: /^MCPs,/ });
-    await button.waitFor({ state: "visible" });
-    if ((await button.getAttribute("aria-expanded")) !== "true")
-      await button.click();
-  };
+  // Cust-MCP-Chat #3: the chat's MCP servers are one flat list.
+  const mcpGroup = panel.getByRole("list", { name: "MCP servers in this chat", exact: true });
+  const status = (id) => panel.locator(`[data-tool-id="${id}"] [data-tool-status]`);
+  const expandMcp = () => mcpGroup.waitFor({ state: "visible" });
   await trigger.focus(); // Intent warms before the click.
   await trigger.press("Enter");
   await expect(
-    panel.getByRole("heading", { name: "Tools", exact: true }),
+    panel.getByRole("heading", { name: "MCP servers in this chat", exact: true }),
   ).toBeVisible();
+  // Arun, 17 Dec: the trigger is the Customize icon alone; the count is in its name only.
+  await expect(trigger).toHaveAccessibleName("Tools, 3 MCP servers");
+  await expect(trigger).toHaveText("");
+  await expect(trigger.locator("svg[data-customize-icon]")).toHaveCount(1);
   await expect(panel.locator("[data-tool-group]")).toHaveCount(3);
-  await expect(panel.locator("li")).toHaveCount(0);
+  await expect(panel.locator("li")).toHaveCount(3);
   await expect(
     panel.getByRole("button", { name: "Plugins, 2", exact: true }),
   ).toHaveAttribute("aria-expanded", "false");
@@ -47,15 +48,13 @@ export async function runToolsSmoke({ page, check }) {
     apps.getByRole("img", { name: "Disabled", exact: true }),
   ).toHaveCount(1);
   await expect(panel.locator("p")).toHaveCount(0);
-  await expect(apps.getByRole("button", { name: /Authenticate/ })).toHaveCount(
+  await expect(apps.getByRole("button", { name: /^Sign in/ })).toHaveCount(
     0,
   );
   await panel.getByRole("button", { name: "Apps, 2", exact: true }).click();
   await panel.getByRole("button", { name: "Plugins, 2", exact: true }).click();
   await expect(apps).toHaveCount(0);
   await expect(plugins).toHaveCount(0);
-  await mcpGroup.getByRole("button", { name: "MCPs, 3", exact: true }).focus();
-  await page.keyboard.press("Enter");
   await expect(mcpGroup.locator("li")).toHaveCount(3);
   await expect(panel.locator('[data-tool-id="codex_apps"]')).toContainText(
     "codex_apps",
@@ -63,19 +62,15 @@ export async function runToolsSmoke({ page, check }) {
   await expect(
     panel.locator('[data-tool-id="codex_apps"] [data-tool-count]'),
   ).toHaveText("12 tools");
-  await expect(
-    panel.getByRole("img", { name: "Connected", exact: true }),
-  ).toHaveCount(1);
-  await expect(panel.locator('[data-tool-id="broken"]')).toHaveText("Broken");
-  await expect(
-    panel.getByRole("img", { name: "Error", exact: true }),
-  ).toHaveCount(1);
+  await expect(status("broken")).toHaveText("Couldn’t connect");
+  await expect(status("notes")).toHaveText("Needs sign-in");
+  await expect(panel.locator('[data-tool-id="broken"]')).toContainText("Broken");
   const refreshAction = panel.getByRole("button", {
     name: "Refresh tools",
     exact: true,
   });
   const textAction = panel.getByRole("button", {
-    name: "Authenticate Notes",
+    name: "Sign in to Notes",
     exact: true,
   });
   const matchesToken = (action, token) =>
@@ -121,7 +116,7 @@ export async function runToolsSmoke({ page, check }) {
       await page.evaluate((value) => {
         document.documentElement.dataset.theme = value;
       }, theme);
-      await panel.getByRole("heading", { name: "Tools", exact: true }).hover();
+      await panel.getByRole("heading", { name: "MCP servers in this chat", exact: true }).hover();
       await expect.poll(() => matchesToken(refreshAction, "--fg2")).toBe(true);
       await refreshAction.hover();
       await expect.poll(() => matchesToken(refreshAction, "--fg2")).toBe(true);
@@ -153,10 +148,10 @@ export async function runToolsSmoke({ page, check }) {
     }, originalTheme);
   }
   check(
-    "Tools shows compact rows, neutral Refresh and unpadded text actions that lighten on hover in both themes",
+    "Tools lists MCP servers in this chat with status words, neutral Refresh and unpadded Sign in that lightens on hover in both themes",
     true,
   );
-  await panel.getByRole("button", { name: "Authenticate Notes" }).click();
+  await panel.getByRole("button", { name: "Sign in to Notes" }).click();
   await expect(page.locator("#opened-url")).toHaveText(
     "https://auth.example/authorize?state=fixture",
   );
@@ -164,11 +159,9 @@ export async function runToolsSmoke({ page, check }) {
   await trigger.click();
   await expandMcp();
   await panel.getByRole("button", { name: "Refresh tools" }).click();
+  await expect(status("notes")).toHaveText("4 tools");
   await expect(
-    panel.getByRole("img", { name: "Connected", exact: true }),
-  ).toHaveCount(2);
-  await expect(
-    panel.getByRole("button", { name: "Authenticate Notes" }),
+    panel.getByRole("button", { name: "Sign in to Notes" }),
   ).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
@@ -188,12 +181,10 @@ export async function runToolsSmoke({ page, check }) {
   await expect(
     panel.getByRole("button", { name: "Apps, 1", exact: true }),
   ).toHaveAttribute("aria-expanded", "false");
-  await expect(panel.getByRole("button", { name: /Authenticate/ })).toHaveCount(
+  await expect(panel.getByRole("button", { name: /^Sign in/ })).toHaveCount(
     0,
   );
-  await expect(
-    mcpGroup.getByRole("img", { name: "Error", exact: true }),
-  ).toHaveCount(1);
+  await expect(status("calendar")).toHaveText("Needs sign-in");
   await expect(panel.locator("p")).toHaveCount(0);
   await page.getByRole("button", { name: "Chat A", exact: true }).click();
   await trigger.click();
@@ -206,37 +197,17 @@ export async function runToolsSmoke({ page, check }) {
   await page.getByRole("button", { name: "Chat C", exact: true }).click();
   await trigger.click();
   await expandMcp();
-  // Locally configured servers sit in a collapsed Local folder and count
-  // toward the MCPs total.
-  await expect(
-    mcpGroup.getByRole("button", { name: "MCPs, 2", exact: true }),
-  ).toBeVisible();
-  await expect(
-    mcpGroup.getByRole("list", { name: "MCPs", exact: true }).locator("li"),
-  // A connected server's row ends with its tool count ("4 tools" to screen readers).
-  ).toHaveText(["Calendar4 tools"]);
-  const localFolder = mcpGroup.locator('[data-tool-folder="local"]');
-  const localTrigger = localFolder.getByRole("button", {
-    name: "Local, 1",
-    exact: true,
-  });
-  await expect(localTrigger).toHaveAttribute("aria-expanded", "false");
-  await expect(localFolder.locator("li")).toHaveCount(0);
-  await localTrigger.click();
-  await expect(
-    localFolder
-      .getByRole("list", { name: "Local MCPs", exact: true })
-      .locator("li"),
-  ).toHaveText(["repo-tools4 tools"]);
-  await expect(
-    localFolder.getByRole("img", { name: "Connected", exact: true }),
-  ).toHaveCount(1);
+  // Locally configured servers follow Zeros' ones, marked local.
+  await expect(mcpGroup.locator("li")).toHaveCount(2);
+  await expect(mcpGroup.locator("li").first()).toHaveAttribute("data-tool-id", "calendar");
+  await expect(status("calendar")).toHaveText("4 tools");
+  await expect(status("repo-tools")).toHaveText("local · 4 tools");
   await page.getByRole("button", { name: "Chat A", exact: true }).click();
   await trigger.click();
   await expandMcp();
   await expect(mcpGroup.locator("li")).toHaveCount(3);
-  await expect(panel.locator('[data-tool-folder="local"]')).toHaveCount(0);
-  check("Tools lists locally configured MCP servers in a Local folder", true);
+  await expect(panel.locator("[data-tool-status]").filter({ hasText: "local ·" })).toHaveCount(0);
+  check("Tools lists locally configured MCP servers after Zeros' ones, marked local", true);
   for (const fixture of ["Empty inventory", "Unavailable inventory"]) {
     await page.getByRole("button", { name: fixture, exact: true }).click();
     await trigger.click();
@@ -283,14 +254,14 @@ export async function runToolsSmoke({ page, check }) {
     .click();
   await trigger.click();
   await expandMcp();
-  await panel.getByRole("button", { name: "Authenticate Notes" }).click();
+  await panel.getByRole("button", { name: "Sign in to Notes" }).click();
   await expect(page.locator("#pending-auth")).toHaveText("1");
   await page
     .getByRole("button", { name: "Switch account", exact: true })
     .click();
   await trigger.click();
   await expandMcp();
-  await panel.getByRole("button", { name: "Authenticate Notes" }).click();
+  await panel.getByRole("button", { name: "Sign in to Notes" }).click();
   await expect(page.locator("#pending-auth")).toHaveText("2");
   await page
     .getByRole("button", { name: "Release authentication", exact: true })

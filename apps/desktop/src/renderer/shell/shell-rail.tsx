@@ -13,7 +13,8 @@
 // that has one, and returns to the last workspace tab from one that does not.
 
 import { forwardRef, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Blocks, House, Plus, Search, Settings } from "lucide-react";
+import { House, Plus, Search, Settings } from "lucide-react";
+import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { cn } from "../shared/ui/cn";
 import { IconButton } from "../shared/ui/primitives/icon-button";
@@ -191,7 +192,7 @@ export function ShellRail({
           <House strokeWidth={1.5} />
         </RailItem>
         <RailItem {...item} label="Customize" selected={page === "customize"} onClick={onCustomize}>
-          <Blocks strokeWidth={1.5} />
+          <CustomizeIcon />
         </RailItem>
         <RailItem
           {...item}

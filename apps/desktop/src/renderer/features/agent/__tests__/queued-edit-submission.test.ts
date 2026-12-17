@@ -84,9 +84,10 @@ function fixture() {
     capabilitiesBridge: {},
     prepareDesignFrameAttachments: vi.fn().mockResolvedValue([]),
     replaceAutomaticDesignFrameAttachments,
-    PARKED_TURN_ROW_ID: "parked-first-turn",
-    parkedSending: false,
-    sendParkedTurn: vi.fn(),
+    parkedRowTurnId: (id: string) => id.startsWith("parked:") ? id.slice("parked:".length) : null,
+    parkedSendingId: null,
+    drainParkedTurns: vi.fn(async () => {}),
+    dockQueue: [{ id: "parked:a" }, { id: "parked:b" }, { id: "queued-1" }],
     chatId: "chat",
     dispatch: vi.fn(),
   };
@@ -102,15 +103,15 @@ function fixture() {
   return { ...environment, ...actions, draft };
 }
 
-describe("the parked first turn's row", () => {
-  it("routes Send now and Delete to the parked turn, never to the session queue", async () => {
+describe("parked rows", () => {
+  it("routes Send now to the parked rows in order and Delete to only that row, never to the session queue", async () => {
     const f = fixture();
-    f.queueSelectedRef.current = "parked-first-turn";
-    await f.sendNowQueued("parked-first-turn");
-    expect(f.sendParkedTurn).toHaveBeenCalledOnce();
+    f.queueSelectedRef.current = "parked:b";
+    await f.sendNowQueued("parked:b");
+    expect(f.drainParkedTurns).toHaveBeenCalledOnce();
     expect(f.session.steerQueued).not.toHaveBeenCalled();
-    f.deleteQueued("parked-first-turn");
-    expect(f.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CLEAR_PARKED_FIRST_TURN", chatId: "chat" });
+    f.deleteQueued("parked:b");
+    expect(f.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CLEAR_PARKED_TURN", chatId: "chat", id: "b" });
     expect(f.session.removeQueued).not.toHaveBeenCalled();
     expect(f.setQueueSelectedId).toHaveBeenCalledWith("queued-1");
   });

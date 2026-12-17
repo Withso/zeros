@@ -19,18 +19,28 @@ export class RelayKeys {
   constructor(
     private readonly signer: RemoteDeviceSigner,
     private readonly room: Room,
+    private readonly reserveGeneration?: (now: number) => number,
   ) {}
+  get previousGeneration() {
+    return this.#previous?.certificate.generation;
+  }
   current(now: number): RelayCertificate {
     if (!Number.isSafeInteger(now) || now < 0) throw new Error("invalid-clock");
     const active = this.#current;
     if (active && now < active.certificate.notBefore)
       throw new Error("clock-rollback");
     if (!active || now >= active.certificate.notBefore + 90 * day) {
+      const previous = active?.certificate.generation ?? 0;
+      const generation = this.reserveGeneration
+        ? this.reserveGeneration(now)
+        : previous + 1;
+      if (!Number.isSafeInteger(generation) || generation <= previous || generation > 0xffffffff)
+        throw new Error("invalid-relay-generation");
       const key = generateEphemeralKeyPair();
       const certificate = issueCertificate(
         this.signer,
         this.room,
-        (active?.certificate.generation ?? 0) + 1,
+        generation,
         toBase64(key.publicKey),
         now,
       );

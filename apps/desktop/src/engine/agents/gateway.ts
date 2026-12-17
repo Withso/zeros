@@ -13,6 +13,7 @@ import {
   sessionToolsSnapshotSchema,
   sessionToolsInventorySnapshotSchema,
   sessionToolGroups,
+  withExcludedMcpServers,
   type SessionToolInventoryEntry,
   type SessionToolsInventorySnapshot,
   type SessionToolsSnapshot,
@@ -1539,6 +1540,9 @@ type LocalPromptReservation = {
   release: () => void;
 };
 
+/** The Tools list id of a server Used in leaves out here: stable, and never a running server's (U6). */
+const mcpOffHereId = (name: string) => `excluded:${createHash("sha256").update(name).digest("hex")}`;
+
 export class AgentGateway {
   private readonly projectRoot: string;
   private readonly events: AgentGatewayEvents;
@@ -1696,6 +1700,9 @@ export class AgentGateway {
   private readonly executionUnavailableMcp = new Map<string, readonly UnavailableMcpServer[]>();
   /** Labels for the execution's servers that run under a generated name (D21, D49). */
   private readonly executionMcpLabels = new Map<string, ReadonlyMap<string, string>>();
+  /** Servers this person's Used in leaves out of the execution's repository,
+   * by name, that the chat's Tools list shows as Off for this repository (U6). */
+  private readonly executionMcpOffHere = new Map<string, readonly string[]>();
   /** Sessions already given the one-shot cwd hint (see the `selfReportsCwd` trait).
    *  First prompt per session only — the agent's server keeps it in history. */
   private readonly sessionsCwdHinted = new Set<string>();
@@ -4385,6 +4392,7 @@ export class AgentGateway {
           error instanceof Error ? error.message : String(error),
         );
         unavailable.push(ORGANIZATION_MCP_UNAVAILABLE);
+        this.recordMcpOffHere(executionId, local.offHere);
         const endpoint = local.gatewayBackends.length > 0 && this.scopedMcpGateway
           ? await this.scopedMcpGateway(mainRepoRoot ?? cwd, local.gatewayBackends)
           : null;
@@ -4401,6 +4409,7 @@ export class AgentGateway {
         if (delivery.labels?.size) this.executionMcpLabels.set(executionId, delivery.labels);
         else this.executionMcpLabels.delete(executionId);
       }
+      this.recordMcpOffHere(executionId, [...(local.offHere ?? []), ...(delivery.offHere ?? [])]);
       const localServers = renamed?.size ? local.servers.map((server) => renamed.has(server.name) ? { ...server, name: renamed.get(server.name)! } : server) : local.servers;
       // Off rules follow the server they were set on, renamed with it.
       const localDisabledTools = renamed?.size && local.directDisabledTools
@@ -4414,7 +4423,8 @@ export class AgentGateway {
         localDisabledTools, env, cwd, mainRepoRoot ?? cwd);
     }
     try {
-      const { servers, gatewayBackends, directDisabledTools } = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
+      const { servers, gatewayBackends, directDisabledTools, offHere } = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
+      this.recordMcpOffHere(executionId, offHere);
       const injected: McpServerRegistration[] = [];
       // The gateway endpoint fronting the auth:"oauth"/"header" backends.
       const gateway = this.scopedMcpGateway
@@ -4551,6 +4561,12 @@ export class AgentGateway {
         return false;
       }
     }) : servers;
+  }
+
+  private recordMcpOffHere(executionId: string | undefined, names: readonly string[] | undefined): void {
+    if (!executionId) return;
+    if (names?.length) this.executionMcpOffHere.set(executionId, names);
+    else this.executionMcpOffHere.delete(executionId);
   }
 
   private recordUnavailableMcp(agentId: string, executionId: string, unavailable: readonly UnavailableMcpServer[], started: readonly McpServerRegistration[]): void {
@@ -6478,6 +6494,7 @@ export class AgentGateway {
     this.executionToMainRepoRoot.delete(sessionId);
     this.executionUnavailableMcp.delete(sessionId);
     this.executionMcpLabels.delete(sessionId);
+    this.executionMcpOffHere.delete(sessionId);
     this.mcpCallers?.revoke(sessionId);
     this.mcpApprovalBroker?.cancelExecution(sessionId);
     this.sessionsCwdHinted.delete(sessionId);
@@ -7395,9 +7412,10 @@ export class AgentGateway {
     const adoption = this.sessionToolsAdoption(agentId, sessionId, cwd);
     if (adoption) await adoption;
     const { adapter, port } = this.sessionToolsPort(agentId, sessionId, cwd);
+    const offHere = this.executionMcpOffHere.get(sessionId) ?? [];
     if (!port?.inventory) {
       const result = await this.readSessionTools(agentId, sessionId, cwd);
-      return { ...result, groups: sessionToolGroups(result) };
+      return withExcludedMcpServers({ ...result, groups: sessionToolGroups(result) }, offHere, mcpOffHereId);
     }
     let snapshot: SessionToolsInventorySnapshot;
     try {
@@ -7411,11 +7429,12 @@ export class AgentGateway {
       );
     }
     // Labels go on last: a labeled server that could not start is listed by
-    // its own name, so no other server takes its label by spelling.
-    return withMcpLabels(
+    // its own name, so no other server takes its label by spelling. Servers
+    // Used in leaves out are listed after those that run, by their own names.
+    return withExcludedMcpServers(withMcpLabels(
       withUnavailableMcp(withListedMcp(snapshot, this.sessionTools.listedMcpServers(sessionId)), this.executionUnavailableMcp.get(sessionId)),
       this.executionMcpLabels.get(sessionId),
-    );
+    ), offHere, mcpOffHereId);
   }
 
   async authenticateSessionTool(

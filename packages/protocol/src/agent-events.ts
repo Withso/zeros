@@ -962,6 +962,9 @@ export interface McpToolApproval {
   tool: string;
   /** The server marks this tool read-only; otherwise it can make changes. */
   readOnly: boolean;
+  /** The server's origin (scheme, host and port), for its logo. Older engines
+   * omit it and the card shows the server's letter. */
+  origin?: string;
 }
 
 export interface RequestPermissionRequest {
@@ -1084,6 +1087,10 @@ export interface QuestionSpec {
   approvalKind?: "browser_origin" | "tool";
   /** Sanitized HTTP(S) origin for browser-origin approval favicon/copy. */
   approvalTarget?: string;
+  /** One field of an MCP server's form (D47): its own label, so the card can
+   * show the whole form as labelled fields. `prompt` keeps the full copy for
+   * the transcript and for clients that predate it. */
+  mcpField?: { label: string; description?: string };
 }
 
 export interface QuestionRequest {
@@ -1110,6 +1117,9 @@ export interface QuestionRequest {
   expiresAt?: number;
   /** 1..N — drives the carousel. */
   questions: QuestionSpec[];
+  /** An MCP server's form asked mid-turn (D47, Cust-MCP-Chat #4): every
+   * question is one of its fields (`mcpField`), answered at once. */
+  mcpForm?: { server?: string; message?: string };
 }
 
 export interface QuestionAnswer {

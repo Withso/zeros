@@ -1,4 +1,5 @@
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
+import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
@@ -66,7 +67,9 @@ import {
   SCOPED_SESSION_INVENTORY_OP,
   COUNTED_SESSION_INVENTORY_OP,
   LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
   countedSessionToolInventory,
+  labeledSessionToolInventory,
   legacySessionToolInventory,
   scopedSessionToolInventory,
   sessionToolAuthSchema,
@@ -1286,6 +1289,7 @@ const REMOTE_READABLE = new Set<string>([
   SCOPED_SESSION_INVENTORY_OP,
   COUNTED_SESSION_INVENTORY_OP,
   LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
 ]);
 
 /** Chat/transcript LIST mutations a remote client may issue without host
@@ -1531,6 +1535,8 @@ export class WorkspaceService {
   setMcpGateways(read: NonNullable<WorkspaceService["mcpGateways"]>): void { this.mcpGateways = read; }
   private mcpServerLogs?: () => McpServerLogEntry[];
   setMcpServerLogs(read: NonNullable<WorkspaceService["mcpServerLogs"]>): void { this.mcpServerLogs = read; }
+  private mcpOrganizationStatus?: () => OrganizationMcpStatus[];
+  setMcpOrganizationStatus(read: NonNullable<WorkspaceService["mcpOrganizationStatus"]>): void { this.mcpOrganizationStatus = read; }
   private nativeExtensionReader:
     | ((query: ExtensionQuery) => Promise<ExtensionInventory | null>)
     | null = null;
@@ -3943,7 +3949,8 @@ export class WorkspaceService {
       case "tools.session.inventory":
       case SCOPED_SESSION_INVENTORY_OP:
       case COUNTED_SESSION_INVENTORY_OP:
-      case LABELED_SESSION_INVENTORY_OP: {
+      case LABELED_SESSION_INVENTORY_OP:
+      case REPOSITORY_SESSION_INVENTORY_OP: {
         const query = sessionToolQuerySchema.parse(params);
         const cwd = this.resolveSessionToolCwd(query.workspaceId, remote);
         if (!this.sessionToolAccess)
@@ -3960,7 +3967,8 @@ export class WorkspaceService {
         );
         const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot)
           : op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot)
-          : op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot) : snapshot;
+          : op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot)
+          : op === LABELED_SESSION_INVENTORY_OP ? labeledSessionToolInventory(snapshot) : snapshot;
         return remote || !hostLocalResources
           ? {
               ...result,
@@ -4069,6 +4077,12 @@ export class WorkspaceService {
       case "mcp.serverLogs": {
         if (remote || !hostLocalResources) throw new Error("MCP logs are available only on this Mac.");
         return { servers: this.mcpServerLogs?.() ?? [] };
+      }
+      // LOCAL-ONLY (U1): how organization and Myself servers run in this Mac's
+      // organization-owned Local workspaces, for Customize beside the cloud's last check.
+      case "mcp.organizationStatus": {
+        if (remote || !hostLocalResources) throw new Error("This computer's MCP status is available only on this Mac.");
+        return { servers: this.mcpOrganizationStatus?.() ?? [] };
       }
       case "mcp.gateway.status": {
         const gw = await this.gatewayForScope(params, remote);

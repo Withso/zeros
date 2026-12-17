@@ -9,6 +9,12 @@ import type { Ledger } from "./meter";
 export { OwnerRooms } from "./index";
 
 export class Room extends BaseRoom {
+  closeSlot(slot: string) {
+    if (this.ctx.storage.kv.get<{ slot: string }>("binding")?.slot !== slot)
+      return false;
+    this.closeAll("paused");
+    return true;
+  }
   counters(slot: string) {
     const kv = this.ctx.storage.kv;
     const state = kv.get<Ledger>("usage");
@@ -23,6 +29,9 @@ export class Room extends BaseRoom {
 }
 
 export class Directory extends Routes {
+  paused() {
+    return this.closed() && !this.policy().enabled;
+  }
   freeze() {
     this.ctx.storage.kv.put("closed", true);
   }
@@ -33,15 +42,45 @@ export class Directory extends Routes {
 
 type Run = {
   RUN_KEY: string;
+  PROOF_HOST?: string;
+  PROOF_CONTROLLER?: string;
   ROOMS: DurableObjectNamespace<Room>;
   DIRECTORY: DurableObjectNamespace<Directory>;
 } & Bindings;
+// The two test machines can sign only their own traffic for this run.
+// Neither gets the operator key, ticket issuer or deployment credentials.
+function authorized(env: Run, path: string, headers: Headers) {
+  const signature = headers.get("x-run-proof") ?? "";
+  const message = proofBytes(path, headers);
+  const {
+    PROOF_HOST: host,
+    PROOF_CONTROLLER: controller,
+    RUN_KEY: operator,
+    TICKET_PUBLIC_KEY: issuer,
+  } = env;
+  if (host !== undefined || controller !== undefined) {
+    if (
+      !host ||
+      !controller ||
+      new Set([host, controller, operator, issuer]).size !== 4
+    )
+      return false;
+  }
+  const participant =
+    path === "/host" || path === "/register"
+      ? env.PROOF_HOST
+      : path === "/stream" || path === "/certificate"
+        ? env.PROOF_CONTROLLER
+        : undefined;
+  return verify(participant ?? env.RUN_KEY, signature, message);
+}
+
 export default {
   async fetch(req: Request, env: Run) {
     const { pathname, search } = new URL(req.url);
     const draining =
       env.ENABLED === "drain" &&
-      ["/remove", "/counters", "/ready"].includes(pathname);
+      ["/remove", "/counters", "/close", "/ready"].includes(pathname);
     const now = Date.now();
     const until = Number(env.RUN_UNTIL);
     if (
@@ -60,13 +99,16 @@ export default {
       !Number.isSafeInteger(at) ||
       at > now + 5000 ||
       at <= now - 30_000 ||
-      !verify(env.RUN_KEY, h.get("x-run-proof") ?? "", proofBytes(pathname, h))
+      !authorized(env, pathname, h)
     )
       return empty(401);
     try {
-      if (pathname === "/ready" && req.method === "POST")
-        return empty(h.get("x-argument") === env.ENABLED ? 204 : 409);
       const gate = env.DIRECTORY.getByName("staging:" + env.TICKET_PUBLIC_KEY);
+      if (pathname === "/ready" && req.method === "POST") {
+        if (h.get("x-argument") !== env.ENABLED) return empty(409);
+        // A Worker may be reachable before its Durable Object bindings.
+        return empty((await gate.closed()) && !draining ? 503 : 204);
+      }
       if (
         ["/register", "/host", "/stream", "/certificate"].includes(pathname)
       ) {
@@ -84,7 +126,7 @@ export default {
         String(index) !== h.get("x-slot-number") ||
         !Number.isInteger(index) ||
         index < 0 ||
-        index >= rooms
+        index >= (env.PROOF_HOST ? 1 : rooms)
       )
         return empty(400);
       const { owner, roomId } = await syntheticSlot(
@@ -92,6 +134,11 @@ export default {
         index,
       );
       const argument = h.get("x-argument") ?? "";
+      if (pathname === "/close" && validId(argument, 16)) {
+        if (!(await gate.paused())) return empty(409);
+        const closed = await env.ROOMS.getByName(roomId).closeSlot(argument);
+        return empty(closed ? 204 : 409);
+      }
       if (pathname === "/counters" && validId(argument, 16)) {
         const data = await env.ROOMS.getByName(roomId).counters(argument);
         return data

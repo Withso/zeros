@@ -8,7 +8,7 @@
 // an admin removed keeps only its notice and Metadata (Cust-MCP-Roles #3).
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { Ban, ChevronDown, CircleAlert, CircleCheck, Copy, Ellipsis, ExternalLink, Lock, RefreshCw, Search, TriangleAlert } from "lucide-react";
+import { Ban, ChevronDown, CircleAlert, CircleCheck, Copy, Ellipsis, ExternalLink, Lock, RefreshCw, Search, TriangleAlert, X } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
@@ -16,6 +16,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../../../shared/ui
 import { Button } from "../../../shared/ui/primitives/button";
 import { Switch } from "../../../shared/ui/primitives/switch";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
+import { Separator } from "../../../shared/ui/primitives/separator";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
@@ -28,6 +29,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/prim
 import { SETTINGS_CARD_LIST_CLS, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
 import { asString, endpointSummary, isEnabled, secureDraftFromServer, transportOf, type Draft, type RawServer } from "../mcp-server-model";
+import type { McpServerOutput } from "@zeros/protocol/agent-extensions";
+import type { McpCloudLogs } from "./mcp-cloud-logs";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
   cloudSecretChanges,
@@ -46,8 +49,16 @@ import {
   serverUrlHint,
   suggestedMoveName,
   statusPill,
+  switchesToSignIn,
   askEnforced,
+  cappedToolOptions,
   editableToolRules,
+  memberModeOf,
+  memberToolRulesOf,
+  stricterMode,
+  withMemberGroupMode,
+  withMemberToolMode,
+  type McpToolRules,
   toolAccessEnforced,
   toolModeOf,
   type McpToolGroup,
@@ -145,7 +156,7 @@ function LockedMode({ mode }: { mode: McpToolMode }) {
   );
 }
 
-export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud" | "thisComputer">>): string {
   if (row.notRunning) return "not running";
   if (row.notUsedHere) return "Off in this repository";
   if (row.memberOff && isEnabled(row.server)) return "Off for you";
@@ -179,6 +190,57 @@ function Section({ title, meta, action, hint, children, className }: { title: st
       </div>
       {children}
     </section>
+  );
+}
+
+/** A Zeros server's output kept by a cloud workspace (U11, Cust-MCP-Accounts
+ * #3), shown here as there is no Finder in the cloud. Each person sees only
+ * the output of their own runs; another workspace is a pick away. */
+function CloudLogsSection({ logs, onClose }: { logs: McpCloudLogs; onClose: () => void }) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const place = logs.places.find((entry) => entry.key === chosen) ?? logs.places[0]!;
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ key: string; output?: McpServerOutput; failed?: boolean } | null>(null);
+  const read = logs.read;
+  useEffect(() => {
+    let current = true;
+    void read(place.key).then(
+      (output) => { if (current) setResult({ key: place.key, output }); },
+      () => { if (current) setResult({ key: place.key, failed: true }); },
+    );
+    return () => { current = false; };
+  }, [read, place.key, attempt]);
+  // Another workspace's answer never shows here; a refresh keeps the last one until it lands.
+  const shown = result?.key === place.key ? result : null;
+  return (
+    <Section title="Logs">
+      <div className="flex min-w-0 items-center gap-2">
+        {logs.places.length > 1 ? (
+          <Select value={place.key} onValueChange={setChosen}>
+            <SelectTrigger size="compact" aria-label="Workspace"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {logs.places.map((entry) => <SelectItem key={entry.key} value={entry.key}>{entry.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        ) : <span className="text-fg3 min-w-0 truncate text-3xxs leading-4">{place.label}</span>}
+        <span className="ml-auto flex items-center gap-1">
+          <IconButton size="compact" label="Refresh logs" onClick={() => setAttempt((count) => count + 1)}><RefreshCw /></IconButton>
+          <IconButton size="compact" label="Close logs" onClick={onClose}><X /></IconButton>
+        </span>
+      </div>
+      {!shown ? (
+        <div aria-busy="true" className="flex h-10 flex-col justify-center gap-2"><SkeletonLine style={{ width: "62%" }} /></div>
+      ) : shown.failed ? (
+        <div className="flex items-center gap-2">
+          <span role="alert" className="text-red-text text-xs leading-4.5">Couldn’t read the logs.</span>
+          <Button variant="secondary" size="compact" className="ml-auto" onClick={() => setAttempt((count) => count + 1)}>Retry</Button>
+        </div>
+      ) : shown.output?.lines.length ? (
+        <pre data-mcp-log="" className="bg-bg2 text-fg2 m-0 max-h-80 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 break-all whitespace-pre-wrap">
+          {shown.output.lines.join("\n")}
+        </pre>
+      ) : <p className="text-fg3 m-0 text-xs leading-4.5">No output yet</p>}
+    </Section>
   );
 }
 
@@ -216,10 +278,16 @@ export interface McpServerDrawerActions {
   onMove?: (toThisComputer: boolean, secrets?: McpSecretChanges, name?: string) => Promise<boolean>;
   /** An organization server: the person's own Use switch (D5). */
   onUse?: (use: boolean) => void;
+  /** An organization server: the member's own rules, which only make its
+   * tools stricter for them (U9); null clears them. */
+  onMemberToolRules?: (rules: McpToolRules | null) => void;
   /** An organization server's admins: whether members can turn it off (D81). */
   onRequired?: (required: boolean) => void;
   /** A server for every repository: include or exclude one (D45, D85). */
   onUsedIn?: (repository: string, used: boolean) => void;
+  /** Used in's New repositories (Cust-MCP-Repos #1): off keeps it in `repositories`, the ones the list shows
+   * as used, and out of any added later. */
+  onUsedInNew?: (used: boolean, repositories: string[]) => void;
   /** A repository view: the account this repository signs in with. */
   onRepositoryAccount?: (accountId: string) => void;
   /** A Myself or organization server's own accounts, or a This computer
@@ -298,7 +366,7 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
   );
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, signInWaitingFor = null, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, signInWaitingFor = null, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localNewRepositories = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, cloudLogs = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -333,6 +401,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** A This computer server for every repository: Used in over the repositories on this Mac (D45, D85). Null
    * where it doesn't apply, or while This computer servers still come from settings files. */
   localUsedIn?: readonly UsedInChoice[] | null;
+  /** Whether repositories added later on this Mac use that server; null from an engine that can't say. */
+  localNewRepositories?: boolean | null;
   /** Signing this server in without a browser: the code is pasted in the
    * dialog over the page (Cust-MCP-Signin #2). */
   waitingForCode?: boolean;
@@ -341,6 +411,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** Where this server's sign-in returns: the control plane's callback for
    * Zeros-saved servers, this computer's loopback one otherwise (D33). */
   callbackUrl?: string | null;
+  /** A Zeros server's output in the organization's connected cloud workspaces (U11), or null. */
+  cloudLogs?: McpCloudLogs | null;
   actions: McpServerDrawerActions;
 }) {
   const name = mcpDisplayName(row.server) || "(unnamed)";
@@ -382,6 +454,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const required = shared && row.cloud?.required === true;
   const fixedOn = required && !row.canEdit && enabled;
   const member = shared && !row.canEdit;
+  // U9: a member's own rules, only where the control plane keeps them. Each
+  // tool runs at the stricter of the admins' mode and theirs.
+  const ownRules = member ? memberToolRulesOf(row.cloud) : undefined;
+  const ownRulesEditable = ownRules !== undefined && !!actions.onMemberToolRules;
+  const ownRulesDisabled = !!locked || busy;
   // Admins choose Used in; members read it, so they know where it is not
   // used (D72 A).
   const cloudUsedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
@@ -389,13 +466,18 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const thisComputerUsedIn = row.storage === "local" ? localUsedIn : null;
   const usedIn = cloudUsedIn !== null || thisComputerUsedIn !== null;
   const usedInEditable = editable && !!actions.onUsedIn;
+  // New repositories (Cust-MCP-Repos #1): null where the control plane or engine can't keep it.
+  const newRepositories = thisComputerUsedIn ? localNewRepositories ?? null
+    : cloudUsedIn ? row.cloud?.usedIn?.newRepositories ?? null : null;
+  const cloudIncluded = row.cloud?.usedIn?.included;
+  const included = useMemo(() => newRepositories === false && cloudUsedIn ? cloudIncluded ?? [] : null, [newRepositories, cloudUsedIn, cloudIncluded]);
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
-  const repoChoices = useMemo(() => thisComputerUsedIn ?? (cloudUsedIn && repositories?.data ? usedInChoices(repositories.data, cloudUsedIn) : []),
-    [thisComputerUsedIn, cloudUsedIn, repositories?.data]);
+  const repoChoices = useMemo(() => thisComputerUsedIn ?? (cloudUsedIn && repositories?.data ? usedInChoices(repositories.data, cloudUsedIn, included) : []),
+    [thisComputerUsedIn, cloudUsedIn, included, repositories?.data]);
   const repoData = thisComputerUsedIn ?? repositories?.data;
   const repoError = thisComputerUsedIn ? null : repositories?.error ?? null;
-  const usedInText = thisComputerUsedIn ? usedInChoicesSummary(thisComputerUsedIn) : usedInSummary(cloudUsedIn ?? []);
+  const usedInText = thisComputerUsedIn ? usedInChoicesSummary(thisComputerUsedIn, newRepositories !== false) : usedInSummary(cloudUsedIn ?? [], included);
   const matchingRepos = repoQuery.trim() ? repoChoices.filter((choice) => choice.label.toLowerCase().includes(repoQuery.trim().toLowerCase())) : repoChoices;
   const account = oauth && repository && row.storage === "cloud" ? repositoryAccountChoice(row.cloud, repository) : null;
   // The person's own accounts on a Zeros server, or a This computer server's in the local store, once there is one.
@@ -455,7 +537,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // Used in (D45, D85). An admin's sits in the first card, under the
   // switches for everyone (Cust-MCP-Roles #1); others get their own section.
   const usedInRow = usedIn ? (
-    <SettingsRow label="Used in" hint={usedInEditable ? shared ? "Shared for these repositories" : "Turn it off for single repositories" : "Set by whoever manages it"}>
+    <SettingsRow label="Used in" hint={!usedInEditable ? "Set by whoever manages it" : shared ? "Shared for these repositories"
+      : newRepositories === false ? "Only these repositories" : "Turn it off for single repositories"}>
       <Popover>
         <PopoverTrigger asChild>
           <Button variant="secondary" size="compact" aria-label={`Used in: ${usedInText}`} className="max-w-56">
@@ -494,6 +577,16 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                     {`Show ${Math.min(TOOL_PAGE, matchingRepos.length - repoLimit)} more`}
                   </Button>
                 ) : null}
+                {newRepositories !== null ? (
+                  <>
+                    <Separator surface="floating" />
+                    <div className="flex min-h-8 items-center" data-mcp-used-in-new="">
+                      <Checkbox checked={newRepositories} disabled={!usedInEditable || busy || !actions.onUsedInNew}
+                        onChange={() => actions.onUsedInNew?.(!newRepositories, repoChoices.filter((choice) => choice.used).map((choice) => choice.repository))}
+                        label="New repositories" />
+                    </div>
+                  </>
+                ) : null}
               </>
             )}
         </PopoverContent>
@@ -507,7 +600,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // What an organization server's tool limits mean, where they apply
   // (Cust-MCP-Roles #1 for admins, #2 for members).
   const toolNote = !shared || !toolControls ? null
-    : member ? "Admins set the most it can do. You can make it stricter." : "The most members get; they can make it stricter";
+    : member ? ownRulesEditable ? "Admins set the most it can do. You can make it stricter." : "Set by admins"
+      : "The most members get; they can make it stricter";
 
   // Edit is its own step (Cust-MCP-Edit-flows): Cancel drops the draft,
   // a saved draft returns to the details.
@@ -546,9 +640,20 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     if (await copyToClipboardWithFallback(mcpConfigurationText(row.server))) toast.success("Configuration copied");
     else toast.error("Couldn’t copy the configuration.");
   };
+  // Open logs for a Zeros server reads a connected cloud workspace (U11); it closes with another server.
+  const cloudLogsShown = row.storage === "cloud" && !!cloudLogs?.places.length;
+  const [logsOf, setLogsOf] = useState<string | null>(null);
+  const logsOpen = cloudLogsShown && logsOf === row.key;
   const statusText = signingIn ? waitingForCode ? "Waiting for the code…" : "Waiting for the browser…" : statusLine(row);
   const problem = row.tone === "warning" || row.tone === "error";
-  const statusAction = actions.onCheck && (!command || problem) ? (
+  // Saved without sign-in, and its check says it needs one: Sign in switches
+  // it to sign-in, then signs in. Only those who may change it can.
+  const switchToSignIn = !readOnly && switchesToSignIn(row);
+  const statusHint = switchToSignIn && !row.canEdit ? `Ask an admin of ${organizationName ?? "your organization"} to turn on sign-in.`
+    : row.detail ?? row.status.hint ?? undefined;
+  const statusAction = switchToSignIn ? row.canEdit ? (
+    <Button variant="secondary" size="compact" disabled={!!locked || busy || signInWaiting || !enabled} onClick={actions.onSignIn}>Sign in</Button>
+  ) : null : actions.onCheck && (!command || problem) ? (
     <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
       {row.status.tone === "error" ? "Check again" : "Check connection"}
     </Button>
@@ -674,7 +779,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               {editable ? <DropdownMenuItem disabled={busy || signingIn} onSelect={() => setEditing(true)}>Edit</DropdownMenuItem> : null}
               {reconnect ? <DropdownMenuItem disabled={busy || signingIn || signInWaiting || !enabled} onSelect={reconnect}>Reconnect</DropdownMenuItem> : null}
               <DropdownMenuItem onSelect={() => void copyConfiguration()}>Copy configuration</DropdownMenuItem>
-              {actions.onOpenLogs ? <DropdownMenuItem onSelect={actions.onOpenLogs}>Open logs</DropdownMenuItem> : null}
+              {actions.onOpenLogs ? <DropdownMenuItem onSelect={actions.onOpenLogs}>Open logs</DropdownMenuItem>
+                : cloudLogsShown ? <DropdownMenuItem onSelect={() => setLogsOf(row.key)}>Open logs</DropdownMenuItem> : null}
               {editable ? (
                 <>
                   <DropdownMenuSeparator />
@@ -690,7 +796,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           <section aria-label="Status">
             <SettingsList>
               <SettingsRow label={<span role="status" className={STATUS_TEXT[signingIn ? "warning" : row.tone]}>{statusText}</span>}
-                hint={row.detail ?? row.status.hint ?? undefined}>
+                hint={statusHint}>
                 {statusAction}
               </SettingsRow>
               {row.startFailure && !signingIn ? (
@@ -702,6 +808,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             </SettingsList>
           </section>
         ) : null}
+
+        {logsOpen && cloudLogs ? <CloudLogsSection logs={cloudLogs} onClose={() => setLogsOf(null)} /> : null}
 
         {steps ? (
           // Retry sits beside the title (Cust-MCP-Signin #4).
@@ -997,6 +1105,20 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                       {TOOL_GROUPS.map(({ group, label }) => {
                         const count = toolList.filter((tool) => readOnlySet.has(tool) === (group === "read_only")).length;
                         const mode = toolRules.defaults?.[group] ?? "allow";
+                        // U9: where the control plane keeps a member's own rules, they
+                        // choose within the admins' level, which shows beside the count.
+                        if (ownRulesEditable) return (
+                          <SettingsRow key={group} label={label}
+                            hint={mode === "allow" ? toolText(count) : `${toolText(count)} · ${mode === "ask" ? "Admins allow Ask at most" : "Admins turned these off"}`}>
+                            <SegmentedControl
+                              aria-label={label}
+                              value={stricterMode(mode, ownRules?.defaults?.[group] ?? "allow")}
+                              options={cappedToolOptions(toolOptions, mode)}
+                              disabled={ownRulesDisabled}
+                              onValueChange={(value) => actions.onMemberToolRules?.(withMemberGroupMode(ownRules, group, value, mode))}
+                            />
+                          </SettingsRow>
+                        );
                         return (
                           <SettingsRow key={group} label={label} hint={toolText(count)}>
                             {member ? <LockedMode mode={mode} /> : (
@@ -1014,20 +1136,31 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                     </div>
                   ) : null}
                   <ul aria-label="Tools" className={TOOLS_LIST_CLS}>
-                    {shownTools.map((tool) => (
-                      <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
-                        <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
-                        {!toolControls ? null : member ? <LockedMode mode={toolModeOf(row.server, tool, readOnlySet.has(tool))} /> : (
-                          <SegmentedControl
-                            aria-label={toolLabel(tool)}
-                            value={toolModeOf(row.server, tool, readOnlySet.has(tool))}
-                            options={toolOptions}
-                            disabled={!editable || busy}
-                            onValueChange={(value) => actions.onToolChange(tool, value)}
-                          />
-                        )}
-                      </li>
-                    ))}
+                    {shownTools.map((tool) => {
+                      const readOnly = readOnlySet.has(tool), admins = toolModeOf(row.server, tool, readOnly);
+                      return (
+                        <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
+                          <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
+                          {!toolControls ? null : ownRulesEditable ? (
+                            <SegmentedControl
+                              aria-label={toolLabel(tool)}
+                              value={stricterMode(admins, memberModeOf(ownRules, tool, readOnly))}
+                              options={cappedToolOptions(toolOptions, admins)}
+                              disabled={ownRulesDisabled}
+                              onValueChange={(value) => actions.onMemberToolRules?.(withMemberToolMode(ownRules, tool, readOnly, value, admins))}
+                            />
+                          ) : member ? <LockedMode mode={admins} /> : (
+                            <SegmentedControl
+                              aria-label={toolLabel(tool)}
+                              value={admins}
+                              options={toolOptions}
+                              disabled={!editable || busy}
+                              onValueChange={(value) => actions.onToolChange(tool, value)}
+                            />
+                          )}
+                        </li>
+                      );
+                    })}
                     {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
                   </ul>
                   {matchingTools.length > shownTools.length ? (
