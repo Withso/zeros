@@ -199,6 +199,65 @@ export function legacyRuntimeMcpServers(servers: readonly RuntimeMcpServer[]): R
     return permissions && needsToolPermissions(server.transport, permissions) ? [] : [rest as RuntimeMcpServer];
   });
 }
+/** U9: a member's own rules for an organization server, as stored: null when
+ * they add nothing (no stricter default and no tool rule other than an Allow
+ * that only means "no rule"). */
+export function memberToolPermissionsFrom(rules: McpToolPermissions): McpToolPermissions | null {
+  const permissions = permissionsFrom(Object.entries(rules.tools ?? {}), rules.defaults);
+  return permissions.defaults || permissions.tools ? permissions : null;
+}
+const STRICTNESS = { allow: 0, ask: 1, off: 2 } as const;
+type McpToolMode = keyof typeof STRICTNESS;
+const strictest = (left: McpToolMode, right: McpToolMode): McpToolMode => STRICTNESS[right] > STRICTNESS[left] ? right : left;
+const groupMode = (permissions: McpToolPermissions, group: "read_only" | "changes", tool?: string): McpToolMode =>
+  (tool !== undefined && permissions.tools && Object.hasOwn(permissions.tools, tool) ? permissions.tools[tool] : undefined)
+    ?? permissions.defaults?.[group] ?? "allow";
+/** One set of rules no looser than either for any tool (U9: Off over Ask over
+ * Allow). Whether a tool only reads is known only when a chat lists it, so a
+ * tool with a rule in either set takes the stricter of its two possible
+ * modes where they differ: exact wherever the group does not matter, never
+ * looser where it does. Runtimes that apply both sets apply them exactly. */
+export function strictestToolPermissions(admin: McpToolPermissions, member: McpToolPermissions): McpToolPermissions {
+  const defaults = {
+    read_only: strictest(groupMode(admin, "read_only"), groupMode(member, "read_only")),
+    changes: strictest(groupMode(admin, "changes"), groupMode(member, "changes")),
+  };
+  const names = [...new Set([...Object.keys(admin.tools ?? {}), ...Object.keys(member.tools ?? {})])];
+  const tools = names.map(tool => [tool, strictest(
+    strictest(groupMode(admin, "read_only", tool), groupMode(member, "read_only", tool)),
+    strictest(groupMode(admin, "changes", tool), groupMode(member, "changes", tool)))] as [string, McpToolMode]);
+  return permissionsFrom(tools, defaults);
+}
+/** For a desktop or worker that does not apply `member_tool_permissions`
+ * (U9): each server with them gets one set of rules that is never looser
+ * (strictestToolPermissions), and its `disabled_tools` lists the tools that
+ * set turns Off, and Ask too for a consumer that cannot ask (`prompts`
+ * false). A server whose folded rules pass the tool limit is left out rather
+ * than run its tools. Servers without member rules pass unchanged; then
+ * legacyRuntimeMcpServers applies for consumers without tool permissions. */
+export function foldMemberToolPermissions(servers: readonly RuntimeMcpServer[], options: { prompts: boolean }): RuntimeMcpServer[] {
+  return servers.flatMap(server => {
+    const { member_tool_permissions: member, ...rest } = server;
+    if (!member) return [server];
+    let permissions: McpToolPermissions;
+    try { permissions = strictestToolPermissions(rest.tool_permissions ?? { v: 1 }, member); }
+    catch (error) { if (error instanceof HttpError) return []; throw error; }
+    if (rest.transport === "stdio") return [{ ...rest, tool_permissions: permissions } as RuntimeMcpServer];
+    const disabled = [...new Set([...rest.disabled_tools ?? [], ...Object.entries(permissions.tools ?? {})
+      .filter(([, mode]) => mode === "off" || (mode === "ask" && !options.prompts)).map(([tool]) => tool)])];
+    const { disabled_tools: _disabled, ...remote } = rest;
+    return [{ ...remote, ...(disabled.length ? { disabled_tools: disabled } : {}), tool_permissions: permissions } as RuntimeMcpServer];
+  });
+}
+/** What a cloud worker receives: everything when it applies both rule sets;
+ * the member's rules folded in (Ask stays in `disabled_tools`, as McpStore
+ * delivers cloud servers) when it applies only `tool_permissions`; and only
+ * what `disabled_tools` can carry when it applies neither. */
+export function workerRuntimeMcpServers(servers: readonly RuntimeMcpServer[], features: { toolPermissions: boolean; memberToolRules: boolean }): RuntimeMcpServer[] {
+  if (features.toolPermissions && features.memberToolRules) return servers.slice();
+  const folded = foldMemberToolPermissions(servers, { prompts: false });
+  return features.toolPermissions ? folded : legacyRuntimeMcpServers(folded);
+}
 /** Rows without `tool_permissions` convert on read, never by an UPDATE: any
  * `organization_extensions` UPDATE ends active cloud turns. Every tool not
  * listed takes its group's default, Allow unless one is set. */
