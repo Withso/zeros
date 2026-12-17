@@ -532,7 +532,7 @@ describe("member choices and repository views in the redesign", () => {
     ]);
   });
 
-  it("a member turns a shared server off for themselves and reads its Used in (D72 A)", async () => {
+  it("a member turns a shared server off for themselves, with no Used in to read while it is used everywhere (Cust-MCP-Roles #2)", async () => {
     setSetting(`customize:view:${ORG}`, "org");
     await render();
     await act(async () => rowButton("notion").click());
@@ -542,8 +542,7 @@ describe("member choices and repository views in the redesign", () => {
     await act(async () => use.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
     await flush();
     expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
-    expect((await openUsedIn(host)).map((box) => [box.checked, box.disabled]))
-      .toEqual([[true, true], [true, true]]);
+    expect(drawerSection(host, "Repositories")).toBeUndefined();
   });
 
   it("an admin turns a shared server off for their own chats only (Q5 A, D82 A)", async () => {

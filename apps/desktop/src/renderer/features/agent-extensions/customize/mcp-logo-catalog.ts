@@ -48,6 +48,10 @@ export const MCP_LOGO_CATALOG: readonly McpCatalogEntry[] = [
   { id: "neon", name: "Neon", domain: "neon.tech", hosts: ["neon.tech"], packages: ["@neondatabase/mcp-server-neon"] },
   { id: "notion", name: "Notion", domain: "notion.com", hosts: ["notion.com"], packages: ["@notionhq/notion-mcp-server"] },
   { id: "paypal", name: "PayPal", domain: "paypal.com", hosts: ["paypal.com"], packages: [] },
+  {
+    id: "postgres", name: "Postgres", domain: "postgresql.org", hosts: [],
+    packages: ["@modelcontextprotocol/server-postgres", "mcp-postgres", "postgres-mcp", "mcp-server-postgres", "mcp/postgres"],
+  },
   { id: "playwright", name: "Playwright", domain: "playwright.dev", hosts: [], packages: ["@playwright/mcp"] },
   { id: "sentry", name: "Sentry", domain: "sentry.io", hosts: ["sentry.dev", "sentry.io"], packages: ["@sentry/mcp-server"] },
   { id: "stripe", name: "Stripe", domain: "stripe.com", hosts: ["stripe.com"], packages: ["@stripe/mcp"] },

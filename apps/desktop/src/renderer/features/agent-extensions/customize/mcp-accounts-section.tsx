@@ -41,13 +41,15 @@ export interface McpAccountsActions {
   onRepository?: (accountId: string, repository: string, use: boolean) => void;
 }
 
-export function McpAccountsList({ name, accounts, chosen = [], repositories, disabled, signingIn, waitingFor = null, ownSignIn = false, actions }: {
+export function McpAccountsList({ name, accounts, chosen = [], repositories, usedIn, disabled, signingIn, waitingFor = null, ownSignIn = false, actions }: {
   /** The server's display name. */
   name: string;
   accounts: readonly McpAccountInput[];
   chosen?: readonly McpAccountRepositoryInput[];
   /** The repositories "Use for repositories…" lists; `data` is undefined until read. */
   repositories?: { data: readonly { value: string; label: string }[] | undefined; error: string | null };
+  /** The repositories the server is used in, where known; those no other account chose fall to the Default. */
+  usedIn?: readonly { value: string; label: string }[];
   /** A write or another sign-in is under way, or the server can't change now. */
   disabled: boolean;
   /** This server is signing in now. */
@@ -58,7 +60,7 @@ export function McpAccountsList({ name, accounts, chosen = [], repositories, dis
   ownSignIn?: boolean;
   actions: McpAccountsActions;
 }) {
-  const rows = mcpAccountRows(accounts, chosen, repositories?.data ? new Map(repositories.data.map((repository) => [repository.value, repository.label])) : undefined, { ownSignIn });
+  const rows = mcpAccountRows(accounts, chosen, repositories?.data ? new Map(repositories.data.map((repository) => [repository.value, repository.label])) : undefined, { ownSignIn, ...(usedIn ? { usedIn } : {}) });
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
   const [confirmOnly, setConfirmOnly] = useState<string | null>(null);

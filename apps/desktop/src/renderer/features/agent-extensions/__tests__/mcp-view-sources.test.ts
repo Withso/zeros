@@ -42,7 +42,7 @@ vi.mock("../mcp-cloud-api", async () => {
 });
 
 const {
-  canSwitchLocalUsedIn, canSwitchUsedIn, cloudCheckChanged, cloudRows, foundRows, inheritedRows, localRows, localUsedInRepositories, localViewRoots, localWriteParams,
+  canSwitchLocalUsedIn, canSwitchUsedIn, checkedRow, cloudCheckChanged, cloudRows, foundRows, inheritedRows, localRows, localUsedInRepositories, localViewRoots, localWriteParams,
   markLocalUsedHere, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn, useCloudMcpSource, useLocalUsedIn,
 } = await import("../customize/mcp-view-sources");
 
@@ -232,6 +232,22 @@ describe("row builders", () => {
     // A problem only this computer has gives the drawer its reason.
     expect(rows[1]!.detail).toBe("fetch failed");
     expect(rows[0]!.detail).toBeUndefined();
+  });
+
+  it("keep this computer's state beside a fresh check the drawer ran, as the row reads it (U1)", () => {
+    const keyed = { config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "header", header_name: "Authorization" } };
+    const thisComputer = new Map([["a", { organizationId: "org", id: "a", state: "error" as const, toolCount: 0, detail: "fetch failed" }],
+      ["b", { organizationId: "org", id: "b", state: "connected" as const, toolCount: 3 }]]);
+    const [a, b] = cloudRows([extension("a", "user", "notion", keyed), extension("b", "user", "notion", keyed)], { editable: true, thisComputer });
+    // The cloud's fresh check works, this computer doesn't: the drawer reads both, as the row does.
+    const works = checkedRow(a!, { status: "connected", stages: [], toolCount: 3 });
+    expect([works.status.label, works.tone, works.toolCount, works.needsAttention]).toEqual(["Connected", "error", 3, true]);
+    // The cloud refuses the key and this computer works: the drawer says so too.
+    const refused = checkedRow(b!, { status: "needs-auth", stages: [] });
+    expect([refused.tone, refused.needsAttention]).toEqual(["error", true]);
+    // Without this computer's state the check alone sets it, as before.
+    const [c] = cloudRows([extension("c", "user", "notion", keyed)], { editable: true });
+    expect(checkedRow(c!, { status: "connected", stages: [], toolCount: 3 }).tone).toBe("success");
   });
 
   it("tell when a fresh check differs from the listed one", () => {

@@ -4,6 +4,7 @@ import {
   catalogForHost,
   faviconUrl,
   mcpLogoCandidates,
+  mcpDisplayName,
   mcpLogoIdentity,
   packageName,
   stdioPackage,
@@ -35,6 +36,17 @@ describe("MCP logo catalog", () => {
     expect(stdioPackage(stdio("node", ["server.js"]))).toBeNull();
     expect(stdioPackage(stdio("pnpm", ["install"]))).toBeNull();
     expect(packageName("@scope/name@1.2.3")).toBe("@scope/name");
+  });
+
+  it("knows Postgres servers by their packages, with its name and logo (G4, Cust-MCP-Scope #2)", () => {
+    for (const server of [stdio("uvx", ["mcp-postgres", "--readonly"], "postgres"), stdio("npx", ["-y", "@modelcontextprotocol/server-postgres", "postgres://x"], "postgres"),
+      stdio("uvx", ["postgres-mcp", "--access-mode=restricted"], "postgres"), stdio("docker", ["run", "-i", "--rm", "mcp/postgres", "postgres://x"], "postgres")]) {
+      expect(mcpLogoIdentity(server)).toMatchObject({ key: "catalog:postgres", catalog: { name: "Postgres", domain: "postgresql.org" } });
+      expect(mcpDisplayName(server)).toBe("Postgres");
+    }
+    // A renamed server keeps its own name; a lookalike package is not Postgres.
+    expect(mcpDisplayName(stdio("uvx", ["mcp-postgres"], "warehouse"))).toBe("warehouse");
+    expect(mcpLogoIdentity(stdio("uvx", ["mcp-postgres-lookalike"], "postgres")).catalog).toBeNull();
   });
 
   it("keys a server by catalog product, host or package, never by owner", () => {

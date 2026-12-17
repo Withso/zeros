@@ -320,7 +320,11 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
   const [scopes, setScopes] = useState(initial.oauthScopes);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [missingClient, setMissingClient] = useState(false);
   const save = async () => {
+    // Sign in is always offered (Cust-MCP-Signin-2 #1); it first asks for what is missing.
+    if (!clientId.trim()) { setMissingClient(true); setError("Add the client ID from the OAuth app."); return; }
+    setMissingClient(false);
     const draft: Draft = { ...initial, oauthMode: "custom", oauthClientId: clientId.trim(), oauthClientSecret: secret, clearOAuthClientSecret: false, oauthScopes: scopes };
     const problem = mcpDraftError(draft);
     if (problem) { setError(problem); return; }
@@ -338,7 +342,8 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
     <Section title="Advanced client identity">
       <fieldset disabled={disabled || saving} className={cn("m-0 flex min-w-0 flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
         <SettingsRow label="Client ID" htmlFor={`${id}-client`}>
-          <Input id={`${id}-client`} aria-label="Client ID" value={clientId} onChange={(event) => setClientId(event.target.value)}
+          <Input id={`${id}-client`} aria-label="Client ID" value={clientId} aria-invalid={missingClient || undefined}
+            onChange={(event) => { setClientId(event.target.value); if (missingClient && event.target.value.trim()) { setMissingClient(false); setError(null); } }}
             className={fieldCls} spellCheck={false} autoComplete="off" />
         </SettingsRow>
         <SettingsRow label="Client secret" htmlFor={`${id}-secret`} hint={row.storage === "cloud" ? "Saved on Zeros, encrypted" : "Saved on this computer, encrypted"}>
@@ -359,7 +364,7 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
         </SettingsRow>
         {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
         <div className="flex justify-end">
-          <Button variant="primary" size="compact" loading={saving} disabled={!clientId.trim()} onClick={() => void save()}>Sign in</Button>
+          <Button variant="primary" size="compact" loading={saving} onClick={() => void save()}>Sign in</Button>
         </div>
       </fieldset>
     </Section>
@@ -464,13 +469,16 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const cloudUsedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
   // This computer: the repositories on this Mac, read from the Local engine (D45, D85).
   const thisComputerUsedIn = row.storage === "local" ? localUsedIn : null;
-  const usedIn = cloudUsedIn !== null || thisComputerUsedIn !== null;
   const usedInEditable = editable && !!actions.onUsedIn;
   // New repositories (Cust-MCP-Repos #1): null where the control plane or engine can't keep it.
   const newRepositories = thisComputerUsedIn ? localNewRepositories ?? null
     : cloudUsedIn ? row.cloud?.usedIn?.newRepositories ?? null : null;
   const cloudIncluded = row.cloud?.usedIn?.included;
   const included = useMemo(() => newRepositories === false && cloudUsedIn ? cloudIncluded ?? [] : null, [newRepositories, cloudUsedIn, cloudIncluded]);
+  // A member reads Used in only where it leaves repositories out (D72 A); in
+  // every repository there is nothing to read (Cust-MCP-Roles #2).
+  const everywhereForMember = member && cloudUsedIn !== null && cloudUsedIn.length === 0 && included === null;
+  const usedIn = (cloudUsedIn !== null && !everywhereForMember) || thisComputerUsedIn !== null;
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
   const repoChoices = useMemo(() => thisComputerUsedIn ?? (cloudUsedIn && repositories?.data ? usedInChoices(repositories.data, cloudUsedIn, included) : []),
@@ -485,6 +493,16 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const ownAccounts = accountList?.length ? accountList : null;
   const accountChoices = row.storage === "cloud" ? row.cloud?.accountRepositories ?? [] : localAccounts?.accountRepositories ?? [];
   const accountRepositories = row.storage === "cloud" ? repositories : localAccounts ? { data: localAccounts.repositories, error: null } : undefined;
+  // Where the server is used, for the Default's "used in …" (Cust-MCP-Drawer #1): a Zeros server's
+  // Used in by repository, This computer's by its repositories here, matched by name.
+  const accountUsedIn = useMemo(() => {
+    if (cloudUsedIn !== null) return repositories?.data ? repoChoices.filter((choice) => choice.used).map((choice) => ({ value: choice.repository, label: choice.label })) : undefined;
+    if (thisComputerUsedIn && localAccounts) {
+      const used = new Set(thisComputerUsedIn.filter((choice) => choice.used).map((choice) => choice.label));
+      return localAccounts.repositories.filter((repository) => used.has(repository.label));
+    }
+    return undefined;
+  }, [cloudUsedIn, repositories?.data, repoChoices, thisComputerUsedIn, localAccounts]);
   // The move waits for an inline confirm; null when none is open.
   const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
   const [moving, setMoving] = useState(false);
@@ -658,7 +676,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
       {row.status.tone === "error" ? "Check again" : "Check connection"}
     </Button>
   ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
-    <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onRetry}>Retry</Button>
+    <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onRetry}><RefreshCw aria-hidden="true" />Retry</Button>
   ) : null;
   // The steps of a connection, while signing in or after a failed check
   // (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3), replace the status card.
@@ -795,7 +813,10 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         {showStatus ? (
           <section aria-label="Status">
             <SettingsList>
-              <SettingsRow label={<span role="status" className={STATUS_TEXT[signingIn ? "warning" : row.tone]}>{statusText}</span>}
+              <SettingsRow
+                // An error leads with its red mark; the words stay plain beside it (Cust-MCP-States #4).
+                {...(!signingIn && row.tone === "error" ? { leading: <CircleAlert aria-hidden="true" data-mcp-status-icon="" className="text-red-text size-3.5 shrink-0" /> } : {})}
+                label={<span role="status" className={!signingIn && row.tone === "error" ? undefined : STATUS_TEXT[signingIn ? "warning" : row.tone]}>{statusText}</span>}
                 hint={statusHint}>
                 {statusAction}
               </SettingsRow>
@@ -1012,7 +1033,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               )}
               {ownAccounts && actions.accounts ? (
                 <McpAccountsList name={name} accounts={ownAccounts} chosen={accountChoices}
-                  {...(accountRepositories ? { repositories: accountRepositories } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
+                  {...(accountRepositories ? { repositories: accountRepositories } : {})} {...(accountUsedIn ? { usedIn: accountUsedIn } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
                   waitingFor={signInWaiting ? signInWaitingFor : null} ownSignIn={member} actions={actions.accounts} />
               ) : confirmSignOut && actions.onSignOut && row.status.label === "Connected" && !signingIn ? (
                 <div role="group" aria-label={`Sign out of ${name}?`} className="flex flex-col gap-2 py-3">

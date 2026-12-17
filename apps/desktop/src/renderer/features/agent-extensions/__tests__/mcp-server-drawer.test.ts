@@ -592,6 +592,15 @@ describe("the server drawer", () => {
       expect(section("Tools")!.textContent).not.toContain("stricter");
     });
 
+    it("gives a member no Repositories card while the server is used in every repository (Cust-MCP-Roles #2)", async () => {
+      await render(shared({ usedIn: { excluded: [] } }), { repositories, tools: ["search"] });
+      expect(section("Repositories")).toBeUndefined();
+      expect(host.textContent).not.toContain("Set by whoever manages it");
+      // Only some repositories: members read where it is not used (D72 A).
+      await render(shared({ usedIn: { excluded: [], newRepositories: false, included: ["acme/app"] } }), { repositories, tools: ["search"] });
+      expect(section("Repositories")!.textContent).toContain("Set by whoever manages it");
+    });
+
     describe("a member's own stricter tool rules (U9, Cust-MCP-Roles #2)", () => {
       const notion = { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", tool_permissions: { v: 1, defaults: { changes: "ask" } } };
       const groups = () => [...host.querySelector('[aria-label="Tool groups"]')!.querySelectorAll<HTMLElement>('[role="radiogroup"]')];
@@ -860,6 +869,13 @@ describe("the server drawer", () => {
         expect(host.querySelector("[data-mcp-add-account-waiting]")).toBeNull();
       });
 
+      it("names the repositories that fall to the Default, leaving out those Used in turns off (Cust-MCP-Drawer #1)", async () => {
+        const three = { data: [...repositories.data, { value: "acme/web", label: "acme/web" }], error: null };
+        await render(two(), { repositories: three, accounts: true });
+        expect(accountRow(acme.id).textContent).toContain("ada@acme.example · your own sign-in · used in web");
+        expect(accountRow(personal.id).textContent).toContain("used in app");
+      });
+
       it("says whose sign-in Add account waits for (Cust-MCP-Signin #1)", async () => {
         await render(two(), { repositories, accounts: true, signInWaitingFor: "Figma" });
         expect(button("Add account")!.disabled).toBe(true);
@@ -950,6 +966,12 @@ describe("the server drawer", () => {
         const list = section("Accounts")!;
         expect([...list.querySelectorAll("[data-mcp-account]")].map((node) => node.getAttribute("data-mcp-account"))).toEqual([acme.id, personal.id]);
         expect(accountRow(personal.id).textContent).toContain("ada@example.test · Not signed in · used in app");
+        expect(accountRow(acme.id).textContent).not.toContain("used in");
+        // With This computer's Used in, the Default names the repositories that fall to it.
+        await render(localRow(server), { accounts: true, localAccounts, localUsedIn: [
+          { repository: "/src/app", label: "app", used: true }, { repository: "/src/site", label: "site", used: true }, { repository: "/src/old", label: "old", used: false },
+        ] });
+        expect(accountRow(acme.id).textContent).toContain("ada@acme.example · used in site");
         expect(await accountMenu(personal.id)).toEqual(["Set as default", "Use for repositories…", "Rename", "Sign in", "Sign out"]);
         await accountMenu(personal.id, "Use for repositories…");
         const boxes = [...document.querySelectorAll<HTMLInputElement>("[data-mcp-account-repositories] input[type=checkbox]")];
@@ -983,11 +1005,15 @@ describe("the server drawer", () => {
     const failure = { at: "2026-12-16T10:00:00.000Z", detail: "The command exited with code 1.", lines: ["npm ERR! code ENOTFOUND", "npm ERR! network request failed"] };
     const row = localRows({ servers: [{ name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp"] }],
       gateway: undefined, view: "local", storage: "local", canEdit: true, logs: [{ name: "playwright", failure }] })[0]!;
-    await render(row);
+    // The page offers no check for a command: a chat starts it, so Retry starts it again.
+    await render(row, { without: ["onCheck"] });
     const status = section("Status")!;
     expect(status.querySelector('[role="status"]')!.textContent).toBe("Couldn’t start");
     expect(status.textContent).toContain("The command exited with code 1.");
     expect(status.querySelector("[data-mcp-log]")!.textContent).toBe("$ npx -y @playwright/mcp\nnpm ERR! code ENOTFOUND\nnpm ERR! network request failed");
+    // A red error icon leads the status, and Retry carries its icon (States #4).
+    expect(status.querySelector("[data-mcp-status-icon] svg, svg[data-mcp-status-icon]")!.getAttribute("class")).toContain("text-red-text");
+    expect(button("Retry")!.querySelector("svg")).not.toBeNull();
     // Open logs only where this Mac keeps a log for the server.
     expect(await menuItems()).not.toContain("Open logs");
     const onOpenLogs = vi.fn();
@@ -1127,7 +1153,12 @@ describe("the server drawer", () => {
     for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
     expect(section("Metadata")).toBeDefined();
     const signIn = [...fix.querySelectorAll("button")].find((node) => node.textContent === "Sign in")!;
-    expect(signIn.disabled).toBe(true);
+    // Sign in is offered at once (Cust-MCP-Signin-2 #1); without a client ID it says what is missing and saves nothing.
+    expect(signIn.disabled).toBe(false);
+    await act(async () => signIn.click());
+    expect(fix.querySelector('[role="alert"]')!.textContent).toBe("Add the client ID from the OAuth app.");
+    expect(fix.querySelector<HTMLInputElement>("input[aria-label='Client ID']")!.getAttribute("aria-invalid")).toBe("true");
+    expect(actions.onSaveConnection).not.toHaveBeenCalled();
     await type(fix.querySelector<HTMLInputElement>("input[aria-label='Client ID']")!, " client-1 ");
     await type(fix.querySelector<HTMLInputElement>("input[aria-label='Client secret']")!, "shh");
     await type(fix.querySelector<HTMLInputElement>("input[aria-label='Scopes']")!, "read write");
