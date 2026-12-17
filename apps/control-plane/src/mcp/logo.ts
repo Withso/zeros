@@ -1,7 +1,6 @@
-// A logo a person chose for a Zeros MCP server (migration 0329). The desktop
-// draws the picked image into a small PNG first, so only a PNG data URL is
-// kept: never SVG, which can carry script, and never a remote address. The
-// desktop applies the same rule (apps/desktop/shared/mcp-custom-logo.ts).
+// A logo a person chose for a Zeros MCP server (migration 0329). Only a PNG
+// data URL is kept: never SVG, which can carry script, and never a remote
+// address. A client that sends anything else gets 422.
 
 /** The longest data URL kept: a 64 px PNG is a few KB. */
 export const MCP_LOGO_MAX_CHARS = 32_768;

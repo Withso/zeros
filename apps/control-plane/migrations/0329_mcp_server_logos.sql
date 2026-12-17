@@ -36,13 +36,18 @@ END $$;
 CREATE TRIGGER organization_mcp_removed_logo BEFORE INSERT ON organization_mcp_removed
   FOR EACH ROW EXECUTE FUNCTION organization_mcp_removed_logo();
 
--- Undo: when a snapshot goes while its server is live again under the same
--- owner (a restore; a purge leaves no server), the logo comes back.
+-- Undo: when a snapshot goes while the server it holds is live again, the
+-- logo comes back. Only a restore brings back that very server: its creation
+-- time, at the revision after the snapshot's. A server added again under the
+-- same id is another server, so a purge or a later removal of the old
+-- snapshot never gives it the old logo, and a Reset stays.
 CREATE FUNCTION organization_mcp_restored_logo() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF EXISTS(SELECT 1 FROM organization_extensions e WHERE e.id = OLD.id AND e.org_id = OLD.org_id
-      AND e.owner_user_id IS NOT DISTINCT FROM OLD.owner_user_id) THEN
+      AND e.owner_user_id IS NOT DISTINCT FROM OLD.owner_user_id
+      AND e.created_at = (OLD.server->>'created_at')::timestamptz
+      AND e.revision = (OLD.server->>'revision')::int + 1) THEN
     INSERT INTO organization_mcp_logos(extension_id,org_id,logo) VALUES (OLD.id, OLD.org_id, OLD.logo)
       ON CONFLICT DO NOTHING;
   END IF;

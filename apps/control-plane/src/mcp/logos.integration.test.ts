@@ -8,7 +8,8 @@ import { Hono } from "hono";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { HttpError } from "../authz.js";
-import { McpStore } from "./store.js";
+import { withSystemTx } from "../db.js";
+import { McpStore, purgeRemovedMcp } from "./store.js";
 import { McpOAuth } from "./oauth.js";
 import { createMcpRoutes } from "./routes.js";
 
@@ -113,6 +114,28 @@ d("Zeros MCP server logos", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_logos")).rows[0].n).toBe(0);
     expect(await store.restore(org, admin, id)).toMatchObject({ logo });
     expect(await listed(member, id)).toMatchObject({ logo });
+  });
+
+  it("keeps a Reset when an earlier removal of the same id is purged or replaced", async () => {
+    const id = await save(admin, "organization");
+    await store.setLogo(org, admin, id, { logo });
+    await store.remove(org, admin, id, 1);
+    // Added again under the same id, without a logo; the earlier removal stays.
+    await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: tools });
+    expect(await listed(member, id)).toMatchObject({ logo: null });
+    // Its snapshot expires while the new server is live: no logo comes back.
+    await pool.query("UPDATE organization_mcp_removed SET removed_at=clock_timestamp()-interval '31 days' WHERE id=$1", [id]);
+    expect(await withSystemTx(pool, tx => purgeRemovedMcp(tx))).toBe(1);
+    expect(await listed(member, id)).toMatchObject({ logo: null });
+
+    // Removed again, the earlier removal is replaced: Undo brings back no logo.
+    const other = { ...tools, name: "other" };
+    const second = await save(admin, "organization", other);
+    await store.setLogo(org, admin, second, { logo });
+    await store.remove(org, admin, second, 1);
+    await store.put(org, admin, second, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: other });
+    await store.remove(org, admin, second, 1);
+    expect(await store.restore(org, admin, second)).toMatchObject({ logo: null });
   });
 
   it("sets and resets through the route", async () => {
