@@ -22,13 +22,16 @@ export type McpAuthorizationRequest = (id: string, force?: boolean, signal?: Abo
 export type DriverMcpServers = Record<string, { type: "http"; url: string; headers: Record<string, string> }>;
 /** How one execution's latest connection to a server ended. */
 export type McpConnectionOutcome = "connected" | CloudMcpFailure;
-/** "tool-call": the agent's own tools/call failed, the one case a chat toast follows (B17). */
-export type McpFailureDuring = "tool-call";
+/** "tool-call": the agent's own tools/call failed, the one case a chat toast follows (B17).
+ * "sign-in-wait": its sign-in expired and the call waits for the person to sign in again (D36). */
+export type McpFailureDuring = "tool-call" | "sign-in-wait";
 interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike;
   onFailure?: (executionId: string, failure: CloudMcpFailure, during?: McpFailureDuring) => void;
   onConnection?: (executionId: string, serverId: string, outcome: McpConnectionOutcome) => void; admit?: () => Promise<() => void>; toolListTimeoutMs?: number;
   /** Asks the execution's chat before a tool set to Ask runs. */
-  approve?: (executionId: string, request: McpToolApprovalRequest, signal: AbortSignal) => Promise<McpToolDecision> }
+  approve?: (executionId: string, request: McpToolApprovalRequest, signal: AbortSignal) => Promise<McpToolDecision>;
+  /** D36: how long a call whose sign-in expired waits for the person to sign in again, and how often it checks. */
+  signInWaitMs?: number; signInPollMs?: number }
 /** The name a native provider knows a gateway server by. */
 export function driverMcpKey(server: { id: string; name: string }): string {
   return `${server.name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0,80)}_${server.id.replaceAll("-", "")}`;
@@ -37,6 +40,9 @@ export function driverMcpKey(server: { id: string; name: string }): string {
 // list before a turn starts, so one silent server must not hold it for the
 // two minutes a tool call may take.
 const TOOL_LIST_TIMEOUT_MS = 15_000;
+/** D36: as long as a chat's card waits for an answer (CLOUD_INPUT_TIMEOUT_MS). */
+const SIGN_IN_WAIT_MS = 15 * 60_000;
+const SIGN_IN_POLL_MS = 3_000, SIGN_IN_POLL_MAX_MS = 15_000;
 interface Entry {
   config: RuntimeMcpServer; signature: string; credential: string; controller: AbortController;
   authorizationEpoch: number;
@@ -52,6 +58,13 @@ interface Session {
   transport?: StreamableHTTPServerTransport; controller: AbortController; closed?: Promise<void>;
 }
 const failed = () => new McpError(-32603, "MCP request could not complete. Check the server connection.");
+/** Whether a request body is (or carries) the agent's tools/call. */
+function isToolCall(body: string): boolean {
+  try {
+    const value: unknown = JSON.parse(body);
+    return (Array.isArray(value) ? value : [value]).some(item => !!item && typeof item === "object" && (item as { method?: unknown }).method === "tools/call");
+  } catch { return false; }
+}
 const equal = (a: string, b: string) => Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const protocolFields = new Set(["type", "name", "method", "id", "role", "uri", "uriTemplate", "mimeType", "cursor", "nextCursor"]);
 const opaqueFields = new Set(["inputSchema", "outputSchema", "data", "blob"]);
@@ -79,7 +92,9 @@ export class McpGateway {
   private readonly kept = new Set<Entry>();
   private disposed = false;
   private readonly activity: McpRuntimeActivity;
-  get runtimeBusy(): boolean { return this.activity.busy || this.pending.size > 0 || [...this.entries.values()].some(entry => !!entry.authorizing); }
+  /** Calls waiting for the person to sign in again (D36). */
+  private readonly waitingForSignIn = new Set<Session>();
+  get runtimeBusy(): boolean { return this.activity.busy || this.pending.size > 0 || this.waitingForSignIn.size > 0 || [...this.entries.values()].some(entry => !!entry.authorizing); }
   private readonly http = createServer((req, res) => { void this.serve(req, res).catch(() => { if (!res.headersSent) res.writeHead(502); res.end("MCP request failed."); }); });
 
   private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -361,7 +376,11 @@ export class McpGateway {
       const signal = AbortSignal.any([request.signal, entry.controller.signal, session.controller.signal]);
       const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.text();
       const oauth = config.transport !== "stdio" && config.auth === "oauth";
-      let authorization = oauth ? await this.authorization(entry, false, signal) : undefined;
+      // D36: the agent's own call whose sign-in expired waits for the person to sign in again.
+      const call = oauth && body !== undefined && isToolCall(body);
+      const signedIn = (force: boolean) => this.authorization(entry, force, signal)
+        .catch(error => call ? this.waitForSignIn(entry, session, error, signal) : Promise.reject(error));
+      let authorization = oauth ? await signedIn(false) : undefined;
       const send = async () => {
         signal.throwIfAborted();
         if (oauth && entry.authorization !== authorization) throw failed();
@@ -374,7 +393,7 @@ export class McpGateway {
       let response = await send();
       if (oauth && response.status === 401) {
         await response.body?.cancel();
-        authorization = entry.authorization !== authorization ? await this.authorization(entry, false, signal) : await this.authorization(entry, true, signal);
+        authorization = await signedIn(entry.authorization === authorization);
         response = await send();
       }
       // GET streams and DELETE are optional in Streamable HTTP; the SDK owns
@@ -385,6 +404,29 @@ export class McpGateway {
       }
       return response;
     };
+  }
+
+  /** D36: a sign-in that expired while the agent called this server. The
+   * chat says so once and the call waits, while other tools keep working,
+   * until the person signs in again or the wait ends. Any other failure, or a
+   * call outside a chat, fails as before. */
+  private async waitForSignIn(entry: Entry, session: Session, error: unknown, signal: AbortSignal): Promise<McpAuthorization> {
+    const cloud = mcpFailure(entry.config.id, error);
+    if (cloud.reason !== "sign-in-required" || !this.owned(session)) throw error;
+    this.options.onFailure?.(session.executionId!, cloud, "sign-in-wait");
+    const waiting = AbortSignal.any([signal, AbortSignal.timeout(this.options.signInWaitMs ?? SIGN_IN_WAIT_MS)]);
+    this.waitingForSignIn.add(session);
+    try {
+      for (let delay = this.options.signInPollMs ?? SIGN_IN_POLL_MS; ; delay = Math.min(delay * 2, SIGN_IN_POLL_MAX_MS)) {
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => { clearTimeout(timer); reject(error); };
+          const timer = setTimeout(() => { waiting.removeEventListener("abort", abort); resolve(); }, delay); timer.unref?.();
+          if (waiting.aborted) abort(); else waiting.addEventListener("abort", abort, { once: true });
+        });
+        try { return await this.authorization(entry, true, waiting); }
+        catch (next) { if (waiting.aborted || mcpFailure(entry.config.id, next).reason !== "sign-in-required") throw error; }
+      }
+    } finally { this.waitingForSignIn.delete(session); }
   }
 
   private redact<T>(entry: Entry, value: T): T {

@@ -100,4 +100,15 @@ describe("same-named MCP servers", () => {
     expect(html).toContain("Linear · Acme");
     expect(html).not.toContain("(Thread)");
   });
+
+  it("shows a server's label instead of the generated name it runs under (D21, D49)", () => {
+    const html = renderToStaticMarkup(createElement(ComposerToolGroups, {
+      snapshot: { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [
+        { id: "linear", name: "linear", status: "connected" },
+        { id: "linear-this-computer", name: "linear-this-computer", status: "connected", label: "linear · This computer" }] }] },
+      authBusy: null, onAuthenticate: () => {},
+    }));
+    expect(html).toContain("linear · This computer");
+    expect(html).not.toContain(">linear-this-computer<");
+  });
 });

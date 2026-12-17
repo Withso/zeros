@@ -15,6 +15,7 @@ import { retainProviderFailure } from "../../provider-failure";
 import { WorkspaceError } from "../../workspace/scope";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
+import { answerMcpElicitation, buildMcpElicitationQuestion, mcpElicitationAuditInput, type McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
 import { driverTiming } from "../../agent-timings";
 import { JsonRpcProcess, RpcError } from "../shared/json-rpc-process";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
@@ -545,15 +546,16 @@ export class CodexDriver implements Driver {
   private async nativeRequest(method: string, params: unknown, id: string | number): Promise<unknown> {
     const input = this.input, turn = this.active, p = record(params);
     const question = method === "item/tool/requestUserInput";
+    const elicitation = method === "mcpServer/elicitation/request";
     const approval = isCodexApprovalMethod(method);
     const sameThread = p.threadId === undefined || p.threadId === this.nativeSessionId;
-    if (sameThread && turn && !turn.id && p.turnId !== undefined && (question || approval)) {
+    if (sameThread && turn && !turn.id && p.turnId !== undefined && (question || approval || elicitation)) {
       // Input can precede turn/start's bounded ACK; its ID must match before publication.
       await nativeInputResponse(() => turn.ack, turn.abort.signal, undefined);
     }
     const current = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping && !turn.retryTimer &&
       !turn.abort.signal.aborted && sameThread && (p.turnId === undefined || p.turnId === turn.id);
-    if (current && (question || approval)) this.mapper!.disallowTurnRetry();
+    if (current && (question || approval || (elicitation && input.onQuestion))) this.mapper!.disallowTurnRetry();
     if (question) {
       if (!current) return { answers: {} };
       if (!input.onQuestion) { this.unsupportedInput("question", params); return { answers: {} }; }
@@ -575,8 +577,23 @@ export class CodexDriver implements Driver {
         { outcome: { outcome: "cancelled" } } as RequestPermissionResponse);
       return mapCodexPermissionResponse(native, response);
     }
-    if (method === "mcpServer/elicitation/request") {
-      this.unsupportedInput("elicitation", params); return { action: "cancel", content: null, _meta: null };
+    if (elicitation) {
+      // An MCP server's own form mid-turn (D47) takes the composer's place as
+      // the chat's question card, as in Local. A sign-in link opens on the
+      // person's device, which a cloud turn can't reach.
+      if (current && input.onQuestion && p.mode !== "url") {
+        const native = p as McpElicitationRequestLike;
+        const nativeRequestId = (typeof native.elicitationId === "string" && native.elicitationId) || String(id);
+        const request = buildMcpElicitationQuestion({ sessionId: input.sessionId, questionId: randomUUID(), nativeRequestId,
+          toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+        request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId) ?? request.toolCallId;
+        const response = await nativeInputResponse(() => input.onQuestion!(cleanInteraction(request, input), turn.abort.signal), turn.abort.signal,
+          { outcome: { outcome: "dismissed" } } as QuestionResponse);
+        const answer = answerMcpElicitation(native, response);
+        return answer.openUrl ? { action: "cancel", content: null, _meta: null } : answer.response;
+      }
+      this.unsupportedInput("elicitation", params);
+      return { action: "cancel", content: null, _meta: null };
     }
     throw new RpcError("Unsupported worker request.", -32601);
   }

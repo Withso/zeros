@@ -87,6 +87,9 @@ export interface McpResolutionOptions extends McpRuntimeDelivery {
 export interface McpResolution {
   servers: RuntimeMcpServer[]; accounts: Map<string, string>;
   omitted: { id: string; name: string; reason: McpOmission }[];
+  /** D21: what to show for each server delivered under a generated name, by
+   * ID: its configured name and its organization's, "Linear · Acme". */
+  labels: Map<string, string>;
 }
 /** Organization servers that both run delivers under a generated name, with
  * the name they are configured with and their organization's suffix (D21).
@@ -868,10 +871,11 @@ export class McpStore {
       const bothRun = this.bothRun && delivery.bothRun === true;
       const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
         : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
-      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [] };
+      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [], labels: new Map() };
       // D21: the organization's copy is named by its owner.
-      const suffix = bothRun ? mcpOrganizationNameSuffix((await tx.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1",
-        [organizationId])).rows[0]?.name) : MCP_ORGANIZATION_NAME_SUFFIX;
+      const organizationName = bothRun ? (await tx.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1",
+        [organizationId])).rows[0]?.name : undefined;
+      const suffix = bothRun ? mcpOrganizationNameSuffix(organizationName) : MCP_ORGANIZATION_NAME_SUFFIX;
       const owners = new Map<string, "user" | "organization">();
       for (const row of selected) {
         // D57 needs no stored conversion: the own copy that is off is read
@@ -890,6 +894,11 @@ export class McpStore {
       if (bothRun) {
         const names = mcpBothRunNames(result.servers.map(server => ({ id: server.id, name: server.name, owner: owners.get(server.id)! })), suffix);
         result.servers = result.servers.map(server => names.has(server.id) ? withMcpGeneratedName(server, names.get(server.id)!, suffix) : server);
+        const owner = organizationName?.trim();
+        for (const server of result.servers) {
+          const configured = mcpConfiguredName(server);
+          if (configured && owner) result.labels.set(server.id, `${configured} · ${owner}`.slice(0, 256));
+        }
       }
       return result;
     };

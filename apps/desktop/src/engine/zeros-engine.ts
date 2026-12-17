@@ -1135,7 +1135,8 @@ export class ZerosEngine {
       this.executionBoundary,
     );
     this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory, this.mcpServerLogs);
-    this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory) });
+    // Command servers' output and start failures reach Customize like launched ones'.
+    this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory), logs: this.mcpServerLogs });
     configureSettingsOwnerLookup(getLocalWorkspaceOwnerForPath);
     // Workspace overrides are keyed by workspace id, so archive, restore and moves keep them.
     configureWorkspaceSettingsKeyLookup((checkout) => {
@@ -1271,6 +1272,11 @@ export class ZerosEngine {
       if (root) return this.projectMcpGateway(root);
       await this.gatewayReloadChain;
       return this.mcpGateway;
+    });
+    // A Local chat's Retry reaches the server on whichever gateway fronts it (C5).
+    this.workspace.setMcpGateways(async () => {
+      await this.gatewayReloadChain;
+      return [...(this.mcpGateway ? [this.mcpGateway] : []), ...await this.scopedMcpGateways.gateways()];
     });
     this.workspace.setMcpCommit(async (server, changes, root, write, previous, settingsLocked) => {
       this.vaultTransactionCount++;

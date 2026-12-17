@@ -1449,6 +1449,44 @@ function withUnavailableMcp<T extends SessionToolsSnapshot | SessionToolsInvento
   };
 }
 
+/** How providers may spell a server's name in their tool list. */
+const labelKey = (name: string) => name.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
+
+/** The chat's servers that run under a generated name show their label,
+ * "Linear · Acme" or "Linear · This computer" (D21, D49). */
+function withMcpLabels(
+  snapshot: SessionToolsInventorySnapshot,
+  labels: ReadonlyMap<string, string> | undefined,
+): SessionToolsInventorySnapshot {
+  if (!labels?.size || !snapshot.groups) return snapshot;
+  // A provider's spelling of a labeled name counts only when it can mean that
+  // one server: one labeled name and one listed server spell to it.
+  const count = (keys: Iterable<string>) => {
+    const counts = new Map<string, number>();
+    for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+    return counts;
+  };
+  const labeledKeys = count([...labels.keys()].map(labelKey));
+  const byKey = new Map([...labels].map(([name, label]) => [labelKey(name), label]));
+  return {
+    ...snapshot,
+    groups: snapshot.groups.map((group) => {
+      if (group.kind !== "mcp") return group;
+      const listedKeys = count(group.entries.map((entry) => labelKey(entry.name)));
+      return {
+        ...group,
+        entries: group.entries.map((entry) => {
+          if (entry.source === "local") return entry;
+          const key = labelKey(entry.name);
+          const label = labels.get(entry.name)
+            ?? (labeledKeys.get(key) === 1 && listedKeys.get(key) === 1 ? byKey.get(key) : undefined);
+          return label ? { ...entry, label } : entry;
+        }),
+      };
+    }),
+  };
+}
+
 /** Cursor reports no MCP connection status. An engine-hosted server that
  * served its tool list to this execution's provider connected. A status the
  * provider reported, and rows from its own settings, stay as they are. */
@@ -1656,6 +1694,8 @@ export class AgentGateway {
   /** Configured MCP servers this execution started without. The provider
    * never saw them, so the chat's tool list adds them from here. */
   private readonly executionUnavailableMcp = new Map<string, readonly UnavailableMcpServer[]>();
+  /** Labels for the execution's servers that run under a generated name (D21, D49). */
+  private readonly executionMcpLabels = new Map<string, ReadonlyMap<string, string>>();
   /** Sessions already given the one-shot cwd hint (see the `selfReportsCwd` trait).
    *  First prompt per session only — the agent's server keeps it in history. */
   private readonly sessionsCwdHinted = new Set<string>();
@@ -4357,6 +4397,10 @@ export class AgentGateway {
       const gateway = delivered.filter((server) => server.name === MCP_GATEWAY_SERVER_NAME);
       const organization = delivered.filter((server) => server.name !== MCP_GATEWAY_SERVER_NAME);
       const renamed = delivery.renamed;
+      if (executionId) {
+        if (delivery.labels?.size) this.executionMcpLabels.set(executionId, delivery.labels);
+        else this.executionMcpLabels.delete(executionId);
+      }
       const localServers = renamed?.size ? local.servers.map((server) => renamed.has(server.name) ? { ...server, name: renamed.get(server.name)! } : server) : local.servers;
       // Off rules follow the server they were set on, renamed with it.
       const localDisabledTools = renamed?.size && local.directDisabledTools
@@ -4510,7 +4554,11 @@ export class AgentGateway {
   }
 
   private recordUnavailableMcp(agentId: string, executionId: string, unavailable: readonly UnavailableMcpServer[], started: readonly McpServerRegistration[]): void {
-    try { this.mcpStartReporter?.({ started: started.map((server) => server.name), unavailable }); }
+    // A command server behind a gateway route starts when the agent connects:
+    // its route reports that start, or why it couldn't (McpServerRoutes logs).
+    const routedCommand = (server: McpServerRegistration) => server.transport !== "stdio" && server.zerosRoute === true &&
+      server.direct?.transport === "stdio" && !server.direct.listenUrl;
+    try { this.mcpStartReporter?.({ started: started.filter((server) => !routedCommand(server)).map((server) => server.name), unavailable }); }
     catch (error) { console.warn(`[agents] ${agentId} MCP: start report failed:`, error instanceof Error ? error.message : String(error)); }
     if (unavailable.length === 0) return;
     for (const server of unavailable)
@@ -6429,6 +6477,7 @@ export class AgentGateway {
     this.executionToCwd.delete(sessionId);
     this.executionToMainRepoRoot.delete(sessionId);
     this.executionUnavailableMcp.delete(sessionId);
+    this.executionMcpLabels.delete(sessionId);
     this.mcpCallers?.revoke(sessionId);
     this.mcpApprovalBroker?.cancelExecution(sessionId);
     this.sessionsCwdHinted.delete(sessionId);
@@ -7361,9 +7410,11 @@ export class AgentGateway {
         "Could not read this chat’s tool inventory. Refresh to retry.",
       );
     }
-    return withUnavailableMcp(
-      withListedMcp(snapshot, this.sessionTools.listedMcpServers(sessionId)),
-      this.executionUnavailableMcp.get(sessionId),
+    // Labels go on last: a labeled server that could not start is listed by
+    // its own name, so no other server takes its label by spelling.
+    return withMcpLabels(
+      withUnavailableMcp(withListedMcp(snapshot, this.sessionTools.listedMcpServers(sessionId)), this.executionUnavailableMcp.get(sessionId)),
+      this.executionMcpLabels.get(sessionId),
     );
   }
 

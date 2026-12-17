@@ -156,6 +156,16 @@ export function workspaceSettingsPath(root: string): string {
   return file;
 }
 
+/** A repository's committed `.zeros/settings.toml` (D1): Zeros no longer reads it, so Customize lists its
+ *  servers under Found. False when Git can't say, as for a folder that is no checkout. */
+export function isRepoSettingsTracked(checkout: string): boolean {
+  try {
+    return git(checkout, ["ls-files", "--", WORKSPACE_FILE]) !== "";
+  } catch {
+    return false;
+  }
+}
+
 /** Rename only ignored, untracked personal state; never hide or rename tracked legacy settings. */
 export function migrateWorkspaceSettings(root: string): string {
   const checkout = personalWorkspaceRoot(root);
