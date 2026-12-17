@@ -15,7 +15,9 @@ export const CloudProviderFailureSchema = z.object({
 export const CloudMcpFailureSchema = z.object({
   source: z.literal("mcp"),
   serverId: z.uuid(),
-  reason: z.enum(["sign-in-required", "sign-in-refused", "server-error", "unreachable"]),
+  reason: z.enum(["sign-in-required", "sign-in-refused", "server-error", "unreachable",
+    /** The agent called a server removed in Customize (D39). Sent only with CLOUD_MCP_REMOVED_CODE. */
+    "removed"]),
 }).strict();
 export const CloudFailureSchema = z.discriminatedUnion("source", [CloudProviderFailureSchema, CloudMcpFailureSchema]);
 export type CloudProviderFailure = z.infer<typeof CloudProviderFailureSchema>;
@@ -24,6 +26,13 @@ export type CloudMcpFailure = z.infer<typeof CloudMcpFailureSchema>;
  * these become a chat's toast (B17); a server that failed to connect when the
  * chat started stays an inline note. Older apps ignore the code. */
 export const CLOUD_MCP_TOOL_CALL_CODE = "mcp-tool-call";
+/** An MCP note's `code` when the agent's call found the server's sign-in
+ * expired and waits for the person to sign in again (D36). Older apps show it
+ * as an inline note. */
+export const CLOUD_MCP_SIGN_IN_WAIT_CODE = "mcp-sign-in-wait";
+/** An MCP note's `code` when the agent called a server removed in Customize
+ * (D39): the chat's Add back toast. Older apps show it as an inline note. */
+export const CLOUD_MCP_REMOVED_CODE = "mcp-removed";
 export type CloudFailure = z.infer<typeof CloudFailureSchema>;
 
 /** A configured MCP server name as one short line, or null when unusable. */
@@ -49,6 +58,7 @@ export function cloudFailureMessage(failure: CloudFailure, mcpServerName?: strin
     case "sign-in-refused": return `Access to ${server} was refused. Check the server connection and account permissions.`;
     case "server-error": return `${server} could not complete the request. Retry the server connection.`;
     case "unreachable": return `The connection to ${server} is unavailable. Retry when it is reachable.`;
+    case "removed": return `${server} was removed in Customize, so the agent can’t use it here.`;
   }
   switch (failure.reason) {
     case "auth-required": return "The provider rejected its credentials. Reconnect the provider account, then try again.";
@@ -63,5 +73,6 @@ export function cloudFailureMessage(failure: CloudFailure, mcpServerName?: strin
     case "sign-in-refused": return "Access to this MCP server was refused. Check the server connection and account permissions.";
     case "server-error": return "The MCP server could not complete the request. Retry the server connection.";
     case "unreachable": return "The MCP server connection is unavailable. Retry when it is reachable.";
+    case "removed": return "This MCP server was removed in Customize, so the agent can’t use it here.";
   }
 }

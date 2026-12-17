@@ -47,9 +47,13 @@ const BOTH_RUN_CHANNELS: readonly Channel[] = ["dev", "alpha"];
 /** This desktop's gateway asks before a tool set to Ask runs, so it takes
  * Ask as `tool_permissions` instead of as Off in `disabled_tools`. */
 export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
+/** The resolve answer labels, by ID, each server it renamed ("Linear · Acme",
+ * D21), for the chat's Tools list. */
+export const MCP_LABELS_FEATURE = "mcp-labels-v1";
 export function mcpResolveFeatures(channel: Channel): string[] {
-  return [...(BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE, MCP_BOTH_RUN_LOCAL_FEATURE] : []), MCP_TOOL_PERMISSIONS_FEATURE];
+  return [...(BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE, MCP_BOTH_RUN_LOCAL_FEATURE] : []), MCP_TOOL_PERMISSIONS_FEATURE, MCP_LABELS_FEATURE];
 }
+const labels = z.record(z.uuid(), z.string().min(1).max(256)).refine(value => Object.keys(value).length <= 128);
 const account = z.string().min(1).max(256).refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
 const common = { type: z.literal("mcp.request"), requestId: z.string().uuid(), organizationId: z.string().uuid(),
   repository: z.string().max(255).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).refine(value => !value.split("/").some(part => part === "." || part === "..")),
@@ -206,7 +210,7 @@ export class McpControlClient {
     await assertCurrent();
     const body: unknown = JSON.parse(text);
     const result = request.action === "resolve"
-      ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128), bothRun: z.literal(true).optional() }).parse(body) : AuthorizationSchema.parse(body);
+      ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128), bothRun: z.literal(true).optional(), labels: labels.optional() }).parse(body) : AuthorizationSchema.parse(body);
     return { accountId: accountId(session), ...result };
   }
 

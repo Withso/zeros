@@ -5,7 +5,7 @@ import * as path from "node:path";
 
 import { setZerosDbPathForTesting } from "../../db";
 import { insertMcpServer, listPendingMcpChatNotices, softDeleteMcpServer } from "../../db/mcp-servers";
-import { classifyMcpToolFailure, noteMcpToolFailure } from "../mcp-chat-notices";
+import { classifyMcpToolFailure, noteMcpToolFailure, retryMcpChatServer } from "../mcp-chat-notices";
 import { WorkspaceService } from "../../workspace/service";
 
 const dirs: string[] = [];
@@ -96,5 +96,45 @@ describe("mcp.chatNotices ops", () => {
       .resolves.toEqual({ acked: 1 });
     await expect(service.handle("mcp.chatNotices.list", { chatId: "chat-1" }, { hostLocalResources: true })).resolves.toEqual({ notices: [] });
     expect(noteMcpToolFailure("chat-1", failed("Sentry", "HTTP 401"))).toBe(false);
+  });
+});
+
+describe("Retry on a Local chat's toast (C5)", () => {
+  /** A gateway as Retry sees it: the servers it fronts and its reconnect. */
+  function gateway(...names: string[]) {
+    const calls: number[] = [];
+    return { backends: names.map((name) => ({ name })), reconnect: async () => { calls.push(1); }, calls };
+  }
+
+  it("reconnects every gateway fronting the failed server, whatever its placement", async () => {
+    // This computer (the app-wide gateway), a project's own servers, and a
+    // workspace's organization and Myself servers, one renamed beside a This computer copy (D21).
+    const thisComputer = gateway("Linear", "Figma");
+    const project = gateway("Docs");
+    const organization = gateway("Sentry", "Linear-acme-inc");
+    expect(await retryMcpChatServer([thisComputer, project, organization], "Sentry")).toBe(true);
+    expect([thisComputer.calls.length, project.calls.length, organization.calls.length]).toEqual([0, 0, 1]);
+    expect(await retryMcpChatServer([thisComputer, project, organization], "Linear-acme-inc")).toBe(true);
+    expect(organization.calls.length).toBe(2);
+    expect(thisComputer.calls.length).toBe(0);
+    // A key is the gateway's own: "Acme Wiki" fronts as Acme_Wiki.
+    const wiki = gateway("Acme Wiki");
+    expect(await retryMcpChatServer([wiki], "Acme_Wiki")).toBe(true);
+    expect(await retryMcpChatServer([thisComputer], "Gone")).toBe(false);
+    expect(thisComputer.calls.length).toBe(0);
+  });
+
+  it("is an op of this device only, and finds the engine's gateways", async () => {
+    freshDb();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-mcp-retry-"));
+    dirs.push(root);
+    const service = new WorkspaceService(root);
+    const organization = gateway("Sentry");
+    service.setMcpGateways(async () => [gateway("Linear"), organization] as never);
+    await expect(service.handle("mcp.chatNotices.retry", { serverKey: "Sentry" }, { remote: true, hostLocalResources: true })).rejects.toThrow("this device");
+    await expect(service.handle("mcp.chatNotices.retry", { serverKey: "Sentry" }, { hostLocalResources: true })).resolves.toEqual({ retried: true });
+    expect(organization.calls.length).toBe(1);
+    await expect(service.handle("mcp.chatNotices.retry", { serverKey: "Gone" }, { hostLocalResources: true })).resolves.toEqual({ retried: false });
+    await expect(service.handle("mcp.chatNotices.retry", { serverKey: "" }, { hostLocalResources: true })).rejects.toThrow();
   });
 });

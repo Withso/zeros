@@ -20,7 +20,7 @@ vi.mock("../customize/mcp-import-step", async () => {
 
 let host: HTMLDivElement;
 let root: Root;
-const onAdd = vi.fn(async (_draft: Draft, _where: { thisComputer: boolean; required?: boolean }) => true);
+const onAdd = vi.fn(async (_draft: Draft, _where: { thisComputer: boolean; required?: boolean; toolRules?: unknown; excluded?: string[] }) => true);
 const onCancel = vi.fn();
 
 type Extra = Partial<Parameters<typeof McpAddDrawerContent>[0]>;
@@ -224,7 +224,32 @@ describe("the Add drawer", () => {
     await act(async () => exact("Share")!.click());
     // Named for its address, after the name the organization already has.
     expect(onAdd).toHaveBeenLastCalledWith(expect.objectContaining({ name: "notion-2", url: "https://mcp.notion.com/mcp", auth: "oauth" }),
-      { thisComputer: false, required: false, excluded: ["acme/web"] });
+      { thisComputer: false, required: false, excluded: ["acme/web"], toolRules: { v: 1, defaults: { changes: "ask" } } });
+  });
+
+  it("sets the most a shared server's tools may do: Off, Ask or Allow (Cust-MCP-Edit-flows #2)", async () => {
+    await render(false, undefined, false, { targetLabel: "Acme", shareWith: "Acme" });
+    const ceiling = host.querySelector<HTMLElement>("[role='radiogroup'][aria-label='Most it may do']")!;
+    const choice = (label: string) => [...ceiling.querySelectorAll<HTMLButtonElement>("[role='radio']")].find((node) => node.textContent === label)!;
+    // D4: changing tools ask first unless the admin chooses otherwise.
+    expect(choice("Ask").getAttribute("aria-checked")).toBe("true");
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://mcp.notion.com/mcp");
+    onAdd.mockResolvedValueOnce(false);
+    await act(async () => choice("Off").click());
+    await act(async () => exact("Share")!.click());
+    expect(onAdd).toHaveBeenLastCalledWith(expect.objectContaining({ name: "notion" }),
+      { thisComputer: false, required: false, excluded: [], toolRules: { v: 1, defaults: { read_only: "off", changes: "off" } } });
+    await act(async () => choice("Allow").click());
+    await act(async () => exact("Share")!.click());
+    expect(onAdd).toHaveBeenLastCalledWith(expect.anything(), { thisComputer: false, required: false, excluded: [], toolRules: { v: 1 } });
+  });
+
+  it("leaves the most it may do out for a shared command, whose tools aren't checked", async () => {
+    await render(false, undefined, false, { targetLabel: "Acme", shareWith: "Acme" });
+    await commandForm("npx -y db-mcp");
+    expect(host.textContent).not.toContain("Most it may do");
+    await act(async () => exact("Share")!.click());
+    expect(onAdd).toHaveBeenLastCalledWith(expect.anything(), { thisComputer: false, required: false, excluded: [] });
   });
 
   it("requires a shared server when members can't turn it off", async () => {
@@ -234,7 +259,8 @@ describe("the Add drawer", () => {
     const box = [...host.querySelectorAll("label")].find((node) => node.textContent?.includes("Members can turn it off"))!;
     await act(async () => box.click());
     await act(async () => exact("Share")!.click());
-    expect(onAdd).toHaveBeenLastCalledWith(expect.objectContaining({ name: "notion" }), { thisComputer: false, required: true, excluded: [] });
+    expect(onAdd).toHaveBeenLastCalledWith(expect.objectContaining({ name: "notion" }),
+      { thisComputer: false, required: true, excluded: [], toolRules: { v: 1, defaults: { changes: "ask" } } });
   });
 
   it("shows This computer only ticked and fixed in the This computer view (Cust-MCP-States #3)", async () => {

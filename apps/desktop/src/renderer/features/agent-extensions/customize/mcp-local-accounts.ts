@@ -66,6 +66,11 @@ export async function changeLocalMcpAccount(bridge: RuntimeClient, execution: st
   return isRecord(result) && typeof result.accountId === "string" ? result.accountId : undefined;
 }
 
+/** The accounts last read for a server, if any. */
+export function localMcpAccountsSnapshot(execution: string, id: string): LocalMcpAccounts | undefined {
+  return localMcpAccountsCache.getSnapshot(cacheKey(execution, id)).data;
+}
+
 export function refreshLocalMcpAccounts(execution: string, id: string): void {
   localMcpAccountsCache.invalidate(cacheKey(execution, id));
 }

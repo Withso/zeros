@@ -78,6 +78,18 @@ export function mcpSourceText(kind: "added" | "shared" | "removed", by: McpSourc
   return when ? `${text} · ${when}` : text;
 }
 
+/** Metadata › Source of a server imported from another tool: "Imported from Cursor · 2 Dec". */
+export function importedSourceText(tool: string, at: string | undefined, now = Date.now()): string {
+  const when = sourceDateText(at, now);
+  return when ? `Imported from ${tool} · ${when}` : `Imported from ${tool}`;
+}
+
+/** The tool a found server comes from, without the place it was found in:
+ * "Claude Code (project) · /repo" reads "Claude Code (project)". */
+export function foundToolName(label: string): string {
+  return label.split(" · ")[0]!.trim().slice(0, 64) || label.slice(0, 64);
+}
+
 /** The Command card of a command server (Cust-MCP-Repos #2, Cust-MCP-RunsIn
  * #3): the whole command, its environment variables by name with how many
  * and where their values are kept ("1 variable · Keychain" on this computer,
@@ -134,6 +146,15 @@ const TOOL_MODES: ReadonlySet<unknown> = new Set(["off", "ask", "allow"]);
 
 /** D4: a new server's changing tools ask first. */
 export const NEW_SERVER_TOOL_RULES: McpToolRules = { v: 1, defaults: { changes: "ask" } };
+
+/** The Share form's "Most it may do" (Cust-MCP-Edit-flows #2): the most a
+ * shared server's tools may do. Ask is D4's default, changing tools ask
+ * first; Off turns every tool off; Allow lets every tool run. */
+export type McpToolCeiling = McpToolMode;
+export function sharedToolRules(ceiling: McpToolCeiling): McpToolRules {
+  if (ceiling === "off") return { v: 1, defaults: { read_only: "off", changes: "off" } };
+  return ceiling === "ask" ? NEW_SERVER_TOOL_RULES : { v: 1 };
+}
 
 /** The server's rules, or null for an entry that carries only `disabled_tools`. */
 export function toolRulesOf(server: RawServer): McpToolRules | null {

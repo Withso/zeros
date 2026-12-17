@@ -15,6 +15,7 @@ import type { DiscoveredMcpServerWire, DiscoveredMcpSourceWire } from "../../../
 import { looksSecretEnvName, setMcpSecret } from "../../agent/mcp-secrets";
 import { mcpDraftError, secretChangesFromDraft, type McpSecretChanges } from "../mcp-form-save";
 import { MCP_SECRET_SENTINEL, readRawServers, secureDraftFromServer, serverFromDraft, type RawServer } from "../mcp-server-model";
+import { foundToolName } from "../customize/mcp-drawer-model";
 
 const storage = vi.hoisted(() => ({ legacy: new Map<string, string>(), directory: "" }));
 vi.mock("../../../platform/secrets", () => ({
@@ -104,7 +105,7 @@ function harness(servers: DiscoveredMcpServerWire[], extraSources: DiscoveredMcp
     selected: new Set(sources.flatMap(src => src.servers.map(srv => `${src.source}::${srv.name}`))),
     names: {} as Record<string, string>, imported: new Set<string>(), credentialIds: { current: new Map<string, string>() },
     importGeneration: { current: 0 }, importPending: { current: false },
-    keyOf: (a: string, b: string) => `${a}::${b}`, importToSettings: importer,
+    keyOf: (a: string, b: string) => `${a}::${b}`, importToSettings: importer, foundToolName,
     runtimeExecutionKey: () => "local-generation", bridge: { executionIdentity: {}, status: "connected" },
     write: vi.fn(async (patch: Record<string, unknown>) => { opSettingsWrite("user", patch); }),
     bridgeSettingsRead: vi.fn(async () => opSettingsRead("user")),

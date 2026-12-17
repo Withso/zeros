@@ -217,6 +217,12 @@ input.on("line", async (line) => {
         text("waiting");
         text(JSON.stringify(await response)); complete(); return;
       }
+      if (mode === "elicitation-roundtrip") {
+        const response = ask("mcpServer/elicitation/request", { threadId, turnId, serverName: "Figma", message: "Figma needs a file to open", mode: "form",
+          requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } }, required: ["file"] } }, "request-elicitation");
+        text("waiting");
+        text(JSON.stringify(await response)); complete(); return;
+      }
       if (mode === "approval-roundtrip") {
         const response = ask("item/commandExecution/requestApproval", { threadId, turnId, itemId: "native-approval", command: "git status" });
         text("waiting"); text(JSON.stringify(await response)); complete(); return;

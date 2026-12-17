@@ -30,6 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import type { McpServerRegistration } from "./types";
+import { isRepoSettingsTracked } from "../settings/personal-repo";
 
 /** A tool whose native MCP config Zeros can adopt from. */
 interface SourceDef {
@@ -53,6 +54,24 @@ const SOURCES: readonly SourceDef[] = [
     format: "json",
   },
 ];
+
+/** A repository's committed Zeros settings (D1): `[[mcp.servers]]` entries, listed only while Git tracks the
+ *  file. An untracked one is personal and moves into This computer on its own. */
+const ZEROS_REPO_SOURCE: SourceDef = { source: "zeros-repo", label: ".zeros/settings.toml", rel: ".zeros/settings.toml", format: "toml" };
+
+/** Zeros' own entries name each server and say `auth = "oauth"` with its client id and scopes beside it. */
+function serversFromZerosList(list: unknown): DiscoveredMcpServer[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry): DiscoveredMcpServer[] => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return [];
+    const { name, auth, oauth_client_id: clientId, oauth_scopes: scopes, ...rest } = entry as Record<string, unknown>;
+    const server = typeof name === "string" ? mapNativeServer(name, rest) : null;
+    if (!server) return [];
+    if (server.transport === "stdio" || auth !== "oauth") return [server];
+    const oauth = { ...(asString(clientId) ? { clientId: asString(clientId) } : {}), ...(asStringArray(scopes) ? { scopes: asStringArray(scopes) } : {}) };
+    return [{ ...server, oauth }];
+  });
+}
 
 /** Per-repo native configs, scanned relative to each repo root (not home). */
 const REPO_SOURCES: readonly SourceDef[] = [
@@ -162,8 +181,10 @@ function scanSource(baseDir: string, def: SourceDef, projects?: DiscoveredMcpSou
   }
   try {
     const doc = (def.format === "json" ? JSON.parse(text) : parseToml(text)) as Record<string, unknown>;
-    // JSON tools nest under `mcpServers`; Codex TOML under `mcp_servers`.
-    out.servers = serversFromMap(def.format === "json" ? doc.mcpServers : doc.mcp_servers);
+    // JSON tools nest under `mcpServers`; Codex TOML under `mcp_servers`; Zeros lists `mcp.servers`.
+    out.servers = def.source.startsWith(ZEROS_REPO_SOURCE.source)
+      ? serversFromZerosList((doc.mcp as { servers?: unknown } | undefined)?.servers)
+      : serversFromMap(def.format === "json" ? doc.mcpServers : doc.mcp_servers);
     if (out.servers.some((s) => s.oauth?.requiresClientSecret)) out.warning = "An OAuth client secret was not imported. Add it in the server's OAuth settings.";
     // Claude's project declarations share a file, not a namespace.
     if (def.source === "claude" && typeof doc.projects === "object" && doc.projects !== null && !Array.isArray(doc.projects)) {
@@ -232,6 +253,10 @@ export function scanNativeMcpConfigs(
     for (const def of REPO_SOURCES) {
       // Unique source id per repo so the importer's dedup key never collides.
       const s = scanSource(root, { ...def, source: `${def.source}:${root}`, label: `${def.label} · ${base}` });
+      if (s.exists) perRepo.push(s);
+    }
+    if (existsSync(path.join(root, ZEROS_REPO_SOURCE.rel)) && isRepoSettingsTracked(root)) {
+      const s = scanSource(root, { ...ZEROS_REPO_SOURCE, source: `${ZEROS_REPO_SOURCE.source}:${root}`, label: `${ZEROS_REPO_SOURCE.label} · ${base}` });
       if (s.exists) perRepo.push(s);
     }
   }

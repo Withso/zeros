@@ -44,6 +44,9 @@ export const mcpSaveInputSchema = z.object({
   /** Off, Ask and Allow in the control plane's form; replaces the stored rules
    * and `disabled_tools`. Only the local MCP store keeps them. */
   toolPermissions: mcpToolPermissionsInputSchema.optional(),
+  /** A new server imported from another tool, by its name ("Cursor"): the
+   * drawer's Source reads "Imported from Cursor". Only the local MCP store keeps it. */
+  importedFrom: z.string().trim().min(1).max(64).optional(),
 }).strict();
 export type McpSaveInput = z.infer<typeof mcpSaveInputSchema>;
 export type McpGatewaySecretChanges = NonNullable<McpSaveInput["secrets"]>;

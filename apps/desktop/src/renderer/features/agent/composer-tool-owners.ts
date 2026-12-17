@@ -5,22 +5,27 @@ const CLOUD_ROW_ID = /_([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9
 
 /** Both your server and your organization's of the same name reach a cloud
  * chat (D2, D21): name the organization's by the organization, "Linear · Acme",
- * so you and the agent can tell them apart. Returns names by row id, only for
- * rows that need one. */
+ * so you and the agent can tell them apart. With both run the control plane
+ * delivers that copy under a generated name (`Linear-acme`); it shows by the
+ * name it is configured with. Returns names by row id, only for rows that
+ * need one. */
 export function mcpOwnerNames(
   entries: readonly Pick<SessionToolInventoryEntry, "id" | "name">[],
-  extensions: readonly { id: string; owner: "user" | "organization" }[],
+  extensions: readonly { id: string; owner: "user" | "organization"; config?: { name?: unknown } }[],
   organizationName: string | null,
 ): Map<string, string> {
   const names = new Map<string, string>();
   if (!organizationName) return names;
   const counts = new Map<string, number>();
   for (const entry of entries) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
-  const owners = new Map(extensions.map((extension) => [extension.id, extension.owner]));
+  const byId = new Map(extensions.map((extension) => [extension.id, extension]));
   for (const entry of entries) {
-    if ((counts.get(entry.name) ?? 0) < 2) continue;
     const match = CLOUD_ROW_ID.exec(entry.id);
-    if (match && owners.get(match.slice(1).join("-")) === "organization") names.set(entry.id, `${entry.name} · ${organizationName}`);
+    const extension = match ? byId.get(match.slice(1).join("-")) : undefined;
+    if (extension?.owner !== "organization") continue;
+    const configured = typeof extension.config?.name === "string" && extension.config.name.trim() ? extension.config.name.trim() : null;
+    if ((counts.get(entry.name) ?? 0) >= 2) names.set(entry.id, `${configured ?? entry.name} · ${organizationName}`);
+    else if (configured && configured !== entry.name) names.set(entry.id, `${configured} · ${organizationName}`);
   }
   return names;
 }
