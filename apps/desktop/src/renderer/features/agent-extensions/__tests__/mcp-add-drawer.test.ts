@@ -221,6 +221,8 @@ describe("the Add drawer", () => {
     const choice = (label: string) => [...ceiling.querySelectorAll<HTMLButtonElement>("[role='radio']")].find((node) => node.textContent === label)!;
     // D4: changing tools ask first unless the admin chooses otherwise.
     expect(choice("Ask").getAttribute("aria-checked")).toBe("true");
+    // U9: each member can make it stricter for themselves.
+    expect(ceiling.closest("div")!.parentElement!.textContent).toContain("Members can be stricter, never looser");
     await type(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://mcp.notion.com/mcp");
     await type(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
     onAdd.mockResolvedValueOnce(false);

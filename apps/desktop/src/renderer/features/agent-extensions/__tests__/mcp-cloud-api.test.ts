@@ -37,6 +37,7 @@ import {
   removeCloudMcpAccount,
   restoreCloudMcp,
   setCloudMcpAccountRepository,
+  setCloudMcpMemberToolRules,
   setCloudMcpRequired,
   setCloudMcpUse,
   signOutCloudMcp,
@@ -249,6 +250,27 @@ describe("MCP member choices", () => {
     expect([path, (input as { method: string }).method, (input as { body: unknown }).body])
       .toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/required`, "PUT", { required: true }]);
     expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ use: true, required: true, usedIn: { excluded: [] }, accountRepositories: [] })]);
+  });
+  it("keeps a member's own stricter tool rules on their route and lists them without another read (U9)", async () => {
+    const key = cloudMcpKey(organization), rules = { v: 1 as const, defaults: { changes: "off" as const }, tools: { search: "ask" as const } };
+    cloudMcpCache.setData(key, [listed({ memberToolPermissions: null })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ memberToolPermissions: rules }));
+    await expect(setCloudMcpMemberToolRules(cloudMcpKey(organization, "cloud"), server, rules)).resolves.toEqual(rules);
+    const [path, , input] = mocks.request.mock.calls[0]!;
+    expect([path, (input as { method: string }).method, (input as { body: unknown }).body])
+      .toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/tool-rules`, "PUT", { toolPermissions: rules }]);
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ memberToolPermissions: rules })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ memberToolPermissions: null }));
+    await expect(setCloudMcpMemberToolRules(cloudMcpKey(organization), server, null)).resolves.toBeNull();
+    expect(mocks.request.mock.calls[1]![2]).toMatchObject({ body: { toolPermissions: null } });
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ memberToolPermissions: null })]);
+  });
+  it("lists a member's rules from a control plane that keeps them, and none from one that doesn't (U9)", async () => {
+    const rules = { v: 1, tools: { search: "off" } };
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) =>
+      schema.parse({ extensions: [listed({ memberToolPermissions: rules as never }), listed({ id: account }), listed({ id: organization, memberToolPermissions: { v: 3 } as never })] }));
+    const read = await readCloudMcp(cloudMcpKey(organization));
+    expect(read.map((extension) => extension.memberToolPermissions)).toEqual([rules, undefined, undefined]);
   });
   it("drops a reply for another account", async () => {
     mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => { mocks.generation += 2; return schema.parse(saved); });

@@ -54,6 +54,7 @@ import {
   saveCloudMcp,
   setCloudMcpAccountRepository,
   setCloudMcpUse,
+  setCloudMcpMemberToolRules,
   setCloudMcpUsedIn,
   type CloudMcpExtension,
   type CloudMcpLastCheck,
@@ -717,6 +718,12 @@ export async function restoreCloudServer(key: string, id: string): Promise<void>
 export async function setMemberUse(key: string, row: McpRow, use: boolean): Promise<void> {
   if (!row.cloud || row.owner !== "organization") throw new Error("Only a shared server can be turned off for yourself.");
   await setCloudMcpUse(key, row.cloud.id, use);
+}
+
+/** U9: a member's own rules for an organization server, which only make its tools stricter for them. */
+export async function setMemberToolRules(key: string, row: McpRow, rules: McpToolRules | null): Promise<void> {
+  if (!row.cloud || row.owner !== "organization") throw new Error("Only a shared server takes your own tool rules.");
+  await setCloudMcpMemberToolRules(key, row.cloud.id, rules);
 }
 
 /** Used in (D45): whoever can edit the server includes or excludes one repository. */

@@ -46,7 +46,14 @@ import {
   suggestedMoveName,
   statusPill,
   askEnforced,
+  cappedToolOptions,
   editableToolRules,
+  memberModeOf,
+  memberToolRulesOf,
+  stricterMode,
+  withMemberGroupMode,
+  withMemberToolMode,
+  type McpToolRules,
   toolAccessEnforced,
   toolModeOf,
   type McpToolGroup,
@@ -180,6 +187,9 @@ export interface McpServerDrawerActions {
   onMove?: (toThisComputer: boolean, secrets?: McpSecretChanges, name?: string) => Promise<boolean>;
   /** An organization server: the person's own Use switch (D5). */
   onUse?: (use: boolean) => void;
+  /** An organization server: the member's own rules, which only make its
+   * tools stricter for them (U9); null clears them. */
+  onMemberToolRules?: (rules: McpToolRules | null) => void;
   /** An organization server's admins: whether members can turn it off (D81). */
   onRequired?: (required: boolean) => void;
   /** A server for every repository: include or exclude one (D45, D85). */
@@ -343,6 +353,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const required = shared && row.cloud?.required === true;
   const fixedOn = required && !row.canEdit && enabled;
   const member = shared && !row.canEdit;
+  // U9: a member's own rules, only where the control plane keeps them. Each
+  // tool runs at the stricter of the admins' mode and theirs.
+  const ownRules = member ? memberToolRulesOf(row.cloud) : undefined;
+  const ownRulesEditable = ownRules !== undefined && !!actions.onMemberToolRules;
+  const ownRulesDisabled = !!locked || busy;
   // Admins choose Used in; members read it, so they know where it is not
   // used (D72 A).
   const cloudUsedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
@@ -468,7 +483,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // What an organization server's tool limits mean, where they apply
   // (Cust-MCP-Roles #1 for admins, #2 for members).
   const toolNote = !shared || !toolControls ? null
-    : member ? "Admins set the most it can do. You can make it stricter." : "The most members get; they can make it stricter";
+    : member ? ownRulesEditable ? "Admins set the most it can do. You can make it stricter." : "Set by admins"
+      : "The most members get; they can make it stricter";
 
   // Edit is its own step (Cust-MCP-Edit-flows): Cancel drops the draft,
   // a saved draft returns to the details.
@@ -865,17 +881,33 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             hint={toolsShown && toolNote && member ? toolNote : undefined}>
             {toolsShown && toolControls && toolRules && actions.onToolGroupChange ? (
               <SettingsList aria-label="Tool groups">
-                {TOOL_GROUPS.map(({ group, label, hint }) => (
-                  <SettingsRow key={group} label={label} hint={hint}>
-                    <SegmentedControl
-                      aria-label={label}
-                      value={toolRules.defaults?.[group] ?? "allow"}
-                      options={toolOptions}
-                      disabled={!editable || busy}
-                      onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
-                    />
-                  </SettingsRow>
-                ))}
+                {TOOL_GROUPS.map(({ group, label, hint }) => {
+                  const admins = toolRules.defaults?.[group] ?? "allow";
+                  if (!ownRulesEditable) return (
+                    <SettingsRow key={group} label={label} hint={hint}>
+                      <SegmentedControl
+                        aria-label={label}
+                        value={admins}
+                        options={toolOptions}
+                        disabled={!editable || busy}
+                        onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
+                      />
+                    </SettingsRow>
+                  );
+                  // The admins' level shows in place of the hint, and nothing looser can be chosen.
+                  return (
+                    <SettingsRow key={group} label={label}
+                      hint={admins === "allow" ? hint : admins === "ask" ? "Admins allow Ask at most" : "Admins turned these off"}>
+                      <SegmentedControl
+                        aria-label={label}
+                        value={stricterMode(admins, ownRules?.defaults?.[group] ?? "allow")}
+                        options={cappedToolOptions(toolOptions, admins)}
+                        disabled={ownRulesDisabled}
+                        onValueChange={(value) => actions.onMemberToolRules?.(withMemberGroupMode(ownRules, group, value, admins))}
+                      />
+                    </SettingsRow>
+                  );
+                })}
               </SettingsList>
             ) : null}
             {!toolsShown ? (
@@ -906,20 +938,31 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                     </div>
                   ) : null}
                   <ul className={TOOLS_LIST_CLS}>
-                    {shownTools.map((tool) => (
-                      <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
-                        <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
-                        {toolControls ? (
-                          <SegmentedControl
-                            aria-label={toolLabel(tool)}
-                            value={toolModeOf(row.server, tool, readOnlySet.has(tool))}
-                            options={toolOptions}
-                            disabled={!editable || busy}
-                            onValueChange={(value) => actions.onToolChange(tool, value)}
-                          />
-                        ) : null}
-                      </li>
-                    ))}
+                    {shownTools.map((tool) => {
+                      const readOnly = readOnlySet.has(tool), admins = toolModeOf(row.server, tool, readOnly);
+                      return (
+                        <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
+                          <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
+                          {!toolControls ? null : ownRulesEditable ? (
+                            <SegmentedControl
+                              aria-label={toolLabel(tool)}
+                              value={stricterMode(admins, memberModeOf(ownRules, tool, readOnly))}
+                              options={cappedToolOptions(toolOptions, admins)}
+                              disabled={ownRulesDisabled}
+                              onValueChange={(value) => actions.onMemberToolRules?.(withMemberToolMode(ownRules, tool, readOnly, value, admins))}
+                            />
+                          ) : (
+                            <SegmentedControl
+                              aria-label={toolLabel(tool)}
+                              value={admins}
+                              options={toolOptions}
+                              disabled={!editable || busy}
+                              onValueChange={(value) => actions.onToolChange(tool, value)}
+                            />
+                          )}
+                        </li>
+                      );
+                    })}
                     {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
                   </ul>
                 </div>

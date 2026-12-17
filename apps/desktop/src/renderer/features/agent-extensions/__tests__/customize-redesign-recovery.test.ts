@@ -77,6 +77,7 @@ vi.mock("../mcp-cloud-api", async () => {
       return {};
     },
     setCloudMcpAccountRepository: async (...args: unknown[]) => { fixture.choices.push(["account", ...args]); return {}; },
+    setCloudMcpMemberToolRules: async (...args: unknown[]) => { fixture.choices.push(["tool-rules", ...args]); return args[2]; },
   };
 });
 
@@ -336,6 +337,20 @@ describe("tool checks in the redesign", () => {
     expect([...host.querySelectorAll('[role="dialog"] li > span')].map((item) => item.textContent)).toEqual(["Create issue"]);
     await flush();
     expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("a member makes a shared server's tool stricter for themselves, never looser (U9)", async () => {
+    fixture.rows = [{ ...oauthServer, owner: "organization", canEdit: false, memberToolPermissions: null,
+      config: { ...oauthServer.config, tool_permissions: { v: 1, defaults: { changes: "ask" } } } }];
+    setSetting(`customize:view:${ORG}`, "org");
+    fixture.probe = vi.fn(async () => ({ status: "connected", stages: [], toolCount: 1, tools: ["create_issue"] }));
+    await openServer();
+    const segment = (label: string) => host.querySelector<HTMLButtonElement>(`[role="dialog"] li [aria-label="Create issue"] [role="radio"]:nth-child(${["Off", "Ask", "Allow"].indexOf(label) + 1})`)!;
+    expect(segment("Allow").getAttribute("aria-disabled")).toBe("true");
+    await act(async () => segment("Allow").click());
+    await act(async () => segment("Off").click());
+    await flush();
+    expect(fixture.choices).toEqual([["tool-rules", KEY, SERVER, { v: 1, tools: { create_issue: "off" } }]]);
   });
 
   it("reads the list again only when the drawer's check differs from the listed one", async () => {

@@ -105,6 +105,7 @@ import {
   restoreLocalServer,
   rowOrigin,
   setMemberUse,
+  setMemberToolRules,
   setRepositoryAccount,
   setServerUsedIn,
   usedInRepository,
@@ -703,6 +704,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (!cloud.key) throw new Error("Sign in to change this server.");
     await setMemberUse(cloud.key, row, use);
   }, "Couldn’t update this MCP server.");
+  const changeMemberToolRules = (row: McpRow, rules: McpToolRules | null) => void run(async () => {
+    if (!cloud.key) throw new Error("Sign in to change this server.");
+    await setMemberToolRules(cloud.key, row, rules);
+  }, "Couldn’t update this MCP server’s tools.");
   const changeRequired = (row: McpRow, required: boolean) => void run(async () => {
     if (!cloud.key || !row.cloud || row.owner !== "organization") throw new Error("Sign in to change this server.");
     await setCloudMcpRequired(cloud.key, row.cloud.id, required);
@@ -1479,6 +1484,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               ...(openRow.storage === "cloud" && openRow.owner === "organization" ? {
                 onUse: (use: boolean) => changeUse(openRow, use),
                 onRequired: (required: boolean) => changeRequired(openRow, required),
+                // U9: members make its tools stricter for themselves.
+                ...(!openRow.canEdit ? { onMemberToolRules: (rules: McpToolRules | null) => changeMemberToolRules(openRow, rules) } : {}),
               } : {}),
               // Used in: shared servers and your own (D45, D85).
               ...(openRow.storage === "cloud" && !openRow.repository ? { onUsedIn: (repository: string, used: boolean) => changeUsedIn(openRow, repository, used) }
