@@ -487,6 +487,8 @@ export interface LocalSource {
   refreshGateway: () => void;
   /** Reads the layer again, such as after a check the engine kept. */
   refreshLayer: () => void;
+  /** Reads this Mac's start failures and logs again, such as after a Retry. */
+  refreshLogs: () => void;
 }
 
 /** One local settings layer: the user layer, or a repository's personal
