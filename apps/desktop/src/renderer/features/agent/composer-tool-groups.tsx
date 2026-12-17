@@ -46,6 +46,7 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
   authFailed = null,
   onAuthenticate,
   displayNames,
+  customizeOrder,
   serverUrls,
 }: {
   snapshot: SessionToolsInventorySnapshot;
@@ -54,6 +55,8 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
   onAuthenticate: (id: string) => void;
   /** MCP rows named by owner, "Linear · Acme" (composer-tool-owners.ts). */
   displayNames?: ReadonlyMap<string, string>;
+  /** A cloud chat's rows by their place in Customize (composer-tool-owners.ts). */
+  customizeOrder?: ReadonlyMap<string, number>;
   /** A cloud chat's server URLs by row id, for their logos. */
   serverUrls?: ReadonlyMap<string, string>;
 }) {
@@ -88,6 +91,7 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
           entries={mcp.entries}
           partial={mcp.state === "partial"}
           displayNames={displayNames}
+          customizeOrder={customizeOrder}
           serverUrls={serverUrls}
           authBusy={authBusy}
           authFailed={authFailed}
@@ -199,10 +203,46 @@ export function mcpServerStatus(
   }
 }
 
+/** Working servers first, then those that start with the chat, connect, need
+ * attention and are off (Cust-MCP-Chat #3). Within a state: Zeros' servers
+ * before the agent's own, then Customize's order where it is known, a
+ * server's copies together with yours first (Edit-flows #4), else by name. */
+const STATUS_RANK: Record<SessionToolInventoryEntry["status"], number> = {
+  connected: 0, available: 0, enabled: 0, loaded: 0,
+  deferred: 1, connecting: 2,
+  "needs-auth": 3, error: 3, unavailable: 3,
+  unverified: 4, disabled: 5, excluded: 5,
+};
+export function orderedMcpRows(
+  entries: readonly SessionToolInventoryEntry[],
+  shown: (entry: SessionToolInventoryEntry) => string,
+  customizeOrder?: ReadonlyMap<string, number>,
+): SessionToolInventoryEntry[] {
+  const base = (entry: SessionToolInventoryEntry) => shown(entry).split(" · ")[0]!;
+  const rank = (entry: SessionToolInventoryEntry) => STATUS_RANK[entry.status] ?? 4;
+  const place = new Map<string, number>();
+  for (const entry of entries) {
+    const at = customizeOrder?.get(entry.id);
+    if (at === undefined) continue;
+    const key = `${rank(entry)}\u0000${base(entry)}`;
+    place.set(key, Math.min(place.get(key) ?? at, at));
+  }
+  const placeOf = (entry: SessionToolInventoryEntry) => place.get(`${rank(entry)}\u0000${base(entry)}`) ?? Number.POSITIVE_INFINITY;
+  return entries.map((entry, index) => ({ entry, index })).sort((a, b) =>
+    rank(a.entry) - rank(b.entry)
+    || Number(a.entry.source === "local") - Number(b.entry.source === "local")
+    || (placeOf(a.entry) === placeOf(b.entry) ? 0 : placeOf(a.entry) < placeOf(b.entry) ? -1 : 1)
+    || base(a.entry).localeCompare(base(b.entry))
+    || Number(shown(a.entry).includes(" · ")) - Number(shown(b.entry).includes(" · "))
+    || a.index - b.index,
+  ).map(({ entry }) => entry);
+}
+
 function McpServerRows({
   entries,
   partial,
   displayNames,
+  customizeOrder,
   serverUrls,
   authBusy,
   authFailed,
@@ -211,17 +251,14 @@ function McpServerRows({
   entries: readonly SessionToolInventoryEntry[];
   partial: boolean;
   displayNames?: ReadonlyMap<string, string>;
+  customizeOrder?: ReadonlyMap<string, number>;
   serverUrls?: ReadonlyMap<string, string>;
   authBusy: string | null;
   authFailed: string | null;
   onAuthenticate: (id: string) => void;
 }) {
-  // Zeros' servers first, then the ones in the agent's own settings here.
-  const ordered = [
-    ...entries.filter((entry) => entry.source !== "local"),
-    ...entries.filter((entry) => entry.source === "local"),
-  ];
   const shown = (entry: SessionToolInventoryEntry) => displayNames?.get(entry.id) ?? entry.label ?? entry.name;
+  const ordered = orderedMcpRows(entries, shown, customizeOrder);
   const counts = new Map<string, number>();
   for (const entry of ordered) counts.set(shown(entry), (counts.get(shown(entry)) ?? 0) + 1);
   const owners = mcpOwnerWords(ordered.map((entry) => ({ id: entry.id, shown: shown(entry) })));

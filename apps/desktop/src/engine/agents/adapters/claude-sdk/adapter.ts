@@ -130,7 +130,7 @@ import {
   withProviderConnection,
 } from "../shared/provider-connection";
 import { claudeMcpStdio } from "../../mcp-working-directory";
-import { materializeMcpServerRegistrations } from "../../mcp-registration";
+import { configuredMcpServerUrl, materializeMcpServerRegistrations } from "../../mcp-registration";
 import {
   isNativeCodeActor,
   nativeMcpPassthroughEnabled,
@@ -3855,6 +3855,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         toolCallId,
         request: native,
         expiresAt: Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
+        serverUrl: configuredMcpServerUrl(state.mcpServers ?? this.ctx.mcpServers, native.serverName),
       });
 
       return new Promise<ElicitationResult>((resolve) => {

@@ -93,6 +93,28 @@ describe("McpGateway Ask", () => {
     expect(backend.calls).toEqual(["list_issues", "create_issue"]);
   });
 
+  it("names the account the call runs as, where the server has one (Cust-MCP-Chat #1)", async () => {
+    const { gateway, callers, asked } = await setup({ toolPermissions: { defaults: { write: "ask" } }, account: "ada@acme.example" }, async () => "allow_once");
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    await client.callTool({ name: "Linear__create_issue", arguments: { title: "Bug" } });
+    expect(asked[0]).toMatchObject({ server: "Linear", tool: "create_issue", account: "ada@acme.example" });
+  });
+
+  it("does not run an allowed call when its account changed while the card was open", async () => {
+    const switched = { reload: async () => {} };
+    const { backend, gateway, callers } = await setup({ toolPermissions: { defaults: { write: "ask" } }, account: "ada@acme.example" },
+      async () => { await switched.reload(); return "allow_once"; });
+    switched.reload = () => gateway.reload([{ name: "Linear", url: backend.url, auth: "header", source: "user",
+      toolPermissions: { defaults: { write: "ask" } }, account: "ravi@acme.example" }]);
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    const result = (await client.callTool({ name: "Linear__create_issue", arguments: { title: "Bug" } })) as TextResult;
+    expect(result.content[0]!.text).toContain("account");
+    expect(result.content[0]!.text).toContain("did not run");
+    expect(backend.calls).toEqual([]);
+  });
+
   it("returns a tool error and never calls the server on Deny or no answer", async () => {
     let decision: McpToolDecision = "deny";
     const { backend, gateway, callers } = await setup({ toolPermissions: { tools: { delete_issue: "ask" } } }, async () => decision);

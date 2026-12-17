@@ -893,9 +893,17 @@ export class McpGateway {
     let decision: Awaited<ReturnType<McpGatewayCallers["approve"]>>;
     try {
       decision = await this.callers.approve({ caller, server: backend.name, tool: route.tool, ...(title ? { title } : {}), url: backend.url,
+        ...(backend.account ? { account: backend.account } : {}),
         readOnly: isReadOnlyTool(tool), arguments: args, canAlwaysAllow, signal });
     } catch {
       decision = "deny";
+    }
+    // The card named an account. If the server now runs as another one (an
+    // account switch reloaded it), the answer was for a different call.
+    if (decision === "allow_once" || decision === "allow_always") {
+      const now = this.backendCatalogs.get(route.server)?.backend ?? this.backendList.find((row) => row.name === route.server);
+      if (now && now.account !== backend.account)
+        return toolText(`The account for ${backend.name} changed while you were deciding. ${route.tool} did not run. Try again.`);
     }
     if (decision === "allow_once") return null;
     if (decision === "allow_always" && canAlwaysAllow) {

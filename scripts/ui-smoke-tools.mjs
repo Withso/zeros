@@ -65,10 +65,10 @@ export async function runToolsSmoke({ page, check }) {
   await expect(status("broken")).toHaveText("Couldn’t connect");
   await expect(status("notes")).toHaveText("Needs sign-in");
   await expect(panel.locator('[data-tool-id="broken"]')).toContainText("Broken");
-  const refreshAction = panel.getByRole("button", {
-    name: "Refresh tools",
-    exact: true,
-  });
+  // Cust-MCP-Chat #3: a working list has no Refresh; the open list refreshes
+  // itself every 5 seconds and when the window gains focus.
+  await expect(panel.getByRole("button", { name: "Refresh tools", exact: true })).toHaveCount(0);
+  const refreshOpen = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const textAction = panel.getByRole("button", {
     name: "Sign in to Notes",
     exact: true,
@@ -117,9 +117,6 @@ export async function runToolsSmoke({ page, check }) {
         document.documentElement.dataset.theme = value;
       }, theme);
       await panel.getByRole("heading", { name: "MCP servers in this chat", exact: true }).hover();
-      await expect.poll(() => matchesToken(refreshAction, "--fg2")).toBe(true);
-      await refreshAction.hover();
-      await expect.poll(() => matchesToken(refreshAction, "--fg2")).toBe(true);
       await expect.poll(() => matchesToken(textAction, "--accent-text")).toBe(true);
       const normal = await textAppearance();
       expect(normal.padding).toEqual(["0px", "0px", "0px", "0px"]);
@@ -148,7 +145,7 @@ export async function runToolsSmoke({ page, check }) {
     }, originalTheme);
   }
   check(
-    "Tools lists MCP servers in this chat with status words, neutral Refresh and unpadded Sign in that lightens on hover in both themes",
+    "Tools lists MCP servers in this chat with status words, no Refresh, and unpadded Sign in that lightens on hover in both themes",
     true,
   );
   await panel.getByRole("button", { name: "Sign in to Notes" }).click();
@@ -158,7 +155,7 @@ export async function runToolsSmoke({ page, check }) {
   await page.getByRole("button", { name: "Complete sign-in" }).click();
   await trigger.click();
   await expandMcp();
-  await panel.getByRole("button", { name: "Refresh tools" }).click();
+  await refreshOpen();
   await expect(status("notes")).toHaveText("4 tools");
   await expect(
     panel.getByRole("button", { name: "Sign in to Notes" }),
@@ -211,7 +208,7 @@ export async function runToolsSmoke({ page, check }) {
   for (const fixture of ["Empty inventory", "Unavailable inventory"]) {
     await page.getByRole("button", { name: fixture, exact: true }).click();
     await trigger.click();
-    await panel.getByRole("button", { name: "Refresh tools" }).click();
+    await refreshOpen();
     await expect(panel.locator("[data-tool-group]")).toHaveCount(0);
     await expect(panel.getByRole("status")).toHaveText(
       "No tools reported for this session.",
@@ -224,6 +221,7 @@ export async function runToolsSmoke({ page, check }) {
     .getByRole("button", { name: "Restore inventory", exact: true })
     .click();
   await trigger.click();
+  // An unavailable list does not poll: its Refresh button brings it back.
   await panel.getByRole("button", { name: "Refresh tools" }).click();
   await expect(panel.locator("[data-tool-group]")).toHaveCount(3);
   await expect(panel.getByRole("status")).toHaveCount(0);
@@ -236,7 +234,7 @@ export async function runToolsSmoke({ page, check }) {
   await page.getByRole("button", { name: "Fail refresh" }).click();
   await trigger.click();
   await expandMcp();
-  await panel.getByRole("button", { name: "Refresh tools" }).click();
+  await refreshOpen();
   await expect(panel.getByRole("alert")).toContainText("last confirmed");
   await expect(mcpGroup.locator("li")).toHaveCount(3);
   await page.getByRole("button", { name: "Toggle retained chat" }).click();
@@ -278,7 +276,7 @@ export async function runToolsSmoke({ page, check }) {
   await expandMcp();
   await expect(mcpGroup.locator("li")).toHaveCount(3);
   await expect(page.locator("#preparations")).toHaveText("1");
-  await panel.getByRole("button", { name: "Refresh tools" }).click();
+  await refreshOpen();
   await expect(mcpGroup.locator("li")).toHaveCount(3);
   await expect(page.locator("#preparations")).toHaveText("1");
   check(

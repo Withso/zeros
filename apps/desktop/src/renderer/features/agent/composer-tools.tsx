@@ -24,7 +24,7 @@ import { cloudMcpCache, cloudMcpKey, readCloudMcp } from "../agent-extensions/mc
 import { getTeamStoreState } from "../team/team-store";
 import { cloudOrganizationFor } from "../team/cloud-owner";
 import { desktopOrganizationChoices } from "../team/personal-organization";
-import { mcpOwnerNames, mcpRowUrls } from "./composer-tool-owners";
+import { mcpCustomizeOrder, mcpOwnerNames, mcpRowUrls } from "./composer-tool-owners";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import {
   Popover,
@@ -157,6 +157,16 @@ function ToolsPopover({
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
     return mcpRowUrls(entries, cloudList.data);
   }, [read.data, cloudList.data]);
+  // A cloud chat lists its servers in Customize's order (Cust-MCP-Chat #3).
+  const customizeOrder = useMemo(() => {
+    if (!cloudList.data || !read.data) return undefined;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return mcpCustomizeOrder(entries, cloudList.data);
+  }, [read.data, cloudList.data]);
+  // The open list refreshes itself; Refresh is offered only where there is
+  // something to retry: a failed start or read, or nothing reported yet.
+  const retryable = !!preparationError || !!read.error
+    || (!!read.data && sessionToolGroups(read.data).every((group) => group.entries.length === 0));
   // The trigger's name counts the servers this chat gets once a read has listed them.
   const serverCount = useMemo(() => {
     if (!read.data) return null;
@@ -223,7 +233,7 @@ function ToolsPopover({
           setAuthState({
             key,
             toolId,
-            error: "Could not open authentication. Refresh and try again.",
+            error: "Could not open authentication. Try Sign in again.",
           });
       } finally {
         if (authFlight.current === key) authFlight.current = null;
@@ -286,6 +296,7 @@ function ToolsPopover({
           <h2 id={titleId} className="text-fg3 text-xs leading-4.5">
             MCP servers in this chat
           </h2>
+          {retryable ? (
           <IconButton
             type="button"
             size="standard"
@@ -305,6 +316,7 @@ function ToolsPopover({
           >
             <RefreshCw className="size-3.5" />
           </IconButton>
+          ) : null}
         </div>
         {cloudWorkspace && (
           <div className="mb-3">
@@ -345,6 +357,7 @@ function ToolsPopover({
             authFailed={authState?.key === key && authState.error ? (authState.toolId ?? null) : null}
             onAuthenticate={authenticate}
             displayNames={displayNames}
+            customizeOrder={customizeOrder}
             serverUrls={serverUrls}
           />
         )}
