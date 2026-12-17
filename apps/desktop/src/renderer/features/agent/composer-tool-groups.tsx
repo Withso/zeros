@@ -48,6 +48,8 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
   displayNames,
   customizeOrder,
   serverUrls,
+  serverLogos,
+  logoPlaces,
 }: {
   snapshot: SessionToolsInventorySnapshot;
   authBusy: string | null;
@@ -59,6 +61,10 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
   customizeOrder?: ReadonlyMap<string, number>;
   /** A cloud chat's server URLs by row id, for their logos. */
   serverUrls?: ReadonlyMap<string, string>;
+  /** A cloud chat's chosen server logos by row id. */
+  serverLogos?: ReadonlyMap<string, string>;
+  /** Where a chosen logo for a server of a row's name is looked up (a cloud chat's organization). */
+  logoPlaces?: readonly string[];
 }) {
   const groups = useMemo(() => sessionToolGroups(snapshot), [snapshot]);
   const mcp = groups.find((group) => group.kind === "mcp");
@@ -93,6 +99,8 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
           displayNames={displayNames}
           customizeOrder={customizeOrder}
           serverUrls={serverUrls}
+          serverLogos={serverLogos}
+          logoPlaces={logoPlaces}
           authBusy={authBusy}
           authFailed={authFailed}
           onAuthenticate={onAuthenticate}
@@ -244,6 +252,8 @@ function McpServerRows({
   displayNames,
   customizeOrder,
   serverUrls,
+  serverLogos,
+  logoPlaces,
   authBusy,
   authFailed,
   onAuthenticate,
@@ -253,6 +263,10 @@ function McpServerRows({
   displayNames?: ReadonlyMap<string, string>;
   customizeOrder?: ReadonlyMap<string, number>;
   serverUrls?: ReadonlyMap<string, string>;
+  /** A cloud chat's chosen server logos by row id. */
+  serverLogos?: ReadonlyMap<string, string>;
+  /** Where a chosen logo for a server of a row's name is looked up (a cloud chat's organization). */
+  logoPlaces?: readonly string[];
   authBusy: string | null;
   authFailed: string | null;
   onAuthenticate: (id: string) => void;
@@ -286,7 +300,7 @@ function McpServerRows({
               // 28px rows, 13/18: logo, name, then status.
               className="flex min-h-7 items-center gap-2 px-1.5 py-1 text-xs leading-4.5"
             >
-              <McpChatLogo name={base.split(" · ")[0]!} url={serverUrls?.get(entry.id)} />
+              <McpChatLogo name={base.split(" · ")[0]!} url={serverUrls?.get(entry.id)} custom={serverLogos?.get(entry.id)} places={logoPlaces} />
               <Tooltip label={name}>
                 <div className="text-fg1 min-w-0 flex-1 truncate">{base}{scope && <span className="text-fg2"> ({scope})</span>}</div>
               </Tooltip>

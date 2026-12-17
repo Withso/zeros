@@ -24,6 +24,7 @@ vi.mock("../../../platform/cloud-github-connection", () => ({
   readSelectedCloudRepositories: mocks.cloudRepositories,
 }));
 
+import { pngLogo } from "./mcp-custom-logo-fixture";
 import {
   addCloudMcpAccount,
   cloudMcpAuthStatus,
@@ -38,6 +39,7 @@ import {
   restoreCloudMcp,
   saveCloudMcp,
   setCloudMcpAccountRepository,
+  setCloudMcpLogo,
   setCloudMcpMemberToolRules,
   setCloudMcpRequired,
   setCloudMcpUse,
@@ -283,6 +285,30 @@ describe("MCP member choices", () => {
       schema.parse({ extensions: [listed({ memberToolPermissions: rules as never }), listed({ id: account }), listed({ id: organization, memberToolPermissions: { v: 3 } as never })] }));
     const read = await readCloudMcp(cloudMcpKey(organization));
     expect(read.map((extension) => extension.memberToolPermissions)).toEqual([rules, undefined, undefined]);
+  });
+  it("changes a server's logo on its own route and lists it without another read (Cust-MCP-Add-flows #2)", async () => {
+    const key = cloudMcpKey(organization), logo = pngLogo();
+    cloudMcpCache.setData(key, [listed({ logo: null })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ logo }));
+    await expect(setCloudMcpLogo(cloudMcpKey(organization, "cloud"), server, logo)).resolves.toBe(logo);
+    const [path, , input] = mocks.request.mock.calls[0]!;
+    expect([path, (input as { method: string }).method, (input as { body: unknown }).body])
+      .toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/logo`, "PUT", { logo }]);
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ logo })]);
+    // Reset: the logo Zeros finds again.
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ logo: null }));
+    await expect(setCloudMcpLogo(cloudMcpKey(organization), server, null)).resolves.toBeNull();
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ logo: null })]);
+  });
+  it("never sends an SVG or large logo, and reads one it can't show as none", async () => {
+    const svg = `data:image/svg+xml;base64,${btoa("<svg xmlns='http://www.w3.org/2000/svg'/>")}`;
+    await expect(setCloudMcpLogo(cloudMcpKey(organization), server, svg)).rejects.toThrow("PNG");
+    await expect(setCloudMcpLogo(cloudMcpKey(organization), server, pngLogo(512, 512))).rejects.toThrow("PNG");
+    expect(mocks.request).not.toHaveBeenCalled();
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) =>
+      schema.parse({ extensions: [listed({ logo: svg }), listed({ id: account, logo: pngLogo() }), listed({ id: organization })] }));
+    const read = await readCloudMcp(cloudMcpKey(organization));
+    expect(read.map((extension) => extension.logo)).toEqual([null, pngLogo(), undefined]);
   });
   it("drops a reply for another account", async () => {
     mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => { mocks.generation += 2; return schema.parse(saved); });

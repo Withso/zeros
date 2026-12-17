@@ -2566,6 +2566,8 @@ export interface SettingsReadWire {
   mcpServersImportedFrom?: Record<string, string>;
   /** Each server's last connection check (zeros.db), by lowercase name, while its address and sign-in are unchanged. */
   mcpServersLastCheck?: Record<string, McpStoredCheckWire>;
+  /** The logo chosen for each server (zeros.db), a small PNG data URL, by lowercase name; others are left out. */
+  mcpServersLogo?: Record<string, string>;
   /** Raw TOML; layers kept in zeros.db no longer send it. Stays on desktop either way. */
   text?: string;
 }

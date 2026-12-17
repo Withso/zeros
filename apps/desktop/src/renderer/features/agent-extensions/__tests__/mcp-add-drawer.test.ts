@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpAddDrawerContent, sharedServerName } from "../customize/mcp-add-drawer";
 import { draftError, secureDraftFromServer, type Draft } from "../mcp-server-model";
+import { pngLogo } from "./mcp-custom-logo-fixture";
 
 // The import step scans other tools over the bridge; here it is a marker with its two exits.
 vi.mock("../customize/mcp-import-step", async () => {
@@ -18,9 +19,11 @@ vi.mock("../customize/mcp-import-step", async () => {
   };
 });
 
+vi.mock("../customize/mcp-logo-file", async (original) => ({ ...await original<object>(), mcpLogoFromFile: async () => pngLogo() }));
+
 let host: HTMLDivElement;
 let root: Root;
-const onAdd = vi.fn(async (_draft: Draft, _where: { thisComputer: boolean; required?: boolean; toolRules?: unknown; excluded?: string[] }) => true);
+const onAdd = vi.fn(async (_draft: Draft, _where: { thisComputer: boolean; required?: boolean; toolRules?: unknown; excluded?: string[]; logo?: string }) => true);
 const onCancel = vi.fn();
 
 type Extra = Partial<Parameters<typeof McpAddDrawerContent>[0]>;
@@ -105,6 +108,21 @@ describe("the Add drawer", () => {
     expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transport: "http", url: "https://docs.example/mcp" }), { thisComputer: false });
     await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Back']")!.click());
     expect(title()).toBe("Add MCP server");
+  });
+
+  it("says You can change it. under the logo line, and adds the server with the logo picked (Cust-MCP-Add-flows #2)", async () => {
+    await render();
+    await type(paste()!, "https://mcp.acme.dev/mcp");
+    await act(async () => paste()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent?.startsWith("Add as a custom server"))!.click());
+    expect(host.textContent).toContain("You can change it.");
+    const input = host.querySelector<HTMLInputElement>("input[type='file']")!;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "logo.png", { type: "image/png" })], configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    expect(host.textContent).toContain("Your own logo.");
+    await act(async () => button("Add and sign in")!.click());
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: "https://mcp.acme.dev/mcp" }), { thisComputer: false, logo: pngLogo() });
   });
 
   it("finds a known product from its address and names it after the product", async () => {

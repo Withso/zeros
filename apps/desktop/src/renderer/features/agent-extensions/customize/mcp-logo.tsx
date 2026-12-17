@@ -1,10 +1,11 @@
-// The logo beside an MCP server's name: the cached product logo, or a letter
-// tile. It renders from the device cache synchronously, so opening the page
-// or a drawer never shows a placeholder first.
+// The logo beside an MCP server's name: the logo chosen for it, else the
+// cached product logo, else a letter tile. It renders from the device cache
+// synchronously, so opening the page or a drawer never shows a placeholder first.
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { cn } from "../../../shared/ui/cn";
+import { isMcpCustomLogo } from "../../../../../shared/mcp-custom-logo";
 import { loadToolArtworkImage } from "../../../platform/native-app-artwork";
 import type { McpServerIconWire } from "../../../platform/bridge/workspace-bridge";
 import type { RawServer } from "../mcp-server-model";
@@ -18,11 +19,14 @@ const SIZE = {
   tile: "size-7 rounded-md text-3xxs",
 } as const;
 
-export function McpLogo({ server, size = "row", store = mcpLogoStore }: { server: RawServer; size?: keyof typeof SIZE; store?: McpLogoStore }) {
+/** `custom`: the logo chosen for the server (Cust-MCP-Add-flows #2), shown
+ * in place of the one found; anything but a small PNG data URL is ignored. */
+export function McpLogo({ server, size = "row", store = mcpLogoStore, custom }: { server: RawServer; size?: keyof typeof SIZE; store?: McpLogoStore; custom?: string | null | undefined }) {
   const identity = useMemo(() => mcpLogoIdentity(server), [server]);
   const subscribe = useCallback((listener: () => void) => store.subscribe(identity.key, listener), [store, identity.key]);
   const read = useCallback(() => store.get(identity.key), [store, identity.key]);
-  const src = useSyncExternalStore(subscribe, read, read);
+  const found = useSyncExternalStore(subscribe, read, read);
+  const src = isMcpCustomLogo(custom) ? custom : found;
   if (src && size === "tile") {
     return (
       <span aria-hidden="true" data-mcp-logo-tile="" className={cn("bg-selected-bg flex shrink-0 items-center justify-center", SIZE.tile)}>

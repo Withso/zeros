@@ -26,6 +26,7 @@ const fixture = vi.hoisted(() => {
     auth: { status: "unauthenticated", startBrowserSignIn: vi.fn(async () => ({ ok: true })) },
     inLocalStore: false,
     lastCheck: null as Record<string, unknown> | null,
+    logos: null as Record<string, string> | null,
     refreshLayer: vi.fn(),
     toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
     settingsRead: vi.fn(async () => ({ layer: "user", path: "/settings.toml", doc: {}, exists: true })),
@@ -52,7 +53,8 @@ vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
 vi.mock("../../settings/use-settings", async (original) => ({
   ...await original<typeof import("../../settings/use-settings")>(),
   useSettingsLayer: () => ({ layer: { doc: fixture.doc, ...(fixture.inLocalStore ? { mcpServersInLocalStore: true } : {}),
-    ...(fixture.lastCheck ? { mcpServersLastCheck: fixture.lastCheck } : {}) }, loading: false, error: null, refresh: fixture.refreshLayer }),
+    ...(fixture.lastCheck ? { mcpServersLastCheck: fixture.lastCheck } : {}),
+    ...(fixture.logos ? { mcpServersLogo: fixture.logos } : {}) }, loading: false, error: null, refresh: fixture.refreshLayer }),
 }));
 vi.mock("../../../platform/native-app-artwork", async (original) => ({
   ...await original<object>(),
@@ -66,6 +68,8 @@ const { mcpConnectionCache } = await import("../mcp-connection-status");
 const { removeSetting, setSetting } = await import("../../../platform/settings");
 const { mcpLogoStore, MCP_LOGO_STORAGE_KEY } = await import("../customize/mcp-logo-cache");
 const { mcpLogoIdentity } = await import("../customize/mcp-logo-catalog");
+const { mcpCustomLogos, MCP_CUSTOM_LOGOS_KEY } = await import("../customize/mcp-custom-logos");
+const { pngLogo } = await import("./mcp-custom-logo-fixture");
 
 const CLOUD_B: Identity = {
   kind: "cloud", organizationId: "org-b", workspaceId: "ws-b", generation: 1, authorityEpoch: 1, engineInstanceId: "engine-b",
@@ -102,6 +106,7 @@ beforeEach(() => {
   fixture.workspaceOp.mockReset();
   fixture.inLocalStore = false;
   fixture.lastCheck = null;
+  fixture.logos = null;
   fixture.refreshLayer.mockReset();
   fixture.authorize.mockClear();
   fixture.toast.mockReset(); fixture.toast.success.mockReset(); fixture.toast.error.mockReset();
@@ -118,6 +123,8 @@ beforeEach(() => {
   });
   removeSetting(MCP_LOGO_STORAGE_KEY);
   mcpLogoStore.reload();
+  removeSetting(MCP_CUSTOM_LOGOS_KEY);
+  mcpCustomLogos.reload();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -177,6 +184,34 @@ describe("the Customize redesign", () => {
     expect(tile("shared")).toBe("S");
     await switchOwner({ kind: "local" });
     expect(image("docs")).toBe(logo);
+  });
+
+  it("shows a This computer server's chosen logo, keeps it for chats, and resets it on its own (Cust-MCP-Add-flows #2)", async () => {
+    fixture.inLocalStore = true;
+    fixture.logos = { docs: pngLogo() };
+    fixture.workspaceOp.mockImplementation(async () => ({ path: "/settings.toml", doc: fixture.doc, mcpServersInLocalStore: true }));
+    await render();
+    expect(rowButton("docs")!.querySelector("img")?.getAttribute("src")).toBe(pngLogo());
+    // Chats and approval cards find it by name.
+    expect(mcpCustomLogos.forName("docs")).toBe(pngLogo());
+
+    await act(async () => rowButton("docs")!.click());
+    expect(dialog()!.querySelector("header img")?.getAttribute("src")).toBe(pngLogo());
+    await drawerMenu(dialog()!, "Edit");
+    const button = (label: string) => [...dialog()!.querySelectorAll("button")].find((node) => node.textContent?.trim() === label);
+    await act(async () => button("Reset")!.click());
+    await act(async () => button("Save")!.click());
+    await flush();
+    // Only the logo is written: the server itself is left as it was.
+    expect(fixture.workspaceOp.mock.calls.map((call) => call[1])).toEqual(["mcp.setLogo"]);
+    expect(fixture.workspaceOp).toHaveBeenCalledWith(fixture.bridge, "mcp.setLogo", { layer: "user", name: "docs", logo: null });
+  });
+
+  it("offers no logo change while This computer's servers are in the settings file", async () => {
+    await render();
+    await act(async () => rowButton("docs")!.click());
+    await drawerMenu(dialog()!, "Edit");
+    expect(dialog()!.querySelector("input[type='file']")).toBeNull();
   });
 
   it("waits for the gateway's reported icons, then tries the host favicon when that read fails", async () => {

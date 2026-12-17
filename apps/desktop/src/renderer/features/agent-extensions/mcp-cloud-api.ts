@@ -9,6 +9,7 @@ import type { RawServer } from "./mcp-server-model";
 import type { McpSecretChanges } from "./mcp-form-save";
 import { joinBasePath } from "../../../../shared/base-url";
 import { GithubConnectionRequiredError } from "./github-connection-error";
+import { isMcpCustomLogo } from "../../../../shared/mcp-custom-logo";
 
 const uuid = z.string().uuid();
 /** A member's turn-off, Used in exclusions and the account each repository uses.
@@ -40,6 +41,8 @@ const accountSchema = z.object({ id: uuid, label: z.string().nullable(), identit
 export type CloudMcpAccount = z.infer<typeof accountSchema>;
 /** A person as the control plane names them: you, or a display name (null when they have none). */
 const authorSchema = z.object({ you: z.boolean(), name: z.string().max(512).nullable() });
+/** A chosen logo as the list reads it: a small PNG data URL (isMcpCustomLogo), else none. */
+const logoSchema = z.string().nullable().transform((value) => isMcpCustomLogo(value) ? value : null).catch(null);
 const extensionSchema = z.object({
   id: uuid, kind: z.literal("mcp"), owner: z.enum(["organization", "user"]), repository: z.string().nullable(),
   revision: z.number().int().positive(), config: z.record(z.string(), z.unknown()),
@@ -63,6 +66,9 @@ const extensionSchema = z.object({
   // this control plane keeps none, so the drawer offers none; rules this
   // client can't read count as absent.
   memberToolPermissions: memberToolRulesSchema.nullable().optional().catch(undefined),
+  // The logo chosen for it (migration 0329), null for none. Absent: this
+  // control plane keeps no logos. One this client can't show reads as none.
+  logo: logoSchema.optional(),
 });
 export type CloudMcpLastCheck = NonNullable<z.infer<typeof extensionSchema>["lastCheck"]>;
 export type CloudMcpExtension = z.infer<typeof extensionSchema>;
@@ -169,6 +175,20 @@ export async function setCloudMcpMemberToolRules(key: string, id: string, rules:
   assertMcpOwnerKey(key);
   listSavedChoices(organizationId, id, { memberToolPermissions });
   return memberToolPermissions;
+}
+/** The logo a server shows (Cust-MCP-Add-flows #2): a small PNG data URL, or
+ * null to show the one Customize finds again (Reset). Whoever can edit the
+ * server may: its owner, or an admin for an organization server. A control
+ * plane before migration 0329 answers 404. Answers with the logo kept. */
+export async function setCloudMcpLogo(key: string, id: string, logo: string | null): Promise<string | null> {
+  if (logo !== null && !isMcpCustomLogo(logo)) throw new Error("Use a PNG logo up to 256 pixels square.");
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/logo`,
+    z.object({ logo: z.string().nullable() }), { method: "PUT", idempotencyKey: crypto.randomUUID(), body: { logo } });
+  assertMcpOwnerKey(key);
+  const kept = isMcpCustomLogo(result.logo) ? result.logo : null;
+  listSavedChoices(organizationId, id, { logo: kept });
+  return kept;
 }
 /** Turns an organization server off, or back on, for the caller alone. */
 export const setCloudMcpUse = (key: string, id: string, use: boolean) => saveCloudMcpChoice(key, id, "use", { use });
