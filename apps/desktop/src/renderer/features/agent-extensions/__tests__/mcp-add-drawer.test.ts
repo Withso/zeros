@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpAddDrawerContent, sharedServerName } from "../customize/mcp-add-drawer";
-import type { Draft } from "../mcp-server-model";
+import { draftError, secureDraftFromServer, type Draft } from "../mcp-server-model";
 
 // The import step scans other tools over the bridge; here it is a marker with its two exits.
 vi.mock("../customize/mcp-import-step", async () => {
@@ -337,5 +337,17 @@ describe("a shared server's name (Cust-MCP-Edit-flows #2)", () => {
     expect(sharedServerName(draft({ transport: "stdio", command: "npx", args: ["-y", "@acme/db-mcp"] }), new Set())).toBe("db-mcp");
     expect(sharedServerName(draft({ transport: "stdio", command: "/usr/local/bin/tool" }), new Set())).toBe("tool");
     expect(sharedServerName(draft({ url: "not a url" }), new Set())).toBe("server");
+  });
+
+  it("keeps a generated name one the save accepts: not reserved, at most 128 characters with its number", () => {
+    const valid = (name: string) => draftError({ ...secureDraftFromServer(null), transport: "http", url: "https://example.com/mcp", name }, new Set());
+    expect(sharedServerName(draft({ transport: "stdio", command: "zeros-gateway" }), new Set())).toBe("zeros-gateway-2");
+    const long = "a".repeat(200);
+    const first = sharedServerName(draft({ transport: "stdio", command: `/bin/${long}` }), new Set());
+    expect(first).toBe("a".repeat(128));
+    expect(valid(first)).toBeNull();
+    const second = sharedServerName(draft({ transport: "stdio", command: `/bin/${long}` }), new Set([first]));
+    expect(second).toBe(`${"a".repeat(126)}-2`);
+    expect(valid(second)).toBeNull();
   });
 });

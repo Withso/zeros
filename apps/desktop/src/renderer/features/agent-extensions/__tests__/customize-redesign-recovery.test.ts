@@ -23,6 +23,7 @@ const fixture = vi.hoisted(() => ({
   saved: [] as unknown[],
   choices: [] as unknown[][],
   failRequired: false,
+  usedIn: null as null | ((...args: unknown[]) => Promise<unknown>),
   removal: null as null | { removedAt: string; removedBy: { you: boolean; name: string | null } | null },
   removalReads: [] as unknown[][],
 }));
@@ -70,7 +71,7 @@ vi.mock("../mcp-cloud-api", async () => {
       return fixture.removal;
     },
     setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
-    setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return {}; },
+    setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return fixture.usedIn ? fixture.usedIn(...args) : {}; },
     setCloudMcpRequired: async (...args: unknown[]) => {
       fixture.choices.push(["required", ...args]);
       if (fixture.failRequired) throw new Error("Couldn’t reach Zeros.");
@@ -115,6 +116,7 @@ beforeEach(() => {
   fixture.saved = [];
   fixture.choices = [];
   fixture.failRequired = false;
+  fixture.usedIn = null;
   fixture.recovery = null;
   fixture.removal = null;
   fixture.removalReads = [];
@@ -225,6 +227,45 @@ describe("cloud MCP failure recovery in the redesign", () => {
     expect(fixture.saved).toHaveLength(1);
     expect(reads).toBeGreaterThan(before);
     expect(error).toHaveBeenCalledExactlyOnceWith("Shared, but members can still turn it off. Try again in its drawer.");
+  });
+
+  it("reads the list again only once every Used in exclusion has settled, even when one fails", async () => {
+    fixture.role = "admin";
+    fixture.rows = [];
+    fixture.repositories = async () => [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }];
+    let reads = 0;
+    fixture.readCloudMcp = async () => { reads++; return fixture.rows; };
+    let settleWeb: () => void = () => {};
+    fixture.usedIn = (_key, _id, repository) => repository === "acme/app"
+      ? Promise.reject(new Error("Couldn’t reach Zeros."))
+      : new Promise((resolve) => { settleWeb = () => resolve({}); });
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await render();
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => {
+      const input = dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://notion.example/mcp");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => dialog.querySelector<HTMLButtonElement>("button[aria-label^='Used in']")!.click());
+    await flush();
+    for (const repository of ["acme/app", "acme/web"]) {
+      await act(async () => [...document.querySelectorAll<HTMLElement>("[data-mcp-share-used-in] label")].find((node) => node.textContent === repository)!.click());
+    }
+    const { toast } = await import("../../../shared/ui/primitives/elements");
+    const error = vi.spyOn(toast, "error");
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
+    await flush();
+    expect(fixture.choices.filter((choice) => choice[0] === "used-in").map((choice) => choice[3])).toEqual(["acme/app", "acme/web"]);
+    const beforeSettled = reads;
+    await act(async () => settleWeb());
+    await flush();
+    // The reconciling read comes after the last response, so it can't be overwritten by it.
+    expect(reads).toBeGreaterThan(beforeSettled);
+    expect(error).toHaveBeenCalledExactlyOnceWith("Shared, but in every repository. Choose them again in its drawer.");
   });
 
   it("keeps the request while a retained list refreshes, and opens the server the refresh finds", async () => {

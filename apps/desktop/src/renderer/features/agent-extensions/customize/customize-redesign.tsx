@@ -884,9 +884,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         // Share's Used in: the repositories it leaves out, the same way.
         if (where.excluded?.length && addTargetOwner === "organization") {
           const repositoryKey = cloud.repositoryKey;
-          await Promise.all(where.excluded.map((repository) => setCloudMcpUsedIn(repositoryKey, saved.id, repository, false))).catch(() => {
+          // Every response settles before the list is read again, so a late one
+          // can't replace the read that reconciles them.
+          const results = await Promise.allSettled(where.excluded.map((repository) => setCloudMcpUsedIn(repositoryKey, saved.id, repository, false)));
+          if (results.some((result) => result.status === "rejected")) {
             toast.error("Shared, but in every repository. Choose them again in its drawer.");
-          });
+          }
         }
         cloud.refresh();
         return;

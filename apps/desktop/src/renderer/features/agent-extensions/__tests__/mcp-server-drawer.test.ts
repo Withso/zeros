@@ -10,6 +10,7 @@ import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
 import type { ThisComputerOnly, UsedInChoice } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
+import { MCP_SECRET_SENTINEL } from "../mcp-server-model";
 import type { McpAccountsActions } from "../customize/mcp-accounts-section";
 import type { McpProbeResult } from "../mcp-server-editor";
 
@@ -351,7 +352,7 @@ describe("the server drawer", () => {
   });
 
   it("shows a command server's Command card, with no status card or Check connection (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", async () => {
-    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret" } }));
+    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: MCP_SECRET_SENTINEL } }));
     expect(section("Status")).toBeUndefined();
     expect(button("Check connection")).toBeUndefined();
     const facts = [...section("Command")!.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling!.textContent]);

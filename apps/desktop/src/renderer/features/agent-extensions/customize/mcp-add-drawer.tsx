@@ -51,6 +51,9 @@ const SHARE_AUTH: readonly AuthOption[] = [
   { value: "header", label: "Shared API key" },
 ];
 
+const SHARED_NAME_MAX = 128;
+const RESERVED_SERVER_NAME = "zeros-gateway";
+
 /** The Share form has no Name (Cust-MCP-Edit-flows #2): a shared server is
  * named for its product, its address or its package, with a number when the
  * organization already has that name. */
@@ -63,10 +66,15 @@ export function sharedServerName(draft: Pick<Draft, "transport" | "url" | "comma
   } else {
     try { base = serverNameFromUrl(draft.url.trim()); } catch { /* the URL's own error shows */ }
   }
-  if (!taken.has(base)) return base;
+  // A name the save accepts (draftError): no control characters, at most
+  // 128 characters with its number, and never the gateway's reserved name.
+  base = [...base].filter((char) => char.charCodeAt(0) > 31 && char.charCodeAt(0) !== 127).join("").trim() || "server";
+  const named = (suffix: string) => `${base.slice(0, SHARED_NAME_MAX - suffix.length)}${suffix}`;
+  const unavailable = (name: string) => taken.has(name) || name === RESERVED_SERVER_NAME;
+  if (!unavailable(named(""))) return named("");
   let number = 2;
-  while (taken.has(`${base}-${number}`)) number += 1;
-  return `${base}-${number}`;
+  while (unavailable(named(`-${number}`))) number += 1;
+  return named(`-${number}`);
 }
 
 /** A row's 28px icon tile, as the server rows draw their logos. */

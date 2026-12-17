@@ -33,6 +33,7 @@ import {
   usedInSummary,
   type ThisComputerOnlyContext,
 } from "../customize/mcp-drawer-model";
+import { MCP_SECRET_SENTINEL } from "../mcp-server-model";
 
 describe("the MCP drawer's Source line", () => {
   const now = new Date(2026, 11, 16, 15, 0).getTime();
@@ -115,11 +116,16 @@ describe("the connection steps (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3)", () 
 
 describe("the Command card (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", () => {
   it("shows the whole command, its variables by name and the working directory", () => {
-    expect(commandFacts({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret", MODE: "ro" } })).toEqual([
+    expect(commandFacts({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: MCP_SECRET_SENTINEL, MODE: MCP_SECRET_SENTINEL } })).toEqual([
       { label: "Command", value: "uvx mcp-postgres --readonly", mono: true },
       { label: "Environment", value: "DATABASE_URL, MODE", mono: true, hint: "2 variables · Keychain" },
       { label: "Working directory", value: "Workspace folder" },
     ]);
+    // A variable that only refers to another one (kept by import) has no value in the Keychain.
+    expect(commandFacts({ name: "db", command: "uvx", env: { MODE: "${MODE}" } })![1]).toEqual(
+      { label: "Environment", value: "MODE", mono: true, hint: "1 variable" });
+    expect(commandFacts({ name: "db", command: "uvx", env: { DATABASE_URL: MCP_SECRET_SENTINEL, MODE: "${MODE}" } })![1]).toEqual(
+      { label: "Environment", value: "DATABASE_URL, MODE", mono: true, hint: "2 variables · 1 in Keychain" });
     // A Zeros server keeps the values on Zeros.
     expect(commandFacts({ name: "db", command: "uvx", env: { DATABASE_URL: "secret" } }, "cloud")![1]).toEqual(
       { label: "Environment", value: "DATABASE_URL", mono: true, hint: "1 variable · Zeros" });

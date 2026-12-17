@@ -97,12 +97,17 @@ export function foundToolName(label: string): string {
  * with a URL. */
 export function commandFacts(server: RawServer, storage: McpAvailability["storage"] = "local"): McpDrawerFact[] | null {
   if (transportOf(server) !== "stdio") return null;
-  const env = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? Object.keys(server.env) : [];
+  const values = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? server.env as Record<string, unknown> : {};
+  const env = Object.keys(values);
   const cwd = asString(server.cwd);
-  const kept = storage === "cloud" ? "Zeros" : "Keychain";
+  // This computer keeps a value in the Keychain only when settings hold its
+  // sentinel: an imported "${MODE}" reference has no value to keep.
+  const inKeychain = env.filter((name) => values[name] === MCP_SECRET_SENTINEL).length;
+  const kept = storage === "cloud" ? " · Zeros"
+    : inKeychain === 0 ? "" : inKeychain === env.length ? " · Keychain" : ` · ${inKeychain} in Keychain`;
   return [
     { label: "Command", value: endpointSummary(server), mono: true },
-    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true, hint: `${env.length} ${env.length === 1 ? "variable" : "variables"} · ${kept}` }] : []),
+    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true, hint: `${env.length} ${env.length === 1 ? "variable" : "variables"}${kept}` }] : []),
     cwd ? { label: "Working directory", value: cwd, mono: true } : { label: "Working directory", value: "Workspace folder" },
   ];
 }
