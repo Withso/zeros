@@ -17,7 +17,7 @@ export class HostTextTurns {
   private stopped = false;
 
   constructor(
-    readonly agentId: "claude" | "codex" | "cursor",
+    readonly agentId: "claude" | "codex" | "cursor" | "opencode",
     private readonly generate: GenerateText,
     private readonly emit: (event: HostAgentEvent) => void,
   ) {}
