@@ -26,7 +26,7 @@ export function EmptyStateError({
   );
 }
 
-/** The one empty state: a 32px fg3 icon over one
+/** The one empty state: a 32px fg3 icon (or a 32px tile holding it) over one
  *  13/18 fg2 line, centred in the space it fills, plus one action only when
  *  it creates or configures something. A titled state (a named thing that
  *  hasn't started, such as Setup or Dev server) puts a 13 medium fg1 title
@@ -39,11 +39,15 @@ export function EmptyState({
   detail,
   error,
   action,
+  tile = false,
   className,
   ...props
 }: Omit<React.HTMLAttributes<HTMLDivElement>, "children" | "title"> & {
   /** A lucide glyph or any icon component that takes className. */
   icon: React.ElementType;
+  /** The icon in a 32px bg2 tile at 14px, for a state that locks a view
+   *  (a sign-in it waits for), not one that is just empty. */
+  tile?: boolean;
   title?: React.ReactNode;
   /** One line. */
   children: React.ReactNode;
@@ -60,7 +64,13 @@ export function EmptyState({
       )}
       {...props}
     >
-      <Icon className="text-fg3 size-8" strokeWidth={1.25} aria-hidden />
+      {tile ? (
+        <span aria-hidden="true" data-empty-state-tile="" className="bg-bg2 text-fg2 flex size-8 shrink-0 items-center justify-center rounded-lg">
+          <Icon className="size-3.5" aria-hidden />
+        </span>
+      ) : (
+        <Icon className="text-fg3 size-8" strokeWidth={1.25} aria-hidden />
+      )}
       {title ? (
         <p className="text-fg1 m-0 -mb-1.5 text-xs leading-4.5 font-medium">{title}</p>
       ) : null}

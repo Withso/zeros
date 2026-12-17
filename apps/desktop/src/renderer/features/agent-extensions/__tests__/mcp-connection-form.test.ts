@@ -46,7 +46,8 @@ describe("the connection form", () => {
     expect(nameField().closest("[data-slot='input-group']")!.querySelector("[data-mcp-letter-tile], img")).not.toBeNull();
     expect(host.textContent).toContain("Logo from mcp.acme.dev.");
     await act(async () => root.render(createElement(McpConnectionForm, { value: connectionDraftFrom({ ...secureDraftFromServer({ name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" }), transport: "http" }), onChange: () => {}, legacyTransport: "http" })));
-    expect(host.textContent).toContain("Logo from linear.app.");
+    // Editing a saved server shows no source line (Cust-MCP-Edit-flows #1).
+    expect(host.textContent).not.toContain("Logo from linear.app.");
     await act(async () => root.render(createElement(McpConnectionForm, { value: command("uvx mcp-postgres --readonly"), onChange: () => {} })));
     expect(host.textContent).toContain("Logo found from the package.");
     // Nothing to find a logo from: no line.

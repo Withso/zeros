@@ -22,6 +22,8 @@ export interface McpDrawerFact {
   value: string;
   /** Literals (addresses, commands, identifiers) are set in mono. */
   mono?: boolean;
+  /** A line under the label, such as where values are kept. */
+  hint?: string;
 }
 
 /** The read-only Metadata section, from data the list already holds. Without
@@ -89,15 +91,23 @@ export function foundToolName(label: string): string {
 }
 
 /** The Command card of a command server (Cust-MCP-Repos #2, Cust-MCP-RunsIn
- * #3): the whole command, its environment variables by name (values stay in
- * secure storage) and where it runs. Null for a server with a URL. */
-export function commandFacts(server: RawServer): McpDrawerFact[] | null {
+ * #3): the whole command, its environment variables by name with how many
+ * and where their values are kept ("1 variable · Keychain" on this computer,
+ * Zeros for Myself and organizations) and where it runs. Null for a server
+ * with a URL. */
+export function commandFacts(server: RawServer, storage: McpAvailability["storage"] = "local"): McpDrawerFact[] | null {
   if (transportOf(server) !== "stdio") return null;
-  const env = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? Object.keys(server.env) : [];
+  const values = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? server.env as Record<string, unknown> : {};
+  const env = Object.keys(values);
   const cwd = asString(server.cwd);
+  // This computer keeps a value in the Keychain only when settings hold its
+  // sentinel: an imported "${MODE}" reference has no value to keep.
+  const inKeychain = env.filter((name) => values[name] === MCP_SECRET_SENTINEL).length;
+  const kept = storage === "cloud" ? " · Zeros"
+    : inKeychain === 0 ? "" : inKeychain === env.length ? " · Keychain" : ` · ${inKeychain} in Keychain`;
   return [
     { label: "Command", value: endpointSummary(server), mono: true },
-    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true }] : []),
+    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true, hint: `${env.length} ${env.length === 1 ? "variable" : "variables"}${kept}` }] : []),
     cwd ? { label: "Working directory", value: cwd, mono: true } : { label: "Working directory", value: "Workspace folder" },
   ];
 }
@@ -267,6 +277,45 @@ export interface ThisComputerOnly {
   checked: boolean;
   /** Why the choice can't change now (one line), or null. */
   lock: string | null;
+  /** The lock comes from what the server is, not from now: it never moves,
+   * so the drawer shows a lock in place of the checkbox (Cust-MCP-Repos #2). */
+  fixed?: true;
+}
+
+/** Packages whose server drives a browser on the machine it runs on. */
+const BROWSER_PACKAGE = /^(@playwright\/mcp|@modelcontextprotocol\/server-puppeteer|puppeteer-mcp-server|chrome-devtools-mcp|@browsermcp\/mcp)(@[^/]*)?$/i;
+
+/** Why a command server's arguments keep it on this computer, or null: it
+ * drives a browser here (Cust-MCP-States #4), or it runs a file in this
+ * repository (Cust-MCP-Repos #2) or elsewhere on this Mac. */
+export function commandArgsStayHere(server: RawServer): string | null {
+  const args = (Array.isArray(server.args) ? server.args : []).filter((arg): arg is string => typeof arg === "string").map((arg) => arg.trim());
+  // `--package=<name>` names the package as `--package <name>` does.
+  if (args.some((arg) => BROWSER_PACKAGE.test(arg.replace(/^--(?:package|from)=/, "")))) return "Its command needs a browser on this computer";
+  const paths = containerRuntime(asString(server.command)) ? containerHostPaths(args) : args;
+  if (paths.some((arg) => /^\.\.?[\\/]/.test(arg))) return "Its command uses a file in this repository";
+  if (paths.some((arg) => /^(~[\\/]|\/|[A-Za-z]:[\\/])/.test(arg))) return "Its command uses a file on this Mac";
+  return null;
+}
+
+const containerRuntime = (command: string) => /^(?:docker|podman)(?:\.exe)?$/i.test(command.trim().split(/[\\/]/).pop() ?? "");
+/** Container options whose value is a path on the host, not in the container. */
+const CONTAINER_HOST_PATH_FLAGS = new Set(["-v", "--volume", "--env-file"]);
+
+/** The host paths a container command uses: a mount's source and an env
+ * file. Every other path (`--workdir /app`, the image's own arguments) is
+ * inside the container. */
+function containerHostPaths(args: readonly string[]): string[] {
+  const paths: string[] = [];
+  args.forEach((arg, index) => {
+    const inline = /^(--volume|--env-file|-v)=(.*)$/.exec(arg);
+    const value = inline ? inline[2]! : index > 0 && CONTAINER_HOST_PATH_FLAGS.has(args[index - 1]!) ? arg : null;
+    if (value === null) return;
+    const flag = inline ? inline[1]! : args[index - 1]!;
+    // A volume is source:target[:options] (a Windows drive's colon kept); an env file is the whole value.
+    paths.push(flag === "--env-file" ? value : value.split(/:(?!\\)/)[0]!);
+  });
+  return paths;
 }
 
 /** The "This computer only" choice for a server, or null where it doesn't
@@ -281,13 +330,15 @@ export function thisComputerOnly(
   if (row.storage === "local" && !row.repoRoot) {
     const remote = transportOf(row.server) !== "stdio";
     const macOnlyCommand = remote ? null : mcpMacOnlyCommand(row.server);
-    const lock = macOnlyCommand ? MCP_MAC_ONLY_COMMAND_HINT[macOnlyCommand]
-      : remote && macOnlyUrl(asString(row.server.url)) ? "Its address only works on this Mac."
-      // Zeros signs in from the control plane, which calls only public HTTPS.
-      : remote && row.server.auth === "oauth" && !asString(row.server.url).toLowerCase().startsWith("https:") ? "Sign-in in Zeros needs an HTTPS address."
-        : !context.signedIn ? "Sign in to Zeros to store it there."
-          : !context.cloud ? "This organization has no cloud."
-            : !context.online ? "Offline" : null;
+    const fixed = macOnlyCommand ? MCP_MAC_ONLY_COMMAND_HINT[macOnlyCommand]
+      : !remote ? commandArgsStayHere(row.server)
+        : macOnlyUrl(asString(row.server.url)) ? "Its address only works on this Mac."
+          // Zeros signs in from the control plane, which calls only public HTTPS.
+          : row.server.auth === "oauth" && !asString(row.server.url).toLowerCase().startsWith("https:") ? "Sign-in in Zeros needs an HTTPS address." : null;
+    if (fixed) return { checked: true, lock: fixed, fixed: true };
+    const lock = !context.signedIn ? "Sign in to Zeros to store it there."
+      : !context.cloud ? "This organization has no cloud."
+        : !context.online ? "Offline" : null;
     return { checked: true, lock };
   }
   if (row.storage === "cloud" && row.owner === "user" && !row.repository) {
@@ -621,4 +672,11 @@ export function connectionSteps(input: { result?: McpProbeResult; oauth: boolean
     if (status === "failed") { stopped = true; return { id, label: STEP_FAILED[id], state: "failed" }; }
     return { id, label: STEP_LABEL[id], state: "done" };
   });
+}
+
+/** The Server card's hint under URL after a failed check (Cust-MCP-Signin
+ * #4): a server that answered but didn't accept MCP is usually at the wrong
+ * path. Null when the check failed elsewhere. */
+export function serverUrlHint(result?: McpProbeResult): string | null {
+  return result?.stages.some((row) => row.stage === "initialize" && row.status === "failed") ? "Check the address ends in /mcp" : null;
 }

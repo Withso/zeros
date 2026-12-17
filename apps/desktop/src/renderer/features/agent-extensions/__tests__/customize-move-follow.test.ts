@@ -115,7 +115,7 @@ afterEach(async () => {
 });
 
 describe("moving a server between This computer and Myself", () => {
-  it("follows the server to Myself, keeping its drawer open on the new copy (D80)", async () => {
+  it("follows the server to Myself and closes its drawer on the list (D80, Cust-MCP-RunsIn #4)", async () => {
     setSetting(`customize:view:${ORG}`, "local");
     fixture.doc = { mcp: { servers: [{ credential_id: LOCAL_ID, name: "docs", transport: "http", url: "https://docs.example/mcp" }] } };
     fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => {
@@ -140,11 +140,11 @@ describe("moving a server between This computer and Myself", () => {
     await flush();
 
     expect(fixture.toast.success).toHaveBeenCalledWith("docs moved to Myself");
+    // The view follows the server and the drawer closes on the list (D80, Cust-MCP-RunsIn #4).
     expect(viewName()).toBe("Install MCPs for Myself");
     expect(getSetting(`customize:view:${ORG}`, null)).toBe("user");
-    expect(dialog()!.textContent).toContain("docs");
-    expect(storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(false);
-    expect(rowButton("docs")!.getAttribute("aria-expanded")).toBe("true");
+    expect(dialog()).toBeNull();
+    expect(rowButton("docs")!.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("asks for one sign-in for cloud chats after a sign-in server moves to Myself (Cust-MCP-RunsIn #4)", async () => {
@@ -251,8 +251,8 @@ describe("moving a server between This computer and Myself", () => {
     expect(fixture.cloudCalls).not.toContain("save");
     expect(fixture.toast.success).toHaveBeenCalledWith("crm moved to This computer");
     expect(viewName()).toBe("Install MCPs for This computer");
-    expect(dialog()!.textContent).toContain("crm");
-    expect(storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
+    expect(dialog()).toBeNull();
+    expect(rowButton("crm")).toBeDefined();
   });
 
   it("stays and closes the drawer when Myself can't list the moved server yet", async () => {
@@ -313,11 +313,13 @@ describe("moving a server between This computer and Myself", () => {
     await render();
     const choice = async (name: string) => {
       await act(async () => rowButton(name)!.click());
-      const box = storage().querySelector<HTMLInputElement>("input[type=checkbox]")!;
-      return { checked: box.checked, disabled: box.disabled, text: storage().textContent };
+      const box = storage().querySelector<HTMLInputElement>("input[type=checkbox]");
+      // A server that can never move shows a lock in place of the checkbox (Cust-MCP-Repos #2).
+      const locked = !!storage().querySelector("[data-mcp-placement-locked]");
+      return { checked: box?.checked ?? locked, disabled: box?.disabled ?? locked, locked, text: storage().textContent };
     };
-    expect(await choice("fs")).toMatchObject({ checked: true, disabled: true, text: expect.stringContaining("Its command is a file on this Mac.") });
-    expect(await choice("files")).toMatchObject({ checked: true, disabled: true, text: expect.stringContaining("Its working folder is on this Mac.") });
-    expect(await choice("remote")).toMatchObject({ checked: true, disabled: false });
+    expect(await choice("fs")).toMatchObject({ locked: true, text: expect.stringContaining("Its command is a file on this Mac.") });
+    expect(await choice("files")).toMatchObject({ locked: true, text: expect.stringContaining("Its working folder is on this Mac.") });
+    expect(await choice("remote")).toMatchObject({ checked: true, disabled: false, locked: false });
   });
 });

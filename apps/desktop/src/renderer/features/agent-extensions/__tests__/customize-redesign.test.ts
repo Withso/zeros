@@ -306,6 +306,8 @@ describe("the Customize redesign", () => {
     try {
       await render();
       expect(host.querySelector("[data-customize-signed-out]")).not.toBeNull();
+      // The lock sits in a tile (Cust-MCP-Scope-2 #2).
+      expect(host.querySelector("[data-customize-signed-out] [data-empty-state-tile]")).not.toBeNull();
       expect(rowButton("docs")).toBeUndefined();
       const signIn = [...host.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!;
       await act(async () => signIn.click());
@@ -336,7 +338,7 @@ describe("the Customize redesign", () => {
     expect([...sentryRow.querySelectorAll("button")].map((button) => button.textContent)).toContain("Sign in");
     await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Fix notion']")!.click());
     const fix = drawerSection(dialog()!, "Advanced client identity")!;
-    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("http://127.0.0.1:4100/callback");
+    expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("http://127.0.0.1:4100/callback");
   });
 
   it("moves between server rows with the arrow keys, Home and End", async () => {
@@ -365,7 +367,7 @@ describe("the Customize redesign", () => {
     await render();
     await act(async () => rowButton("files")!.click());
     expect([...dialog()!.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Check connection");
-    expect(drawerSection(dialog()!, "Tools")!.querySelector("button")).toBeNull();
+    expect(drawerSection(dialog()!, "Tools")).toBeUndefined();
     expect(drawerSection(dialog()!, "Command")!.textContent).toContain("npx files-mcp");
   });
 

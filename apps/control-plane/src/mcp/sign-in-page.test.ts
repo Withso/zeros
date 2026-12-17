@@ -8,6 +8,14 @@ describe("MCP sign-in page (D35)", () => {
     expect(page).toContain("<h1>Signed in to Linear</h1>");
     expect(page).toContain("<p>You can close this tab. Zeros has updated.</p>");
   });
+  it("leads with the server's tile and a 20px title, as Cust-MCP-Signin-2 #3", () => {
+    const page = mcpSignInPage({ ok: true, name: "linear" });
+    expect(page).toContain(`<main><div aria-hidden="true">L</div><h1>Signed in to linear</h1>`);
+    expect(page).toMatch(/h1\{[^}]*font-size:20px/);
+    // No known server: no tile.
+    expect(mcpSignInPage({ ok: false })).not.toContain("<div");
+    expect(mcpSignInPage({ ok: true, name: "<b>" })).toContain(`<div aria-hidden="true">&lt;</div>`);
+  });
   it("has an error variant, with and without a known server", () => {
     expect(mcpSignInPage({ ok: false, name: "Linear" })).toContain("<h1>Couldn’t sign in to Linear</h1>");
     expect(mcpSignInPage({ ok: false })).toContain("<h1>Sign-in didn’t finish</h1>");
