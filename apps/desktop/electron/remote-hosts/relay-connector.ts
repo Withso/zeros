@@ -1,6 +1,7 @@
 // Source-only development connector. No Electron startup path imports it.
 // The host engine owns the device and Noise keys. This process knows only
 // the room signing key, connector token and opaque routing metadata.
+import { relayEndpoint, relayHeaders, type TestRelayTarget } from "./relay-target";
 import { WebSocket } from "ws";
 import type { Socket } from "node:net";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
@@ -11,36 +12,35 @@ import {
   roomNotice, sendLocal, sendPacket, type StreamInfo,
 } from "../../src/engine/transport/relay-link";
 
-export interface DevConnectorOptions {
+export interface DevConnectorOptions extends TestRelayTarget {
   enabled: boolean;
   runtimeDir: string;
   token: string;
   roomId: string;
   slot: string;
-  port: number;
   roomKey: RemoteDeviceSigner;
   signal: AbortSignal;
 }
 const unavailable = () => new Error("relay-unavailable");
 
 function endpoint(options: DevConnectorOptions) {
-  if (options.enabled !== true || options.signal.aborted || !Number.isInteger(options.port) ||
-      options.port < 1 || options.port > 65535 || !encoded(32).safeParse(options.token).success ||
+  if (options.enabled !== true || options.signal.aborted ||
+      !encoded(32).safeParse(options.token).success ||
       !encoded(16).safeParse(options.roomId).success || !encoded(16).safeParse(options.slot).success)
     throw unavailable();
-  return "127.0.0.1:" + options.port;
+  return relayEndpoint(options);
 }
 
 /** Only a ticket minted for this room and its public key can register it. */
 export async function registerDevRoom(options: DevConnectorOptions, ticket: string) {
   const target = endpoint(options);
   const [version, environment, , id, key, slot] = ticket.split(".");
-  if (version !== "v1" || environment !== "dev" || id !== options.roomId || key !== options.roomKey.publicKey ||
+  if (version !== "v1" || environment !== target.environment || id !== options.roomId || key !== options.roomKey.publicKey ||
     slot !== options.slot || ticket.length > 1024 || !/^[A-Za-z0-9._-]+$/.test(ticket)) throw unavailable();
   const proof = options.roomKey.sign(Buffer.from("zeros.relay.v1/host-register\0" + ticket));
-  const response = await fetch("http://" + target + "/register", {
+  const response = await fetch(target.origin + "/register", {
     method: "POST", redirect: "error", signal: AbortSignal.any([options.signal, AbortSignal.timeout(5000)]),
-    headers: { Authorization: "Bearer " + ticket, "X-Zeros-Room-Proof": proof },
+    headers: relayHeaders(options, "/register", { Authorization: "Bearer " + ticket, "X-Zeros-Room-Proof": proof }),
   });
   await response.body?.cancel();
   if (response.status !== 201 && response.status !== 204) throw unavailable();
@@ -77,10 +77,10 @@ export class RelayConnector {
     const { roomId, slot, roomKey, signal } = options;
     const at = Date.now();
     const nonce = randomToken(16);
-    const signature = roomKey.sign(Buffer.from(["zeros.relay.v1/host", "dev", roomId, slot, nonce, at].join("\0")));
+    const signature = roomKey.sign(Buffer.from(["zeros.relay.v1/host", address.environment, roomId, slot, nonce, at].join("\0")));
     const proof = Buffer.from(JSON.stringify({ roomId, slot, nonce, at, signature })).toString("base64url");
-    const ws = new WebSocket("ws://" + address + "/host", {
-      headers: { Authorization: "Bearer " + proof }, perMessageDeflate: false, followRedirects: false,
+    const ws = new WebSocket(address.origin.replace(/^http/, "ws") + "/host", {
+      headers: relayHeaders(options, "/host", { Authorization: "Bearer " + proof }), perMessageDeflate: false, followRedirects: false,
       maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
     });
     this.ws = ws;

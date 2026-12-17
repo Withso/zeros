@@ -1,5 +1,6 @@
-// Dev fixture only. The endpoint is fixed locally. Neither an invitation
+// Dev fixture only. The operator selects the endpoint. Neither an invitation
 // nor a room notice can choose the network destination or grant access.
+import { relayEndpoint, relayHeaders, type TestRelayTarget } from "./relay-target";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import type { RemotePinnedHost } from "@zeros/protocol/remote-pairing";
@@ -25,9 +26,8 @@ export class RelayOpenError extends Error {
   constructor(readonly evidence: RelayEvidence) { super("relay-unavailable"); }
 }
 
-export interface DevRelayOptions {
+export interface DevRelayOptions extends TestRelayTarget {
   enabled: boolean;
-  port: number;
   signal: AbortSignal;
   roomId: string;
   pin: RemotePinnedHost;
@@ -41,13 +41,14 @@ function check(ok: unknown): asserts ok {
 }
 
 function target(opts: DevRelayOptions) {
-  check(opts.enabled === true && Number.isInteger(opts.port) && opts.port > 0 && opts.port <= 65535);
+  check(opts.enabled === true);
   check(!opts.signal.aborted && opts.mayAct());
-  const room = { roomId: encoded(16).parse(opts.roomId), environment: "dev" as const };
+  const { environment, origin } = relayEndpoint(opts);
+  const room = { roomId: encoded(16).parse(opts.roomId), environment };
   const pass = passSchema.parse(opts.pass);
-  check(pass.roomId === room.roomId && Date.now() < pass.exp && opts.certificate.environment === "dev");
+  check(pass.roomId === room.roomId && Date.now() < pass.exp && opts.certificate.environment === environment);
   const authorization = "Bearer " + Buffer.from(JSON.stringify(pass)).toString("base64url");
-  return { address: "127.0.0.1:" + opts.port, room, headers: { Authorization: authorization } };
+  return { address: origin, room, headers: { Authorization: authorization } };
 }
 
 /** Only an already pinned host can advance the stored key generation. The
@@ -55,8 +56,8 @@ function target(opts: DevRelayOptions) {
 export async function latestRelayCertificate(options: DevRelayOptions) {
   const opts = { ...options, certificate: { ...options.certificate }, pin: { ...options.pin } };
   const { address, room, headers } = target(opts);
-  const response = await fetch("http://" + address + "/certificate", {
-    headers, signal: AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]), redirect: "error",
+  const response = await fetch(address + "/certificate", {
+    headers: relayHeaders(opts, "/certificate", headers), signal: AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]), redirect: "error",
   });
   const reader = response.body?.getReader();
   check(reader);
@@ -100,8 +101,8 @@ export async function openDevRelay(
   const sessionPass = options.pass.scope === "session";
   check(!signal.aborted && mayAct());
   return new Promise<RelayConnection>((resolve, reject) => {
-    const ws = new WebSocket("ws://" + address + "/stream", {
-      headers, perMessageDeflate: false, followRedirects: false, maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
+    const ws = new WebSocket(address.replace(/^http/, "ws") + "/stream", {
+      headers: relayHeaders(options, "/stream", headers), perMessageDeflate: false, followRedirects: false, maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
     });
     let closed = false;
     let admitted = false;

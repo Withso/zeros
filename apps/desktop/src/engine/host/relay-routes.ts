@@ -36,6 +36,7 @@ export class RelayRoutes {
     private readonly invitationKey: Uint8Array,
     private readonly broker: RelayBroker,
     private readonly now: () => number,
+    private readonly environment: "dev" | "staging" = "dev",
   ) {
     if (invitationKey.length !== 32) throw new Error("missing-invitation-key");
     this.invitationKey = invitationKey.slice();
@@ -43,7 +44,7 @@ export class RelayRoutes {
 
   secret(id: string) {
     return createHmac("sha256", this.invitationKey)
-      .update(["zeros.remote.v4/invitation-secret", "dev", this.roomId, id].join("\0")).digest("base64url");
+      .update(["zeros.remote.v4/invitation-secret", this.environment, this.roomId, id].join("\0")).digest("base64url");
   }
 
   async invite(mode: "pair" | "reentry") {

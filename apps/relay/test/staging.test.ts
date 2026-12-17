@@ -392,3 +392,53 @@ it("charges deployment and slow slot closure against one drain deadline", async 
     now.mockRestore();
   }
 });
+
+it("keeps the two Mac signers separate from each other and from the operator", async () => {
+  const runKeys = provision();
+  const host = provision().issuer;
+  const controller = provision().issuer;
+  const { encode } = await import("../src/ticket");
+  const keys = {
+    ...runKeys,
+    participants: {
+      host: encode(host.publicKey),
+      controller: encode(controller.publicKey),
+    },
+  };
+  const run = await testStage(keys);
+  const probe = (operator: typeof host, path: string) =>
+    rehearsal(run.origin, { ...keys, operator }).post(path, "0");
+  for (const key of [host, controller]) {
+    for (const route of [
+      "/ready",
+      "/freeze",
+      "/pause",
+      "/close",
+      "/counters",
+      "/reserve",
+      "/remove",
+    ]) {
+      expect((await probe(key, route)).status).toBe(401);
+    }
+  }
+  expect((await probe(controller, "/host")).status).toBe(401);
+  expect((await probe(host, "/stream")).status).toBe(401);
+  expect((await probe(host, "/certificate")).status).toBe(401);
+  expect((await probe(controller, "/register")).status).toBe(401);
+  expect((await run.post("/reserve", "1")).status).toBe(400);
+  const slot = await run.reserve(0);
+  expect((await slot.register()).status).toBe(401);
+  expect((await slot.remove()).status).toBe(204);
+  expect(() =>
+    config(
+      {
+        ...keys,
+        participants: {
+          ...keys.participants,
+          host: encode(keys.operator.publicKey),
+        },
+      },
+      true,
+    ),
+  ).toThrow();
+});

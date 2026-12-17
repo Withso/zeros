@@ -2,7 +2,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encode, registrationMessage } from "../src/ticket";
 import { issueHostTicket, type ReservationResult } from "../src/issuer";
-import { proofBytes, duration, syntheticSlot } from "../src/staging-proof";
+import {
+  proofBytes,
+  duration,
+  stagingTarget,
+  syntheticSlot,
+} from "../src/staging-proof";
 
 // Reserve for a fully awake fleet for the entire window and charge the
 // harness a deliberately high internal allowance per interaction. This
@@ -40,15 +45,7 @@ export function provision(plan: Plan = "paid") {
   };
 }
 
-export function stagingTarget(origin: string) {
-  if (
-    !/^https:\/\/zeros-relay-staging\.[a-z0-9-]+\.workers\.dev$/.test(origin) &&
-    !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)
-  )
-    throw Error("invalid staging target");
-  if (new URL(origin).origin !== origin) throw Error("invalid staging origin");
-  return origin;
-}
+export { stagingTarget };
 
 export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
   stagingTarget(origin);
@@ -114,12 +111,11 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
     } while (performance.now() < end);
     throw Error("staging version unavailable");
   }
-  async function reserve(index: number) {
+  async function reserveFor(index: number, publicKey: string) {
     const { owner, roomId } = await syntheticSlot(
       encode(keys.issuer.publicKey),
       index,
     );
-    const pair = ed25519.keygen();
     const result = await issueHostTicket(
       {
         environment: "staging",
@@ -133,17 +129,10 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
         sign: (message) => ed25519.sign(message, keys.issuer.secretKey),
       },
       roomId,
-      encode(pair.publicKey),
+      publicKey,
     );
     if (result.status !== "issued") throw Error("ticket refused");
     const { slot, ticket } = result;
-    const register = () =>
-      post("/register", "", "", {
-        authorization: "Bearer " + ticket,
-        "x-zeros-room-proof": encode(
-          ed25519.sign(registrationMessage(ticket), pair.secretKey),
-        ),
-      });
     const close = (signal: AbortSignal) =>
       post("/close", String(index), slot, undefined, signal);
     const remove = async () => {
@@ -165,7 +154,22 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
         unsettled: boolean;
       };
     };
-    return { register, remove, close, pair, roomId, slot, counters };
+    return { ticket, remove, close, roomId, slot, counters };
+  }
+  async function reserve(index: number) {
+    const pair = ed25519.keygen();
+    const { ticket, ...receipt } = await reserveFor(
+      index,
+      encode(pair.publicKey),
+    );
+    const register = () =>
+      post("/register", "", "", {
+        authorization: "Bearer " + ticket,
+        "x-zeros-room-proof": encode(
+          ed25519.sign(registrationMessage(ticket), pair.secretKey),
+        ),
+      });
+    return { ...receipt, register, pair };
   }
   return {
     origin,
@@ -173,6 +177,7 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
     headers,
     post,
     reserve,
+    reserveFor,
     get requests() {
       return requests;
     },
