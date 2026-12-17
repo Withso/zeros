@@ -8,6 +8,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { InitializeRequestSchema, ListToolsResultSchema, McpError, ResultSchema, ToolSchema, type Notification, type Request as McpRequest, type Result } from "@modelcontextprotocol/sdk/types.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { Readable } from "node:stream";
 import { RuntimeMcpServerSchema, cloudFailureMessage, type CloudMcpFailure, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import { McpHttpLauncher, resolveMcpCwd } from "./launcher";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
@@ -31,7 +32,11 @@ interface Options { workspaceRoot: string; authorization?: McpAuthorizationReque
   /** Asks the execution's chat before a tool set to Ask runs. */
   approve?: (executionId: string, request: McpToolApprovalRequest, signal: AbortSignal) => Promise<McpToolDecision>;
   /** D36: how long a call whose sign-in expired waits for the person to sign in again, and how often it checks. */
-  signInWaitMs?: number; signInPollMs?: number }
+  signInWaitMs?: number; signInPollMs?: number;
+  /** U11: takes the output of each process a server runs (a launched server's stdout and stderr, a stdio server's
+   * stderr; its stdout is the protocol), with the values to mask in it. It must read every stream. Without it the
+   * output stays closed. */
+  output?: (serverId: string, streams: readonly Readable[], secrets: readonly string[]) => void }
 /** The name a native provider knows a gateway server by. */
 export function driverMcpKey(server: { id: string; name: string }): string {
   return `${server.name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0,80)}_${server.id.replaceAll("-", "")}`;
@@ -125,7 +130,8 @@ export class McpGateway {
         new Headers(config.headers);
       }
       next.set(config.id, { config, signature, credential: randomBytes(32).toString("base64url"), controller: new AbortController(), authorizationEpoch: 0, sessions: new Set(),
-        ...(config.transport === "stdio" && config.listen_url ? { launcher: new McpHttpLauncher({ ...config, workspaceRoot: this.options.workspaceRoot, listenUrl: config.listen_url }) } : {}) });
+        ...(config.transport === "stdio" && config.listen_url ? { launcher: new McpHttpLauncher({ ...config, workspaceRoot: this.options.workspaceRoot, listenUrl: config.listen_url,
+          ...(this.options.output ? { onOutput: (streams: readonly Readable[]) => this.output(config, streams) } : {}) }) } : {}) });
     }
     // Constructors validate launch/endpoints without starting anything. Only a
     // complete valid replacement can withdraw existing connections/secrets.
@@ -211,11 +217,12 @@ export class McpGateway {
       signal.throwIfAborted();
       const config = entry.config;
       const upstream = config.transport === "stdio" && !entry.launcher ? new StdioClientTransport({ command: config.command, args: config.args,
-        env: config.env, cwd: resolveMcpCwd(config.cwd, this.options.workspaceRoot), stderr: "ignore", maxBufferSize: MAX_MCP_RESPONSE_BYTES })
+        env: config.env, cwd: resolveMcpCwd(config.cwd, this.options.workspaceRoot), stderr: this.options.output ? "pipe" : "ignore", maxBufferSize: MAX_MCP_RESPONSE_BYTES })
         : config.transport === "sse" ? new SSEClientTransport(new URL(config.url), { fetch: this.fetch(entry, session) })
         : new StreamableHTTPClientTransport(new URL(entry.launcher?.endpoint ?? (config.transport !== "stdio" ? config.url : "")), {
           fetch: this.fetch(entry, session), reconnectionOptions: { maxRetries: 0, maxReconnectionDelay: 0, initialReconnectionDelay: 0, reconnectionDelayGrowFactor: 1 },
         });
+      if (upstream instanceof StdioClientTransport && upstream.stderr) this.output(config, [upstream.stderr as Readable]);
       await session.client.connect(upstream, { signal, timeout: 20_000 });
       signal.throwIfAborted();
       const server = new Server<McpRequest, Notification, Result>({ name: config.name, version: "1.0.0" }, {
@@ -427,6 +434,12 @@ export class McpGateway {
         catch (next) { if (waiting.aborted || mcpFailure(entry.config.id, next).reason !== "sign-in-required") throw error; }
       }
     } finally { this.waitingForSignIn.delete(session); }
+  }
+
+  /** A server process's output, to the sink with the values it was given (U11). */
+  private output(config: RuntimeMcpServer, streams: readonly Readable[]): void {
+    const secrets = Object.values(config.transport === "stdio" ? config.env ?? {} : config.headers ?? {}).filter(Boolean);
+    try { this.options.output?.(config.id, streams, secrets); } catch { for (const stream of streams) stream.resume(); }
   }
 
   private redact<T>(entry: Entry, value: T): T {

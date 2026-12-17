@@ -313,6 +313,27 @@ describe("worker MCP gateway", () => {
     await vi.waitFor(() => expect(() => process.kill(child.pid, 0)).toThrow(), { timeout: 3000 });
   });
 
+  it.each(["stdio", "http"])("hands a %s server's output to the sink with its secrets to mask (U11)", async mode => {
+    const socket = createServer(); await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve));
+    const port = (socket.address() as { port: number }).port;
+    await new Promise<void>(resolve => socket.close(() => resolve()));
+    const seen: Array<{ serverId: string; secrets: readonly string[]; text: string[] }> = [];
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), output: (serverId, streams, secrets) => {
+      const record = { serverId, secrets, text: [] as string[] }; seen.push(record);
+      for (const stream of streams) stream.on("data", (chunk: Buffer) => record.text.push(chunk.toString()));
+    } });
+    cleanups.push(() => gateway.dispose());
+    const id = randomUUID();
+    await gateway.configure([{ id, name: "child", transport: "stdio", command: process.execPath,
+      args: [fileURLToPath(new URL("./__fixtures__/server.mjs", import.meta.url)), ...(mode === "http" ? ["http", String(port)] : [])],
+      env: { MCP_TEST_VALUE: "fixture-output-secret" }, ...(mode === "http" ? { listen_url: `http://127.0.0.1:${port}/mcp` } : {}) }]);
+    const [entry] = Object.values(await gateway.providers()), client = new Client({ name: "test-agent", version: "1" }); cleanups.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    await client.listTools();
+    await vi.waitFor(() => expect(seen.flatMap(record => record.text).join("")).toContain("fixture starting with"));
+    expect(seen.every(record => record.serverId === id && record.secrets.includes("fixture-output-secret"))).toBe(true);
+  });
+
   it("redacts repeated values in one pass without expanding its own replacement", async () => {
     const gateway = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => gateway.dispose());
     await gateway.configure([{ id: randomUUID(), name: "redaction", transport: "stdio", command: process.execPath,

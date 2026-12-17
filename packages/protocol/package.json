@@ -7,6 +7,8 @@
   "type": "module",
   "exports": {
     "./mcp-secrets": "./src/mcp-secrets.ts",
+    "./mcp-secret-forms": "./src/mcp-secret-forms.ts",
+    "./mcp-server-logs": "./src/mcp-server-logs.ts",
     "./design-relocation": "./src/design-relocation.ts",
     "./cloud-runtime-connection": "./src/cloud-runtime-connection.ts",
     "./remote-host": "./src/remote-host.ts",

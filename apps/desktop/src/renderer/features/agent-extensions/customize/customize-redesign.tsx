@@ -86,6 +86,7 @@ import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
 import { changeLocalMcpAccount, localAccountServerId, localMcpAccountsSnapshot, refreshLocalMcpAccounts, useLocalMcpAccounts, type LocalMcpAccountChange } from "./mcp-local-accounts";
 import { signInAccount as accountOfSignIn } from "./mcp-accounts-model";
+import { useCloudMcpLogPlaces, useCloudMcpLogs } from "./mcp-cloud-logs";
 import { attentionText, cloudMcpCallbackUrl, localUsedInChoices, mcpSourceText, moveNameClash, NEW_SERVER_TOOL_RULES, thisComputerOnly, editableToolRules, toolAccessEnforced, toolText, withGroupMode, withToolMode, type McpToolGroup, type McpToolMode, type McpToolRules } from "./mcp-drawer-model";
 import {
   canSwitchLocalUsedIn,
@@ -459,6 +460,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       ?? allRows.find((row) => row.key === opened.key && ownerOf(row) === opened.owner)
       ?? (moving?.owner === opened.owner && moving.key === opened.key ? moving.row : undefined)
     : undefined;
+  // Open logs for a Zeros server: its output in this organization's connected cloud workspaces (U11).
+  const openCloudRow = openRow?.storage === "cloud" ? openRow : undefined;
+  const cloudLogPlaces = useCloudMcpLogPlaces(signedIn ? cloudOrganization?.id ?? null : null, mcpActive && !!openCloudRow);
+  const openCloudLogs = useCloudMcpLogs(openCloudRow?.cloud?.id ?? null, cloudLogPlaces);
   // Same owner key openAdd records, so Add opens before the engine connects (it says so on Add).
   const addOpen = opened?.kind === "add" && opened.view === view && opened.owner === ((cloudView ? cloud.key : localOwner) ?? "");
   const lastOpenKey = useRef<string | null>(null);
@@ -1445,6 +1450,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             localUsedIn={localUsedIn && canSwitchLocalUsedIn(openRow) ? localUsedInChoices(asString(openRow.server.name), projects, localUsedIn.off) : null}
             waitingForCode={noBrowserHere}
             callbackUrl={openRow.storage === "cloud" ? cloudMcpCallbackUrl() : openLocalSource?.callbackUrl ?? null}
+            cloudLogs={openRow.storage === "cloud" ? openCloudLogs : null}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),
               onToolChange: (tool, mode) => setTool(openRow, tool, mode),

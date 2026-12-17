@@ -16,6 +16,7 @@ import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
+import { MCP_SERVER_OUTPUT_OP, mcpServerOutputSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
 import { requestCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrRoute } from "../cloud-github-pr";
 import { cloudRepositoryRoute } from "./cloud-repository-routing";
 import { prepareCloudPromptErasure } from "../cloud-prompt-erasure";
@@ -2818,6 +2819,16 @@ export interface McpServerLogWire {
 export async function bridgeMcpServerLogs(bridge: RuntimeClient): Promise<McpServerLogWire[]> {
   const r = (await workspaceOp(bridge, "mcp.serverLogs", {})) as { servers?: McpServerLogWire[] };
   return Array.isArray(r.servers) ? r.servers : [];
+}
+
+/** U11: one Myself or organization server's output kept by a cloud
+ *  workspace's worker, from the asking person's own runs. Connected
+ *  workspaces only: reading logs never wakes a machine. */
+export async function bridgeMcpServerOutput(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; serverId: string },
+): Promise<McpServerOutput> {
+  return mcpServerOutputSchema.parse(await workspaceOp(bridge, MCP_SERVER_OUTPUT_OP, args, 10_000, true));
 }
 
 /** Start the interactive OAuth sign-in for a gateway backend (opens the system
