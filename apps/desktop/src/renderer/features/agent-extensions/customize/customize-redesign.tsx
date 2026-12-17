@@ -1157,8 +1157,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       if (!abort.signal.aborted && mounted.current) toast.error(error instanceof Error && error.message ? error.message : "Couldn’t check this MCP server.");
     } finally {
       abort.signal.removeEventListener("abort", cancel);
-      if (checkAbort.current === abort) checkAbort.current = null;
-      if (mounted.current) setChecking((current) => current === row.key ? null : current);
+      // Only the run that still owns the check clears it: a cancelled one may settle after a newer one starts.
+      if (checkAbort.current === abort) {
+        checkAbort.current = null;
+        if (mounted.current) setChecking((current) => current === row.key ? null : current);
+      }
     }
   };
 
@@ -1184,10 +1187,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       if (!abort.signal.aborted && mounted.current) toast.error(error instanceof Error && error.message ? error.message : "Couldn’t start this server.");
     } finally {
       abort.signal.removeEventListener("abort", cancel);
-      if (checkAbort.current === abort) checkAbort.current = null;
       // Its start failure and output changed either way.
       source.refreshLogs();
-      if (mounted.current) setChecking((current) => current === row.key ? null : current);
+      if (checkAbort.current === abort) {
+        checkAbort.current = null;
+        if (mounted.current) setChecking((current) => current === row.key ? null : current);
+      }
     }
   };
 

@@ -36,6 +36,7 @@ export interface McpCommandRunDeps {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const NOT_ANSWERED = "The server did not answer in time.";
+const NOT_STOPPED = "Zeros couldn’t confirm the command stopped.";
 
 /** Runs one saved command server until it lists its tools, then stops it.
  *  `workspace` is the folder a chat would start it in; `repoRoot` is the
@@ -78,7 +79,13 @@ export async function runMcpCommandOnce(
   const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
   const spec = { command: own.command, args: own.args ?? [], cwd, env: mcpServerEnvironment(env, own.env), workspaceRoot: workspace, repoRoot };
   let started = false;
-  const transport = new McpProcessTransport(async () => { const handle = await deps.launch(spec, combined); started = true; return handle; },
+  let stopFailed = false;
+  const transport = new McpProcessTransport(async () => {
+    const handle = await deps.launch(spec, combined);
+    started = true;
+    // The transport reports a failed stop only to onerror; Retry must know, so it never says "started" for a process still running.
+    return { ...handle, stop: () => handle.stop().catch((error: unknown) => { stopFailed = true; throw error; }) };
+  },
     logs ? (stderr) => logs.capture(server.name, [stderr], redact) : undefined);
   const client = new CatalogClient({ name: "Zeros command check", version: "1.0.0" });
   const close = () => { void transport.close().catch(() => {}); };
@@ -88,6 +95,8 @@ export async function runMcpCommandOnce(
     stages.push({ stage: "transport", status: "passed" }, { stage: "initialize", status: "passed" });
     const result = client.getServerCapabilities()?.tools ? await client.listTools(undefined, { signal: combined }) : { tools: [] };
     stages.push({ stage: "tools", status: "passed" });
+    await transport.close();
+    if (stopFailed) return fail(NOT_STOPPED);
     logs?.started([server.name]);
     const icons = reportedServerIcons(client.getServerVersion());
     const readOnlyTools = result.tools.filter(isReadOnlyTool).map((tool) => tool.name);
@@ -97,7 +106,8 @@ export async function runMcpCommandOnce(
     if (!stages.some((row) => row.stage === "transport")) stages.push({ stage: "transport", status: started ? "passed" : "failed" });
     stages.push({ stage: stages.some((row) => row.stage === "initialize") ? "tools" : "initialize", status: "failed" });
     await transport.drained(500);
-    return fail(transport.failure ?? NOT_ANSWERED);
+    await transport.close();
+    return fail(stopFailed ? NOT_STOPPED : transport.failure ?? NOT_ANSWERED);
   } finally {
     clearTimeout(timer);
     combined.removeEventListener("abort", close);

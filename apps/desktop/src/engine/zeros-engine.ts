@@ -1322,15 +1322,18 @@ export class ZerosEngine {
     const runCommand = boundaryProcessLauncher(repoTaskBoundaryFactory);
     this.workspace.setMcpCommandRun(async (name, root, id, cancel) => {
       if (!id || id.length > 128) throw new Error("Invalid retry.");
+      // Cancel aborts the run; its slot stays taken until the run has settled (its process stopped).
       this.mcpCommandRuns.get(id)?.abort();
-      if (cancel) { this.mcpCommandRuns.delete(id); return { ok: true }; }
+      if (cancel) return { ok: true };
       if (this.mcpCommandRuns.size >= 2) throw new Error("Wait for the current retry to finish.");
-      const registry = root ? await resolveMcpServersForRepo(root) : resolveMcpServers();
-      const server = registry.servers.find((row): row is McpCommandServer => row.name === name && row.transport === "stdio" && !row.listenUrl);
-      if (!server) throw new Error("This command server isn't saved here any more.");
-      const workspace = root ?? os.homedir();
+      // Reserved before any await, so a cancel during the lookup reaches it and the cap holds.
       const abort = new AbortController(); this.mcpCommandRuns.set(id, abort);
       try {
+        const registry = root ? await resolveMcpServersForRepo(root) : resolveMcpServers();
+        const server = registry.servers.find((row): row is McpCommandServer => row.name === name && row.transport === "stdio" && !row.listenUrl);
+        if (!server) throw new Error("This command server isn't saved here any more.");
+        if (abort.signal.aborted) return { status: "failed", stages: [] };
+        const workspace = root ?? os.homedir();
         return await runMcpCommandOnce(server, workspace, root ? personalRepoRoot(root) : workspace, {
           launch: runCommand, logs: this.mcpServerLogs, baseEnv: () => repositoryScriptEnv({}),
           resolveSecrets: (servers, env) => this.fillSavedMcpValues(servers, env),
