@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { launchLocalWorker } from "./wrangler";
-import { encode } from "../src/ticket";
+import { encode, validKey } from "../src/ticket";
 import { rehearsal, type Plan, type provision } from "./staging-run";
 
 export const name = "zeros-relay-staging";
@@ -13,8 +13,20 @@ export type PublicRun = {
   issuer: { publicKey: Uint8Array };
   operator: { publicKey: Uint8Array };
   until: number;
+  participants?: { host: string; controller: string };
 };
 export function config(keys: PublicRun, enabled: boolean | "drain") {
+  const participants = keys.participants;
+  if (participants) {
+    const all = [
+      participants.host,
+      participants.controller,
+      encode(keys.issuer.publicKey),
+      encode(keys.operator.publicKey),
+    ];
+    if (!all.every(validKey) || new Set(all).size !== all.length)
+      throw Error("independent staging keys required");
+  }
   const classes = {
     DIRECTORY: "Directory",
     ROOMS: "Room",
@@ -30,6 +42,12 @@ export function config(keys: PublicRun, enabled: boolean | "drain") {
     logpush: false,
     ...(keys.plan === "free" ? {} : { limits: { cpu_ms: 100 } }),
     vars: {
+      ...(participants && enabled === true
+        ? {
+            PROOF_HOST: participants.host,
+            PROOF_CONTROLLER: participants.controller,
+          }
+        : {}),
       ENVIRONMENT: "staging",
       ENABLED: enabled === "drain" ? "drain" : enabled ? "1" : "0",
       RUN_UNTIL: String(keys.until),

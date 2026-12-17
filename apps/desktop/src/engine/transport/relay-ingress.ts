@@ -14,6 +14,7 @@ import { decodeRelayFrame, RelayPump, RelayWire, requestLane } from "./relay-wir
 import type { ControllerListener, ControllerSessionHost } from "./remote-host";
 
 interface Options {
+  environment?: "dev" | "staging";
   enabled: boolean;
   token: string;
   roomId: string;
@@ -44,14 +45,15 @@ export class RelayIngress implements ControllerListener {
 
   async listen(host: ControllerSessionHost) {
     if (this.running || !this.options.enabled) invalid();
-    const { roomId, roomKey, token, db, controllers, invitationKey } = this.options;
+    const { environment = "dev", roomId, roomKey, token, db, controllers, invitationKey } = this.options;
     const { hostId, profileId, bootId, signer, now, runtimeDir } = host;
     this.host = host;
+    if (environment !== "dev" && environment !== "staging") invalid();
     const broker = this.sockets = await HostRelaySockets.start({
-      enabled: true, token, roomId, roomKey, runtimeDir, accept: peer => this.accept(peer, host),
+      enabled: true, environment, token, roomId, roomKey, runtimeDir, accept: peer => this.accept(peer, host),
     });
     this.admission = new HostRelayAdmission({
-      enabled: true, db, controllers, broker, now, roomId, signer, invitationKey,
+      enabled: true, environment, db, controllers, broker, now, roomId, signer, invitationKey,
       host: { hostId, profileId, bootId, hostKey: signer.publicKey },
       removed: controllerId => {
         for (const [socket, id] of this.admitted) if (id === controllerId) socket.destroy();

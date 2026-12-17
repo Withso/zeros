@@ -32,3 +32,17 @@ export function proofBytes(path: string, headers: Headers) {
     ]),
   );
 }
+
+export function stagingTarget(origin: string) {
+  if (
+    typeof origin !== "string" ||
+    origin.endsWith(":0") ||
+    (!/^https:\/\/zeros-relay-staging\.[a-z0-9-]+\.workers\.dev$/.test(
+      origin,
+    ) &&
+      !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))
+  )
+    throw Error("invalid staging target");
+  if (new URL(origin).origin !== origin) throw Error("invalid staging origin");
+  return origin;
+}

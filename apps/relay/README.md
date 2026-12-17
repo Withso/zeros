@@ -176,3 +176,23 @@ and billed GB-seconds for the three staging namespaces with the cost model,
 and verify the absence of content or credentials in observability. Missing
 provider data is inconclusive. A local run cannot measure live deployment
 drain time or Cloudflare charges.
+
+
+### Two-Mac staging proof
+
+The source harness accepts a separate staging target for each test Mac. Each
+Mac generates a fresh request signer and gives the operator only its public
+key. The host also supplies its independent room public key. The operator
+sets both participants on the same fresh run and calls `reserveFor(0, roomKey)`.
+Only slot zero can be reserved. The operator keeps the issuer, administrative
+signer and deployment credentials. Never copy them to the test machines.
+
+The host signs registration and host upgrades. The controller signs certificate
+reads and stream upgrades. Both still require normal room proofs and v4
+admission. Both use the exact operator-selected staging origin over HTTPS and
+WSS. Loopback tests may instead select an explicit numeric loopback port.
+Invitations cannot supply a network destination. Disabling the Worker removes
+the two test signer bindings. Production and CLI startup are unchanged.
+
+Run `pnpm test:git staging-relay.test apps/relay/test/staging.test.ts` to test
+the separate roles, scope, admission and cleanup on local workerd.

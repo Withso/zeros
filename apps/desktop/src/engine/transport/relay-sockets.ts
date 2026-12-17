@@ -23,6 +23,7 @@ export interface RelayReceiver {
   closed(): void;
 }
 export interface HostLinkOptions {
+  environment?: "dev" | "staging";
   enabled: boolean;
   runtimeDir: string;
   token: string;
@@ -203,7 +204,7 @@ export class HostRelaySockets {
   }
 
   async publish(certificate: RelayCertificate) {
-    if (certificate.roomId !== this.options.roomId || certificate.environment !== "dev") throw offline();
+    if (certificate.roomId !== this.options.roomId || certificate.environment !== (this.options.environment ?? "dev")) throw offline();
     await this.ask({ kind: "certificate", certificate });
   }
 

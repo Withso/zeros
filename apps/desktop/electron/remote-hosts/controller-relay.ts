@@ -1,4 +1,5 @@
 // Source harness only. The ordinary controller does not import this network path.
+import { relayEndpoint } from "./relay-target";
 import { introduce, answerChallenge, transcriptIdentity } from "@zeros/protocol/relay/admission";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import { requestRelay, verifyRelayOffer, verifyReply } from "@zeros/protocol/relay/replies";
@@ -121,7 +122,7 @@ export class DevControllerRelay implements ControllerRelay {
       const { certificate, session, reentry } = verifyRelayOffer(
         record, transcript, proof, reply.result, Date.now(), record.grant.expiresAt,
       );
-      check(certificate.environment === "dev");
+      check(certificate.environment === relayEndpoint(this.options).environment);
       const updated = relayRecord(record, certificate, { session, reentry });
       await store.saveRelay(updated, { session, reentry }, sealing, Date.now(), current);
       return true;
@@ -131,11 +132,13 @@ export class DevControllerRelay implements ControllerRelay {
   }
 
   async admit({ host, signer, mayAct, signal }: Admission) {
-    const { enabled, port, store, sealing } = this.options;
+    const { enabled, port, staging, store, sealing } = this.options;
     const current = () => !signal.aborted && mayAct();
     const route = host.carriers.relay;
-    if (enabled !== true || !route || route.environment !== "dev" || !current()) return failed();
+    if (enabled !== true || !route || !current()) return failed();
     try {
+      const { environment } = relayEndpoint(this.options);
+      if (route.environment !== environment) return failed();
       let record = host;
       let displaced = false;
       let refreshed = false;
@@ -148,7 +151,7 @@ export class DevControllerRelay implements ControllerRelay {
         if (pass.exp <= Date.now()) return failed({ kind: "relay-notice", code: "pass-expired" });
         check(!refreshed || pass.scope === "session");
         const { roomId, certificate } = record.carriers.relay!;
-        const opts = { enabled, port, roomId, certificate, pin: host, pass, mayAct: current, signal };
+        const opts = { enabled, port, staging, roomId, certificate, pin: host, pass, mayAct: current, signal };
         const reader = new SessionReader(host);
         let link: RelayConnection;
         try {
@@ -171,7 +174,7 @@ export class DevControllerRelay implements ControllerRelay {
           const intro = introduce(link.channel, signer, identity);
           const challenge = await reader.exchange(link, intro);
           check(current() && !link.closed);
-          const room = { roomId, environment: "dev" as const };
+          const room = { roomId, environment };
           const { transcript, frame } = answerChallenge(
             link.channel, room, opts.certificate.generation, host, signer, identity, intro, challenge,
           );
