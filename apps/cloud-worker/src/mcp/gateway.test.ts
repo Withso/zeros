@@ -584,7 +584,7 @@ describe("worker MCP gateway tool permissions (B16)", () => {
     expect(denied.isError).toBe(true);
     expect(text(denied)).toMatch(/declined/i);
     expect(remote.calls).toEqual(["read"]);
-    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" } }, expect.any(AbortSignal));
+    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" }, url: remote.url }, expect.any(AbortSignal));
     expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
     expect(remote.calls).toEqual(["read", "write"]);
     await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
+import { mcpServerOrigin, mcpToolAskTitle } from "@zeros/protocol/mcp-tool-ask";
 import type { AgentGatewayEvents } from "../types";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../adapters/shared/constants";
 import type { McpToolApprovalRequest, McpToolDecision } from "./callers";
@@ -13,6 +14,7 @@ const DENY = "deny";
  * (`allowLocalPolicies: false`), so a rule set to Ask asks every time. */
 export function mcpToolApprovalRequest(request: McpToolApprovalRequest, permissionId: string): RequestPermissionRequest {
   const tool = request.title ?? request.tool;
+  const origin = mcpServerOrigin(request.url);
   return {
     sessionId: request.caller.executionId,
     executionId: request.caller.executionId,
@@ -28,11 +30,12 @@ export function mcpToolApprovalRequest(request: McpToolApprovalRequest, permissi
       ...(request.canAlwaysAllow ? [{ optionId: ALLOW_ALWAYS, name: "Always allow", kind: "allow_always" as const }] : []),
       { optionId: DENY, name: "Deny", kind: "reject_once" },
     ],
-    title: `${request.server} wants to use ${tool}`,
+    title: mcpToolAskTitle(request.server, tool),
+    // Older apps show these pills; this one words them in the card's meta line.
     contextItems: [tool, request.readOnly ? "Read-only" : "Can make changes"],
     useOptionNames: true,
     allowLocalPolicies: false,
-    mcpTool: { server: request.server, tool, readOnly: request.readOnly },
+    mcpTool: { server: request.server, tool, readOnly: request.readOnly, ...(origin ? { origin } : {}) },
   };
 }
 
