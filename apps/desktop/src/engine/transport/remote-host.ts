@@ -273,6 +273,8 @@ export interface ControllerSessionHost {
 }
 
 export interface ControllerListener {
+  /** A forked relay host has no local controller or SSH socket. */
+  readonly relayOnly?: boolean;
   listen(host: ControllerSessionHost): Promise<void>;
   offer(principal: RemotePrincipal, transcript: string, proof: { nonce: string; signature: string }, current: () => boolean): Promise<unknown>;
   stop(): Promise<void>;
@@ -333,8 +335,7 @@ export class RemoteHostTransport {
     return this.location?.socketPath ?? null;
   }
 
-  async start(): Promise<void> {
-    if (this.server) return;
+  private async startDirect(): Promise<void> {
     const location = prepareControllerSocket(this.deps.runtimeDir);
     const server = createServer({ allowHalfOpen: false }, socket => this.accept(socket));
     await new Promise<void>((resolve, reject) => {
@@ -352,8 +353,13 @@ export class RemoteHostTransport {
     }
     this.server = server;
     this.location = location;
-    this.unsubscribe = this.deps.authority.onChange(controllerId => this.grantChanged(controllerId));
+  }
+
+  async start(): Promise<void> {
+    if (this.server || this.admitting) return;
     const device = this.deps.admission;
+    if (device?.kind !== "device" || !device.relay?.relayOnly) await this.startDirect();
+    this.unsubscribe = this.deps.authority.onChange(controllerId => this.grantChanged(controllerId));
     if (device?.kind === "device" && device.relay) {
       const { hostId, profileId, bootId, runtimeDir } = this.deps;
       try {
@@ -443,7 +449,7 @@ export class RemoteHostTransport {
    * sessions. Nothing is buffered for a controller that may not see it.
    */
   publish(scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting): void {
-    if (!this.server) return;
+    if (!this.admitting) return;
     const approved = this.approvalOnce();
     if (!this.stillApplies(scope, event, routing, approved)) return;
     // Read after verification, which can take seconds: the clock decides last.

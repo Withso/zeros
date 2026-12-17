@@ -1291,9 +1291,10 @@ function engineExecutable(name: string, enginePath = process.env.PATH ?? ""): st
         const entry: EngineExecutableCacheEntry = { binary: resolved };
         if (localGit) {
           const paths: string[] = [];
+          const executable = path.basename(candidate);
           for (const directory of enginePath.split(path.delimiter)) {
-            paths.push(directory, path.join(directory, name));
-            if (path.join(directory, name) === candidate) break;
+            paths.push(directory, path.join(directory, executable));
+            if (path.join(directory, executable) === candidate) break;
           }
           paths.push(resolved);
           const fingerprint = executableSelectionFingerprint(paths);

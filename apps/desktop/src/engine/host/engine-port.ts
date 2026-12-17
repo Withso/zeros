@@ -163,7 +163,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const identity = directoryIdentity(ws.path);
     if (!identity) return null;
     if (realpathSync(ws.path) !== path.resolve(ws.path)) return null;
-    const managed = managedGitIdentity(ws.path);
+    const managed = managedGitIdentity(ws.path, root);
     if (!managed) return null;
     return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity, git: managed.identity, admin: managed.admin };
   }
@@ -356,10 +356,10 @@ export class RealHostEnginePort implements HostEnginePort {
 
   /** The descriptor is a regular, singly linked file, and the very file now at `full` (no link on the way). */
   private openedAt(fd: number, full: string): boolean {
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.nlink !== 1) return false;
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n) return false;
     if (realpathSync(full) !== full) return false;
-    const there = lstatSync(full);
+    const there = lstatSync(full, { bigint: true });
     return there.dev === opened.dev && there.ino === opened.ino;
   }
 
@@ -450,7 +450,7 @@ export function hostRepositorySlug(repositoryId: string): string {
   return `${readable || "repo"}-${digest}`;
 }
 
-type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: number; ino: number; git: string; admin: string };
+type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: string; ino: string; git: string; admin: string };
 
 function sameCheckout(proof: CheckoutProof, again: CheckoutProof | null): boolean {
   return again !== null && again.path === proof.path && again.dev === proof.dev && again.ino === proof.ino && again.git === proof.git;
@@ -475,7 +475,7 @@ function worktreeIndexIdentity(proof: CheckoutProof): string | null {
 const GIT_LINK_MAX_BYTES = 4096;
 
 /** A small regular file's identity and bytes, read from a descriptor opened without following a link or blocking. */
-function smallFile(file: string): { dev: number; ino: number; text: string } | null {
+function smallFile(file: string): { dev: string; ino: string; text: string } | null {
   let fd: number;
   try {
     fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
@@ -483,8 +483,12 @@ function smallFile(file: string): { dev: number; ino: number; text: string } | n
     return null;
   }
   try {
-    const stat = fstatSync(fd);
+    const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.size > GIT_LINK_MAX_BYTES) return null;
+    if (process.platform === "win32") {
+      const current = lstatSync(file, { bigint: true });
+      if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino || realpathSync(file) !== file) return null;
+    }
     const bytes = Buffer.alloc(GIT_LINK_MAX_BYTES + 1);
     let length = 0;
     for (let read = -1; read !== 0 && length <= GIT_LINK_MAX_BYTES;) {
@@ -492,7 +496,7 @@ function smallFile(file: string): { dev: number; ino: number; text: string } | n
       length += read;
     }
     if (length > GIT_LINK_MAX_BYTES) return null;
-    return { dev: stat.dev, ino: stat.ino, text: bytes.subarray(0, length).toString("utf8") };
+    return { dev: stat.dev.toString(), ino: stat.ino.toString(), text: bytes.subarray(0, length).toString("utf8") };
   } finally {
     closeSync(fd);
   }
@@ -505,11 +509,14 @@ function smallFile(file: string): { dev: number; ino: number; text: string } | n
  * Any change to which repository or worktree registration owns the folder
  * changes it, even while the folder itself stays in place.
  */
-function managedGitIdentity(checkout: string): { identity: string; admin: string } | null {
+function managedGitIdentity(checkout: string, repository: string): { identity: string; admin: string } | null {
   const link = smallFile(path.join(checkout, ".git"));
   const named = link?.text.match(/^gitdir: (.+)\n?$/);
   if (!link || !named) return null;
   const admin = path.resolve(checkout, named[1]!);
+  // Only inspect the registration of a worktree of this verified main
+  // checkout. In particular a link must never initiate a Windows UNC read.
+  if (path.dirname(admin) !== path.join(repository, ".git", "worktrees")) return null;
   const directory = directoryIdentity(admin);
   if (!directory) return null;
   const parts = [smallFile(path.join(admin, "HEAD")), smallFile(path.join(admin, "commondir")), smallFile(path.join(admin, "gitdir"))];
@@ -517,8 +524,17 @@ function managedGitIdentity(checkout: string): { identity: string; admin: string
   return { identity: JSON.stringify([link, admin, directory, ...parts]), admin };
 }
 
-/** A directory's identity, read from a descriptor opened without following a link. */
-function directoryIdentity(dir: string): { dev: number; ino: number } | null {
+/** The identity of a local directory, rejecting symbolic links. */
+function directoryIdentity(dir: string): { dev: string; ino: string } | null {
+  // Windows does not expose directory descriptors through fs.open.
+  // Sample the full NTFS id on both sides of resolution, rejecting junctions.
+  if (process.platform === "win32") {
+    const before = lstatSync(dir, { bigint: true });
+    if (!before.isDirectory() || realpathSync(dir) !== dir) return null;
+    const after = lstatSync(dir, { bigint: true });
+    if (!after.isDirectory() || before.dev !== after.dev || before.ino !== after.ino) return null;
+    return { dev: before.dev.toString(), ino: before.ino.toString() };
+  }
   let fd: number;
   try {
     fd = openSync(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
@@ -526,8 +542,8 @@ function directoryIdentity(dir: string): { dev: number; ino: number } | null {
     return null;
   }
   try {
-    const stat = fstatSync(fd);
-    return stat.isDirectory() ? { dev: stat.dev, ino: stat.ino } : null;
+    const stat = fstatSync(fd, { bigint: true });
+    return stat.isDirectory() ? { dev: stat.dev.toString(), ino: stat.ino.toString() } : null;
   } finally {
     closeSync(fd);
   }

@@ -1,0 +1,111 @@
+import { fork } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished } from "vitest";
+import { randomToken } from "@zeros/protocol/relay/credentials";
+import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
+import { localRuntime } from "../../../../../apps/relay/test/workerd";
+import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { RelayChildLink } from "../../../src/engine/transport/relay-child";
+import { RemoteHostController, type RemoteHostEventView } from "../controller";
+import { DevControllerRelay } from "../controller-relay";
+import { registerDevRoom, RelayConnector } from "../relay-connector";
+import { testController } from "./controller-fixtures";
+
+it("pairs, edits and resumes a workspace on an offline child without a local listener", async () => {
+  const hostKey = generateDeviceKey().signer;
+  const controllerKey = generateDeviceKey().signer;
+  const run = { ...provision("free"), participants: { host: hostKey.publicKey, controller: controllerKey.publicKey } };
+  const worker = await bundle(run);
+  const settings = config(run, true);
+  const runtime = localRuntime(worker.dir, readFileSync(join(worker.dir, settings.main), "utf8"), settings.vars);
+  onTestFinished(async () => { await runtime.dispose(); worker.dispose(); });
+  const { origin } = await runtime.ready;
+  const roomKey = generateDeviceKey().signer;
+  const slot = await rehearsal(origin, run).reserveFor(0, roomKey.publicKey);
+  const { roomId } = slot;
+  const token = randomToken(32);
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "h-"));
+  const child = fork(join(__dirname, "../../../src/engine/transport/__tests__/relay-workspace-host.ts"), [], {
+    execArgv: ["--import", "tsx"], serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"],
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: folder, USERPROFILE: folder, TMPDIR: folder },
+  });
+  const exit = once(child, "exit");
+  const link = new RelayChildLink(child);
+  const stop = new AbortController();
+  const connection: { current?: RelayConnector } = {};
+  onTestFinished(async () => {
+    stop.abort();
+    await connection.current?.ended;
+    if (child.connected) child.disconnect();
+    const timer = setTimeout(() => child.kill(), 5000);
+    const [code] = await exit;
+    clearTimeout(timer);
+    link.close();
+    rmSync(folder, { recursive: true, force: true });
+    expect((await slot.remove()).status).toBe(204);
+    expect(code).toBe(0);
+  });
+  const reports: Record<string, unknown> = {};
+  child.on("message", message => {
+    if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
+  });
+  child.send({ token, roomId, roomKey: roomKey.publicKey, folder });
+  await expect.poll(() => reports.ready, { timeout: 15_000 }).toBe(true);
+  const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
+    staging: { origin, signer: hostKey }, signal: stop.signal };
+  await registerDevRoom(options, slot.ticket);
+  connection.current = await RelayConnector.connect(options);
+  child.send({ action: "invite" });
+  await expect.poll(() => !!reports.invitation).toBe(true);
+  const open = () => { throw new Error("unexpected SSH"); };
+  const c = await testController(open);
+  const relay = new DevControllerRelay({ enabled: true, staging: { origin, signer: controllerKey },
+    keys: c.keys, store: c.store, sealing: c.sealing });
+  const client = new RemoteHostController({ ...c, open, relay });
+  onTestFinished(() => { client.shutdown(); rmSync(c.dir, { recursive: true, force: true }); });
+  let hostId = "";
+  const paired = await client.pairRelay({
+    invitation: reports.invitation, source: "copied-text", controllerName: "Controller", label: "Worker",
+    confirmCode: async view => {
+      hostId = view.hostId;
+      child.send({ action: "approve", controllerKey: view.controllerKey, code: view.code });
+      return true;
+    },
+  });
+  expect(paired.ok).toBe(true);
+  const events: RemoteHostEventView[] = [];
+  const connect = async () => {
+    const result = await client.connect(hostId, { onEvent: e => events.push(e) });
+    if (!result.ok) throw new Error(result.reading.cause);
+    return result.session;
+  };
+  const initial = await connect();
+  const created = await initial.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
+  expect(reports.diagnostic).toBeUndefined();
+  expect(created.ok).toBe(true);
+  const { workspaceId } = created.result as { workspaceId: string };
+  const dest = { kind: "workspace" as const, hostId, workspaceId };
+  const chatId = randomUUID();
+  expect((await initial.operate("chats.upsert", dest, { chat: { chatId } })).ok).toBe(true);
+  expect((await initial.operate("AGENT_PROMPT", dest, { chatId, prompt: "Fixture edit" })).ok).toBe(true);
+  await expect.poll(() => events.map(e => e.kind), { timeout: 8000 }).toContain("permission");
+  const prompt = events.find(e => e.kind === "permission");
+  if (!prompt || prompt.kind !== "permission") throw new Error("missing permission");
+  initial.close();
+  await initial.ended;
+  const resumed = await connect();
+  expect(resumed.mode).toBe("replayed");
+  const { kind, turnId, requestId, resolverEpoch } = prompt;
+  expect((await resumed.answer({ destination: { hostId, workspaceId }, kind, turnId, requestId, resolverEpoch },
+    { decision: "allow" })).ok).toBe(true);
+  await expect.poll(() => events.map(e => e.kind), { timeout: 8000 }).toContain("done");
+  expect(await resumed.read("git.diff", dest)).toMatchObject({ ok: true, result: { files: [{ path: "README.md" }] } });
+  child.send({ action: "verify" });
+  await expect.poll(() => reports.receipts).toBe(3);
+  expect(reports.completions).toBe(1);
+}, 60_000);
