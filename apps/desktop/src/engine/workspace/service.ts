@@ -1532,7 +1532,7 @@ export class WorkspaceService {
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
   /** Retry on a This computer command server: runs the SAVED command once (by name, never a draft). */
-  private mcpCommandRun?: (name: string, repoRoot: string | undefined, requestId: string, cancel: boolean) => Promise<unknown>;
+  private mcpCommandRun?: (name: string, repoRoot: string | undefined, requestId: string, cancel: boolean, shown?: { command: string; args: string[] }) => Promise<unknown>;
   setMcpCommandRun(run: NonNullable<WorkspaceService["mcpCommandRun"]>): void { this.mcpCommandRun = run; }
   /** Every live MCP gateway: This computer's, projects' and workspaces' organization ones (C5). */
   private mcpGateways?: () => Promise<readonly McpRetryGateway[]>;
@@ -4091,7 +4091,10 @@ export class WorkspaceService {
         // Only a repository open in Zeros: its local settings name the command.
         if (root) this.assertSettingsRepoRoot(root, true);
         const name = op === "mcp.runCommand" ? reqStr(params, "name") : "";
-        return this.mcpCommandRun(name, root, reqStr(params, "requestId"), op === "mcp.cancelRunCommand");
+        // The command and arguments Customize shows, so Retry never runs another same-named server.
+        const command = optStr(params, "command");
+        const args = Array.isArray(params.args) && params.args.length <= 256 && params.args.every((arg): arg is string => typeof arg === "string") ? params.args : undefined;
+        return this.mcpCommandRun(name, root, reqStr(params, "requestId"), op === "mcp.cancelRunCommand", command !== undefined && args ? { command, args } : undefined);
       }
       // LOCAL-ONLY: start failures and the masked output of This computer's
       // servers. Output can name local paths, so no paired or cloud client reads it.

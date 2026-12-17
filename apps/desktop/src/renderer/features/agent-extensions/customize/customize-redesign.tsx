@@ -1180,6 +1180,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     try {
       const result = await workspaceOp(bridge, "mcp.runCommand", {
         requestId, name: asString(row.server.name), ...(row.repoRoot ? { repoRoot: row.repoRoot } : {}),
+        // What the row shows: the engine refuses when the saved server it would run is another one.
+        command: asString(row.server.command), args: Array.isArray(row.server.args) ? row.server.args.map(asString) : [],
       }, 20_000) as McpProbeResult;
       if (abort.signal.aborted || runtimeExecutionKey(bridge.executionIdentity) !== execution) return;
       if (result.status === "connected" && mounted.current) toast.success(result.toolCount === 1 ? "Started · 1 tool" : `Started · ${result.toolCount ?? 0} tools`);
@@ -1330,6 +1332,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       if (row.status.problem === "rejected" || row.status.problem === "details") {
         return <Button aria-label={`Fix ${name}`} onClick={() => open(row)}>Fix</Button>;
       }
+      // A command server that couldn't start runs its saved command once, as in its drawer.
+      if (row.tone === "error" && localCommandRetry(row)) return <Button loading={checking === row.key} disabled={busy} onClick={() => void retryCommand(row)}>Retry</Button>;
       if (row.tone === "error" && target?.kind === "local") return <Button disabled={busy} onClick={() => void signIn.reconnect(target)}>Retry</Button>;
       // A Zeros server checks again when its drawer opens.
       if (row.tone === "error" && row.storage === "cloud") return <Button disabled={rowLocked} onClick={() => open(row)}>Retry</Button>;

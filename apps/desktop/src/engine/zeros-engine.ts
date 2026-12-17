@@ -1320,7 +1320,7 @@ export class ZerosEngine {
     // Retry on a command server that couldn't start (Customize): the saved
     // command, run once inside the same boundary a chat's would use.
     const runCommand = boundaryProcessLauncher(repoTaskBoundaryFactory);
-    this.workspace.setMcpCommandRun(async (name, root, id, cancel) => {
+    this.workspace.setMcpCommandRun(async (name, root, id, cancel, shown) => {
       if (!id || id.length > 128) throw new Error("Invalid retry.");
       // Cancel aborts the run; its slot stays taken until the run has settled (its process stopped).
       this.mcpCommandRuns.get(id)?.abort();
@@ -1332,6 +1332,10 @@ export class ZerosEngine {
         const registry = root ? await resolveMcpServersForRepo(root) : resolveMcpServers();
         const server = registry.servers.find((row): row is McpCommandServer => row.name === name && row.transport === "stdio" && !row.listenUrl);
         if (!server) throw new Error("This command server isn't saved here any more.");
+        // A same-named server from another layer (such as a managed one) wins here: never run it for this row.
+        if (shown && (server.command !== shown.command || JSON.stringify(server.args ?? []) !== JSON.stringify(shown.args))) {
+          throw new Error("This server runs a different command here. Reopen Customize and try again.");
+        }
         if (abort.signal.aborted) return { status: "failed", stages: [] };
         const workspace = root ?? os.homedir();
         return await runMcpCommandOnce(server, workspace, root ? personalRepoRoot(root) : workspace, {
