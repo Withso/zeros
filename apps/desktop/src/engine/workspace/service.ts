@@ -1,4 +1,5 @@
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
+import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
@@ -1534,6 +1535,8 @@ export class WorkspaceService {
   setMcpGateways(read: NonNullable<WorkspaceService["mcpGateways"]>): void { this.mcpGateways = read; }
   private mcpServerLogs?: () => McpServerLogEntry[];
   setMcpServerLogs(read: NonNullable<WorkspaceService["mcpServerLogs"]>): void { this.mcpServerLogs = read; }
+  private mcpOrganizationStatus?: () => OrganizationMcpStatus[];
+  setMcpOrganizationStatus(read: NonNullable<WorkspaceService["mcpOrganizationStatus"]>): void { this.mcpOrganizationStatus = read; }
   private nativeExtensionReader:
     | ((query: ExtensionQuery) => Promise<ExtensionInventory | null>)
     | null = null;
@@ -4074,6 +4077,12 @@ export class WorkspaceService {
       case "mcp.serverLogs": {
         if (remote || !hostLocalResources) throw new Error("MCP logs are available only on this Mac.");
         return { servers: this.mcpServerLogs?.() ?? [] };
+      }
+      // LOCAL-ONLY (U1): how organization and Myself servers run in this Mac's
+      // organization-owned Local workspaces, for Customize beside the cloud's last check.
+      case "mcp.organizationStatus": {
+        if (remote || !hostLocalResources) throw new Error("This computer's MCP status is available only on this Mac.");
+        return { servers: this.mcpOrganizationStatus?.() ?? [] };
       }
       case "mcp.gateway.status": {
         const gw = await this.gatewayForScope(params, remote);

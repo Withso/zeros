@@ -56,6 +56,9 @@ import { isInFocusedPane } from "./pane-focus";
 import { newPolicyId, type PolicyRule } from "./policies";
 import { isStopTurnShortcut } from "./stop-turn-shortcut";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
+import { Button } from "../../shared/ui/primitives/button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
+import { McpChatLogo } from "./mcp-chat-logo";
 
 /** Ignore card shortcuts for a beat after mount / request swap — long enough
  *  to absorb a keystroke already in flight when the card lands above the
@@ -115,7 +118,7 @@ export function describePermission(
   const str = (v: unknown): string | null =>
     typeof v === "string" && v.trim().length > 0 ? v : null;
   const titleOverride = str(request.title);
-  // A tool set to Ask: the title and pills name the server and tool, and the
+  // A tool set to Ask: the title and meta line name the server and tool, and the
   // arguments get their own well, so the generic tool row would repeat them.
   if (request.mcpTool) {
     return { title: titleOverride ?? `${request.mcpTool.server} wants to use ${request.mcpTool.tool}`, Icon: Wrench, label: null, detail: null, command: null };
@@ -391,6 +394,65 @@ export const PermissionCard = memo(function PermissionCard({
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
+  if (request.mcpTool) {
+    // A tool set to Ask (Cust-MCP-Chat #1): the server's logo, the action,
+    // one meta line, the call's arguments, then Deny … Always allow / Allow
+    // once. The keys stay: ↵ allows once, ⌘↵ always allows, ⌫ denies.
+    const { server, tool, readOnly, origin } = request.mcpTool;
+    return (
+      <div
+        ref={rootRef}
+        data-permission-card=""
+        data-permission-mcp=""
+        className={cn(DOCK_CARD_CLS, "flex w-full min-w-0 flex-col")}
+      >
+        <div className="flex min-w-0 items-start gap-2.5 px-3.5 pt-3">
+          <span className="mt-px flex shrink-0">
+            <McpChatLogo name={server} url={origin} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-fg1 text-xs leading-4.5 font-medium">{title}</div>
+            <div data-permission-meta="" className="text-fg3 truncate text-xs leading-4.5">
+              {`${tool} · ${readOnly ? "read-only" : "can make changes"}`}
+            </div>
+          </div>
+        </div>
+        {argumentLines.length > 0 ? (
+          <pre
+            data-permission-arguments=""
+            className="text-fg2 max-h-32 min-w-0 overflow-auto px-3.5 pt-2.5 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+          >
+            {argumentLines.join("\n")}
+          </pre>
+        ) : null}
+        <div className="border-border1 mt-3 flex items-center gap-1.5 border-t px-2.5 py-2">
+          {reject ? (
+            <Tooltip label="Deny" shortcut="⌫">
+              <Button type="button" variant="ghost" onClick={() => respondWith(reject)}>
+                {reject.name}
+              </Button>
+            </Tooltip>
+          ) : null}
+          <span className="flex-1" />
+          {allowAlways ? (
+            <Tooltip label="Always allow" shortcut="⌘↵">
+              <Button type="button" variant="secondary" onClick={() => respondWith(allowAlways)}>
+                {allowAlways.name}
+              </Button>
+            </Tooltip>
+          ) : null}
+          {allowOnce ? (
+            <Tooltip label="Allow once" shortcut="↵">
+              <Button type="button" variant="primary" onClick={() => respondWith(allowOnce)}>
+                {allowOnce.name}
+              </Button>
+            </Tooltip>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={rootRef}
@@ -411,15 +473,6 @@ export const PermissionCard = memo(function PermissionCard({
             </span>
           ))}
         </div>
-      ) : null}
-
-      {argumentLines.length > 0 ? (
-        <pre
-          data-permission-arguments=""
-          className="border-border1 bg-bg1 text-fg2 max-h-32 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
-        >
-          {argumentLines.join("\n")}
-        </pre>
       ) : null}
 
       {/* The command sits in a bg1 well with a border1 edge. */}

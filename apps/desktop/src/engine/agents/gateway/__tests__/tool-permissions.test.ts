@@ -24,6 +24,20 @@ describe("gatewayToolMode", () => {
     expect(gatewayToolMode(backend, read)).toBe("off");
   });
 
+  it("applies a member's own rules beside the admin's, the stricter mode winning, never looser (U9)", () => {
+    const backend = {
+      disabledTools: ["drop"],
+      toolPermissions: { defaults: { write: "ask" as const }, tools: { create_issue: "allow" as const } },
+      memberToolPermissions: { defaults: { read: "ask" as const }, tools: { create_issue: "off" as const, sync: "allow" as const, drop: "allow" as const } },
+    };
+    expect(gatewayToolMode(backend, read)).toBe("ask");
+    expect(gatewayToolMode(backend, write)).toBe("off");
+    // The member's Allow can't loosen the admin's Ask, or the admin's Off list.
+    expect(gatewayToolMode(backend, unmarked)).toBe("ask");
+    expect(gatewayToolMode(backend, { name: "drop" })).toBe("off");
+    expect(gatewayToolMode({ memberToolPermissions: { tools: { sync: "maybe" as never } } }, unmarked)).toBe("off");
+  });
+
   it("reads only own rules and treats an unknown stored mode as Off", () => {
     expect(gatewayToolMode({ toolPermissions: { tools: {} } }, { name: "constructor" })).toBe("allow");
     expect(gatewayToolMode({ toolPermissions: { tools: { sync: "maybe" as never } } }, unmarked)).toBe("off");

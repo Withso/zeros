@@ -6151,6 +6151,17 @@ describe("WorkspaceService", () => {
     await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: false })).rejects.toThrow();
   });
 
+  it("reads how organization and Myself servers run on this Mac only (U1)", async () => {
+    const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0";
+    const entries = [{ organizationId: one, id: one, state: "connected" as const, toolCount: 12 }];
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: true })).resolves.toEqual({ servers: [] });
+    svc.setMcpOrganizationStatus(() => entries);
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: true })).resolves.toEqual({ servers: entries });
+    // Only this Mac's runtime runs them; a paired or cloud client never reads it.
+    await expect(svc.handle("mcp.organizationStatus", {}, { remote: true, hostLocalResources: true })).rejects.toThrow();
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: false })).rejects.toThrow();
+  });
+
   it("validates MCP directories on the engine and defers user-wide relative folders", async () => {
     await expect(svc.handle("mcp.validateWorkingDirectory", { directory: dir })).resolves.toEqual({ ok: true });
     await expect(svc.handle("mcp.validateWorkingDirectory", { directory: "tools" })).resolves.toEqual({ deferred: true });

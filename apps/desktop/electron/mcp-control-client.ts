@@ -50,13 +50,16 @@ export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
 /** The resolve answer labels, by ID, each server it renamed ("Linear · Acme",
  * D21), for the chat's Tools list. */
 export const MCP_LABELS_FEATURE = "mcp-labels-v1";
+/** The gateway applies the person's own stricter rules for an organization
+ * server (`member_tool_permissions`, U9) beside the admin's. */
+export const MCP_MEMBER_TOOL_RULES_FEATURE = "member-tool-rules-v1";
 /** The resolve answer lists, as `omitted`, the servers the person's own
  * choices left out of the repository, so the chat's Tools list can show
  * Used in's as Off for this repository (U6). */
 export const MCP_MEMBER_CHOICES_FEATURE = "member-choices-v1";
 export function mcpResolveFeatures(channel: Channel): string[] {
   return [...(BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE, MCP_BOTH_RUN_LOCAL_FEATURE] : []), MCP_TOOL_PERMISSIONS_FEATURE, MCP_LABELS_FEATURE,
-    MCP_MEMBER_CHOICES_FEATURE];
+    MCP_MEMBER_TOOL_RULES_FEATURE, MCP_MEMBER_CHOICES_FEATURE];
 }
 const labels = z.record(z.uuid(), z.string().min(1).max(256)).refine(value => Object.keys(value).length <= 128);
 const omitted = z.array(z.object({ id: z.uuid(), name: z.string().min(1).max(256), reason: z.string().min(1).max(64) })).max(128);
