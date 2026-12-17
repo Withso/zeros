@@ -61,3 +61,26 @@ it("rotates after 90 days without interrupting traffic, retires the old key afte
     ),
   ).not.toThrow();
 });
+
+it("does not reuse an unpublished generation or lose the last valid key on a signing failure", () => {
+  const host = generateIdentityKeyPair();
+  let generation = 0;
+  const room = { environment: "dev" as const, roomId: randomToken(16) };
+  const keys = new RelayKeys({
+    publicKey: toBase64(host.publicKey),
+    sign(msg) {
+      if (generation === 2) throw new Error("unavailable");
+      return toBase64(sign(msg, host.secretKey));
+    },
+  }, room, () => ++generation);
+  const first = keys.current(0);
+  const time = day * 90;
+  expect(() => keys.current(time)).toThrow("unavailable");
+  expect(keys.current(time).generation).toBe(3);
+  expect(keys.previousGeneration).toBe(1);
+  const start = beginRelay(relayContext(first), fromBase64(first.relayKey));
+  expect(() => start.finish(keys.accept(1, start.message, time).message)).not.toThrow();
+  expect(() => keys.accept(2, start.message, time)).toThrow();
+  keys.current(day * 120);
+  expect(keys.previousGeneration).toBeUndefined();
+});

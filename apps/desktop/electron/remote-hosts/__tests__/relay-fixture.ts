@@ -6,7 +6,6 @@ import { answerChallenge, introduce } from "@zeros/protocol/relay/admission";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { respondToOffer, verifyReply } from "@zeros/protocol/relay/replies";
-import { RelayKeys } from "@zeros/protocol/relay/rotation";
 import { generateDeviceKey, nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
 import { RelayIngress } from "../../../src/engine/transport/relay-ingress";
 import { decodeRelayFrame } from "../../../src/engine/transport/relay-wire";
@@ -26,14 +25,12 @@ export async function relayFixture(rotateSoon = false) {
   const host = generateDeviceKey().signer;
   const device = generateDeviceKey().signer;
   const roomKey = signed(pair);
-  const keys = new RelayKeys(host, room);
   const clock = { now: Date.now() - (rotateSoon ? 1000 : 0) };
-  if (rotateSoon) keys.current(clock.now - 90 * 86400_000 + 500);
   const pin = { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey };
   let ingress!: RelayIngress;
   const h = await startHarness(dir, { clock, device: { signer: host, relay(db, controllers) {
     return ingress = new RelayIngress({
-      enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, keys, invitationKey: randomBytes(32),
+      enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, invitationKey: randomBytes(32),
     });
   } } });
   const stop = new AbortController();
@@ -48,7 +45,10 @@ export async function relayFixture(rotateSoon = false) {
   });
   await registerDevRoom(options, headers.Authorization.slice(7));
   const connector = await RelayConnector.connect(options);
+  const initial = clock.now;
+  if (rotateSoon) clock.now -= 90 * 86400_000 - 500;
   const cert = await ingress.publish();
+  clock.now = initial;
   const opts = (pass: Pass) => ({
     enabled: true, port, roomId, certificate: cert, pin, pass, signal: stop.signal, mayAct: () => true,
   });

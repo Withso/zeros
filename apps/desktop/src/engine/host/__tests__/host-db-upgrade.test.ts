@@ -1,3 +1,4 @@
+import { randomToken } from "@zeros/protocol/relay/credentials";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,7 +10,7 @@ import { hostDeviceSigner, readHostDeviceKey, readHostDeviceKeyIntent, type Host
 import { HostControllers } from "../controllers";
 import { RelayRoutes } from "../relay-routes";
 import { generateDeviceKey } from "../device-keys";
-import { hostMigrations, latestHostSchemaVersion, openHostStateDb } from "../host-db";
+import { hostMigrations, latestHostSchemaVersion, openHostStateDb, reserveRelayGeneration } from "../host-db";
 
 const dirs: string[] = [];
 const handles: Database.Database[] = [];
@@ -191,5 +192,35 @@ describe("host.db upgrades from every schema version", () => {
     const signer = hostDeviceSigner(db, memoryStore());
     expect(readHostDeviceKeyIntent(db)).toBe(signer.publicKey);
     expect(readHostDeviceKey(db)).toBe(signer.publicKey);
+  });
+});
+
+describe("host Relay key generations", () => {
+  const room = { environment: "dev", roomId: randomToken(16) } as const;
+  it("keeps the high-water mark on disk, including a reserved but unpublished rotation", () => {
+    const target = file();
+    hostDbAt(target, 10);
+    const open = () => {
+      const db = openHostStateDb(target, { bootId: randomUUID() });
+      handles.push(db);
+      return db;
+    };
+    const db = open();
+    expect(reserveRelayGeneration(db, room, 100)).toBe(1);
+    expect(reserveRelayGeneration(db, room, 101)).toBe(2);
+    db.close();
+    const next = open();
+    expect(() => reserveRelayGeneration(next, room, 100)).toThrow();
+    expect(reserveRelayGeneration(next, room, 101)).toBe(3);
+    expect(reserveRelayGeneration(next, { ...room, environment: "staging" }, 101)).toBe(1);
+    expect(reserveRelayGeneration(next, { ...room, roomId: randomToken(16) }, 101)).toBe(1);
+  });
+
+  it("never wraps or publishes from a transaction that could still roll back", () => {
+    const db = openHostStateDb(file(), { bootId: randomUUID() });
+    handles.push(db);
+    expect(() => db.transaction(() => reserveRelayGeneration(db, room, 10))()).toThrow();
+    db.prepare("INSERT INTO host_relay_generations VALUES (?, ?, 4294967295, 1)").run(room.environment, room.roomId);
+    expect(() => reserveRelayGeneration(db, room, 10)).toThrow();
   });
 });

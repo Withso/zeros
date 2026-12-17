@@ -5,8 +5,9 @@ import type Database from "better-sqlite3";
 import { MAX_REMOTE_INTRODUCTION_BYTES } from "@zeros/protocol/remote-pairing";
 import { handshakeRecord, readHandshake } from "@zeros/protocol/relay/records";
 import { offerRelay, signReply, verifyRelayRequest } from "@zeros/protocol/relay/replies";
-import type { RelayKeys } from "@zeros/protocol/relay/rotation";
+import { RelayKeys } from "@zeros/protocol/relay/rotation";
 import type { HostControllers } from "../host/controllers";
+import { reserveRelayGeneration } from "../host/host-db";
 import { HostRelayAdmission } from "../host/relay-admission";
 import { encodeRemoteFrame } from "./remote-frames";
 import { HostRelaySockets, type EngineStream, type RelayReceiver } from "./relay-sockets";
@@ -19,7 +20,6 @@ interface Options {
   token: string;
   roomId: string;
   roomKey: string;
-  keys: RelayKeys;
   invitationKey: Uint8Array;
   db: Database.Database;
   controllers: HostControllers;
@@ -30,6 +30,7 @@ function invalid(): never { throw new Error("invalid-relay-exchange"); }
 export class RelayIngress implements ControllerListener {
   private readonly pump = new RelayPump();
   private readonly admitted = new Map<RelayWire, string>();
+  private keys?: RelayKeys;
   private sockets?: HostRelaySockets;
   private admission?: HostRelayAdmission;
   private running = false;
@@ -49,6 +50,8 @@ export class RelayIngress implements ControllerListener {
     const { hostId, profileId, bootId, signer, now, runtimeDir } = host;
     this.host = host;
     if (environment !== "dev" && environment !== "staging") invalid();
+    const room = { environment, roomId };
+    this.keys = new RelayKeys(signer, room, time => reserveRelayGeneration(db, room, time));
     const broker = this.sockets = await HostRelaySockets.start({
       enabled: true, environment, token, roomId, roomKey, runtimeDir, accept: peer => this.accept(peer, host),
     });
@@ -81,8 +84,8 @@ export class RelayIngress implements ControllerListener {
 
   /** Called by the local owner after each connector attach. */
   async publish() {
-    if (!this.running || !this.sockets || !this.host) invalid();
-    const cert = this.options.keys.current(this.host.now());
+    if (!this.running || !this.sockets || !this.keys || !this.host) invalid();
+    const cert = this.keys.current(this.host.now());
     await this.track(this.sockets.publish(cert));
     await this.track(this.authority.flush());
     return cert;
@@ -114,6 +117,7 @@ export class RelayIngress implements ControllerListener {
     this.admission = undefined;
     this.sockets = undefined;
     this.host = undefined;
+    this.keys = undefined;
   }
 
   private async track<T>(job: Promise<T>) {
@@ -122,15 +126,15 @@ export class RelayIngress implements ControllerListener {
   }
 
   private tunnel(message: Uint8Array, now: number) {
-    const { keys } = this.options;
+    const keys = this.keys ?? invalid();
     const { generation } = keys.current(now);
     // Stream generation is assigned by the room and is unrelated to key
     // rotation. Only a successful NK read selects a key generation.
     try {
       return { generation, ...keys.accept(generation, message, now) };
     } catch {
-      if (generation <= 1) invalid();
-      return { generation: generation - 1, ...keys.accept(generation - 1, message, now) };
+      const previous = keys.previousGeneration ?? invalid();
+      return { generation: previous, ...keys.accept(previous, message, now) };
     }
   }
 

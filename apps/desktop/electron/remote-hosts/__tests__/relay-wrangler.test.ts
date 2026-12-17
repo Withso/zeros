@@ -7,7 +7,6 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
-import { RelayKeys } from "@zeros/protocol/relay/rotation";
 import { localWrangler } from "../../../../../apps/relay/test/wrangler";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { cleanUpHostProcesses, gitWorktrees, provisioned } from "../../../src/engine/host/__tests__/host-process-fixtures";
@@ -24,7 +23,6 @@ it.runIf(process.env.ZEROS_TEST_LOCAL_WRANGLER === "1")("runs the two-device jou
   const roomId = randomToken(16);
   const invitationKey = randomBytes(32);
   const worker = await localWrangler(roomId, roomKey.publicKey);
-  let keys: RelayKeys | undefined;
   let stop: (() => Promise<void>) | undefined;
   let cleanup: (() => void) | undefined;
   try {
@@ -38,10 +36,9 @@ it.runIf(process.env.ZEROS_TEST_LOCAL_WRANGLER === "1")("runs the two-device jou
         deviceAdmission(state, db) {
           const admission = resolveHostAdmission(db, state, { [HOST_DEVICE_ADMISSION_FLAG]: "1" });
           if (!admission) throw new Error("missing fixture");
-          return { ...admission, relay(controllers, signer) {
-            keys ??= new RelayKeys(signer, { roomId, environment: "dev" });
+          return { ...admission, relay(controllers) {
             return ingress = new RelayIngress({
-              enabled: true, token, roomId, roomKey: roomKey.publicKey, keys, db, controllers, invitationKey,
+              enabled: true, token, roomId, roomKey: roomKey.publicKey, db, controllers, invitationKey,
             });
           } };
         },
@@ -118,7 +115,10 @@ it.runIf(process.env.ZEROS_TEST_LOCAL_WRANGLER === "1")("runs the two-device jou
     expect(replay.mode).toBe("replayed");
     await stop!();
     await replay.ended;
+    const firstCertificate = server.cert;
     server = await start(false);
+    expect(server.cert.generation).toBeGreaterThan(firstCertificate.generation);
+    expect(server.cert.relayKey).not.toBe(firstCertificate.relayKey);
     const fresh = await connect();
     expect(fresh.mode).toBe("resynced");
     const window = await fresh.read("messages.window", dest, { chatId });

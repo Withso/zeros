@@ -47,6 +47,13 @@ base64url JSON proof in the Authorization bearer header for each GET.
   connector can report verified pairing, admission, revocation and end of stream
   for the transport. The room never infers a device grant from a pass.
 
+Each host process generates its own in-memory tunnel key. Before signing a
+certificate it commits the next generation and issue time in `host.db`, scoped
+to the environment and room. A restart may skip a generation. A clock rollback
+or exhausted counter blocks issuance. Keep the host profile across restarts.
+Disposable rooms created before schema 11 have no saved counter and may need
+reprovisioning if the room already holds a newer or conflicting certificate.
+
 The directory is a private binding within each environment. It maps a room to
 its public key and registration slot so invalid requests can be rejected before
 opening a room. Its global enable and budget switches invalidate old connections
