@@ -26,7 +26,7 @@ import type {
 import { LocalOrchestrationError, type LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import { getChat, listChats, updateChatPermissionMode, upsertChat, wasChatDeleted } from "../db/chats";
 import { isHumanStopped } from "../db/local-orchestration";
-import { listProjects } from "../db/projects";
+import { listProjects, projectForRoot } from "../db/projects";
 import { runGitRead } from "../git/git-exec";
 import { getWorkspaceById } from "../git/state";
 import { listWorkspaces, whenSeedingSettled } from "../git/worktree";
@@ -399,8 +399,11 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
     },
 
     createWorkspace: async (input) => {
+      // Match desktop creation even when the registered repository has no origin.
+      const repoSlug = projectForRoot(input.repoRoot)?.repoSlug;
+      const repository = { repoRoot: input.repoRoot, ...(repoSlug ? { repoSlug } : {}) };
       const prepared = (await workspaceOp("workspace.prepareCreate", {
-        repoRoot: input.repoRoot,
+        ...repository,
         ...(input.name ? { prompt: input.name } : {}),
       })) as { workspaceId?: unknown; branch?: unknown } | null;
       if (typeof prepared?.workspaceId !== "string" || typeof prepared.branch !== "string") {
@@ -412,7 +415,7 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
       let created: { workspaceId?: unknown; path?: unknown; branch?: unknown; setupCommand?: unknown } | null;
       try {
         created = (await workspaceOp("workspace.create", {
-          repoRoot: input.repoRoot,
+          ...repository,
           preparedId: prepared.workspaceId,
           preparedBranch: prepared.branch,
           ...(baseBranch ? { baseBranch } : {}),
