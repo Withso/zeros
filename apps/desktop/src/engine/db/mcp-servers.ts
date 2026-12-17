@@ -608,24 +608,74 @@ export function moveMcpRepository(fromRepoId: string, toRepoId: string): McpRepo
     db.prepare("DELETE FROM mcp_account_repos WHERE repo_id = ?").run(fromRepoId);
     db.prepare("UPDATE OR IGNORE mcp_server_repo_exclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
     db.prepare("DELETE FROM mcp_server_repo_exclusions WHERE repo_id = ?").run(fromRepoId);
+    db.prepare("UPDATE OR IGNORE mcp_server_repo_inclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    db.prepare("DELETE FROM mcp_server_repo_inclusions WHERE repo_id = ?").run(fromRepoId);
     return { removed };
   })();
 }
 
 // ── Used in ─────────────────────────────────────────────────────────────────
 
-/** Used in: false turns the server off for that repository only. */
+/** Used in: false turns the server off for that repository only. While new repositories are off, true also names
+ *  the repository, which keeps it on there; false stops naming it, so turning new repositories on leaves it off. */
 export function setMcpServerUsedInRepo(serverId: string, repoId: string, used: boolean): void {
   const db = openZerosDb();
   db.transaction(() => {
     assertServerExists(db, serverId);
-    if (used) db.prepare("DELETE FROM mcp_server_repo_exclusions WHERE server_id = ? AND repo_id = ?").run(serverId, repoId);
-    else
+    if (used) {
+      db.prepare("DELETE FROM mcp_server_repo_exclusions WHERE server_id = ? AND repo_id = ?").run(serverId, repoId);
+      if (db.prepare("SELECT 1 FROM mcp_server_new_repos_off WHERE server_id = ?").get(serverId))
+        db.prepare("INSERT INTO mcp_server_repo_inclusions (server_id, repo_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(serverId, repoId);
+    } else {
+      db.prepare("DELETE FROM mcp_server_repo_inclusions WHERE server_id = ? AND repo_id = ?").run(serverId, repoId);
       db.prepare("INSERT INTO mcp_server_repo_exclusions (server_id, repo_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(
         serverId,
         repoId,
       );
+    }
   })();
+}
+
+/** Used in's New repositories. Off keeps the server in `usedRepoIds` (those Customize shows as used, unless
+ *  excluded) and out of every repository added later; on again clears those names, so every repository but the
+ *  excluded ones uses it. Turning it off while already off changes nothing. */
+export function setMcpServerNewReposUsed(serverId: string, used: boolean, usedRepoIds: readonly string[] = []): void {
+  const db = openZerosDb();
+  db.transaction(() => {
+    assertServerExists(db, serverId);
+    if (used) {
+      db.prepare("DELETE FROM mcp_server_new_repos_off WHERE server_id = ?").run(serverId);
+      db.prepare("DELETE FROM mcp_server_repo_inclusions WHERE server_id = ?").run(serverId);
+      return;
+    }
+    if (!db.prepare("INSERT INTO mcp_server_new_repos_off (server_id) VALUES (?) ON CONFLICT DO NOTHING").run(serverId).changes) return;
+    const name = db.prepare(
+      `INSERT INTO mcp_server_repo_inclusions (server_id, repo_id) SELECT ?, ? WHERE NOT EXISTS (
+         SELECT 1 FROM mcp_server_repo_exclusions WHERE server_id = ? AND repo_id = ?) ON CONFLICT DO NOTHING`,
+    );
+    for (const repoId of new Set(usedRepoIds)) name.run(serverId, repoId, serverId, repoId);
+  })();
+}
+
+/** Servers whose New repositories is off. */
+export function mcpServerIdsWithNewReposOff(): string[] {
+  return (
+    openZerosDb().prepare("SELECT server_id FROM mcp_server_new_repos_off ORDER BY server_id").all() as { server_id: string }[]
+  ).map((row) => row.server_id);
+}
+
+/** Servers Used in leaves out of a repository: excluded there, or New repositories is off and nothing names it. */
+export function mcpServerIdsOffInRepo(repoId: string): string[] {
+  return (
+    openZerosDb()
+      .prepare(
+        `SELECT server_id FROM mcp_server_repo_exclusions WHERE repo_id = ?
+         UNION SELECT n.server_id FROM mcp_server_new_repos_off n WHERE NOT EXISTS (
+           SELECT 1 FROM mcp_server_repo_inclusions i WHERE i.server_id = n.server_id AND i.repo_id = ?)
+         ORDER BY server_id`,
+      )
+      .all(repoId, repoId) as { server_id: string }[]
+  ).map((row) => row.server_id);
 }
 
 export function listMcpServerExclusions(serverId: string): string[] {

@@ -12,7 +12,7 @@ const fixture = vi.hoisted(() => ({
   choice: vi.fn(async (..._args: unknown[]) => ({})),
   usedInReads: [] as string[][],
   usedInSets: [] as unknown[],
-  usedInReply: { available: true, repositories: [] } as { available: boolean; repositories: Array<{ repoRoot: string; off: string[] }> },
+  usedInReply: { available: true, repositories: [] } as { available: boolean; repositories: Array<{ repoRoot: string; off: string[] }>; newRepositoriesOff?: string[] },
   bridge: null as object | null,
   organizationStatus: (async () => []) as () => Promise<unknown[]>,
 }));
@@ -318,6 +318,17 @@ describe("member choices", () => {
     expect(repositoryViewRows("acme/app", switched, local).also.map((row) => row.key)).toEqual(["local:postgres", "cloud:a", "cloud:b", "cloud:c"]);
   });
 
+  it("leave a server out of a repository it doesn't name while New repositories is off", () => {
+    const cloud = cloudRows([
+      extension("a", "organization", "notion", { usedIn: { excluded: [], included: ["Acme/App"], newRepositories: false } }),
+      extension("b", "user", "linear", { usedIn: { excluded: [], included: ["acme/web"], newRepositories: false } }),
+      extension("c", "organization", "sentry", { usedIn: { excluded: ["acme/app"], included: ["acme/app"], newRepositories: false } }),
+      extension("d", "organization", "vercel", { usedIn: { excluded: [], included: [], newRepositories: true } }),
+    ], { editable: true });
+    expect(repositoryViewRows("acme/app", cloud, []).also.map((row) => [row.key, row.notUsedHere ?? false]))
+      .toEqual([["cloud:a", false], ["cloud:d", false], ["cloud:b", true], ["cloud:c", true]]);
+  });
+
   it("offer the list switch to whoever may change Used in (D83, D85)", () => {
     const rows = cloudRows([
       extension("admin", "organization", "notion", { canEdit: true, usedIn: { excluded: [] } }),
@@ -536,6 +547,18 @@ describe("Used in for This computer servers (D45, D85)", () => {
       await settle();
       expect(fixture.usedInSets).toEqual([{ name: "Postgres", repoRoots: ["/Users/me/app"], used: true }]);
       expect(latest!.off.get("/Users/me/app")!.size).toBe(0);
+    });
+
+    it("reads which servers new repositories don't use, and turns that on or off with the folders shown as used", async () => {
+      await render(localBridge, "local:sidecar", ["/Users/me/app"]);
+      await settle();
+      // An engine before New repositories says nothing about it.
+      expect(latest!.newOff).toBeNull();
+      fixture.usedInReply = { available: true, repositories: [{ repoRoot: "/Users/me/app", off: [] }], newRepositoriesOff: ["Postgres"] };
+      await act(async () => latest!.set({ name: "Postgres", repoRoots: ["/Users/me/app"], newRepositories: false }));
+      await settle();
+      expect(fixture.usedInSets).toEqual([{ name: "Postgres", repoRoots: ["/Users/me/app"], newRepositories: false }]);
+      expect([...latest!.newOff!]).toEqual(["postgres"]);
     });
 
     it("refuses a change once the connection changed", async () => {

@@ -369,6 +369,7 @@ describe("Used in for This computer servers (D45, D85)", () => {
     expect(listStoredMcpUsedIn({ repoRoots: [app, other] })).toEqual({
       available: true,
       repositories: [{ repoRoot: app, off: ["tracker"] }, { repoRoot: other, off: [] }],
+      newRepositoriesOff: [],
     });
     // Gateways and sessions reload, as for any This computer change.
     expect(reloads).toEqual([{ credentials: false }]);
@@ -390,6 +391,41 @@ describe("Used in for This computer servers (D45, D85)", () => {
     // The repository's own server of that name runs there instead.
     await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server: { name: "tracker", transport: "http", url: "https://repo.example.test/tracker" } }, writers());
     expect((await resolveMcpServersForRepo(app)).offHere).toBeUndefined();
+  });
+
+  it("names a server New repositories leaves out of a repository added later as off there (U6)", async () => {
+    const later = path.join(root, "later");
+    mkdirSync(later);
+    git(later, "init", "-q", "-b", "main");
+    await setStoredMcpUsedIn({ name: "tracker", newRepositories: false, repoRoots: [app] }, store());
+    expect((await resolveMcpServersForRepo(later)).offHere).toEqual(["tracker"]);
+    expect((await resolveMcpServersForRepo(app)).offHere).toBeUndefined();
+  });
+
+  it("New repositories off: a Local chat in a repository added later doesn't get it, the ones listed as used still do", async () => {
+    const other = path.join(root, "other"), later = path.join(root, "later");
+    for (const folder of [other, later]) {
+      mkdirSync(folder);
+      git(folder, "init", "-q", "-b", "main");
+    }
+    await setStoredMcpUsedIn({ name: "tracker", repoRoots: [other], used: false }, store());
+    await setStoredMcpUsedIn({ name: "Tracker", newRepositories: false, repoRoots: [app, other] }, store());
+    expect(await trackerIn(app)).toHaveLength(1);
+    expect(await trackerIn(other)).toEqual([]);
+    expect(await trackerIn(later)).toEqual([]);
+    expect(listStoredMcpUsedIn({ repoRoots: [app, later] })).toEqual({
+      available: true,
+      repositories: [{ repoRoot: app, off: [] }, { repoRoot: later, off: ["tracker"] }],
+      newRepositoriesOff: ["tracker"],
+    });
+    // Choosing it there turns it on; New repositories on again uses it everywhere but the excluded one.
+    await setStoredMcpUsedIn({ name: "tracker", repoRoots: [later], used: true }, store());
+    expect(await trackerIn(later)).toHaveLength(1);
+    await setStoredMcpUsedIn({ name: "tracker", newRepositories: true, repoRoots: [] }, store());
+    expect(listStoredMcpUsedIn({ repoRoots: [later] }).newRepositoriesOff).toEqual([]);
+    expect(await trackerIn(other)).toEqual([]);
+    expect(await trackerIn(app)).toHaveLength(1);
+    expect(reloads).toHaveLength(4);
   });
 
   it("keys a worktree's choice to its main checkout, where the registry reads it", async () => {
@@ -420,7 +456,12 @@ describe("Used in for This computer servers (D45, D85)", () => {
     await expect(service.handle("mcp.usedIn", { repoRoots: [app] }, { hostLocalResources: true })).resolves.toEqual({
       available: true,
       repositories: [{ repoRoot: app, off: ["tracker"] }],
+      newRepositoriesOff: [],
     });
+    await expect(service.handle("mcp.setUsedIn", { name: "tracker", newRepositories: false, repoRoots: [] }, { hostLocalResources: true }))
+      .resolves.toEqual({ ok: true });
+    await expect(service.handle("mcp.setUsedIn", { name: "tracker", newRepositories: false, used: true }, { hostLocalResources: true }))
+      .rejects.toThrow();
   });
 });
 

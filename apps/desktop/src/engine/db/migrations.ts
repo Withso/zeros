@@ -1948,6 +1948,27 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 54,
+  name: "mcp Used in: new repositories",
+  up: `
+    -- A row: the server is used only in the repositories an inclusion names,
+    -- so a repository added later starts without it; an exclusion still wins.
+    -- No row (the default) keeps every repository but the excluded ones.
+    CREATE TABLE mcp_server_new_repos_off (
+      server_id  TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE mcp_server_repo_inclusions (
+      server_id  TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+      repo_id    TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (server_id, repo_id)
+    );
+    CREATE INDEX idx_mcp_server_repo_inclusions_repo ON mcp_server_repo_inclusions(repo_id);
+  `,
+});
+
 /** Run all pending migrations in order, each in its own transaction. Idempotent
  *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/

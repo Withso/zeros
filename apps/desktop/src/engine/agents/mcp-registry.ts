@@ -38,7 +38,7 @@ import {
   type SettingsLayerName,
 } from "../settings/schema";
 import { projectIdForRoot } from "../db/projects";
-import { listMcpServers, mcpAccountForRepo, mcpServerIdsExcludedInRepo, type McpServerRecord } from "../db/mcp-servers";
+import { listMcpServers, mcpAccountForRepo, mcpServerIdsOffInRepo, type McpServerRecord } from "../db/mcp-servers";
 import { mcpLocalStoreActive } from "../settings/mcp-local-store";
 import type { McpServerRegistration } from "./types";
 import { INVALID_SAVED_VARIABLE_NAME, type UnavailableMcpServer } from "./mcp-registration";
@@ -467,8 +467,8 @@ function isLoopbackUrl(raw: string): boolean {
  *  The per-layer file model is kept local here to isolate it from this
  *  security-sensitive resolver. */
 /** With the local store on and imported, This computer servers come from
- *  zeros.db: the repository's rows, then rows for every repository minus that
- *  repository's exclusions. Managed policy is still read live and wins. The
+ *  zeros.db: the repository's rows, then rows for every repository minus those
+ *  Used in leaves out there (excluded, or New repositories off and not named). Managed policy is still read live and wins. The
  *  user, repository and workspace TOML layers are not read. Null keeps TOML
  *  as the source, including when the database cannot be read. */
 function resolveStoredMcpServers(repoRoot?: string): ResolvedMcpRegistry | null {
@@ -476,7 +476,7 @@ function resolveStoredMcpServers(repoRoot?: string): ResolvedMcpRegistry | null 
   try {
     const repoId = repoRoot ? projectIdForRoot(personalRepoRoot(repoRoot)) : null;
     const rows = listMcpServers({ repoId, order: "created" });
-    const excluded = new Set(repoId ? mcpServerIdsExcludedInRepo(repoId) : []);
+    const excluded = new Set(repoId ? mcpServerIdsOffInRepo(repoId) : []);
     const stored = [
       ...rows.filter((row) => row.repoId !== null),
       ...rows.filter((row) => row.repoId === null && !excluded.has(row.id)),

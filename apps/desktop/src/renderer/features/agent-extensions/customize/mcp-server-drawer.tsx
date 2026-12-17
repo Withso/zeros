@@ -16,6 +16,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../../../shared/ui
 import { Button } from "../../../shared/ui/primitives/button";
 import { Switch } from "../../../shared/ui/primitives/switch";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
+import { Separator } from "../../../shared/ui/primitives/separator";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
@@ -230,6 +231,9 @@ export interface McpServerDrawerActions {
   onRequired?: (required: boolean) => void;
   /** A server for every repository: include or exclude one (D45, D85). */
   onUsedIn?: (repository: string, used: boolean) => void;
+  /** Used in's New repositories (Cust-MCP-Repos #1): off keeps it in `repositories`, the ones the list shows
+   * as used, and out of any added later. */
+  onUsedInNew?: (used: boolean, repositories: string[]) => void;
   /** A repository view: the account this repository signs in with. */
   onRepositoryAccount?: (accountId: string) => void;
   /** A Myself or organization server's own accounts, or a This computer
@@ -308,7 +312,7 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
   );
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, signInWaitingFor = null, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, signInWaitingFor = null, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localNewRepositories = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -343,6 +347,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** A This computer server for every repository: Used in over the repositories on this Mac (D45, D85). Null
    * where it doesn't apply, or while This computer servers still come from settings files. */
   localUsedIn?: readonly UsedInChoice[] | null;
+  /** Whether repositories added later on this Mac use that server; null from an engine that can't say. */
+  localNewRepositories?: boolean | null;
   /** Signing this server in without a browser: the code is pasted in the
    * dialog over the page (Cust-MCP-Signin #2). */
   waitingForCode?: boolean;
@@ -404,13 +410,18 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const thisComputerUsedIn = row.storage === "local" ? localUsedIn : null;
   const usedIn = cloudUsedIn !== null || thisComputerUsedIn !== null;
   const usedInEditable = editable && !!actions.onUsedIn;
+  // New repositories (Cust-MCP-Repos #1): null where the control plane or engine can't keep it.
+  const newRepositories = thisComputerUsedIn ? localNewRepositories ?? null
+    : cloudUsedIn ? row.cloud?.usedIn?.newRepositories ?? null : null;
+  const cloudIncluded = row.cloud?.usedIn?.included;
+  const included = useMemo(() => newRepositories === false && cloudUsedIn ? cloudIncluded ?? [] : null, [newRepositories, cloudUsedIn, cloudIncluded]);
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
-  const repoChoices = useMemo(() => thisComputerUsedIn ?? (cloudUsedIn && repositories?.data ? usedInChoices(repositories.data, cloudUsedIn) : []),
-    [thisComputerUsedIn, cloudUsedIn, repositories?.data]);
+  const repoChoices = useMemo(() => thisComputerUsedIn ?? (cloudUsedIn && repositories?.data ? usedInChoices(repositories.data, cloudUsedIn, included) : []),
+    [thisComputerUsedIn, cloudUsedIn, included, repositories?.data]);
   const repoData = thisComputerUsedIn ?? repositories?.data;
   const repoError = thisComputerUsedIn ? null : repositories?.error ?? null;
-  const usedInText = thisComputerUsedIn ? usedInChoicesSummary(thisComputerUsedIn) : usedInSummary(cloudUsedIn ?? []);
+  const usedInText = thisComputerUsedIn ? usedInChoicesSummary(thisComputerUsedIn, newRepositories !== false) : usedInSummary(cloudUsedIn ?? [], included);
   const matchingRepos = repoQuery.trim() ? repoChoices.filter((choice) => choice.label.toLowerCase().includes(repoQuery.trim().toLowerCase())) : repoChoices;
   const account = oauth && repository && row.storage === "cloud" ? repositoryAccountChoice(row.cloud, repository) : null;
   // The person's own accounts on a Zeros server, or a This computer server's in the local store, once there is one.
@@ -470,7 +481,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // Used in (D45, D85). An admin's sits in the first card, under the
   // switches for everyone (Cust-MCP-Roles #1); others get their own section.
   const usedInRow = usedIn ? (
-    <SettingsRow label="Used in" hint={usedInEditable ? shared ? "Shared for these repositories" : "Turn it off for single repositories" : "Set by whoever manages it"}>
+    <SettingsRow label="Used in" hint={!usedInEditable ? "Set by whoever manages it" : shared ? "Shared for these repositories"
+      : newRepositories === false ? "Only these repositories" : "Turn it off for single repositories"}>
       <Popover>
         <PopoverTrigger asChild>
           <Button variant="secondary" size="compact" aria-label={`Used in: ${usedInText}`} className="max-w-56">
@@ -508,6 +520,16 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   <Button variant="ghost" size="compact" className="self-start" onClick={() => setRepoLimit((limit) => limit + TOOL_PAGE)}>
                     {`Show ${Math.min(TOOL_PAGE, matchingRepos.length - repoLimit)} more`}
                   </Button>
+                ) : null}
+                {newRepositories !== null ? (
+                  <>
+                    <Separator surface="floating" />
+                    <div className="flex min-h-8 items-center" data-mcp-used-in-new="">
+                      <Checkbox checked={newRepositories} disabled={!usedInEditable || busy || !actions.onUsedInNew}
+                        onChange={() => actions.onUsedInNew?.(!newRepositories, repoChoices.filter((choice) => choice.used).map((choice) => choice.repository))}
+                        label="New repositories" />
+                    </div>
+                  </>
                 ) : null}
               </>
             )}

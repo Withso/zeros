@@ -2700,6 +2700,8 @@ export interface DiscoveredMcpSourceWire {
 export interface McpUsedInWire {
   available: boolean;
   repositories: Array<{ repoRoot: string; off: string[] }>;
+  /** Servers for every repository that new repositories don't use, by name. Engines before it send none. */
+  newRepositoriesOff?: string[];
 }
 
 /** Local engine only: where This computer servers are off, for these repository folders. */
@@ -2708,15 +2710,18 @@ export async function bridgeMcpUsedIn(bridge: RuntimeClient, repoRoots: readonly
   return {
     available: res?.available === true,
     repositories: Array.isArray(res?.repositories) ? res.repositories : [],
+    ...(Array.isArray(res?.newRepositoriesOff) ? { newRepositoriesOff: res.newRepositoriesOff.filter((name) => typeof name === "string") } : {}),
   };
 }
 
-/** Local engine only: turn a This computer server off (or on again) in these repositories only. */
+/** Local engine only: turn a This computer server off (or on again) in these repositories only; or, with
+ *  `newRepositories`, in repositories added later, keeping it in `repoRoots` (the folders shown as used). */
 export async function bridgeMcpSetUsedIn(
   bridge: RuntimeClient,
-  input: { name: string; repoRoots: readonly string[]; used: boolean },
+  input: { name: string; repoRoots: readonly string[]; used: boolean } | { name: string; repoRoots: readonly string[]; newRepositories: boolean },
 ): Promise<void> {
-  await workspaceOp(bridge, "mcp.setUsedIn", { name: input.name, repoRoots: [...input.repoRoots], used: input.used }, 10_000, true);
+  const choice = "newRepositories" in input ? { newRepositories: input.newRepositories } : { used: input.used };
+  await workspaceOp(bridge, "mcp.setUsedIn", { name: input.name, repoRoots: [...input.repoRoots], ...choice }, 10_000, true);
 }
 
 /** Scanning home MCP configs is host-local: remote calls fail; a reply without sources reads as empty. */

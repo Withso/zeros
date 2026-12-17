@@ -23,7 +23,7 @@ const render = (row: McpRow, extra: {
   tools?: string[]; readOnlyTools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; waitingForCode?: boolean; signInWaitingFor?: string;
-  toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
+  toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; localNewRepositories?: boolean | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
   callbackUrl?: string | null;
   accounts?: boolean; localAccounts?: LocalMcpAccounts | null;
 } = {}) => act(async () => root.render(
@@ -33,7 +33,7 @@ const render = (row: McpRow, extra: {
       signInWaiting: !!extra.signInWaitingFor, signInWaitingFor: extra.signInWaitingFor ?? null, checking: extra.checking ?? false,
       waitingForCode: extra.waitingForCode ?? false,
       tools: extra.tools, readOnlyTools: extra.readOnlyTools, locked: extra.locked ?? null, placement: extra.placement ?? null,
-      repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
+      repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null, localNewRepositories: extra.localNewRepositories ?? null,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, lastCheck: extra.lastCheck, moveDestination: extra.moveDestination ?? null,
       callbackUrl: extra.callbackUrl ?? null, localAccounts: extra.localAccounts ?? null,
       actions: {
@@ -82,7 +82,7 @@ beforeEach(() => {
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onToolGroupChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onOpenBrowserAgain: vi.fn(), onAddToMine: vi.fn(),
-    onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(), onMemberToolRules: vi.fn(),
+    onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onUsedInNew: vi.fn(), onRepositoryAccount: vi.fn(), onMemberToolRules: vi.fn(),
   };
   accountActions = { onSignIn: vi.fn(), onAdd: vi.fn(), onMakeDefault: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), onSignOut: vi.fn(), onRepository: vi.fn() };
   host = document.createElement("div");
@@ -696,6 +696,30 @@ describe("the server drawer", () => {
       expect(actions.onUsedIn.mock.calls).toEqual([["acme/app", false], ["acme/old", true]]);
     });
 
+    it("offers New repositories under the list, sending the repositories shown as used (Cust-MCP-Repos #1)", async () => {
+      const mine = (usedIn: NonNullable<CloudMcpExtension["usedIn"]>) => shared({ owner: "user", canEdit: true, usedIn });
+      const newBox = () => usedInList()!.querySelector<HTMLInputElement>("[data-mcp-used-in-new] input[type=checkbox]");
+      await render(mine({ excluded: ["acme/old"], included: [], newRepositories: true }), { repositories });
+      await openUsedIn();
+      expect(newBox()!.checked).toBe(true);
+      expect(newBox()!.closest("label, div")!.textContent).toContain("New repositories");
+      await act(async () => newBox()!.click());
+      expect(actions.onUsedInNew).toHaveBeenCalledExactlyOnceWith(false, ["acme/app"]);
+      // Off: only the named ones are used, and the row says so.
+      await render(mine({ excluded: [], included: ["acme/app"], newRepositories: false }), { repositories });
+      expect(section("Repositories")!.textContent).toContain("Only these repositories");
+      expect(section("Repositories")!.querySelector("button[aria-label^='Used in']")!.getAttribute("aria-label")).toBe("Used in: acme/app");
+      expect(boxes().map((box) => box.checked)).toEqual([true, false, false]);
+      await act(async () => newBox()!.click());
+      expect(actions.onUsedInNew).toHaveBeenLastCalledWith(true, ["acme/app"]);
+      // A control plane before it: no row. A member reads it.
+      await render(mine({ excluded: [] }), { repositories });
+      expect(newBox()).toBeNull();
+      await render(shared({ usedIn: { excluded: [], included: ["acme/app"], newRepositories: false } }), { repositories });
+      expect(newBox()!.disabled).toBe(true);
+      expect(section("Repositories")!.textContent).toContain("Set by whoever manages it");
+    });
+
     it("shows a member's Use as On while admins require it (D81)", async () => {
       await render(shared({ required: true }), { repositories });
       // A fixed On with a lock, not a switch that never moves (Cust-MCP-Roles #2).
@@ -1120,6 +1144,21 @@ describe("Used in for a This computer server (D45, D85)", () => {
     })[0]!;
     await render(repoRow, { localUsedIn: choices });
     expect(section("Repositories")).toBeUndefined();
+  });
+
+  it("offers New repositories for this Mac once the engine keeps it, sending the folders shown as used", async () => {
+    const newBox = () => usedInList()!.querySelector<HTMLInputElement>("[data-mcp-used-in-new] input[type=checkbox]");
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices });
+    await openUsedIn();
+    expect(newBox()).toBeNull();
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices, localNewRepositories: true });
+    expect(newBox()!.checked).toBe(true);
+    await act(async () => newBox()!.click());
+    expect(actions.onUsedInNew).toHaveBeenCalledExactlyOnceWith(false, ["/Users/me/app"]);
+    await render(localRow({ name: "postgres", command: "pg" }), { localUsedIn: choices, localNewRepositories: false });
+    expect(section("Repositories")!.textContent).toContain("Only these repositories");
+    expect(section("Repositories")!.querySelector("button[aria-label^='Used in']")!.getAttribute("aria-label")).toBe("Used in: app");
+    expect(newBox()!.checked).toBe(false);
   });
 
   it("says when there are no repositories on this Mac yet", async () => {
