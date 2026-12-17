@@ -29,6 +29,7 @@ async function fixture(contexts?: Partial<SyncContexts>) {
   clock = Date.now();
   const incoming: CloudV2ControlFrame[] = [], lines: string[] = [];
   const bridge = new InboundBridge({ workspaceId, bootId, port: 0, publicKeys: [key.publicKey.export({ type: "spki", format: "pem" }).toString()], now: () => clock,
+    design: async () => ({ source: "<main/>", revision: "0".repeat(64) }),
     log: line => { lines.push(line); },
     ...(contexts ? { syncContexts: { required: () => true, admit: async () => true, live: () => true, ended: () => () => {}, release: () => {}, ...contexts } } : {}) });
   const address = await bridge.start(async frame => { incoming.push(frame); });
@@ -159,4 +160,53 @@ it("caps read sockets apart from terminal sockets, and closes them when the work
   expect(sockets[0]!.ws.readyState).toBe(WebSocket.OPEN);
   await f.bridge.send({ t: "stop-ack", id: (f.incoming.find(frame => frame.t === "stop") as { id: string }).id });
   expect(await closedWith(sockets[0]!.ws)).toBe(1001);
+});
+
+it("isolates Design grants and payloads from every other socket and refuses arbitrary file operations", async () => {
+  const path = ["/v2/worker/design", "zeros.worker.design.v1"] as const;
+  const token = () => readGrant({ scope: "design" });
+  const f = await fixture();
+  for (const other of [READ, TERMINAL, SYNC, CONTROL]) expect((await f.dial(other, token())).status).toBe(401);
+  for (const other of [readGrant(), syncGrant(), terminalGrant(), controlGrant(), readGrant({ scope: "design", ctx })])
+    expect((await f.dial(path, other)).status).toBe(401);
+  const used = token();
+  const { ws, frames, status } = await f.dial(path, used);
+  expect(status).toBe(101);
+  expect((await f.dial(path, used)).status).toBe(401);
+  await expect.poll(() => frames[0]).toMatchObject({ type: "ENGINE_READY", capabilities: ["direct-design-v1", "direct-design-preview-v1"] });
+  const id = randomUUID();
+  ws.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id, op: "design.source.read",
+    params: { workspaceId, repository: "owner/repo", directory: "Design", directoryId: "design_test", frameId: "home" } }));
+  await expect.poll(() => frames[1]).toMatchObject({ type: "WORKSPACE_RESPONSE", requestId: id, result: { source: "<main/>" } });
+  request(ws, "file.write");
+  expect(await closedWith(ws)).toBe(4003);
+  expect(f.incoming).toEqual([]);
+  expect((await (await fixture({})).dial(path, token())).status).toBe(401);
+});
+
+it("renews Design only for the same device and user, and refuses a request at expiry", async () => {
+  const path = ["/v2/worker/design", "zeros.worker.design.v1"] as const;
+  const token = () => readGrant({ scope: "design", life: 300 });
+  const f = await fixture();
+  const { ws, frames } = await f.dial(path, token());
+  await expect.poll(() => frames.length).toBe(1);
+  clock += 210_000;
+  ws.send(JSON.stringify({ t: "renew", grant: token() }));
+  const send = () => ws.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: randomUUID(), op: "design.source.read",
+    params: { workspaceId, repository: "owner/repo", directory: "Design", directoryId: "design_test", frameId: "home" } }));
+  send();
+  await expect.poll(() => frames.length).toBe(2);
+  clock += 80_000;
+  send();
+  await expect.poll(() => frames.length).toBe(3);
+  clock += 190_000;
+  send();
+  expect(await closedWith(ws)).toBe(4001);
+  expect(frames).toHaveLength(3);
+  for (const grant of [readGrant(), readGrant({ scope: "design", dev: randomUUID() }), readGrant({ scope: "design", sub: randomUUID() })]) {
+    const other = await f.dial(path, token());
+    other.ws.send(JSON.stringify({ t: "renew", grant }));
+    expect(await closedWith(other.ws)).toBe(4001);
+  }
+  expect(f.incoming).toEqual([]);
 });

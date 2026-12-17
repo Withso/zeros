@@ -1,0 +1,105 @@
+import { DesignReplySchema, DesignRequestSchema, type DesignSource, type DesignResult, type DesignPreviewCatalog, type DesignPreviewImage } from "@zeros/protocol/cloud-design";
+import type { CloudReadDialReply } from "../../../../shared/cloud-reads";
+import { getActiveWorkspaceFolder, onActiveWorkspaceChange } from "../../state/active-workspace-folder";
+import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, cloudWorkspaceOwnerGeneration,
+  cloudWorkspaceStopVersion, isCloudWorkspaceLifecyclePending, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+import { nativeInvoke } from "../runtime";
+import { cloudRepositoryLayout } from "./cloud-repository-routing";
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "./cloud-workspace-key";
+
+type SourceTarget = { repository: string; directory: string; directoryId: string; frameId: string };
+type SourceOperation = { op: "design.source.read"; params: SourceTarget } |
+  { op: "design.source.write"; params: SourceTarget & { expectedRevision: string; source: string } };
+
+type PreviewOperation = { op: "design.preview.catalog"; params: { repository: string } } |
+  { op: "design.preview.render"; params: SourceTarget & { revision: string; knownRevision?: string } };
+
+function identity(folder: string, repository: string, preview = false) {
+  const target = parseCloudWorkspaceKey(folder);
+  if (!target || target.relativePath || getActiveWorkspaceFolder() !== cloudWorkspaceKey(target)) return;
+  const doc = cloudWorkspaceDocument(target);
+  if (!doc || !canReadCloudWorkspace(doc) || !doc.capabilities.canWrite || doc.sharing?.readOnly ||
+    isCloudWorkspaceLifecyclePending(doc) || (doc.status !== "ready" && doc.status !== "busy")) return;
+  if (preview && (doc.capabilities.designPreview !== 1 || doc.sharing?.teamWriting ||
+    (doc.sharing && doc.sharing.viewerRole !== "creator"))) return;
+  const layout = cloudRepositoryLayout(target);
+  if (layout ? !layout.repositories.some(entry => entry.repository === repository)
+    : repository !== `${doc.repository.owner}/${doc.repository.name}`) return;
+  return { workspaceId: target.workspaceId, revision: [cloudCatalogGeneration(), cloudWorkspaceOwnerGeneration(target),
+    doc.generation.number, cloudWorkspaceStopVersion(target)].join("/") };
+}
+
+/** Catalog-only visibility. No connection, worker wake or grant on hover. */
+export function cloudDesignTarget(folder: string) {
+  const target = parseCloudWorkspaceKey(folder);
+  if (!target || target.relativePath) return;
+  const doc = cloudWorkspaceDocument(target);
+  if (!doc) return;
+  const repositories = cloudRepositoryLayout(target)?.repositories.map(entry => entry.repository)
+    ?? [`${doc.repository.owner}/${doc.repository.name}`];
+  const owner = repositories.length && identity(folder, repositories[0]!, true);
+  if (!owner) return;
+  return { repositories, key: JSON.stringify([folder, owner.revision, repositories]) };
+}
+
+export async function directDesignSource(folder: string, operation: SourceOperation, signal: AbortSignal): Promise<DesignSource> {
+  const result = await directDesign(folder, operation, signal);
+  if (!("source" in result)) throw new Error("Mismatched Design response.");
+  return result;
+}
+
+export async function directDesignCatalog(folder: string, repository: string, signal: AbortSignal): Promise<DesignPreviewCatalog> {
+  const result = await directDesign(folder, { op: "design.preview.catalog", params: { repository } }, signal);
+  if (!("directories" in result)) throw new Error("Mismatched Design catalog.");
+  return result;
+}
+
+export async function directDesignPreview(folder: string, params: SourceTarget & { revision: string }, signal: AbortSignal,
+  known?: DesignPreviewImage): Promise<DesignPreviewImage> {
+  const result = await directDesign(folder, { op: "design.preview.render",
+    params: { ...params, ...(known ? { knownRevision: known.revision } : {}) } }, signal);
+  if ("unchanged" in result && known?.revision === result.revision) return known;
+  if (!("png" in result)) throw new Error("Mismatched Design image.");
+  return result;
+}
+
+/** Explicit calls only. Never wake a VM, sync files to the desktop or retry a write over another transport. */
+async function directDesign(folder: string, operation: SourceOperation | PreviewOperation, signal: AbortSignal): Promise<DesignResult> {
+  const preview = operation.op.startsWith("design.preview.");
+  const owner = identity(folder, operation.params.repository, preview);
+  if (!owner) throw new Error("Design unavailable for this workspace.");
+  const { workspaceId } = owner;
+  const id = crypto.randomUUID();
+  const frame = DesignRequestSchema.parse({ type: "WORKSPACE_REQUEST", id, op: operation.op, params: { ...operation.params, workspaceId } });
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const check = () => { if (signal.aborted || identity(folder, operation.params.repository, preview)?.revision !== owner.revision) abort(); };
+  signal.addEventListener("abort", abort, { once: true });
+  const offWorkspace = onActiveWorkspaceChange(abort);
+  const offCatalog = subscribeCloudWorkspaces(check);
+  let sent = false;
+  const cancelled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => {
+      if (sent) void nativeInvoke("cloud_design_cancel", { workspaceId, id }).catch(() => {});
+      reject(new DOMException("Design request cancelled.", "AbortError"));
+    }, { once: true });
+  });
+  try {
+    if (signal.aborted) throw new DOMException("Design request cancelled.", "AbortError");
+    const dial = await Promise.race([nativeInvoke<CloudReadDialReply>("cloud_design_dial", owner), cancelled]);
+    check();
+    controller.signal.throwIfAborted();
+    if (!dial.open) throw new Error("Direct Design connection unavailable.");
+    sent = true;
+    const reply = DesignReplySchema.parse(await Promise.race([nativeInvoke("cloud_design_request", { instanceId: dial.instanceId, frame }), cancelled]));
+    check();
+    controller.signal.throwIfAborted();
+    if (reply.requestId !== id) throw new Error("Mismatched Design response.");
+    if (reply.type === "WORKSPACE_ERROR") throw Object.assign(new Error("Design request failed."), { code: reply.code });
+    return reply.result;
+  } finally {
+    offWorkspace();
+    offCatalog();
+    signal.removeEventListener("abort", abort);
+  }
+}

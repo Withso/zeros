@@ -1,0 +1,122 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DesignReplySchema } from "@zeros/protocol/cloud-design";
+import { ChromiumPreview } from "../design-chromium";
+import { DesignPreviews } from "../design-preview";
+import { FileService } from "../workspace/files";
+import { WorkspaceScope } from "../workspace/scope";
+
+const workspaceId = randomUUID(), repository = "org/web";
+const params = { workspaceId, repository };
+const base = { type: "WORKSPACE_REQUEST", id: randomUUID() } as const;
+const catalog = { ...base, op: "design.preview.catalog", params } as const;
+const png = Buffer.from("89504e470d0a1a0a", "hex");
+const capture = vi.fn(async (_html: string, _viewport: { width: number; height: number }, _signal: AbortSignal) => png);
+let root: string, directory: string, files: FileService, previews: DesignPreviews;
+const live = () => true;
+const signal = new AbortController().signal;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "design-preview-"));
+  execFileSync("git", ["init", "-q", root]);
+  files = new FileService(new WorkspaceScope({ id: workspaceId, organizationId: randomUUID(), checkoutPath: root,
+    repository, branch: "branch", baseBranch: "main" }));
+  directory = join(root, "nested/Design");
+  await mkdir(join(directory, "meta"), { recursive: true });
+  await mkdir(join(directory, "pages"));
+  await writeFile(join(directory, "meta/design.toml"), 'format = "zeros-design"\nversion = 3\nid = "design_demo"\ncanvas = "canvas.json"\n');
+  await writeFile(join(directory, "meta/canvas.json"), JSON.stringify({
+    version: 2, styles: [{ id: "app", kind: "tailwind", path: "theme.css" }],
+    pages: [{ id: "home", title: "Home", folder: "pages", frames: ["a", "card"] }],
+    frames: {
+      a: { source: "pages/main.html", kind: "html", x: 0, y: 0, width: 240, height: 180, title: "Main" },
+      card: { source: "pages/card.html", kind: "html", component: "card", x: 0, y: 0, width: 200, height: 120, title: "Card" },
+    },
+  }));
+  await writeFile(join(directory, "pages/main.html"), '<link rel="stylesheet" href="../tokens.css"><zd-card></zd-card><script>danger()</script>');
+  await writeFile(join(directory, "pages/card.html"), '<!doctype html><html><body><div class="flex">Private content</div></body></html>');
+  await writeFile(join(directory, "tokens.css"), "body{color:tomato}");
+  await writeFile(join(root, "theme.css"), '@import "tailwindcss";:root{--brand:orange}');
+  capture.mockClear();
+  previews = new DesignPreviews({ capture, dispose: async () => {} });
+});
+afterEach(async () => {
+  await previews.dispose();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function renderRequest() {
+  const result = await previews.run(files, catalog, live, signal);
+  if (!("directories" in result)) throw new Error("Missing catalog");
+  expect(result.directories).toHaveLength(1);
+  expect(JSON.stringify(result)).not.toMatch(/\.html|Private content|theme.css/);
+  const { directory, directoryId, revision } = result.directories[0]!;
+  expect(directory).toBe("nested/Design");
+  return { ...base, op: "design.preview.render", params: { ...params, directory, directoryId, revision, frameId: "a" } } as const;
+}
+
+it("discovers registered scenes, expands dependencies in the VM and only reuses an unchanged frame", async () => {
+  const request = await renderRequest();
+  expect(capture).not.toHaveBeenCalled();
+  const result = await previews.run(files, request, live, signal);
+  expect(Object.keys(result).sort()).toEqual(["png", "revision"]);
+  const [html, viewport] = capture.mock.calls[0]!;
+  expect(viewport).toEqual({ width: 240, height: 180 });
+  expect(html).toContain("Private content");
+  expect(html).toContain("tomato");
+  expect(html).toContain("orange");
+  expect(html).toContain(".flex");
+  expect(html).not.toContain("danger()");
+  expect(await previews.run(files, request, live, signal)).toEqual(result);
+  if (!("png" in result)) throw new Error("Missing image");
+  const refresh = { ...request, params: { ...request.params, knownRevision: result.revision } };
+  expect(await previews.run(files, refresh, live, signal)).toEqual({ unchanged: true, revision: result.revision });
+  expect(capture).toHaveBeenCalledTimes(1);
+  await writeFile(join(directory, "tokens.css"), "body{color:seagreen}");
+  expect(await previews.run(files, refresh, live, signal)).not.toEqual(result);
+  expect(capture).toHaveBeenCalledTimes(2);
+});
+
+it("rejects stale registrations, aliases, missing frames and cancelled requests before capturing", async () => {
+  const request = await renderRequest();
+  for (const changes of [{ directoryId: "design_other" }, { revision: "0".repeat(64) }, { frameId: "missing" }]) {
+    await expect(previews.run(files, { ...request, params: { ...request.params, ...changes } }, live, signal)).rejects.toThrow();
+  }
+  await expect(previews.run(files, request, live, AbortSignal.abort())).rejects.toThrow();
+  const path = join(directory, "pages/main.html");
+  await rm(path);
+  await symlink("card.html", path);
+  await expect(previews.run(files, request, live, signal)).rejects.toThrow();
+  expect(capture).not.toHaveBeenCalled();
+});
+
+it("aborts a running capture and discards queued work at teardown", async () => {
+  const request = await renderRequest();
+  capture.mockImplementationOnce((_html, _viewport, signal) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("Cancelled")), { once: true });
+  }));
+  const first = previews.run(files, request, live, signal);
+  const queued = previews.run(files, request, live, signal);
+  const results = Promise.allSettled([first, queued]);
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
+  await previews.dispose();
+  expect((await results).map(result => result.status)).toEqual(["rejected", "rejected"]);
+  expect(capture).toHaveBeenCalledTimes(1);
+});
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("renders a bounded PNG with the installed sandboxed browser", async () => {
+  previews = new DesignPreviews(new ChromiumPreview());
+  const result = await previews.run(files, await renderRequest(), live, signal);
+  DesignReplySchema.parse({ type: "WORKSPACE_RESPONSE", requestId: base.id, result });
+  if (!("png" in result)) throw new Error("Missing image");
+  const bytes = Buffer.from(result.png, "base64");
+  expect(bytes.subarray(0, 8)).toEqual(png);
+  expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([240, 180]);
+  bytes.writeUInt32BE(100_000, 16);
+  expect(DesignReplySchema.safeParse({ type: "WORKSPACE_RESPONSE", requestId: base.id,
+    result: { ...result, png: bytes.toString("base64") } }).success).toBe(false);
+}, 20_000);

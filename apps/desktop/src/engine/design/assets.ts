@@ -3,7 +3,7 @@ import { opendir } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { designDirectoryNameFor } from "./directory-registry";
 import { inspectSafeRegularFile, readSafeRegularFile } from "./safe-files";
-import { resolveDesignLocalReference } from "@zeros/design-web";
+import { MAX_ASSET_BYTES, MAX_ASSET_PREVIEW_BYTES, MAX_ASSET_PREVIEW_TOTAL_BYTES, DESIGN_ASSET_MIME_TYPES, DESIGN_FONT_MIME_TYPES, safeLocalReference } from "@zeros/design-runtime/assets";
 const MAX_DESIGN_TEXT_BYTES = 2 * 1024 * 1024;
 function designDirectory(workspacePath: string): string {
   return path.join(
@@ -14,25 +14,7 @@ function designDirectory(workspacePath: string): string {
 export const MAX_DESIGN_ASSETS = 128;
 export const MAX_ASSET_SCAN_ENTRIES = 4096;
 export const MAX_ASSET_DEPTH = 4;
-export const MAX_ASSET_BYTES = 10 * 1024 * 1024;
-export const MAX_ASSET_PREVIEW_BYTES = 512 * 1024;
-export const MAX_ASSET_PREVIEW_TOTAL_BYTES = 4 * 1024 * 1024;
-export const DESIGN_ASSET_MIME_TYPES = Object.freeze<Record<string, string>>({
-  ".avif": "image/avif",
-  ".gif": "image/gif",
-  ".jpeg": "image/jpeg",
-  ".jpg": "image/jpeg",
-  ".png": "image/png",
-  ".webp": "image/webp",
-});
-/** Font files CSS `url()` references can embed, as in @font-face `src`. They
- * are not images: the Assets panel and uploads keep to the map above. */
-export const DESIGN_FONT_MIME_TYPES = Object.freeze<Record<string, string>>({
-  ".otf": "font/otf",
-  ".ttf": "font/ttf",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-});
+export { MAX_ASSET_BYTES, MAX_ASSET_PREVIEW_BYTES, MAX_ASSET_PREVIEW_TOTAL_BYTES, DESIGN_ASSET_MIME_TYPES, DESIGN_FONT_MIME_TYPES, safeLocalReference };
 
 export interface DesignAssetSummary {
   /** POSIX path relative to Zeros Design/. */
@@ -43,19 +25,6 @@ export interface DesignAssetSummary {
   modifiedAt: number;
   /** Bounded local preview used by the Assets panel and drag affordance. */
   dataUrl: string | null;
-}
-
-export function safeLocalReference(
-  directory: string,
-  reference: string,
-  sourceFile = "",
-): string | null {
-  const local = resolveDesignLocalReference(reference, sourceFile);
-  if (!local) return null;
-  const resolved = path.resolve(directory, local);
-  return resolved.startsWith(`${path.resolve(directory)}${path.sep}`)
-    ? resolved
-    : null;
 }
 
 /** Read only a regular file whose canonical target stays under the canonical

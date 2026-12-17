@@ -93,7 +93,27 @@ export class FileService {
     return { kind: "image", path, bytes: bytes.length, dataUrl: `data:${mime};base64,${bytes.toString("base64")}`, blobId: oid };
   }
 
-  private async read(input: string, includeVideo = false, streamMedia = false): Promise<unknown> {
+  async designDirectories(): Promise<string[]> {
+    const { stdout } = await this.run("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(glob)**/meta/design.toml"],
+      { readOnly: true, maxBuffer: 64 * 1024, timeout: 4000 });
+    const suffix = "/meta/design.toml";
+    const directories = new Set(stdout.split("\0").filter(path => path.endsWith(suffix)).map(path => path.slice(0, -suffix.length)));
+    if (directories.size > 32) throw new Error("Too many Design directories.");
+    return [...directories].sort(byBytes);
+  }
+
+  async readDesignText(path: string): Promise<string> {
+    const result = await this.read(path, false, false, true) as { kind: string; content?: string };
+    if (result.kind !== "text" || typeof result.content !== "string") throw new Error("Design file unavailable.");
+    return result.content;
+  }
+
+  async replaceDesignText(path: string, expected: string, content: string, live: () => boolean): Promise<boolean> {
+    const result = await this.write(path, content, expected, live) as { kind: string };
+    return result.kind === "success";
+  }
+
+  private async read(input: string, includeVideo = false, streamMedia = false, exact = false): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
@@ -120,10 +140,12 @@ export class FileService {
         const buffer = Buffer.alloc(Math.min(info.size + 1, limit + 1));
         const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
         await this.checked.assertDescriptor(file);
+        if (exact) await this.checked.assertExact(file, path);
         if (bytesRead > limit) return { kind: "too-large", path, bytes: bytesRead };
         const data = buffer.subarray(0, bytesRead), bytes = data.length;
         if (mime) return { kind: videoMime ? "video" : "image", path, bytes, dataUrl: `data:${mime};base64,${data.toString("base64")}` };
         if (data.subarray(0, 8000).includes(0)) return download({ kind: "binary", path, bytes });
+        if (exact && (!data.equals(Buffer.from(data.toString("utf8"))) || bytes !== info.size)) throw new Error("Invalid Design text.");
         return { kind: "text", path, bytes, content: data.toString("utf8") };
       } finally { await file.close(); }
     } catch (error) {
@@ -156,7 +178,7 @@ export class FileService {
     } finally { await file.close(); }
   }
 
-  private async write(input: string, content: string, expectedContent?: string): Promise<unknown> {
+  private async write(input: string, content: string, expectedContent?: string, designLive?: () => boolean): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
@@ -190,6 +212,10 @@ export class FileService {
             if (environment && current === content) return { kind: "success", path, bytes };
             return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
           }
+        }
+        if (designLive) {
+          await this.checked.assertExact(parent, dirname(path));
+          if (!designLive()) throw new Error("Design session ended.");
         }
         await rename(temporary, target);
         await parent.sync(); this.changed();

@@ -1,3 +1,7 @@
+import { DesignSourceStore } from "@zeros/design-runtime/source-store";
+import { ChromiumPreview } from "./design-chromium";
+import { DesignPreviews } from "./design-preview";
+import { designFiles } from "./design";
 import { sessionToolQuerySchema, countedSessionToolInventory, labeledSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, withExcludedMcpServers, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, REPOSITORY_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP,
   MCP_SERVER_OUTPUT_CAPABILITY, MCP_SERVER_OUTPUT_OP, mcpServerOutputRequestSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
 import { McpServerLogs } from "@zeros/protocol/mcp-server-logs";
@@ -280,6 +284,8 @@ export class CloudWorker {
   private environmentPolling = false;
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
+  private readonly previews = new DesignPreviews(new ChromiumPreview());
+  private readonly designSources = new DesignSourceStore();
   private activeMutations = 0;
   private heartbeat?: ReturnType<typeof setInterval>;
   private unsubscribers: Array<() => void> = [];
@@ -302,6 +308,33 @@ export class CloudWorker {
     if (transport.contextRequest) this.contexts = new ExecutionContexts({ post: (path, body) => transport.contextRequest!(path, body),
       ...(options.contextRenewMs ? { renewMs: options.contextRenewMs } : {}) });
     const contexts = this.contexts;
+    transport.setDesignHandler?.(async (frame, connected, signal) => {
+      const scope = this.scope;
+      const live = () => connected() && this.scope === scope && !this.acting && !this.stopping && !this.disposed &&
+        !this.configurations && this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished);
+      if (!scope || !this.workspace || !live()) throw new Error("Design unavailable.");
+      scope.assertId(frame.params.workspaceId);
+      const entry = scope.repositoryFor(frame.params);
+      const secondary = entry && entry !== scope.repositories[0];
+      const runtime = secondary ? this.repositories.get(entry.repository.toLowerCase()) : undefined;
+      const service = secondary ? runtime?.service : this.workspace;
+      if (!service) throw new Error("Design repository unavailable.");
+      const leave = await this.runtimeGate.admit();
+      const writing = frame.op === "design.source.write";
+      if (writing) this.activeMutations++;
+      try {
+        if (writing) {
+          if (secondary) await runtime?.refresh?.touch();
+          else await this.touchCheckout();
+        }
+        if (frame.op === "design.preview.catalog" || frame.op === "design.preview.render")
+          return await this.previews.run(service.files, frame, live, signal);
+        return await this.designSources.run(designFiles(service, live), frame, live);
+      } finally {
+        if (writing) this.activeMutations--;
+        leave();
+      }
+    });
     // sync-context-v1: an activated workspace's sync socket reads only while its person's handle lives.
     if (contexts) transport.setSyncContexts?.({ required: () => this.acting, admit: (contextId, userId) => contexts.admitHandle(contextId, userId),
       ended: (contextId, listener) => contexts.onEnd(contextId, listener), release: contextId => contexts.release(contextId), live: contextId => contexts.live(contextId) });
@@ -531,7 +564,7 @@ export class CloudWorker {
     const agentsClosing = this.agents?.dispose();
     this.environmentLifetime.abort();
     void agentsClosing?.catch(() => {});
-    await this.configuring.catch(() => {});
+    await Promise.all([this.configuring.catch(() => {}), this.previews.dispose()]);
     await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.promptInbox?.dispose();
@@ -1653,7 +1686,7 @@ export class CloudWorker {
     const agentsClosing = this.agents?.dispose();
     this.environmentLifetime.abort();
     void agentsClosing?.catch(() => {});
-    await this.configuring.catch(() => {});
+    await Promise.all([this.configuring.catch(() => {}), this.previews.dispose()]);
     await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.workspace?.stopAttachmentTransfers();

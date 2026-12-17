@@ -1,3 +1,4 @@
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { warmDesignWorkspaceSnapshot } from "../../features/design-workspace/state/design-workspace-cache";
 import { warmSimulatorTab } from "../../features/simulators/simulator-tab";
 // ──────────────────────────────────────────────────────────
@@ -227,7 +228,7 @@ export function WorkbenchTabStrip({
                     : undefined
                 }
                 onIntent={() => {
-                  if (tab.type === "design" && workspaceId) warmDesignWorkspaceSnapshot(workspaceId);
+                  if (tab.type === "design" && workspaceId && !isCloudWorkspace(folderKey)) warmDesignWorkspaceSnapshot(workspaceId);
                   if (tab.type === "simulator") void warmSimulatorTab(scope).catch(() => {});
                 }}
                 onActivate={() => handleActivate(tab.id)}

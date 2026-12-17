@@ -78,6 +78,7 @@ export const CloudWorkspaceDocumentSchema = z.object({
     githubDeleteBranch: z.literal(1).optional(),
     /** gh.prAutoMerge is available. */
     githubAutoMerge: z.literal(1).optional(),
+    designPreview: z.literal(1).optional(),
     /** Chat rename and archive go to the control plane route. */
     chatEdits: z.literal(1).optional(),
     canWrite: z.boolean(),

@@ -166,7 +166,7 @@ export type CloudV2RouteDeps = {
   runtimeCanaryStatus?(userId: string, grantId: string): Promise<RuntimeCanaryStatus | null>;
 };
 
-function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, promptOutbox: boolean, chatEdits: boolean) {
+function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, promptOutbox: boolean, chatEdits: boolean, designPreview: boolean) {
   // Released desktop decoders reject the whole document above 200 UTF-16 units.
   const clientFeatures = c.req.header("X-Zeros-Client-Features")?.split(",").map(value => value.trim());
   const legacyTitle = workspace.title && workspace.title.length > WORKSPACE_NAME_LIMIT &&
@@ -176,7 +176,9 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
   return { ...workspace, placement: "cloud" as const, version: 2 as const,
     ...(legacyTitle !== workspace.title ? { title: legacyTitle } : {}),
     ...(chatEdits ? { chatEdits: 1 as const } : {}),
-    capabilities: { ...CLOUD_V2_CAPABILITIES, ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const, githubDeleteBranch: 1 as const, githubAutoMerge: 1 as const } : {}) } };
+    capabilities: { ...CLOUD_V2_CAPABILITIES,
+      ...(designPreview && workspace.creatorUserId === c.get("user").id ? { designPreview: 1 as const } : {}),
+      ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const, githubDeleteBranch: 1 as const, githubAutoMerge: 1 as const } : {}) } };
 }
 
 /** A person's pull request writes, which count as workspace activity; syncs, lists, checks and reads do not. */
@@ -233,7 +235,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return pending;
   };
   const toWorkspaceDocument = (c: Context, workspace: CloudGithubWorkspaceDocument) =>
-    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits);
+    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.design === true);
   if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
     { historyTailRange: deps.historyTailRange === true }));

@@ -15,7 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const OUTPUT = join(ROOT, "apps/desktop/src/engine/design/generated/tailwind-stylesheets.ts");
+const OUTPUT = join(ROOT, "packages/design-runtime/src/generated/tailwind-stylesheets.ts");
 export const DESIGN_TAILWIND_STYLESHEET_NAMES = ["index.css", "preflight.css", "theme.css", "utilities.css"];
 // Official plugins the engine bundles; the status names their versions.
 export const DESIGN_TAILWIND_BUNDLED_PLUGINS = ["@tailwindcss/forms", "@tailwindcss/typography", "tailwindcss-animate"];

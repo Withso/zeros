@@ -9,7 +9,7 @@ import { WORKER_ENTRY_POINTS } from "./entries.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const repository = resolve(root, "../..");
-const external = ["node-pty", "@openai/codex", "@anthropic-ai/claude-agent-sdk", "@cursor/sdk"];
+const external = ["playwright-core", "node-pty", "@openai/codex", "@anthropic-ai/claude-agent-sdk", "@cursor/sdk"];
 const sourcePackage = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const request = createRequire(join(root, "package.json"));
 const args = process.argv.slice(2);

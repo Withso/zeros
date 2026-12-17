@@ -62,7 +62,7 @@ const ALLOWLIST = new Set([
   "apps/desktop/src/engine/design/document-seeds.ts",
   // Tailwind's own stylesheets, embedded verbatim (scripts/codegen-design-tailwind.mjs)
   // so the Design engine can compile Tailwind style sources without node_modules.
-  "apps/desktop/src/engine/design/generated/tailwind-stylesheets.ts",
+  "packages/design-runtime/src/generated/tailwind-stylesheets.ts",
   // CanvasKit's generated Emscripten glue, committed byte-identical to its
   // pinned build (gpu/canvaskit/README.md); its HTML-canvas emulation parses CSS colors.
   "apps/desktop/src/renderer/features/design-workspace/gpu/canvaskit/canvaskit.js",

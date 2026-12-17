@@ -41,13 +41,13 @@ class FakeSocket implements ReadSocket {
   renewals() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.t === "renew"); }
 }
 
-function fixture(options: { ready?: boolean; capabilities?: string[] } & Life = {}) {
+function fixture(options: { design?: boolean; ready?: boolean; capabilities?: string[] } & Life = {}) {
   const sockets: FakeSocket[] = [];
   let mints = 0;
   const grant = vi.fn(async (_workspaceId: string) => reply(mints++, options));
   const closed: string[] = [], logs: string[] = [];
   const reads = new DirectReads({
-    grant,
+    design: options.design, grant,
     dial: (url, protocol, headers) => {
       const socket = new FakeSocket(url, protocol, headers);
       sockets.push(socket);
@@ -634,4 +634,55 @@ describe("reset", () => {
     expect(socket.closed).toEqual([1000]);
     await opened(f, W2);
   });
+});
+
+it("uses a separate Design socket and pins the workspace and allowed operations", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
+  const socket = await opened(f);
+  expect(socket.protocol).toBe("zeros.worker.design.v1");
+  expect(socket.url).toMatch(/\/v2\/worker\/design$/);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design", directoryId: "design_main", frameId: "home" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.source.read", params };
+  const options = { workspaceId: W, instanceId: INSTANCE, keep: true };
+  for (const invalid of [read(W2), { ...frame, params: { ...params, workspaceId: W2 } },
+    { ...frame, op: "design.preview.catalog", params: { workspaceId: W, repository: params.repository } }])
+    expect(await f.reads.request({ ...options, frame: invalid })).toEqual({ relay: "invalid" });
+  const pending = f.reads.request({ ...options, frame });
+  expect(socket.requests()).toEqual([frame]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  expect(socket.sent.map(raw => JSON.parse(raw)).at(-1)).toEqual({ type: "DESIGN_CANCEL", id: W2 });
+  await pending;
+  f.reads.dispose();
+});
+
+it("requires the Design capability and never renews an idle Design socket", async () => {
+  const old = fixture({ design: true });
+  expect(await old.reads.dial({ workspaceId: W })).toEqual({ open: false });
+  expect(old.sockets[0]!.requests()).toEqual([]);
+  old.reads.dispose();
+  const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design", directoryId: "design_main", frameId: "home" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.source.read", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame, keep: true });
+  socket.message({ type: "WORKSPACE_RESPONSE", requestId: W2, result: { revision: "a".repeat(64), source: "private" } });
+  await pending;
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(f.grant).toHaveBeenCalledTimes(1);
+  expect(socket.renewals()).toEqual([]);
+  expect(f.logs.join(" ")).not.toContain("private");
+  f.reads.dispose();
+});
+
+it("replaces a nearly expired Design link before dispatch and discards links from another generation", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
+  const socket = await opened(f);
+  await vi.advanceTimersByTimeAsync(56_000);
+  const fresh = await opened(f);
+  expect(fresh).not.toBe(socket);
+  expect(socket.closed).toContain(1000);
+  await f.reads.dial({ workspaceId: W, revision: "2" });
+  expect(fresh.closed).toContain(1000);
+  expect(f.grant).toHaveBeenCalledTimes(3);
+  f.reads.dispose();
 });

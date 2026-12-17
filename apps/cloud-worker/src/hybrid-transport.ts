@@ -140,7 +140,11 @@ export class HybridTransport implements Transport {
         url.username || url.password || url.search || url.hash) throw new Error("Invalid worker API URL");
     if (!/^[a-f0-9]{64}$/.test(options.runtimeSha256)) throw new Error("Invalid worker runtime pin");
     this.listener = new InboundBridge({ workspaceId: options.workspaceId, bootId: this.bootId,
-      // The worker's execution contexts, once it sets them (sync-context-v1); until then nothing is required or admitted.
+      design: async (frame, live, signal) => {
+        if (!this.design) throw new Error("Design unavailable.");
+        return this.design(frame, live, signal);
+      },
+      // Until the worker sets its execution contexts nothing is required or admitted.
       syncContexts: {
         required: () => this.syncContexts?.required() ?? false,
         admit: (contextId, userId) => this.syncContexts ? this.syncContexts.admit(contextId, userId) : Promise.resolve(false),
@@ -525,6 +529,8 @@ export class HybridTransport implements Transport {
     void this.request("timing", parsed.data, undefined, 2000).catch(() => {});
   }
   /** Team sharing 3A: the sync socket's handle goes through the worker's execution contexts. */
+  private design?: import("./design").DesignHandler;
+  setDesignHandler(handler: import("./design").DesignHandler): void { this.design = handler; }
   setSyncContexts(contexts: SyncContexts): void { this.syncContexts = contexts; }
   private syncContexts?: SyncContexts;
 

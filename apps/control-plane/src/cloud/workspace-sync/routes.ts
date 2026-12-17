@@ -31,6 +31,7 @@ export function createCloudWorkspaceSyncRoutes(sync: CloudWorkspaceSync): Hono {
   grantRoute("sync", "sync");
   // CLOUD_V2_DIRECT_TERMINALS_ENABLED / CLOUD_V2_DIRECT_READS_ENABLED off: no such route at all.
   if (sync.terminals) grantRoute("terminal", "terminal");
+  if (sync.design) grantRoute("design", "design");
   if (sync.reads) grantRoute("read", "read");
   return app;
 }

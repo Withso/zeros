@@ -1,5 +1,6 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import WebSocket from "ws";
+import { DESIGN_LIMITS, DesignRequestSchema, DesignReplySchema } from "@zeros/protocol/cloud-design";
 import { z } from "zod";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
 import { CLOUD_V2_MAX_FRAME_BYTES } from "@zeros/protocol/cloud-v2-relay";
@@ -33,12 +34,25 @@ export function installDirectReads(local: { control: DeviceControl; device(): Lo
     closed: workspaceId => emitEvent(CLOUD_READ_CLOSED_EVENT, { workspaceId }),
     log: line => console.info(`[cloud-reads] ${line}`),
   });
+  const design = new DirectReads({
+    design: true,
+    grant: async workspaceId => {
+      const device = local.device();
+      if (!device) throw new Error("Device unavailable.");
+      return local.control.designGrant(device, workspaceId);
+    },
+    dial: (url, protocol, headers) => new WebSocket(url, protocol, { headers, maxPayload: DESIGN_LIMITS.bytes,
+      perMessageDeflate: false, followRedirects: false, handshakeTimeout: 10_000 }) as unknown as ReadSocket,
+    closed: () => {},
+    log: line => console.info(`[cloud-design] ${line}`),
+  });
+  const release = () => { reads.reset(); design.reset(); };
   // Another account or session closes every socket; a token refresh for the same session does not.
   const identity = () => { const user = getSessionUserForMain(); return user ? `${user.accountId}\u0000${user.sessionId}` : null; };
   let current = identity();
   const offSession = onMainAuthSessionChanged(() => {
     const next = identity();
-    if (next !== current) { current = next; reads.reset(); }
+    if (next !== current) { current = next; release(); }
   });
   // A reloaded, crashed or closed renderer has no reads left waiting on these sockets.
   const observed = new WeakSet<WebContents>();
@@ -49,13 +63,34 @@ export function installDirectReads(local: { control: DeviceControl; device(): Lo
     const contents = event.sender;
     if (observed.has(contents)) return;
     observed.add(contents);
-    const release = () => reads.reset();
     contents.once("destroyed", release);
     contents.on("render-process-gone", release);
     contents.on("did-start-navigation", (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
       if (details.isMainFrame && !details.isSameDocument) release();
     });
   };
+  setCommand("cloud_design_dial", (args, event) => {
+    requireMainFrame(event);
+    return design.dial(DialSchema.parse(args));
+  });
+  setCommand("cloud_design_cancel", (args, event) => {
+    requireMainFrame(event);
+    design.cancel(CancelSchema.parse(args));
+    return true;
+  });
+  const designRequest = z.object({ instanceId: uuid, frame: DesignRequestSchema }).strict();
+  setCommand("cloud_design_request", async (args, event) => {
+    requireMainFrame(event);
+    const { frame, instanceId } = designRequest.parse(args);
+    const { workspaceId } = frame.params;
+    const timer = setTimeout(() => design.cancel({ workspaceId, id: frame.id }), DESIGN_LIMITS.timeoutMs);
+    try {
+      const reply = await design.request({ workspaceId, instanceId, frame, keep: true });
+      const parsed = "frame" in reply && DesignReplySchema.safeParse(reply.frame);
+      if (!parsed || !parsed.success || parsed.data.requestId !== frame.id) throw new Error("Design connection unavailable.");
+      return parsed.data;
+    } finally { clearTimeout(timer); }
+  });
   setCommand("cloud_read_dial", (args, event) => {
     requireMainFrame(event);
     return reads.dial(DialSchema.parse(args));
@@ -75,5 +110,5 @@ export function installDirectReads(local: { control: DeviceControl; device(): Lo
     return true;
   });
   const withdrawGithub = provideDirectGithub(reads);
-  return { dispose: () => { withdrawGithub(); offSession(); reads.dispose(); } };
+  return { dispose: () => { withdrawGithub(); offSession(); reads.dispose(); design.dispose(); } };
 }

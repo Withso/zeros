@@ -1,0 +1,124 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Maximize, PenTool, RefreshCw, Scan } from "lucide-react";
+import type { DesignPreviewCatalog, DesignPreviewImage } from "@zeros/protocol/cloud-design";
+import { cloudDesignTarget, directDesignCatalog, directDesignPreview } from "../../platform/bridge/direct-design";
+import { useGitRefreshKey } from "../../shell/use-git-refresh-key";
+import { WorkbenchTabToolbar, useWorkbenchTabActive } from "../../shell/workbench/tab-status";
+import { EmptyState } from "../../shared/ui/layout/empty-state";
+import { IconButton, PanelHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tooltip } from "../../shared/ui/primitives";
+import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
+
+type Directory = DesignPreviewCatalog["directories"][number];
+type Frame = Directory["pages"][number]["frames"][number];
+
+function Picker({ label, value, items, onChange }: {
+  label: string; value: string; items: { id: string; title: string }[]; onChange: (id: string) => void;
+}) {
+  if (!items.length) return null;
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger aria-label={label} size="compact" className="min-w-0 max-w-40"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        {items.map(item => <SelectItem key={item.id} value={item.id}>{item.title || item.id}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
+
+// The deck mounts a single reader for the exact active owner and VM lifetime.
+// A key change excludes old pixels synchronously. Refresh keeps confirmed data.
+function usePreviewRead<T>(key: string | null, refresh: number, read: (signal: AbortSignal, known?: T) => Promise<T>) {
+  const active = useWorkbenchTabActive();
+  const confirmed = useRef<{ key: string; value: T }>();
+  const [state, setState] = useState<{ key: string; refresh: number; value?: T; error?: boolean }>();
+  useEffect(() => {
+    if (!active || !key) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    if (confirmed.current?.key !== key) confirmed.current = undefined;
+    void read(signal, confirmed.current?.value).then(value => {
+      if (signal.aborted) return;
+      confirmed.current = { key, value };
+      setState({ key, refresh, value });
+    }, () => {
+      if (!signal.aborted) setState(previous => ({ key, refresh, error: true, value: previous?.key === key ? previous.value : undefined }));
+    });
+    return () => controller.abort();
+  }, [active, key, refresh, read]);
+  const current = key && state?.key === key ? state : undefined;
+  return { value: current?.value, busy: !!key && current?.refresh !== refresh, error: current?.error && current.refresh === refresh };
+}
+
+function PreviewRepository({ folder, repositories, repository, onRepository }: {
+  folder: string; repositories: string[]; repository: string; onRepository: (repository: string) => void;
+}) {
+  const [selection, select] = useState<{ directory?: string; page?: string; frame?: string }>({});
+  const [actualSize, setActualSize] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const active = useWorkbenchTabActive();
+  const generation = useGitRefreshKey(folder, folder, active);
+  const refresh = generation + retry;
+  const load = useCallback((signal: AbortSignal) => directDesignCatalog(folder, repository, signal), [folder, repository]);
+  const catalog = usePreviewRead<DesignPreviewCatalog>(repository, refresh, load);
+  const directories = catalog.value?.directories ?? [];
+  const directory = directories.find(item => item.directory === selection.directory) ?? directories[0];
+  const page = directory?.pages.find(item => item.id === selection.page) ?? directory?.pages[0];
+  const frame = page?.frames.find(item => item.id === selection.frame) ?? page?.frames[0];
+  const name = directory?.directory, directoryId = directory?.directoryId, revision = directory?.revision, frameId = frame?.id;
+  const render = useCallback((signal: AbortSignal, known?: DesignPreviewImage) => directDesignPreview(folder, {
+    repository, directory: name!, directoryId: directoryId!, revision: revision!, frameId: frameId!,
+  }, signal, known), [folder, repository, name, directoryId, revision, frameId]);
+  const imageKey = frame ? JSON.stringify([repository, name, directoryId, revision, page?.id, frameId]) : null;
+  const image = usePreviewRead<DesignPreviewImage>(imageKey, refresh, render);
+  const busy = catalog.busy || image.busy;
+  const error = catalog.error ? "Couldn’t read Design from this VM." : image.error ? "Couldn’t render this frame. Check the VM’s Chromium installation and frame size." : null;
+  const zoom = actualSize ? "Fit frame" : "Actual size";
+  return (
+    <>
+      <WorkbenchTabToolbar>
+        <PanelHeader size="window" role="group" aria-label="Design preview" className="zd-design-directory-pill min-w-0">
+          {repositories.length > 1 && <Picker label="Repository" items={repositories.map(id => ({ id, title: id }))}
+            value={repository} onChange={onRepository} />}
+          {directory && <Picker label="Design directory" items={directories.map(item => ({ id: item.directory, title: item.directory }))}
+            value={directory.directory} onChange={directory => select({ directory })} />}
+          {page && <Picker label="Page" items={directory!.pages} value={page.id}
+            onChange={page => select({ directory: name, page })} />}
+          {frame && <Picker label="Frame" items={page!.frames} value={frame.id}
+            onChange={frame => select({ directory: name, page: page!.id, frame })} />}
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            <Tooltip label={zoom}><IconButton label={zoom} disabled={!frame} onClick={() => setActualSize(value => !value)}>
+              {actualSize ? <Scan /> : <Maximize />}
+            </IconButton></Tooltip>
+            <Tooltip label="Refresh preview"><IconButton label="Refresh preview" disabled={busy} onClick={() => setRetry(value => value + 1)}>
+              <RefreshCw />
+            </IconButton></Tooltip>
+          </div>
+        </PanelHeader>
+      </WorkbenchTabToolbar>
+      <section className="bg-bg1 flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={busy} aria-label="Read-only Design preview">
+        {error && <div role="alert" className="text-fg2 px-3 py-2 text-xs">{error}</div>}
+        {image.value && frame ? <PreviewPixels key={imageKey} frame={frame} image={image.value} actualSize={actualSize} />
+          : busy ? <div className="flex flex-1 items-center justify-center p-6"><SkeletonLine className="h-full w-full" /></div>
+          : !error ? <EmptyState icon={PenTool}>{directory ? "This page has no HTML frames." : "No current Design folders found in this repository."}</EmptyState> : null}
+      </section>
+    </>
+  );
+}
+
+function PreviewPixels({ frame, image, actualSize }: { frame: Frame; image: DesignPreviewImage; actualSize: boolean }) {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 overflow-auto p-4">
+      <img alt={frame.title || frame.id} draggable={false} src={`data:image/png;base64,${image.png}`}
+        className={actualSize ? "m-auto max-w-none shrink-0" : "m-auto max-h-full max-w-full object-contain"}
+        width={frame.width} height={frame.height} />
+    </div>
+  );
+}
+
+export function CloudDesignPreview({ folder }: { folder: string }) {
+  const [selected, select] = useState<string>();
+  const repositories = cloudDesignTarget(folder)?.repositories;
+  if (!repositories?.length) return null;
+  const repository = selected && repositories.includes(selected) ? selected : repositories[0]!;
+  return <PreviewRepository key={repository} folder={folder} repository={repository} repositories={repositories} onRepository={select} />;
+}
