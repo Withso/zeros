@@ -1531,6 +1531,9 @@ export class WorkspaceService {
   setMcpLocalStore(store: McpLocalStoreDeps): void { this.mcpLocalStore = store; }
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
+  /** Retry on a This computer command server: runs the SAVED command once (by name, never a draft). */
+  private mcpCommandRun?: (name: string, repoRoot: string | undefined, requestId: string, cancel: boolean) => Promise<unknown>;
+  setMcpCommandRun(run: NonNullable<WorkspaceService["mcpCommandRun"]>): void { this.mcpCommandRun = run; }
   /** Every live MCP gateway: This computer's, projects' and workspaces' organization ones (C5). */
   private mcpGateways?: () => Promise<readonly McpRetryGateway[]>;
   setMcpGateways(read: NonNullable<WorkspaceService["mcpGateways"]>): void { this.mcpGateways = read; }
@@ -4078,6 +4081,17 @@ export class WorkspaceService {
         const root = optStr(params, "repoRoot");
         if (root) this.assertSettingsRepoRoot(root, false);
         return this.mcpProbe(params.server, (params.secrets ?? {}) as Record<string, unknown>, root ? personalRepoRoot(root) : undefined, reqStr(params, "requestId"), op === "mcp.cancelProbe");
+      }
+      // LOCAL-ONLY: Retry runs a saved command server once on this Mac and
+      // replaces its last start failure. A paired or cloud client never starts a command here.
+      case "mcp.runCommand":
+      case "mcp.cancelRunCommand": {
+        if (remote || !hostLocalResources || !this.mcpCommandRun) throw new Error("Command servers can be retried only on this Mac.");
+        const root = optStr(params, "repoRoot");
+        // Only a repository open in Zeros: its local settings name the command.
+        if (root) this.assertSettingsRepoRoot(root, true);
+        const name = op === "mcp.runCommand" ? reqStr(params, "name") : "";
+        return this.mcpCommandRun(name, root, reqStr(params, "requestId"), op === "mcp.cancelRunCommand");
       }
       // LOCAL-ONLY: start failures and the masked output of This computer's
       // servers. Output can name local paths, so no paired or cloud client reads it.

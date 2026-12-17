@@ -1,0 +1,106 @@
+// ──────────────────────────────────────────────────────────
+// Retry for a This computer command server (Customize)
+// ──────────────────────────────────────────────────────────
+//
+// A connection check never launches a command (probe.ts). Retry on a command
+// server that couldn't start is the one exception the person asks for: it runs
+// the SAVED command once, as a chat would (same environment projection, same
+// execution boundary, same masked output capture), asks for its tools, and
+// stops it. The result replaces the server's last start failure, so the row
+// reads the same as after the next chat.
+// ──────────────────────────────────────────────────────────
+
+import type { McpServerRegistration } from "../types";
+import { McpServerStartError, materializeMcpServerRegistration } from "../mcp-registration";
+import { mcpServerEnvironment } from "../mcp-process-env";
+import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "../mcp-working-directory";
+import { CatalogClient } from "./list-tools";
+import { McpProcessTransport, type McpProcessLauncher } from "./process-transport";
+import { isReadOnlyTool } from "./tool-permissions";
+import { reportedServerIcons } from "./server-icons";
+import type { McpProbeResult } from "./probe";
+import type { McpServerLogs } from "./server-logs";
+
+export type McpCommandServer = Extract<McpServerRegistration, { transport: "stdio" }>;
+
+export interface McpCommandRunDeps {
+  launch: McpProcessLauncher;
+  logs?: Pick<McpServerLogs, "capture" | "recordFailure" | "started">;
+  /** The scrubbed command basics a repository command gets (login-shell PATH). */
+  baseEnv: () => Promise<Record<string, string>>;
+  /** Fills the server's saved variables from the vault into `env`; throws when one is gone. */
+  resolveSecrets?: (servers: McpServerRegistration[], env: Record<string, string>) => void;
+  /** How long the command gets to answer initialize and tools/list (tests shorten it). */
+  timeoutMs?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+const NOT_ANSWERED = "The server did not answer in time.";
+
+/** Runs one saved command server until it lists its tools, then stops it.
+ *  `workspace` is the folder a chat would start it in; `repoRoot` is the
+ *  repository the execution boundary covers. A cancelled run records nothing. */
+export async function runMcpCommandOnce(
+  server: McpCommandServer,
+  workspace: string,
+  repoRoot: string,
+  deps: McpCommandRunDeps,
+  signal?: AbortSignal,
+): Promise<McpProbeResult> {
+  const { logs } = deps;
+  const stages: McpProbeResult["stages"] = [];
+  const fail = (detail: string): McpProbeResult => {
+    if (!signal?.aborted) logs?.recordFailure(server.name, detail);
+    return { status: "failed", stages };
+  };
+
+  let env: Record<string, string>;
+  let own: McpCommandServer;
+  let cwd = workspace;
+  try {
+    env = await deps.baseEnv();
+    deps.resolveSecrets?.([server], env);
+    const materialized = materializeMcpServerRegistration(server, env);
+    if (materialized.transport !== "stdio") throw new McpServerStartError("This server is not a command.");
+    own = materialized;
+    if (server.cwd) cwd = await validateMcpWorkingDirectory(server.cwd, workspace);
+  } catch (error) {
+    stages.push({ stage: "validation", status: "failed" });
+    return fail(error instanceof McpServerStartError || error instanceof McpWorkingDirectoryError
+      ? error.message
+      : "Could not start this server. Check its settings, then try again.");
+  }
+  stages.push({ stage: "validation", status: "passed" });
+
+  const redact = Object.keys(server.envFromEnv ?? {}).flatMap((name) => own.env?.[name] ?? []);
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+  const spec = { command: own.command, args: own.args ?? [], cwd, env: mcpServerEnvironment(env, own.env), workspaceRoot: workspace, repoRoot };
+  let started = false;
+  const transport = new McpProcessTransport(async () => { const handle = await deps.launch(spec, combined); started = true; return handle; },
+    logs ? (stderr) => logs.capture(server.name, [stderr], redact) : undefined);
+  const client = new CatalogClient({ name: "Zeros command check", version: "1.0.0" });
+  const close = () => { void transport.close().catch(() => {}); };
+  combined.addEventListener("abort", close, { once: true });
+  try {
+    await client.connect(transport, { signal: combined, timeout: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS });
+    stages.push({ stage: "transport", status: "passed" }, { stage: "initialize", status: "passed" });
+    const result = client.getServerCapabilities()?.tools ? await client.listTools(undefined, { signal: combined }) : { tools: [] };
+    stages.push({ stage: "tools", status: "passed" });
+    logs?.started([server.name]);
+    const icons = reportedServerIcons(client.getServerVersion());
+    const readOnlyTools = result.tools.filter(isReadOnlyTool).map((tool) => tool.name);
+    return { status: "connected", stages, toolCount: result.tools.length, tools: result.tools.map((tool) => tool.name),
+      ...(readOnlyTools.length ? { readOnlyTools } : {}), ...(icons ? { icons } : {}) };
+  } catch {
+    if (!stages.some((row) => row.stage === "transport")) stages.push({ stage: "transport", status: started ? "passed" : "failed" });
+    stages.push({ stage: stages.some((row) => row.stage === "initialize") ? "tools" : "initialize", status: "failed" });
+    await transport.drained(500);
+    return fail(transport.failure ?? NOT_ANSWERED);
+  } finally {
+    clearTimeout(timer);
+    combined.removeEventListener("abort", close);
+    await transport.close().catch(() => {});
+  }
+}

@@ -1,0 +1,98 @@
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
+import { McpServerStartError } from "../../mcp-registration";
+import { runMcpCommandOnce, type McpCommandServer, type McpCommandRunDeps } from "../command-check";
+import type { McpProcessHandle, McpProcessSpec } from "../process-transport";
+
+const SERVER: McpCommandServer = { name: "notes", transport: "stdio", command: "notes-mcp", args: ["--stdio"], envFromEnv: { NOTES_TOKEN: "ZEROS_MCP_NOTES_TOKEN" } };
+
+/** A command server on pipes: answers initialize and tools/list unless told to stay silent or exit. */
+function fakeProcess(mode: "answers" | "silent" | "exits") {
+  const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+  let exit!: (value: { code: number | null }) => void;
+  const exited = new Promise<{ code: number | null }>((resolve) => { exit = resolve; });
+  const stop = vi.fn(async () => { exit({ code: null }); stderr.end(); });
+  let pending = "";
+  stdin.on("data", (chunk: Buffer) => {
+    pending += chunk.toString();
+    for (let index = pending.indexOf("\n"); index >= 0; index = pending.indexOf("\n")) {
+      const message = JSON.parse(pending.slice(0, index)) as { id?: number; method: string };
+      pending = pending.slice(index + 1);
+      if (mode !== "answers" || message.id === undefined) continue;
+      const result = message.method === "initialize"
+        ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "notes", version: "1" } }
+        : { tools: [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "write", inputSchema: { type: "object" } }] };
+      stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n`);
+    }
+  });
+  const handle: McpProcessHandle = { stdin, stdout, stderr, wait: () => exited, stop };
+  if (mode === "exits") setTimeout(() => { stderr.end("missing module\n"); exit({ code: 1 }); }, 5);
+  return { handle, stop };
+}
+
+function deps(mode: "answers" | "silent" | "exits", extra: Partial<McpCommandRunDeps> = {}) {
+  const process = fakeProcess(mode);
+  const specs: McpProcessSpec[] = [];
+  const logs = { capture: vi.fn(), recordFailure: vi.fn(), started: vi.fn() };
+  const value: McpCommandRunDeps = {
+    launch: vi.fn(async (spec: McpProcessSpec) => { specs.push(spec); return process.handle; }),
+    logs,
+    baseEnv: async () => ({ PATH: "/usr/bin", HOME: "/Users/arun", ANTHROPIC_API_KEY: "never" }),
+    resolveSecrets: (_servers, env) => { env.ZEROS_MCP_NOTES_TOKEN = "s3cret"; },
+    timeoutMs: 2_000,
+    ...extra,
+  };
+  return { deps: value, logs, specs, stop: process.stop };
+}
+
+describe("Retry runs a saved command server once", () => {
+  it("starts it like a chat would, lists its tools, stops it and clears its last failure", async () => {
+    const run = deps("answers");
+    const result = await runMcpCommandOnce(SERVER, "/work/atlanta", "/repo", run.deps);
+    expect(result).toMatchObject({ status: "connected", toolCount: 2, tools: ["search", "write"], readOnlyTools: ["search"] });
+    expect(run.specs[0]).toEqual({
+      command: "notes-mcp", args: ["--stdio"], cwd: "/work/atlanta", workspaceRoot: "/work/atlanta", repoRoot: "/repo",
+      // Only the command basics and the server's own saved variable: never a provider key.
+      env: { PATH: "/usr/bin", HOME: "/Users/arun", NOTES_TOKEN: "s3cret" },
+    });
+    expect(run.logs.capture).toHaveBeenCalledWith("notes", [expect.anything()], ["s3cret"]);
+    expect(run.logs.started).toHaveBeenCalledWith(["notes"]);
+    expect(run.logs.recordFailure).not.toHaveBeenCalled();
+    expect(run.stop).toHaveBeenCalled();
+  });
+
+  it("records why a command that exits couldn't start", async () => {
+    const run = deps("exits");
+    const result = await runMcpCommandOnce(SERVER, "/work/atlanta", "/repo", run.deps);
+    expect(result.status).toBe("failed");
+    expect(result.stages).toContainEqual({ stage: "transport", status: "passed" });
+    expect(run.logs.recordFailure).toHaveBeenCalledWith("notes", "The command exited with code 1.");
+    expect(run.logs.started).not.toHaveBeenCalled();
+  });
+
+  it("stops a command that never answers and says so", async () => {
+    const run = deps("silent", { timeoutMs: 50 });
+    const result = await runMcpCommandOnce(SERVER, "/work/atlanta", "/repo", run.deps);
+    expect(result.status).toBe("failed");
+    expect(run.stop).toHaveBeenCalled();
+    expect(run.logs.recordFailure).toHaveBeenCalledWith("notes", expect.stringMatching(/did not answer|exited before/));
+  });
+
+  it("never launches when a saved variable is gone, and names it", async () => {
+    const run = deps("answers", { resolveSecrets: () => { throw new McpServerStartError("The saved variable NOTES_TOKEN is unavailable. Edit the server to enter it again."); } });
+    const result = await runMcpCommandOnce(SERVER, "/work/atlanta", "/repo", run.deps);
+    expect(result).toEqual({ status: "failed", stages: [{ stage: "validation", status: "failed" }] });
+    expect(run.deps.launch).not.toHaveBeenCalled();
+    expect(run.logs.recordFailure).toHaveBeenCalledWith("notes", expect.stringContaining("NOTES_TOKEN"));
+  });
+
+  it("records nothing for a cancelled retry", async () => {
+    const run = deps("silent");
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(), 20);
+    const result = await runMcpCommandOnce(SERVER, "/work/atlanta", "/repo", run.deps, abort.signal);
+    expect(result.status).toBe("failed");
+    expect(run.stop).toHaveBeenCalled();
+    expect(run.logs.recordFailure).not.toHaveBeenCalled();
+  });
+});

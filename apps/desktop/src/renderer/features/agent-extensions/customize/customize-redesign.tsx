@@ -133,6 +133,9 @@ const SELECTION_SETTING_KEY = "customize:selection";
 /** How long a removal's Undo stays offered (D39). */
 const UNDO_TOAST_MS = 6000;
 const LOGO_NOT_SAVED = "Added, but its logo wasn’t saved. Change it in its drawer.";
+/** A This computer command server the engine can start once for Retry (not one it launches to listen). */
+const localCommandRetry = (row: McpRow) => (row.storage === "local" || row.storage === "repo-local")
+  && transportOf(row.server) === "stdio" && !asString(row.server.listen_url);
 const logoEntry = (row: McpRow) => ({ name: asString(row.server.name), logo: row.customLogo ?? null });
 const USER_SKILLS_QUERY = { category: "skills", provider: "zeros" } as const;
 
@@ -1086,6 +1089,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const openLocalSource = openRow && (openRow.storage === "local" || openRow.storage === "repo-local") ? (openRow.repoRoot ? repoLocal : local) : null;
   // Gateway-managed servers (sign-in, API key) report through the gateway. A
   // check never runs a command (the engine's probe refuses STDIO): a chat starts it.
+  // Retry on one that couldn’t start runs its saved command once (retryCommand).
   const openLocalAccountsId = openRow && openLocalSource ? localAccountServerId(openRow.server, openLocalSource.inLocalStore) : null;
   const openLocalAccounts = useLocalMcpAccounts(openLocalSource?.bridge ?? null, openLocalSource?.execution ?? "", mcpActive ? openLocalAccountsId : null);
   const localCheckable = !!openLocalSource && !!openRow && openRow.server.auth !== "oauth" && openRow.server.auth !== "header"
@@ -1154,6 +1158,35 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     } finally {
       abort.signal.removeEventListener("abort", cancel);
       if (checkAbort.current === abort) checkAbort.current = null;
+      if (mounted.current) setChecking((current) => current === row.key ? null : current);
+    }
+  };
+
+  // Retry on a This computer command server (Cust-MCP-States #4): the engine
+  // runs its SAVED command once, by name, and the row shows the new result.
+  const retryCommand = async (row: McpRow) => {
+    const source = row.repoRoot ? repoLocal : local;
+    const { bridge, execution } = source;
+    if (!bridge || checkAbort.current) return;
+    const abort = new AbortController();
+    checkAbort.current = abort;
+    const requestId = crypto.randomUUID();
+    const cancel = () => { void workspaceOp(bridge, "mcp.cancelRunCommand", { requestId }).catch(() => {}); };
+    abort.signal.addEventListener("abort", cancel, { once: true });
+    setChecking(row.key);
+    try {
+      const result = await workspaceOp(bridge, "mcp.runCommand", {
+        requestId, name: asString(row.server.name), ...(row.repoRoot ? { repoRoot: row.repoRoot } : {}),
+      }, 20_000) as McpProbeResult;
+      if (abort.signal.aborted || runtimeExecutionKey(bridge.executionIdentity) !== execution) return;
+      if (result.status === "connected" && mounted.current) toast.success(result.toolCount === 1 ? "Started · 1 tool" : `Started · ${result.toolCount ?? 0} tools`);
+    } catch (error) {
+      if (!abort.signal.aborted && mounted.current) toast.error(error instanceof Error && error.message ? error.message : "Couldn’t start this server.");
+    } finally {
+      abort.signal.removeEventListener("abort", cancel);
+      if (checkAbort.current === abort) checkAbort.current = null;
+      // Its start failure and output changed either way.
+      source.refreshLogs();
       if (mounted.current) setChecking((current) => current === row.key ? null : current);
     }
   };
@@ -1638,7 +1671,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onSignIn: () => signInRow(openRow, checkedRow ?? openRow),
               ...(openRow.storage !== "cloud" ? {
                 onSignInWithoutBrowser: () => { const target = signInTarget(openRow); if (target) void signIn.signIn(target, { browser: false }); },
-                onRetry: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.reconnect(target); },
+                // A command server that couldn't start runs its saved command once; others reconnect.
+                onRetry: localCommandRetry(openRow) ? () => void retryCommand(openRow) : () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.reconnect(target); },
               } : { onRetry: () => { if (cloudToolsKey) mcpConnectionCache.forget(cloudToolsKey); cloud.refresh(); } }),
               // Sign out (Cust-MCP-Accounts #2): This computer forgets its
               // tokens; a Zeros server forgets only your own sign-in.
