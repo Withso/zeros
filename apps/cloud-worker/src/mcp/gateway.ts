@@ -298,7 +298,8 @@ export class McpGateway {
     const args = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
     let decision: McpToolDecision;
     try {
-      decision = await approve(executionId, { serverId: entry.config.id, server, tool, readOnly: session.tools?.get(tool) ?? false, arguments: args },
+      decision = await approve(executionId, { serverId: entry.config.id, server, tool, readOnly: session.tools?.get(tool) ?? false, arguments: args,
+        ...("url" in entry.config && typeof entry.config.url === "string" ? { url: entry.config.url } : {}) },
         AbortSignal.any([signal, session.controller.signal, entry.controller.signal]));
     } catch { decision = "expired"; }
     if (decision === "allow") return undefined;
