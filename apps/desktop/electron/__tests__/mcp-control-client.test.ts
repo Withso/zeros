@@ -39,10 +39,10 @@ describe("main private MCP control courier", () => {
   });
 
   it("asks for both run on resolve and authorization only in the channels that ship it", async () => {
-    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1"]);
-    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1"]);
-    // Every channel's gateway asks before a tool set to Ask runs (B16) and shows labels (D21).
-    expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1", "mcp-labels-v1"]);
+    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1"]);
+    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1"]);
+    // Every channel's gateway asks before a tool set to Ask runs (B16), shows labels (D21) and applies a member's own rules (U9).
+    expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1"]);
     const released = fixture();
     await released.client.receive(request());
     expect(Object.keys(released.fetcher.mock.calls[0]![1]!.headers as object)).toEqual(["authorization", "content-type"]);
@@ -51,7 +51,7 @@ describe("main private MCP control courier", () => {
     f.fetcher.mockImplementation(async () => Response.json({ headers: {} }));
     await f.client.receive({ ...request(), action: "authorization", serverId, accountId: session.accountId });
     expect(f.fetcher.mock.calls.map(call => (call[1]!.headers as Record<string, string>)["x-zeros-mcp-features"]))
-      .toEqual(["both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1", "both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1"]);
+      .toEqual(Array.from({ length: 2 }, () => "both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1,member-tool-rules-v1"));
     expect(f.output.map(message => message.error)).toEqual([undefined, undefined]);
   });
 
