@@ -5,7 +5,7 @@ import { CodexChatCardsFixture } from "./codex-chat-cards-fixture";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { SessionToolsSnapshot } from "@zeros/protocol/agent-extensions";
 import type { RequestPermissionRequest } from "../platform/bridge/agent-events";
@@ -37,11 +37,8 @@ document.documentElement.setAttribute("data-theme", query.get("theme") === "ligh
 
 function OAuthFixture({ id }: { id: OAuthState }) {
   const [state, setState] = useState(id);
-  const root = useRef<HTMLElement>(null);
   useEffect(() => {
     setters.set(id, setState);
-    // Open the real disclosure once so every mock state is visible on load.
-    root.current?.querySelector<HTMLButtonElement>("[data-tool-group=mcp] > button")?.click();
     return () => { setters.delete(id); };
   }, [id]);
   const linear: SessionToolsSnapshot["entries"][number] = {
@@ -56,7 +53,7 @@ function OAuthFixture({ id }: { id: OAuthState }) {
   return (
     <section id={`codex-mcp-${id}`} data-codex-oauth-state={state} className="flex flex-col gap-2">
       <div className="text-fg3 text-xs">{labels[id]}</div>
-      <Surface ref={root} kind="floating" className="border-border2 w-80 max-w-full rounded-lg border p-2">
+      <Surface kind="floating" className="border-border2 w-80 max-w-full rounded-lg border p-2">
         <ComposerToolGroups snapshot={{ state: "ready", entries, groups: [{ kind: "mcp", state: "ready", entries }] }}
           authBusy={null} onAuthenticate={() => setState("opening")} />
       </Surface>
