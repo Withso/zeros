@@ -36,3 +36,40 @@ export function devAgentLogin(login: Login, emit: (event: HostAgentEvent) => voi
     yield success.parse(reply).text;
   }, emit, actual => matches(actual) && now() < expiresAt);
 }
+
+/** Only the host composition supplies the trusted origin. No redirects, login cookies or automatic retries. */
+export function remoteAgentClient(origin: string, send: (request: Request) => Promise<Response> = fetch) {
+  const url = new URL(origin);
+  if (url.protocol !== "https:" || url.origin !== origin) throw new Error("Expected a trusted HTTPS origin");
+  return async (turn: unknown, signal: AbortSignal) => {
+    try {
+      signal.throwIfAborted();
+      const response = await send(new Request(origin + "/v1/remote-agent/turn", {
+        method: "POST", body: JSON.stringify(turn), headers: { "content-type": "application/json" },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]), credentials: "omit", redirect: "error",
+        cache: "no-store",
+      }));
+      const reader = response.body?.getReader();
+      if (!reader) return { ok: false };
+      try {
+        if (response.status !== 200 || response.redirected || signal.aborted) return { ok: false };
+        const chunks: Uint8Array[] = [];
+        let bytes = 0;
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          bytes += chunk.value.length;
+          if (bytes > 6 * TRANSCRIPT_ENTRY_MAX_BYTES + 1024) return { ok: false };
+          chunks.push(chunk.value);
+        }
+        const reply = success.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        if (signal.aborted || Buffer.byteLength(reply.text) > TRANSCRIPT_ENTRY_MAX_BYTES) return { ok: false };
+        return reply;
+      } finally {
+        void reader.cancel().catch(() => {});
+      }
+    } catch {
+      return { ok: false };
+    }
+  };
+}

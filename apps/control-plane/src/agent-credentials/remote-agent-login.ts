@@ -21,16 +21,16 @@ const scope = z.strictObject({
   repositoryId: z.string().min(1).max(256), provider: CloudV2AgentSchema, model: z.string().min(1).max(256),
 });
 const approval = scope.extend({
-  consent: z.literal("remote-text"), organizationId: id, hostKey: encoded(32),
+  consent: z.literal("remote-text"), remember: z.boolean().optional(), organizationId: id, hostKey: encoded(32),
   credentialId: id, credentialRevision: revision, connectionRevision: revision,
 });
 const text = z.string().min(1).max(100_000).refine(s => Buffer.byteLength(s) <= 100_000 && !!s.trim());
 const turn = scope.extend({ grantId: id, turnId: id, prompt: text, signature: encoded(64) });
 
-type Owner = Pick<AuthedUser, "id" | "accountRevision" | "identity"> & {
+export type Owner = Pick<AuthedUser, "id" | "accountRevision" | "identity"> & {
   authentication: Pick<AuthedUser["authentication"], "sessionId" | "tokenExpiresAt">;
 };
-type Dependencies = {
+export type Dependencies = {
   pool: pg.Pool;
   keys: CloudAgentCredentialKeys;
   now?: () => number;
@@ -44,16 +44,78 @@ function signedBytes(t: z.infer<typeof turn>) {
     t.controllerId, t.grantEpoch, t.repositoryId, t.provider, t.model, t.turnId, t.prompt]));
 }
 
-/** Internal proof only, deliberately unmounted. The owner comes from authentication.
- * One process owns a short grant and its replay set. Restart invalidates both. */
-export async function approveRemoteAgentLogin(deps: Dependencies, owner: Owner, input: unknown) {
+const DAY = 86_400_000;
+type Stored = {
+  id: string; approval: unknown; payer: ExecutionPayer; sessionId: string; subject: string;
+  expiresAt: Date; grantExpiresAt: Date; grantId: string;
+};
+
+async function load(deps: Dependencies, lookup: { grantId: string } | { consentId: string }) {
+  const byGrant = "grantId" in lookup;
+  const value = byGrant ? lookup.grantId : lookup.consentId;
+  if (!id.safeParse(value).success) return null;
+  return withSystemTx(deps.pool, async tx => (await tx.query<Stored>(`
+    SELECT c.id,c.approval,c.expires_at AS "expiresAt",c.grant_id AS "grantId",c.grant_expires_at AS "grantExpiresAt",
+      s.provider_session_id AS "sessionId",s.provider_sub AS subject,
+      jsonb_build_object('userId',c.owner_user_id,'accountRevision',c.account_revision::text,
+        'memberRevision',c.member_revision::text,'memberCreatedAt',c.member_created_at::text) AS payer
+    FROM remote_agent_consents c JOIN auth_sessions s ON s.id=c.session_id AND s.user_id=c.owner_user_id
+    WHERE ${byGrant ? "c.grant_id" : "c.id"}=$1 AND c.expires_at>clock_timestamp()`, [value])).rows[0] ?? null);
+}
+
+export function approveRemoteAgentLogin(deps: Dependencies, owner: Owner, input: unknown) {
+  return openLogin(deps, owner, input);
+}
+
+/** Internal only. The restored handle still requires a fresh host signature for every turn. */
+export async function restoreRemoteAgentLogin(deps: Dependencies, grantId: string) {
+  const record = await load(deps, { grantId });
+  if (!record) return null;
+  return openLogin(deps, {
+    id: record.payer.userId, accountRevision: Number(record.payer.accountRevision),
+    identity: { provider: "workos", subject: record.subject },
+    authentication: { sessionId: record.sessionId, tokenExpiresAt: Math.ceil(record.grantExpiresAt.getTime() / 1000) },
+  }, record.approval, record);
+}
+
+function sameSession(owner: Owner, record: Stored) {
+  return owner.id === record.payer.userId && owner.authentication.sessionId === record.sessionId &&
+    owner.identity.subject === record.subject && String(owner.accountRevision) === record.payer.accountRevision;
+}
+
+/** Recover a lost renewal acknowledgement without extending its lifetime or budget. */
+export async function currentRemoteAgentLogin(deps: Dependencies, owner: Owner, consentId: string) {
+  const record = await load(deps, { consentId });
+  if (!record || !sameSession(owner, record)) return null;
+  return openLogin(deps, owner, record.approval, record);
+}
+
+export async function renewRemoteAgentLogin(deps: Dependencies, owner: Owner, grantId: string) {
+  const record = await load(deps, { grantId });
+  if (!record || !sameSession(owner, record)) return null;
+  return openLogin(deps, owner, record.approval, record, true);
+}
+
+export async function revokeRemoteAgentLogin(deps: Dependencies, owner: Owner, consentId: string) {
+  if (!id.safeParse(consentId).success) return false;
+  return withSystemTx(deps.pool, async tx => (await tx.query(
+    "DELETE FROM remote_agent_consents WHERE id=$1 AND owner_user_id=$2", [consentId, owner.id])).rowCount === 1);
+}
+
+async function openLogin(deps: Dependencies, owner: Owner, input: unknown, record?: Stored, renew = false) {
   const parsed = approval.safeParse(input);
   if (!parsed.success) return null;
   const a = parsed.data;
+  if (renew && !a.remember) return null;
   const { id: userId, accountRevision, identity: { subject, provider }, authentication: { sessionId, tokenExpiresAt } } = owner;
   if (provider !== "workos" || !sessionId || !tokenExpiresAt || !cloudAgentModels(a.provider).includes(a.model)) return null;
   const now = deps.now ?? Date.now;
-  const expiresAt = Math.min(now() + 300_000, tokenExpiresAt * 1000);
+  const consentId = record?.id ?? randomUUID();
+  const grantId = record && !renew ? record.grantId : randomUUID();
+  const consentExpiry = record?.expiresAt.getTime() ?? now() + (a.remember ? DAY : 300_000);
+  if (consentExpiry <= now()) return null;
+  const expiresAt = record && !renew ? record.grantExpiresAt.getTime()
+    : Math.min(now() + 300_000, tokenExpiresAt * 1000, consentExpiry);
   const revoked = new AbortController();
   const remaining = Math.min(300_000, expiresAt - now());
   if (remaining <= 0) return null;
@@ -62,7 +124,11 @@ export async function approveRemoteAgentLogin(deps: Dependencies, owner: Owner, 
   // Deliberately omit the shared-login resolver. Only this person's selected connection is eligible.
   const vault = new CloudExecutionLogins(deps.pool, deps.keys);
   const authority = securityStreamAuthoritySql(sql`$2`, sql`'workos'`, sql`$9`, sql`$4`, sql`$3`, sql`$10`);
-  const check = (expected?: ExecutionPayer, open = false) => withSystemTx(deps.pool, async tx => {
+  // Renewal rotates the right to claim new work. A committed turn can finish
+  // under its original deadline while the same approval is still live.
+  const check = ({ expected, open = false, issuing = false, spent }: {
+    expected?: ExecutionPayer | undefined; open?: boolean; issuing?: boolean; spent?: string;
+  }) => withSystemTx(deps.pool, async tx => {
     const row = (await tx.query<ExecutionPayer & { models: string[]; all_models: boolean }>(`
       SELECT u.id AS "userId", u.auth_revision::text AS "accountRevision", m.authorization_revision::text AS "memberRevision",
         m.created_at::text AS "memberCreatedAt", c.models, c.all_models
@@ -74,12 +140,17 @@ export async function approveRemoteAgentLogin(deps: Dependencies, owner: Owner, 
       JOIN cloud_agent_credentials k ON k.id=c.credential_id AND k.owner_user_id=u.id AND k.revision=c.credential_revision
       JOIN cloud_agent_credential_versions v ON v.credential_id=k.id AND v.version=k.current_version
       WHERE m.org_id=$1 AND m.user_id=$2 AND ${authority.text}
+        AND ($11::uuid IS NULL OR EXISTS (SELECT 1 FROM remote_agent_consents consent
+          WHERE consent.id=$11 AND consent.expires_at>clock_timestamp()
+            AND ((consent.grant_id=$12 AND consent.grant_expires_at>clock_timestamp())
+              OR ($13::uuid=ANY(consent.spent) AND $14::timestamptz>clock_timestamp()))))
         AND u.staff_role IN ('developer','platform_owner')
         AND account_pro_user_live(u.id) AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
         AND c.credential_id=$6 AND c.credential_revision=$7 AND c.revision=$8
         AND k.revoked_at IS NULL AND coalesce(v.material_mode,'local')='local'
         AND (v.material_expires_at IS NULL OR v.material_expires_at>clock_timestamp()+interval '60 seconds')`,
-    [a.organizationId, userId, sessionId, accountRevision, a.provider, a.credentialId, a.credentialRevision, a.connectionRevision, subject, tokenExpiresAt])).rows[0];
+    [a.organizationId, userId, sessionId, accountRevision, a.provider, a.credentialId, a.credentialRevision, a.connectionRevision, subject,
+      tokenExpiresAt, issuing ? null : consentId, grantId, spent ?? null, new Date(expiresAt)])).rows[0];
     if (!row || !cloudAgentModelAllowed(a.provider, a.model, row.models, row.all_models)) return null;
     const selection = {
       version: 2, source: "personal", payer: expected ?? row, credentialId: a.credentialId,
@@ -90,32 +161,55 @@ export async function approveRemoteAgentLogin(deps: Dependencies, owner: Owner, 
     return { payer: row, material: login?.material };
   }, { consistentRead: true });
 
-  const selected = live() && await check().catch(() => null);
+  const selected = live() && await check({ expected: record?.payer, issuing: !record || renew }).catch(() => null);
   if (!selected || !live()) return null;
   const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: a.hostKey }, format: "jwk" });
-  const grantId = randomUUID();
-  const used = new Set<string>();
+  if (!record || renew) {
+    const written = await withSystemTx(deps.pool, async tx => {
+      if (record) {
+        return tx.query(`UPDATE remote_agent_consents SET grant_id=$3,grant_expires_at=$4,remaining=4
+          WHERE id=$1 AND grant_id=$2 AND expires_at>clock_timestamp() AND cardinality(spent)<64
+            AND (remaining=0 OR grant_expires_at<=$5)`,
+        [consentId, record.grantId, grantId, new Date(expiresAt), new Date(now())]);
+      }
+      await tx.query("DELETE FROM remote_agent_consents WHERE owner_user_id=$1 AND expires_at<=clock_timestamp()", [userId]);
+      return tx.query(`INSERT INTO remote_agent_consents
+        (id,owner_user_id,org_id,session_id,account_revision,member_revision,member_created_at,approval,expires_at,grant_id,grant_expires_at)
+        SELECT $1,$2,$3,id,$4,$5,$6,$7,$8,$9,$10 FROM auth_sessions
+        WHERE provider='workos' AND provider_session_id=$11 AND user_id=$2 AND status='active' AND revoked_at IS NULL`,
+      [consentId, userId, a.organizationId, accountRevision, selected.payer.memberRevision,
+        selected.payer.memberCreatedAt, a, new Date(consentExpiry), grantId, new Date(expiresAt), sessionId]);
+    });
+    if (!written.rowCount || !live()) return null;
+  }
   return Object.freeze({
-    id: grantId, expiresAt,
-    revoke() { revoked.abort(); },
+    id: grantId, consentId, expiresAt,
+    revoke() {
+      revoked.abort();
+      return revokeRemoteAgentLogin(deps, owner, consentId);
+    },
     async execute(value: unknown, signal?: AbortSignal): Promise<Result> {
       try {
         const t = turn.parse(value);
-        if (!live() || t.grantId !== grantId || used.size >= 4 || used.has(t.turnId) || signal?.aborted ||
+        if (!live() || t.grantId !== grantId || signal?.aborted ||
             scope.keyof().options.some(k => t[k] !== a[k]) ||
             !verify(null, signedBytes(t), key, Buffer.from(t.signature, "base64url"))) return { ok: false };
-        // Reserve before the first await. A lost response never makes a paid turn repeatable.
-        used.add(t.turnId);
+        // Commit the spend before provider I/O, even if the reply or this process is lost.
+        const claimed = await withSystemTx(deps.pool, tx => tx.query(`
+          UPDATE remote_agent_consents SET remaining=remaining-1,spent=array_append(spent,$3::uuid)
+          WHERE id=$1 AND grant_id=$2 AND grant_expires_at>clock_timestamp()
+            AND remaining>0 AND cardinality(spent)<64 AND NOT ($3=ANY(spent))`, [consentId, grantId, t.turnId]));
+        if (!claimed.rowCount || !live() || signal?.aborted) return { ok: false };
         const deadline = AbortSignal.timeout(Math.max(1, Math.min(90_000, expiresAt - now())));
         const stop = AbortSignal.any([lifetime, deadline, ...(signal ? [signal] : [])]);
-        const login = await check(selected.payer, true);
+        const login = await check({ expected: selected.payer, open: true, spent: t.turnId });
         if (!login?.material || !live() || stop.aborted) return { ok: false };
         const material = login.material;
         // Renewal belongs to the vault. No provider call needs its refresh token.
         if (material.kind === "codex-chatgpt") delete material.refreshToken;
         const secret = "apiKey" in material ? material.apiKey : material.accessToken;
         const reply = await deps.run({ material, model: t.model, prompt: t.prompt, signal: stop });
-        if (stop.aborted || !await check(selected.payer) || !live() || stop.aborted) return { ok: false };
+        if (stop.aborted || !await check({ expected: selected.payer, spent: t.turnId }) || !live() || stop.aborted) return { ok: false };
         const answer = text.parse(reply);
         if (secretForms(secret).some(form => answer.includes(form))) return { ok: false };
         return { ok: true, text: answer };
