@@ -43,12 +43,12 @@ import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
   Checkbox,
   IconButton,
-  Input,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Textarea,
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
 import { MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
@@ -196,8 +196,17 @@ export function QuestionCard({ request, onRespond }: QuestionCardProps) {
  * field. Any other question, MCP's URL and unsupported requests included,
  * keeps the question card. */
 function isMcpForm(request: QuestionRequest): boolean {
-  return Boolean(request.mcpForm) && request.toolCallId?.startsWith("mcp-elicitation:") === true &&
+  // Only buildMcpElicitationQuestion sets mcpForm. The tool-call id is not a
+  // test: Local Codex readdresses it to the durable row's id.
+  return Boolean(request.mcpForm) &&
     request.questions.length > 0 && request.questions.every((question) => question.mcpField);
+}
+
+/** A field's choices as the card offers them. An optional single choice keeps
+ * Skip, so a default it picked can be undone; elsewhere an empty optional
+ * field is skipped. */
+export function mcpFieldChoices(question: QuestionSpec): QuestionSpec["options"] {
+  return isMulti(question) ? question.options.filter((option) => option.id !== MCP_OPTIONAL_OMIT_ID) : question.options;
 }
 
 interface McpFieldValue {
@@ -233,6 +242,8 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const respondedRef = useRef(false);
   const armedAtRef = useRef(0);
+  const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
+  const ime = imeRef.current ??= createImeEnterGuard();
   const answers = questions.map((question) => mcpFieldAnswer(question, values[question.id] ?? { selected: [], text: "" }));
   const ready = answers.every((answer) => answer !== null);
   const skipRemainingMs = useSkipCountdown(request.expiresAt);
@@ -264,8 +275,9 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
   useEffect(() => {
     armedAtRef.current = performance.now() + KEYBOARD_ARM_MS;
   }, []);
-  // Enter in a field sends; Escape cancels. Keys aimed outside the card (the
-  // composer, another pane, an open menu) are theirs.
+  // Enter in a field sends (Shift+Enter is a new line, and the Enter that
+  // confirms an IME composition is the IME's); Escape cancels. Keys aimed
+  // outside the card (the composer, another pane, an open menu) are theirs.
   const actionsRef = useRef({ send, dismiss });
   actionsRef.current = { send, dismiss };
   useEffect(() => {
@@ -275,17 +287,18 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
       const active = document.activeElement;
       const inCard = !!active && !!rootRef.current?.contains(active);
       if (!inCard && active instanceof HTMLElement && active !== document.body && active !== document.documentElement) return;
+      if (inCard && ime.shouldIgnoreKeyDown(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         actionsRef.current.dismiss();
-      } else if (event.key === "Enter" && !event.shiftKey && active instanceof HTMLInputElement && active.type === "text" && inCard) {
+      } else if (event.key === "Enter" && !event.shiftKey && active instanceof HTMLTextAreaElement && inCard) {
         event.preventDefault();
         actionsRef.current.send();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [ime]);
 
   return (
     <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">
@@ -324,7 +337,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
           {questions.map((question) => {
             const label = question.mcpField!.label;
             const value = values[question.id] ?? { selected: [], text: "" };
-            const choices = question.options.filter((option) => option.id !== MCP_OPTIONAL_OMIT_ID);
+            const choices = mcpFieldChoices(question);
             const fieldId = `mcp-field-${request.questionId}-${question.id}`;
             return (
               <div key={question.id} data-question-mcp-field={question.id} className="flex min-w-0 items-start gap-3">
@@ -332,13 +345,17 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
                   {label}
                 </label>
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  {choices.length === 0 ? (
-                    <Input
+                  {choices.every((option) => option.id === MCP_OPTIONAL_OMIT_ID) ? (
+                    // A string may hold several lines: Shift+Enter adds one.
+                    <Textarea
                       id={fieldId}
-                      type="text"
+                      rows={1}
                       value={value.text}
                       spellCheck={false}
-                      className="max-w-80"
+                      className="min-h-7 max-h-32 max-w-80"
+                      onCompositionStart={ime.onCompositionStart}
+                      onCompositionEnd={ime.onCompositionEnd}
+                      onKeyUp={(event) => ime.onKeyUp(event.nativeEvent)}
                       onChange={(event) => set(question.id, { text: event.target.value })}
                     />
                   ) : isMulti(question) ? (

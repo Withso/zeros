@@ -2,10 +2,10 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { answerMcpElicitation, buildMcpElicitationQuestion } from "@zeros/protocol/mcp-elicitation";
+import { answerMcpElicitation, buildMcpElicitationQuestion, MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
 
 import type { QuestionRequest, QuestionResponse } from "../../../platform/bridge/agent-events";
-import { QuestionCard } from "../question-card";
+import { mcpFieldAnswer, mcpFieldChoices, QuestionCard } from "../question-card";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -49,8 +49,8 @@ function mount(request: QuestionRequest) {
   return { host, root, responses, button };
 }
 
-function type(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!;
   act(() => { setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
 }
 
@@ -66,7 +66,7 @@ it("shows an MCP server's form as the frame does: message, source, labelled fiel
   expect(text).not.toContain("Cancel");
   expect([...host.querySelectorAll("[data-question-footer] button")].map((element) => element.textContent)).toEqual(["Decline", "Send"]);
   expect(button("Send")?.disabled).toBe(true);
-  type(host.querySelector("input")!, "Design system v2");
+  type(host.querySelector("[data-question-mcp-field] textarea")!, "Design system v2");
   act(() => button("Send")!.click());
   expect(responses).toHaveLength(1);
   expect(answerMcpElicitation({ serverName: "Figma", requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } }, required: ["file"] } }, responses[0]!).response)
@@ -78,7 +78,7 @@ it("skips an empty optional field, and Decline and Escape decline and cancel", (
   const schema = { file: { type: "string", title: "File" }, note: { type: "string", title: "Note" } };
   const request = form(schema, ["file"]);
   const first = mount(request);
-  type(first.host.querySelector("input")!, "Roadmap");
+  type(first.host.querySelector("[data-question-mcp-field] textarea")!, "Roadmap");
   act(() => first.button("Send")!.click());
   expect(answerMcpElicitation({ requestedSchema: { type: "object", properties: schema, required: ["file"] } }, first.responses[0]!).response.content)
     .toEqual({ file: "Roadmap" });
@@ -103,6 +103,56 @@ it("keeps the question card for an MCP sign-in link and for every other question
     request: { serverName: "Figma", mode: "url", url: "https://figma.com/oauth", message: "Sign in" } });
   expect(url.mcpForm).toBeUndefined();
   expect(render(url)).toContain("Open figma.com");
-  const other = { ...form({ file: { type: "string", title: "File" } }), toolCallId: "tool-1" };
-  expect(render(other)).toContain("Type something");
+  const { mcpForm: _form, ...other } = { ...form({ file: { type: "string", title: "File" } }), toolCallId: "tool-1" };
+  expect(render(other as QuestionRequest)).toContain("Type something");
+});
+
+it("shows the form card when the engine addresses the form by its durable row id (Local Codex)", () => {
+  const request = { ...form({ file: { type: "string", title: "File" } }, ["file"]), toolCallId: "6f1c2d1e-durable-row" };
+  const { host, root } = mount(request);
+  expect(host.querySelector("[data-question-mcp-form]")).not.toBeNull();
+  expect(host.textContent).toContain("Asked during this turn · Figma");
+  act(() => root.unmount());
+});
+
+it("does not send the form on the Enter that confirms an IME composition", async () => {
+  vi.useFakeTimers();
+  const { host, root, responses } = mount(form({ file: { type: "string", title: "File" } }, ["file"]));
+  act(() => { vi.advanceTimersByTime(300); });
+  vi.useRealTimers();
+  const field = host.querySelector<HTMLTextAreaElement>("[data-question-mcp-field] textarea")!;
+  type(field, "日本");
+  field.focus();
+  act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true })); });
+  act(() => { field.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); });
+  expect(responses).toEqual([]);
+  await act(async () => { await new Promise((resolve) => requestAnimationFrame(resolve)); });
+  // A later Enter of its own sends.
+  act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(responses).toHaveLength(1);
+  act(() => root.unmount());
+});
+
+it("keeps a string field's lines, and Shift+Enter is not Send", () => {
+  vi.useFakeTimers();
+  const { host, root, responses } = mount(form({ note: { type: "string", title: "Note", default: "a\nb" } }, ["note"]));
+  act(() => { vi.advanceTimersByTime(300); });
+  vi.useRealTimers();
+  const field = host.querySelector<HTMLTextAreaElement>("[data-question-mcp-field] textarea")!;
+  expect(field.value).toBe("a\nb");
+  field.focus();
+  act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })); });
+  expect(responses).toEqual([]);
+  act(() => root.unmount());
+});
+
+it("lets an optional choice be skipped again after a default picked it", () => {
+  const request = form({ notify: { type: "boolean", title: "Notify", default: true } });
+  const question = request.questions[0]!;
+  expect(mcpFieldChoices(question).map((option) => option.id)).toContain(MCP_OPTIONAL_OMIT_ID);
+  const required = form({ notify: { type: "boolean", title: "Notify" } }, ["notify"]).questions[0]!;
+  expect(mcpFieldChoices(required).map((option) => option.id)).not.toContain(MCP_OPTIONAL_OMIT_ID);
+  const many = form({ tags: { type: "array", title: "Tags", items: { enum: ["a", "b"] } } }).questions[0]!;
+  expect(mcpFieldChoices(many).map((option) => option.id)).not.toContain(MCP_OPTIONAL_OMIT_ID);
+  expect(mcpFieldAnswer(question, { selected: [MCP_OPTIONAL_OMIT_ID], text: "" })).toEqual({ questionId: "notify", selectedOptionIds: [MCP_OPTIONAL_OMIT_ID] });
 });
