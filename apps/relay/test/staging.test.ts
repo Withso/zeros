@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { rehearsal, provision, stagingTarget } from "./staging-run";
 import { bundle, config, startStage } from "./staging-worker";
 import { localRuntime } from "./workerd";
@@ -85,6 +85,58 @@ it.skipIf(process.env.ZEROS_REHEARSE_RELAY !== "1")(
   },
   180_000,
 );
+
+it("checks only the named Worker and refuses any other endpoint or traffic source", async () => {
+  const { runStage } = await import("./staging-deploy");
+  const env = {
+    RELAY_STAGING_ACCOUNT_ID: "0".repeat(32),
+    RELAY_STAGING_API_TOKEN: "placeholder",
+  };
+  const name = "zeros-relay-staging";
+  const worker = {
+    name,
+    subdomain: { enabled: true, url: `https://${name}.test.workers.dev` },
+    references: { domains: [] as string[] },
+  };
+  const paths = new Map<string, unknown>([
+    [`workers/${name}`, worker],
+    [`scripts/${name}/settings`, { bindings: [] }],
+    [`scripts/${name}/routes`, []],
+    [`scripts/${name}/schedules`, { schedules: [] }],
+  ]);
+  const get = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    const path = String(url).split("/workers/").slice(1).join("/workers/");
+    if (!paths.has(path)) return new Response(null, { status: 403 });
+    return Response.json({ success: true, result: paths.get(path) });
+  });
+  onTestFinished(() => get.mockRestore());
+  const check = () => runStage("--preflight", env);
+  await expect(check()).resolves.toEqual({ ready: true });
+  expect(get).toHaveBeenCalledTimes(paths.size);
+  for (const url of [
+    "http://127.0.0.1:8000",
+    "https://other.test.workers.dev",
+    "",
+  ]) {
+    const original = worker.subdomain.url;
+    worker.subdomain.url = url;
+    await expect(check()).rejects.toThrow();
+    worker.subdomain.url = original;
+  }
+  for (const [key, bad] of [
+    [
+      `workers/${name}`,
+      { ...worker, references: { domains: ["test.invalid"] } },
+    ],
+    [`scripts/${name}/routes`, [{}]],
+    [`scripts/${name}/schedules`, { schedules: [{}] }],
+  ] as const) {
+    const original = paths.get(key);
+    paths.set(key, bad);
+    await expect(check()).rejects.toThrow();
+    paths.set(key, original);
+  }
+});
 
 it("keeps credentials out of the deployment package and refuses shared targets", async () => {
   const { checkTarget, credentials, runStage } =

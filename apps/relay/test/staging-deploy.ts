@@ -93,14 +93,35 @@ async function preflight(access: Access) {
     if (body.success !== true || !body.result) throw Error("preflight failed");
     return body.result;
   }
-  const { subdomain } = await get<{ subdomain: string }>("subdomain");
-  const worker = await get<{ subdomain?: { enabled?: boolean } }>(
-    "workers/" + name,
-  );
-  if (worker.subdomain?.enabled !== true)
+  // A per-Worker token cannot read the account-wide workers.dev subdomain.
+  const worker = await get<{
+    name: string;
+    subdomain?: { enabled?: boolean; url?: string };
+    references?: { domains?: unknown[] };
+  }>("workers/" + name);
+  const url = worker.subdomain?.url;
+  if (
+    worker.name !== name ||
+    worker.subdomain?.enabled !== true ||
+    !url?.startsWith("https://") ||
+    worker.references?.domains?.length !== 0
+  )
     throw Error("missing isolated endpoint");
-  checkTarget(await get<Settings>("scripts/" + name + "/settings"));
-  return stagingTarget("https://" + name + "." + subdomain + ".workers.dev");
+  const target = stagingTarget(url);
+  const script = "scripts/" + name;
+  checkTarget(await get<Settings>(script + "/settings"));
+  const routes = await get<unknown[]>(script + "/routes");
+  const { schedules } = await get<{ schedules: unknown[] }>(
+    script + "/schedules",
+  );
+  if (
+    !Array.isArray(routes) ||
+    routes.length ||
+    !Array.isArray(schedules) ||
+    schedules.length
+  )
+    throw Error("unexpected traffic source");
+  return target;
 }
 
 // No local credentials, Wrangler login state, inherited deploy target or
