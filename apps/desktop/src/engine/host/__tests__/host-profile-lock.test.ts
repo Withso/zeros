@@ -8,7 +8,7 @@ import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { hostProfileLayout } from "../profile";
 
 const repo = path.resolve(__dirname, "../../../../../..");
-const tsx = path.join(repo, "node_modules", ".bin", "tsx");
+const fixture = path.join(__dirname, "fixtures", "host-race-child.ts");
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -23,18 +23,7 @@ type RaceResult = { ok: boolean; message?: string; bootId?: string };
 /** A separate process that tries to own the profile, reports, and holds any
  * lock it took until the parent says release, so both attempts overlap. */
 function racer(root: string) {
-  const script = `
-    import { acquireHostProfileLock } from ${JSON.stringify(path.join(__dirname, "..", "profile-lock.ts"))};
-    import { hostProfileLayout } from ${JSON.stringify(path.join(__dirname, "..", "profile.ts"))};
-    try {
-      const own = acquireHostProfileLock(hostProfileLayout(${JSON.stringify(root)}));
-      process.stdout.write(JSON.stringify({ ok: true, bootId: own.bootId }) + "\\n");
-      process.stdin.once("data", () => { own.release(); process.exit(0); });
-    } catch (error) {
-      process.stdout.write(JSON.stringify({ ok: false, message: error.message }) + "\\n");
-      process.exit(0);
-    }`;
-  const child = spawn(tsx, ["--eval", script], { cwd: repo, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--import", "tsx", fixture, "lock", root], { cwd: repo, stdio: ["pipe", "pipe", "pipe"] });
   child.stdin.on("error", () => {});
   const exited = new Promise<void>(resolve => child.on("exit", () => resolve()));
   const reported = new Promise<RaceResult>((resolve, reject) => {
