@@ -144,6 +144,25 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     expect(w.run).toHaveBeenCalledTimes(2);
   });
 
+  it("finishes an admitted turn when a spent lease rotates, but refuses any new work under the old lease", async () => {
+    const w = await setup();
+    const first = (await w.approve({ ...w.approval, remember: true }))!;
+    for (let i = 0; i < 3; i++) expect((await first.execute(w.request(first.id))).ok).toBe(true);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    w.run.mockImplementationOnce(async () => { await gate; return "completed"; });
+    const signed = w.request(first.id);
+    const held = first.execute(signed);
+    await vi.waitFor(() => expect(w.run).toHaveBeenCalledTimes(4), { timeout: 5000 });
+    const next = await renewRemoteAgentLogin(w.deps, w.owner, first.id);
+    release();
+    expect(next).not.toBeNull();
+    expect(await held).toEqual({ ok: true, text: "completed" });
+    expect((await first.execute(w.request(first.id))).ok).toBe(false);
+    expect((await next!.execute(w.request(next!.id, { turnId: signed.turnId }))).ok).toBe(false);
+    expect(w.run).toHaveBeenCalledTimes(4);
+  });
+
   it("suppresses a reply if a different replica withdrew access while it ran", async () => {
     const w = await setup();
     const first = (await w.approve())!;

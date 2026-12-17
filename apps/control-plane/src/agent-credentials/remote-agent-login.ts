@@ -124,7 +124,11 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
   // Deliberately omit the shared-login resolver. Only this person's selected connection is eligible.
   const vault = new CloudExecutionLogins(deps.pool, deps.keys);
   const authority = securityStreamAuthoritySql(sql`$2`, sql`'workos'`, sql`$9`, sql`$4`, sql`$3`, sql`$10`);
-  const check = (expected?: ExecutionPayer, open = false, issued = true) => withSystemTx(deps.pool, async tx => {
+  // Renewal rotates the right to claim new work. A committed turn can finish
+  // under its original deadline while the same approval is still live.
+  const check = ({ expected, open = false, issuing = false, spent }: {
+    expected?: ExecutionPayer | undefined; open?: boolean; issuing?: boolean; spent?: string;
+  }) => withSystemTx(deps.pool, async tx => {
     const row = (await tx.query<ExecutionPayer & { models: string[]; all_models: boolean }>(`
       SELECT u.id AS "userId", u.auth_revision::text AS "accountRevision", m.authorization_revision::text AS "memberRevision",
         m.created_at::text AS "memberCreatedAt", c.models, c.all_models
@@ -137,13 +141,16 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
       JOIN cloud_agent_credential_versions v ON v.credential_id=k.id AND v.version=k.current_version
       WHERE m.org_id=$1 AND m.user_id=$2 AND ${authority.text}
         AND ($11::uuid IS NULL OR EXISTS (SELECT 1 FROM remote_agent_consents consent
-          WHERE consent.id=$11 AND consent.grant_id=$12 AND consent.grant_expires_at>clock_timestamp()))
+          WHERE consent.id=$11 AND consent.expires_at>clock_timestamp()
+            AND ((consent.grant_id=$12 AND consent.grant_expires_at>clock_timestamp())
+              OR ($13::uuid=ANY(consent.spent) AND $14::timestamptz>clock_timestamp()))))
         AND u.staff_role IN ('developer','platform_owner')
         AND account_pro_user_live(u.id) AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
         AND c.credential_id=$6 AND c.credential_revision=$7 AND c.revision=$8
         AND k.revoked_at IS NULL AND coalesce(v.material_mode,'local')='local'
         AND (v.material_expires_at IS NULL OR v.material_expires_at>clock_timestamp()+interval '60 seconds')`,
-    [a.organizationId, userId, sessionId, accountRevision, a.provider, a.credentialId, a.credentialRevision, a.connectionRevision, subject, tokenExpiresAt, issued ? consentId : null, grantId])).rows[0];
+    [a.organizationId, userId, sessionId, accountRevision, a.provider, a.credentialId, a.credentialRevision, a.connectionRevision, subject,
+      tokenExpiresAt, issuing ? null : consentId, grantId, spent ?? null, new Date(expiresAt)])).rows[0];
     if (!row || !cloudAgentModelAllowed(a.provider, a.model, row.models, row.all_models)) return null;
     const selection = {
       version: 2, source: "personal", payer: expected ?? row, credentialId: a.credentialId,
@@ -154,7 +161,7 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
     return { payer: row, material: login?.material };
   }, { consistentRead: true });
 
-  const selected = live() && await check(record?.payer, false, !!record && !renew).catch(() => null);
+  const selected = live() && await check({ expected: record?.payer, issuing: !record || renew }).catch(() => null);
   if (!selected || !live()) return null;
   const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: a.hostKey }, format: "jwk" });
   if (!record || renew) {
@@ -195,14 +202,14 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
         if (!claimed.rowCount || !live() || signal?.aborted) return { ok: false };
         const deadline = AbortSignal.timeout(Math.max(1, Math.min(90_000, expiresAt - now())));
         const stop = AbortSignal.any([lifetime, deadline, ...(signal ? [signal] : [])]);
-        const login = await check(selected.payer, true);
+        const login = await check({ expected: selected.payer, open: true, spent: t.turnId });
         if (!login?.material || !live() || stop.aborted) return { ok: false };
         const material = login.material;
         // Renewal belongs to the vault. No provider call needs its refresh token.
         if (material.kind === "codex-chatgpt") delete material.refreshToken;
         const secret = "apiKey" in material ? material.apiKey : material.accessToken;
         const reply = await deps.run({ material, model: t.model, prompt: t.prompt, signal: stop });
-        if (stop.aborted || !await check(selected.payer) || !live() || stop.aborted) return { ok: false };
+        if (stop.aborted || !await check({ expected: selected.payer, spent: t.turnId }) || !live() || stop.aborted) return { ok: false };
         const answer = text.parse(reply);
         if (secretForms(secret).some(form => answer.includes(form))) return { ok: false };
         return { ok: true, text: answer };

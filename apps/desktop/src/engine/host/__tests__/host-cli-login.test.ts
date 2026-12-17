@@ -41,3 +41,16 @@ it.skipIf(process.platform === "win32")("distinguishes signed out, invalid outpu
   expect(await discoverHostCliLogin({ ...fixture("echo 'Not logged in' >&2; exit 1"), provider: "codex" })).toMatchObject({ status: "signed-out" });
   expect(await discoverHostCliLogin({ ...fixture("exit 1"), provider: "codex" })).toMatchObject({ status: "unverified" });
 });
+
+it.skipIf(process.platform === "win32")("runs an npm launcher with the trusted Node directory but no caller PATH", async () => {
+  const target = fixture("");
+  writeFileSync(target.executable, `#!/usr/bin/env node
+    const { dirname } = require("node:path");
+    if (process.argv.slice(2).join(" ") !== "login status" ||
+        !process.env.PATH.split(":").includes(dirname(process.execPath)) ||
+        process.env.PATH.includes("untrusted")) process.exit(3);
+  `);
+  vi.stubEnv("PATH", "/untrusted");
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  expect(await discoverHostCliLogin({ ...target, provider: "codex" })).toMatchObject({ status: "signed-in" });
+});
