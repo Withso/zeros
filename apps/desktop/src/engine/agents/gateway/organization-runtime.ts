@@ -167,7 +167,7 @@ export class OrganizationMcpRuntime {
         // The agent starts a command server itself, so Zeros can't hold or
         // hide one of its calls here yet: rather than run tools set to Off
         // or Ask, this chat goes without that server.
-        if (stdioRulesUnenforceable(server.tool_permissions)) {
+        if (stdioRulesUnenforceable(server.tool_permissions) || stdioRulesUnenforceable(server.member_tool_permissions)) {
           console.warn(`[mcp] "${server.name}" has tool rules this computer can't apply to a command server yet; starting without it.`);
           continue;
         }
@@ -184,10 +184,13 @@ export class OrganizationMcpRuntime {
         });
       } else {
         const toolPermissions = gatewayToolPermissionsFromCloud(server.tool_permissions);
+        // U9: the person's own rules for this server, applied beside the admin's.
+        const memberToolPermissions = gatewayToolPermissionsFromCloud(server.member_tool_permissions);
         backends.push({ name: server.name, transport: server.transport, url: server.url,
           auth: server.auth === "oauth" ? "oauth" : "header", source: "user",
           disabledTools: server.disabled_tools,
           ...(toolPermissions ? { toolPermissions } : {}),
+          ...(memberToolPermissions ? { memberToolPermissions } : {}),
           authorizationKey: JSON.stringify([generation, resolved.accountId, admission.id, createHash("sha256").update(JSON.stringify(server)).digest("hex")]),
           authorization: async (force, signal) => {
             if (!current()) throw new Error("The MCP account or workspace changed. Reopen the session.");

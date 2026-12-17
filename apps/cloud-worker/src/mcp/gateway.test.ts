@@ -614,6 +614,21 @@ describe("worker MCP gateway tool permissions (B16)", () => {
     expect(approve).toHaveBeenCalledTimes(1);
   });
 
+  it("applies a member's own rules beside the admin's, the stricter mode winning for each tool (U9)", async () => {
+    const remote = await annotated(), approve = vi.fn<NonNullable<ConstructorParameters<typeof McpGateway>[0]["approve"]>>(async () => "allow");
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    // The admin allows everything but asks before `write`; the member asks before reading and turns `plain` off.
+    // Their Allow for `write` can't loosen the admin's Ask.
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, tools: { write: "ask" } },
+      member_tool_permissions: { v: 1, defaults: { read_only: "ask" }, tools: { plain: "off", write: "allow" } } }]);
+    const client = await connect(gateway, randomUUID());
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["read", "write"]);
+    expect(text(await client.callTool({ name: "read" }))).toBe("read");
+    expect(text(await client.callTool({ name: "write" }))).toBe("write");
+    expect(approve.mock.calls.map(([, request]) => request.tool)).toEqual(["read", "write"]);
+    await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
+  });
+
   it("treats a tool it has not listed by the stricter group default", async () => {
     const remote = await annotated(), approve = vi.fn(async () => "deny" as const);
     const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());

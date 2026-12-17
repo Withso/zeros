@@ -52,6 +52,18 @@ describe("organisation MCP admission on Local", () => {
     expect(servers.map(server => server.name)).toEqual(["zeros-gateway"]);
     await runtime.reset();
   });
+  it("gives the gateway the member's own rules beside the admin's, and leaves out a command server with rules of theirs it can't apply (U9)", async () => {
+    const { runtime, backends } = setup([
+      { id: one, name: "linear", transport: "http", url: "https://example.test/mcp", auth: "oauth",
+        tool_permissions: { v: 1, defaults: { changes: "ask" } }, member_tool_permissions: { v: 1, defaults: { read_only: "ask" }, tools: { delete_issue: "off" } } },
+      { id: two, name: "files", transport: "stdio", command: "node", member_tool_permissions: { v: 1, tools: { write_file: "off" } } },
+    ]);
+    const servers = await runtime.resolve("workspace", {});
+    expect(backends()[0]!.toolPermissions).toEqual({ defaults: { write: "ask" } });
+    expect(backends()[0]!.memberToolPermissions).toEqual({ defaults: { read: "ask" }, tools: { delete_issue: "off" } });
+    expect(servers.map(server => server.name)).toEqual(["zeros-gateway"]);
+    await runtime.reset();
+  });
   it("delivers both servers of a both-run pair, even at one endpoint, each signing in as itself", async () => {
     const { runtime, host, backends } = setup([
       { id: one, name: "linear", transport: "http", url: "https://example.test/mcp", auth: "oauth" },

@@ -219,6 +219,9 @@ export interface GatewayBackend {
   /** Off, Ask and Allow per tool and per group (gateway/tool-permissions.ts).
    *  Off hides a tool; Ask waits for the person in the calling chat. */
   toolPermissions?: GatewayToolPermissions;
+  /** An organization server: the person's own rules (U9), applied beside
+   *  `toolPermissions`, the stricter mode winning for each tool. */
+  memberToolPermissions?: GatewayToolPermissions;
   /** The zeros.db row of a This computer server, so "Always allow" can be saved. */
   storeId?: string;
   source: SettingsLayerName;
