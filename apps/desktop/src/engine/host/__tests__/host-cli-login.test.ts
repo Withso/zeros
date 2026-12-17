@@ -1,8 +1,11 @@
+import { execFile } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { discoverHostCliLogin } from "../host-cli-login";
+
+vi.mock("node:child_process", { spy: true });
 
 function fixture(body: string) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-login-"));
@@ -53,4 +56,82 @@ it.skipIf(process.platform === "win32")("runs an npm launcher with the trusted N
   vi.stubEnv("PATH", "/untrusted");
   onTestFinished(() => { vi.unstubAllEnvs(); });
   expect(await discoverHostCliLogin({ ...target, provider: "codex" })).toMatchObject({ status: "signed-in" });
+});
+
+it.skipIf(process.platform === "win32")("checks Antigravity usage only on versions that cannot treat it as a prompt", async () => {
+  const target = fixture(`
+    test "$*" = "usage --json" || exit 3
+    echo '{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"private","buckets":[]}]}}}'
+  `);
+  const input = { ...target, provider: "antigravity" as const };
+  for (const version of ["1.5.21", "unknown", ""]) {
+    expect(await discoverHostCliLogin({ ...input, version })).toMatchObject({ status: "unavailable" });
+  }
+  expect(await discoverHostCliLogin({ ...input, version: "1.5.23" })).toEqual({ provider: "antigravity", status: "signed-in" });
+  expect(execFile).toHaveBeenLastCalledWith(target.executable, ["usage", "--json"],
+    expect.objectContaining({ timeout: 30_000, maxBuffer: 256 * 1024 }), expect.any(Function));
+  for (const [body, status] of [
+    ["echo 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.' >&2; exit 1", "signed-out"],
+    ["echo 'service unavailable' >&2; exit 1", "unverified"],
+    [`echo '{"status":"SUCCESS","num_turns":1}'`, "unverified"],
+  ] as const) {
+    expect(await discoverHostCliLogin({ ...fixture(body), provider: "antigravity", version: "1.5.32" })).toMatchObject({ status });
+  }
+});
+
+it.skipIf(process.platform === "win32")("reports saved OpenCode connections without exporting them or claiming a live login", async () => {
+  const { openCodeRuntime } = await import("../../agents/adapters/opencode/runtime");
+  const active = [{ id: "openai", name: "Private", connections: [{ type: "credential", id: "id", label: "private", method: "key" }] }];
+  for (const [response, status] of [[active, "configured"], [[], "not-configured"], [[{}], "unverified"],
+    [[{ connections: [{ type: "unknown" }] }], "unverified"]] as const) {
+    const target = fixture(`
+      test "$*" = "auth list --format json --standalone" || exit 3
+      test "$OPENCODE_DISABLE_MODELS_FETCH$OPENCODE_DISABLE_AUTOUPDATE$OPENCODE_DISABLE_DEFAULT_PLUGINS" = "111" || exit 3
+      test -z "$OPENCODE_SERVER_PASSWORD$OPENAI_API_KEY" || exit 3
+      echo '${JSON.stringify(response)}'
+    `);
+    const input = { ...target, provider: "opencode" as const };
+    expect(await discoverHostCliLogin({ ...input, version: "0.0.1" })).toMatchObject({ status: "unavailable" });
+    expect(await discoverHostCliLogin({ ...input, version: openCodeRuntime.version })).toEqual({ provider: "opencode", status });
+  }
+});
+
+it("uses only the selected Cursor SDK store and returns no identity or credential fields", async () => {
+  const { discoverHostCursorLogin } = await import("../host-cli-login");
+  const { InMemoryCredentialStore } = await import("@cursor/sdk");
+  const store = new InMemoryCredentialStore();
+  const other = new InMemoryCredentialStore();
+  const record = { version: 1 as const, backendUrl: "https://api2.cursor.sh", apiKey: "synthetic-test-only", createdAtMs: Date.now() };
+  await store.save(record);
+  expect(await discoverHostCursorLogin(store)).toEqual({ provider: "cursor", status: "configured" });
+  expect(await discoverHostCursorLogin(other)).toEqual({ provider: "cursor", status: "not-configured" });
+  await store.save({ ...record, apiKeyExpiresAtMs: 1 });
+  expect(await discoverHostCursorLogin(store)).toEqual({ provider: "cursor", status: "not-configured" });
+  const read = vi.spyOn(store, "load").mockRejectedValue(new Error("private"));
+  expect(await discoverHostCursorLogin(store, AbortSignal.abort())).toEqual({ provider: "cursor", status: "unverified" });
+  expect(read).not.toHaveBeenCalled();
+  expect(await discoverHostCursorLogin(store)).toEqual({ provider: "cursor", status: "unverified" });
+});
+
+it("ends a held Cursor probe on cancellation without returning a late account", async () => {
+  const { discoverHostCursorLogin } = await import("../host-cli-login");
+  const { InMemoryCredentialStore } = await import("@cursor/sdk");
+  const store = new InMemoryCredentialStore();
+  await store.save({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "synthetic-test-only", createdAtMs: Date.now() });
+  const load = store.load.bind(store);
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const called = vi.spyOn(store, "load").mockImplementationOnce(async () => {
+    await gate;
+    return load();
+  });
+  const abort = new AbortController();
+  const check = discoverHostCursorLogin(store, abort.signal);
+  try {
+    await vi.waitFor(() => expect(called).toHaveBeenCalledOnce());
+    abort.abort();
+    expect(await check).toEqual({ provider: "cursor", status: "unverified" });
+  } finally {
+    release();
+  }
 });
