@@ -894,7 +894,7 @@ describe("the Archived toast", () => {
   it("offers Undo after a manual archive, which restores the archived row and reopens the open workspace", async () => {
     const reopenTabs = vi.fn();
     const openWorkspace = vi.fn(() => true);
-    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace });
+    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace, leaveSettings: () => false });
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
     vi.mocked(workspaceRestore).mockResolvedValueOnce(restored());
     await archiveWorkspaceWithFeedback(target, dispatch);
@@ -912,7 +912,7 @@ describe("the Archived toast", () => {
 
   it("offers Undo without a tab and leaves the view where it is for a workspace that was not open", async () => {
     const openWorkspace = vi.fn(() => true);
-    registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, openWorkspace });
+    registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, openWorkspace, leaveSettings: () => false });
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result(left));
     vi.mocked(workspaceRestore).mockResolvedValueOnce({ ...restored(), workspace: left });
     await archiveWorkspaceWithFeedback(left, dispatch);
