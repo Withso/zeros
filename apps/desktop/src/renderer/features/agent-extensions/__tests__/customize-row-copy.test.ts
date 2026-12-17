@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { importOfferText, memberUseLocked, removedToastText, rowStatusText } from "../customize/customize-redesign";
+import { importOfferText, memberUseLocked, removedToastText, rowDot, rowStatusText, showGatewayError } from "../customize/customize-redesign";
+import { GATEWAY_PAUSED } from "../customize/mcp-view-sources";
 import { attentionText, statusPill } from "../customize/mcp-drawer-model";
 import { statusLine } from "../customize/mcp-server-drawer";
 import type { McpConnectionView } from "../mcp-connection-view";
@@ -104,5 +105,32 @@ describe("row and drawer copy (Cust-MCP-Signin #3, Set-Prop-customize-mcp)", () 
     expect(removedToastText({ server, storage: "local" }, "Acme")).toBe("Linear removed from this computer");
     expect(removedToastText({ server, storage: "local", repoRoot: "/src/app" }, "Acme")).toBe("Linear removed from this checkout");
     expect(removedToastText({ server: { name: "my-tool", command: "npx" }, storage: "local" }, null)).toBe("my-tool removed from this computer");
+  });
+});
+
+describe("the status dot before every row's status (G1)", () => {
+  it("is grey for a quiet row, found or inherited, and toned for the rest", () => {
+    // Off, From Cursor, Needs connection, Starts with each chat: grey (Cust-MCP-Scope #2, Cust-MCP-Repos #3).
+    expect(rowDot(row(view("neutral")))).toBe("bg-fg3");
+    const found: Parameters<typeof rowDot>[0] & { storage: string } = { ...row(view("neutral")), storage: "found" };
+    expect(rowDot(found)).toBe("bg-fg3");
+    expect(rowDot(row(view("success")))).toBe("bg-green-text");
+    expect(rowDot(row(view("warning")))).toBe("bg-yellow-text");
+    expect(rowDot(row(view("error")))).toBe("bg-red-text");
+  });
+
+  it("is amber while a sign-in waits or the gateway is paused, and grey on saved settings", () => {
+    expect(rowDot(row(view("neutral")), { waiting: true })).toBe("bg-yellow-text");
+    expect(rowDot({ ...row(GATEWAY_PAUSED), status: GATEWAY_PAUSED })).toBe("bg-yellow-text");
+    expect(rowDot(row(view("success")), { saved: true })).toBe("bg-fg3");
+  });
+});
+
+describe("the gateway error row (Cust-MCP-Page-states #3)", () => {
+  it("shows in This computer whenever the engine reports one, even with only command servers", () => {
+    expect(showGatewayError("local", "listen EADDRINUSE")).toBe(true);
+    expect(showGatewayError("local", null)).toBe(false);
+    expect(showGatewayError("user", "listen EADDRINUSE")).toBe(false);
+    expect(showGatewayError("repo:1", "listen EADDRINUSE")).toBe(false);
   });
 });

@@ -23,6 +23,7 @@ const fixture = vi.hoisted(() => ({
   saved: [] as unknown[],
   choices: [] as unknown[][],
   failRequired: false,
+  usedIn: null as null | ((...args: unknown[]) => Promise<unknown>),
   removal: null as null | { removedAt: string; removedBy: { you: boolean; name: string | null } | null },
   removalReads: [] as unknown[][],
 }));
@@ -70,7 +71,7 @@ vi.mock("../mcp-cloud-api", async () => {
       return fixture.removal;
     },
     setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
-    setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return {}; },
+    setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return fixture.usedIn ? fixture.usedIn(...args) : {}; },
     setCloudMcpRequired: async (...args: unknown[]) => {
       fixture.choices.push(["required", ...args]);
       if (fixture.failRequired) throw new Error("Couldn’t reach Zeros.");
@@ -115,6 +116,7 @@ beforeEach(() => {
   fixture.saved = [];
   fixture.choices = [];
   fixture.failRequired = false;
+  fixture.usedIn = null;
   fixture.recovery = null;
   fixture.removal = null;
   fixture.removalReads = [];
@@ -170,7 +172,8 @@ describe("cloud MCP failure recovery in the redesign", () => {
     await render();
     await render();
     const empty = host.querySelector("[data-customize-empty]")!;
-    expect(empty.textContent).toBe(share ? "Acme hasn’t shared any servers yet.Share a server" : "Acme hasn’t shared any servers yet.");
+        // No period, as the frame has it (Cust-MCP-Scope #5).
+    expect(empty.textContent).toBe(share ? "Acme hasn’t shared any servers yetShare a server" : "Acme hasn’t shared any servers yet");
     // Only the empty card offers Share a server, for an admin only.
     expect([...host.querySelectorAll("button")].filter((button) => button.textContent === "Share a server")).toHaveLength(share ? 1 : 0);
     // An empty organization shows only its empty card (Cust-MCP-Scope #5).
@@ -186,11 +189,13 @@ describe("cloud MCP failure recovery in the redesign", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://notion.example/mcp");
-    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    // Share has no Name: the server is named for its address (Cust-MCP-Edit-flows #2).
+    expect(dialog.querySelector("input[placeholder='e.g. context7']")).toBeNull();
     await act(async () => [...dialog.querySelectorAll("label")].find((label) => label.textContent?.includes("Members can turn it off"))!.click());
     await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
     await flush();
     expect(fixture.saved).toEqual([expect.objectContaining({ owner: "organization", repository: null })]);
+    expect(JSON.stringify(fixture.saved[0])).toContain('"name":"notion"');
     const id = (fixture.saved[0] as { id: string }).id;
     expect(fixture.choices).toContainEqual(["required", KEY, id, true]);
   });
@@ -212,7 +217,8 @@ describe("cloud MCP failure recovery in the redesign", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://notion.example/mcp");
-    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    // Share has no Name: the server is named for its address (Cust-MCP-Edit-flows #2).
+    expect(dialog.querySelector("input[placeholder='e.g. context7']")).toBeNull();
     await act(async () => [...dialog.querySelectorAll("label")].find((label) => label.textContent?.includes("Members can turn it off"))!.click());
     const before = reads;
     const { toast } = await import("../../../shared/ui/primitives/elements");
@@ -222,6 +228,45 @@ describe("cloud MCP failure recovery in the redesign", () => {
     expect(fixture.saved).toHaveLength(1);
     expect(reads).toBeGreaterThan(before);
     expect(error).toHaveBeenCalledExactlyOnceWith("Shared, but members can still turn it off. Try again in its drawer.");
+  });
+
+  it("reads the list again only once every Used in exclusion has settled, even when one fails", async () => {
+    fixture.role = "admin";
+    fixture.rows = [];
+    fixture.repositories = async () => [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }];
+    let reads = 0;
+    fixture.readCloudMcp = async () => { reads++; return fixture.rows; };
+    let settleWeb: () => void = () => {};
+    fixture.usedIn = (_key, _id, repository) => repository === "acme/app"
+      ? Promise.reject(new Error("Couldn’t reach Zeros."))
+      : new Promise((resolve) => { settleWeb = () => resolve({}); });
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await render();
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => {
+      const input = dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://notion.example/mcp");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => dialog.querySelector<HTMLButtonElement>("button[aria-label^='Used in']")!.click());
+    await flush();
+    for (const repository of ["acme/app", "acme/web"]) {
+      await act(async () => [...document.querySelectorAll<HTMLElement>("[data-mcp-share-used-in] label")].find((node) => node.textContent === repository)!.click());
+    }
+    const { toast } = await import("../../../shared/ui/primitives/elements");
+    const error = vi.spyOn(toast, "error");
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
+    await flush();
+    expect(fixture.choices.filter((choice) => choice[0] === "used-in").map((choice) => choice[3])).toEqual(["acme/app", "acme/web"]);
+    const beforeSettled = reads;
+    await act(async () => settleWeb());
+    await flush();
+    // The reconciling read comes after the last response, so it can't be overwritten by it.
+    expect(reads).toBeGreaterThan(beforeSettled);
+    expect(error).toHaveBeenCalledExactlyOnceWith("Shared, but in every repository. Choose them again in its drawer.");
   });
 
   it("keeps the request while a retained list refreshes, and opens the server the refresh finds", async () => {
@@ -501,6 +546,49 @@ describe("member choices and repository views in the redesign", () => {
     const switches = [...host.querySelectorAll<HTMLButtonElement>("[aria-label='Servers'] [role='switch']")];
     expect(switches.map((node) => [node.getAttribute("aria-label"), node.disabled])).toEqual([["Use notion", true], ["Use sentry", true]]);
     expect(host.querySelector("[data-customize-add-row]")).toBeNull();
+  });
+
+  it.each([[18, "18 tools"], [0, "0 tools"]])("lists a shared server waiting for your own sign-in in Needs attention and in Servers (Cust-MCP-Scope #3, %i tools)", async (toolCount, tools) => {
+    fixture.rows = fixture.rows.map((row) => (row as { id: string }).id === SERVER
+      ? { ...(row as object), config: { name: "vercel", transport: "http", url: "https://vercel.example/mcp", auth: "oauth" }, oauth: { status: "needs-auth" },
+        lastCheck: { status: "connected", toolCount, checkedAt: "2026-01-01T00:00:00Z" } } : row);
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await flush();
+    const names = (section: string) => [...host.querySelectorAll(`[aria-label='${section}'] button[aria-haspopup='dialog']`)]
+      .map((row) => `${row.querySelector("[data-customize-row-name]")?.textContent} · ${row.querySelector(".text-3xxs .truncate")?.textContent}`);
+    expect(names("Needs attention")).toEqual(["vercel · Sign in with your account"]);
+    expect(names("Servers")).toEqual([`vercel · ${tools}`, "sentry · Needs connection"]);
+  });
+
+  it("offline keeps Add server, and greys the rows it lists on saved settings (Cust-MCP-Page-states #2)", async () => {
+    setSetting(`customize:view:${ORG}`, "user");
+    await render();
+    await flush();
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    await act(async () => window.dispatchEvent(new Event("offline")));
+    await flush();
+    const add = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Add server")!;
+    expect(add.disabled).toBe(false);
+    const row = host.querySelector("[aria-label='Servers'] button[aria-haspopup='dialog']")!;
+    expect(row.textContent).toContain("Offline · using saved settings");
+    expect(row.querySelector("[data-customize-row-name]")!.className).toContain("text-fg3");
+    // Add opens, but a Zeros server isn't written while the list is on saved settings.
+    const { toast } = await import("../../../shared/ui/primitives/elements");
+    const error = vi.spyOn(toast, "error");
+    await act(async () => add.click());
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Custom server"))!.click());
+    const type = async (input: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://docs.example/mcp");
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "docs");
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Add and sign in")!.click());
+    await flush();
+    expect(fixture.saved).toEqual([]);
+    expect(error).toHaveBeenCalledWith("Offline · using saved settings. Tick This computer only to add it here.");
   });
 
   it("an admin changes where a shared server is used, through the chosen GitHub placement", async () => {
