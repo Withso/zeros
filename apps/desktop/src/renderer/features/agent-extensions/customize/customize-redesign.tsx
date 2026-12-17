@@ -45,7 +45,6 @@ import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../
 import { addCloudMcpAccount, cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, removeCloudMcpAccount, setCloudMcpRequired, setCloudMcpUsedIn, signOutCloudMcpAccount, updateCloudMcpAccount } from "../mcp-cloud-api";
 import type { McpAccountsActions } from "./mcp-accounts-section";
 import { GithubConnectionRequiredError } from "../github-connection-error";
-import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
 import { asString, isEnabled, transportOf, withToggled, withToolDisabled, type Draft, type RawServer } from "../mcp-server-model";
 import {
@@ -122,6 +121,7 @@ import {
   shareCloudServer,
   writeLocalServer,
   type McpRow,
+  checkedRow as checkedRowOf,
 } from "./mcp-view-sources";
 import { requestUserSettingsSection } from "../../settings/settings-navigation";
 import { useWorkspaceStore } from "../../../state/workspace-store";
@@ -1115,10 +1115,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const noBrowserHere = !!signIn.headless && !!openRow && signIn.signingIn === openRow.key && opened?.kind === "server";
   // A finished check is the open server's status, as in today's editor;
   // sign-in servers keep their account status.
-  const checkedRow = openRow && lastCheck && openRow.server.auth !== "oauth" && (cloudToolsKey || localCheckable) ? (() => {
-    const status = mcpConnectionView(openRow.server, lastCheck);
-    return { ...openRow, status, tone: status.tone, ...(lastCheck.toolCount !== undefined ? { toolCount: lastCheck.toolCount } : {}) };
-  })() : null;
+  const checkedRow = openRow && lastCheck && openRow.server.auth !== "oauth" && (cloudToolsKey || localCheckable) ? checkedRowOf(openRow, lastCheck) : null;
 
   // ── Logos: rendered from the device cache, resolved quietly. Servers the
   // gateway connects wait for its status so their reported icons are tried
@@ -1410,7 +1407,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 </h2>
                 <p className="text-fg3 m-0 text-xs leading-4.5">{viewDescription(view, organizationName)}</p>
                 </div>
-                {canAdd && !orgEmpty ? (
+                {/* Lost access to a GitHub repository: nothing can be added there (Cust-MCP-Repo-view #5); its checkout still takes one. */}
+                {canAdd && !orgEmpty && !(lostAccess && githubRepo) ? (
                   // Offline keeps Add: This computer still takes a server (Cust-MCP-Page-states #2).
                   <Button ref={addButton} variant="primary" className="shrink-0" disabled={busy}
                     onClick={() => openAdd()}>

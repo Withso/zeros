@@ -378,6 +378,8 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
     expect(group("Only in this repository")).not.toBeNull();
     // Nothing else runs there in cloud chats now (Cust-MCP-Repo-view #5).
     expect(group("From your views")).toBeNull();
+    // Nothing can be added there either.
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(false);
   });
 
   it("says nothing while the repository is still listed", async () => {
@@ -392,6 +394,8 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
     expect(host.querySelector("[data-customize-lost-access]")!.textContent).toContain("You no longer have access to acme/app on GitHub");
+    // The checkout on this Mac still takes a server.
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(true);
   });
 });
 
