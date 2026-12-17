@@ -31,7 +31,7 @@ it.each(["codex", "cursor"] as const)("gives a %s execution the workspace tools 
   const client = new Client({ name: "fixture-agent", version: "1" });
   cleanups.push(() => client.close());
   await client.connect(new StreamableHTTPClientTransport(new URL(tools.url), { requestInit: { headers: tools.headers } }));
-  expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(["GetTerminalOutput", "GetWorkspaceDiff"]);
+  expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(["GetTerminalOutput", "GetWorkspaceDiff", "artifact_present", "visualize_compile", "visualize_create", "visualize_present"]);
   expect((await client.callTool({ name: "code_review_list", arguments: {} })).isError).toBe(true);
   const diff = await client.callTool({ name: "GetWorkspaceDiff", arguments: {} }) as { content: Array<{ text: string }> };
   expect(diff.content[0].text).toContain("+changed by agent");

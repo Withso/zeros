@@ -6,6 +6,8 @@
   "description": "Shared Zeros bridge protocol \u2014 wire types, Zod schemas, protocol versioning, crypto seams, and transport-agnostic runtime primitives consumed across desktop renderer, Electron, and engine process boundaries.",
   "type": "module",
   "exports": {
+    "./visualize": "./src/visualize.ts",
+    "./visualize-tools": "./src/visualize-tools.ts",
     "./mcp-secrets": "./src/mcp-secrets.ts",
     "./mcp-secret-forms": "./src/mcp-secret-forms.ts",
     "./mcp-server-logs": "./src/mcp-server-logs.ts",

@@ -285,7 +285,7 @@ describe("cloud private review comments", () => {
     const client = new Client({ name: "cloud-review-fixture", version: "1" });
     cleanups.push(() => client.close());
     await client.connect(new StreamableHTTPClientTransport(new URL(registration!.url), { requestInit: { headers: registration!.headers } }));
-    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["GetTerminalOutput", "GetWorkspaceDiff", "code_review_list", "code_review_create", "code_review_reply", "code_review_set_resolved"]);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["GetTerminalOutput", "GetWorkspaceDiff", "visualize_create", "visualize_compile", "visualize_present", "artifact_present", "code_review_list", "code_review_create", "code_review_reply", "code_review_set_resolved"]);
     const read = await client.callTool({ name: "code_review_list", arguments: {} });
     expect(read.content).toEqual([{ type: "text", text: expect.stringContaining(input.body) }]);
     const replied = await client.callTool({ name: "code_review_reply", arguments: { threadId: thread.id, body: "Agent reply", requestId: "agent-reply" } });

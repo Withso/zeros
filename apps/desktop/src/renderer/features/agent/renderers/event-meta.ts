@@ -5,6 +5,7 @@ import { placeholderTitle } from "./tool-readiness";
 import { generatedImagePath, isImageGenerationTool } from "./tool-artifacts";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { designToolLabel } from "./design-tool-presentation";
+import { visualizationLabel } from "./visualization-result";
 import { workspaceToolMeta } from "./workspace-tool-presentation";
 import { thoughtPreview } from "./thought-preview";
 import { mcpErrorLine, mcpToolCall, type McpToolCall } from "./mcp-tool-presentation";
@@ -420,6 +421,8 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
   }
 
   if (kind === "mcp") {
+    const visualization = visualizationLabel(tool);
+    if (visualization) return { Icon: PenTool, label: visualization, expandable: true };
     const workspace = workspaceToolMeta(tool);
     if (workspace) return workspace;
     const designLabel = designToolLabel(tool);

@@ -16,6 +16,8 @@ import type {
 } from "../use-agent-session";
 import type { RendererRegistry } from "./types";
 import { TextMessage } from "./text-message";
+import { isHtmlArtifact, isVisualization } from "./visualization-result";
+import { HtmlArtifactCard, VisualizationCard } from "./visualization-card";
 import { UnknownMessage } from "./unknown-message";
 import { matchSubagent } from "./subagent";
 import { CompactionRecordCard } from "./compaction-card";
@@ -57,6 +59,8 @@ export const defaultRegistry: RendererRegistry = {
   },
   textFallback: TextMessage,
   toolMatchers: [
+    { match: isVisualization, render: VisualizationCard },
+    { match: isHtmlArtifact, render: HtmlArtifactCard },
     { match: isAcpTaskList, render: TaskToolRecord },
     { match: isClaudeTodoList, render: TaskToolRecord },
     // Subagent custom matcher catches agents whose translator hasn't

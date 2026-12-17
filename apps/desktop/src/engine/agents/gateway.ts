@@ -1,3 +1,4 @@
+import { expandVisualize } from "@zeros/protocol/visualize-tools";
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, MCP_GATEWAY_CAPABILITY_ENV, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
@@ -6944,6 +6945,7 @@ export class AgentGateway {
     // repo prompts.general), then the cwd hint for agents that don't self-report
     // their cwd. Both one-shot per session; system instruction goes outermost so
     // it's the very first block the model reads.
+    prompt = expandVisualize(prompt);
     const productInstruction = await this.sessionTools.preparePrompt(sessionId);
     if (signal.aborted) return { stopReason: "cancelled" };
     const outgoing = this.withSystemInstruction(
@@ -7083,6 +7085,7 @@ export class AgentGateway {
     if (!steer) {
       throw new Error(`agent ${adapter.agentId} does not support steering`);
     }
+    prompt = expandVisualize(prompt);
     let instruction: string | undefined;
     try {
       instruction = await this.sessionTools.preparePrompt(sessionId);

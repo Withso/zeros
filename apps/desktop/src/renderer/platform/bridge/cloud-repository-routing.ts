@@ -44,6 +44,8 @@ export type CloudRepositoryRoute =
 /** Ops whose `path` (or `dir`) is a file path in the workspace's files. */
 const PATH_OPS = new Set(["file.read", "file.readRange", "file.write"]);
 const LISTINGS = new Set(["file.tree", "file.ignored"]);
+/** The project folder's own .context folder sits outside every checkout; the worker reads it, never writes it. */
+const PROJECT_READS = new Set(["file.read", "file.readRange"]);
 
 /** A relative path that stays where it starts: no root, backslash, control character, or empty, `.` or `..` part. */
 function contained(path: string): boolean {
@@ -87,6 +89,7 @@ export function cloudRepositoryRoute(op: string, params: Params, layout: (target
   if (PATH_OPS.has(op) && typeof params.path === "string") {
     const { folder, rest } = split(params.path);
     const entry = byFolder(folder);
+    if (!entry && folder === ".context" && rest && PROJECT_READS.has(op)) return { kind: "one", params: { ...params, workspaceId, project: true } };
     if (!entry || !rest) throw new Error("Choose a file inside one of the workspace's repositories.");
     return { kind: "one", params: { ...params, workspaceId, repository: entry.repository, path: rest } };
   }
