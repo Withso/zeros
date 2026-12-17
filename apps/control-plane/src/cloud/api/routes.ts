@@ -1,3 +1,7 @@
+import { ActivityQuerySchema } from "./activity.js";
+import { z } from "zod";
+import { apiInput } from "./contract.js";
+import { RecordPageSchema, RecordWriteSchema, RecordEventsSchema } from "./session-records.js";
 import { createCloudApiBoundary, cloudApiCreateLimit, type CloudApiDependencies } from "./boundary.js";
 export type { CloudApiDependencies } from "./boundary.js";
 
@@ -22,6 +26,16 @@ export function createCloudApiRoutes({ credentials, service }: CloudApiDependenc
   app.post("/sessions/:id/rename", async c => c.json(await service.renameSession(c.get("cloudApiCredential"), c.req.param("id"), await c.req.json().catch(() => null))));
   for (const action of ["archive", "unarchive"] as const)
     app.post(`/sessions/:id/${action}`, async c => c.json(await service.archiveSession(c.get("cloudApiCredential"), c.req.param("id"), action === "archive")));
+  app.get("/sessions/:id/activity", async c => c.json(await service.activity(c.get("cloudApiCredential"), c.req.param("id"),
+    apiInput(ActivityQuerySchema, c.req.query()), c.req.raw.signal)));
+  app.get("/sessions/:id/records", async c => c.json(await service.records(c.get("cloudApiCredential"), c.req.param("id"),
+    apiInput(RecordPageSchema, c.req.query()))));
+  app.get("/sessions/:id/records/events", async c => c.json(await service.records(c.get("cloudApiCredential"), c.req.param("id"),
+    { type: "events", ...apiInput(RecordEventsSchema, c.req.query()) })));
+  app.get("/sessions/:id/records/:record", async c => c.json(await service.records(c.get("cloudApiCredential"), c.req.param("id"),
+    { type: "get", id: apiInput(z.uuid(), c.req.param("record")) })));
+  app.post("/sessions/:id/records", async c => c.json(await service.records(c.get("cloudApiCredential"), c.req.param("id"),
+    { type: "write", request: apiInput(RecordWriteSchema, await c.req.json().catch(() => null)) })));
   app.get("/sessions/:id/messages", async c => c.json(await service.messages(c.get("cloudApiCredential"), c.req.param("id"), c.req.query())));
   app.get("/sessions/:id/messages/:messageId", async c => c.json(await service.message(c.get("cloudApiCredential"), c.req.param("id"), c.req.param("messageId"))));
   app.post("/sessions/:id/messages", async c => {

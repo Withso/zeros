@@ -205,3 +205,30 @@ describe("zeros cloud", () => {
     expect(await run(["cloud", "--help"], io({}).io)).toBe(0);
   });
 });
+
+it("runs the shared worker catalog against the authenticated session API with stable retry IDs", async () => {
+  const api = await fakeApi({
+    "POST /api/v0/sessions": ({ body }) => ({ body: { session: { id: (body as { sessionId: string }).sessionId, workspaceId: WORKSPACE, name: "Job", agent: "codex" }, message: { id: (body as { messageId: string }).messageId } } }),
+  });
+  const env = { ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "caller" };
+  for (let i = 0; i < 2; i++) {
+    const t = io(env);
+    expect(await run(["cloud", "tools", "session.create", "--input", JSON.stringify({ workspaceId: WORKSPACE, agent: "codex", text: "Run tests" }), "--request-id", "job1", "--json"], t.io)).toBe(0);
+    expect(JSON.parse(t.out())).toMatchObject({ placement: "cloud", operation: "session.create", data: { sessionId: expect.any(String) } });
+  }
+  expect(api.seen).toHaveLength(2);
+  expect(api.seen[0].body).toEqual(api.seen[1].body);
+  expect(api.seen[0].headers["x-zeros-session-id"]).toBe("caller");
+});
+
+it("uses the same stdin contract and identifies a message from another agent", async () => {
+  const api = await fakeApi({
+    "POST /api/v0/sessions/other/messages": () => ({ body: { message: { id: "message", delivery: "steering" } } }),
+  });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" },
+    { stdin: async () => JSON.stringify({ sessionId: "other", text: "Please review." }) });
+  expect(await run(["cloud", "tools", "message.send", "--input", "-", "--request-id", "one"], t.io)).toBe(0);
+  expect(api.seen[0].body).toMatchObject({ message: expect.stringContaining("[Zeros] From agent") });
+  expect(api.seen[0].body).toMatchObject({ message: expect.stringContaining("Please review.") });
+  expect(JSON.parse(t.out())).toMatchObject({ placement: "cloud", data: { delivery: "steering" } });
+});

@@ -24,6 +24,7 @@ import { CLOUD_RECOVERY_TURN_HOLD, assertRecoveryTurnReady } from "./recovery-st
 import { cacheCounter } from "./history-cache.js";
 
 export type CloudApiPrompt = {
+  strictReplay?: boolean | undefined;
   chatId: string; userMessageId: string; agentId: CloudV2Prompt["agentId"];
   message: string; model?: string | undefined; effort?: string | undefined; startedAt?: number | undefined;
   mode?: "steer" | undefined; sessionName?: string | undefined;
@@ -115,7 +116,8 @@ export class CloudV2PromptOutbox {
       chatEpoch: current.chat_epoch, chatDeleted: current.chat_deleted };
   }
 
-  private async chat(tx: Tx, id: string, chatId: string) {
+  /** The caller must hold the workspace row lock, also used by deletion and Stop. */
+  async ensureChat(tx: Tx, id: string, chatId: string) {
     // Stop can arrive before the first send. Bound those empty fence records,
     // too, rather than allowing arbitrary chat IDs to grow a second queue.
     const current = (await tx.query<{ deleted: boolean; at_capacity: boolean; epoch: string | null; next_sequence: string | null }>(
@@ -144,7 +146,11 @@ export class CloudV2PromptOutbox {
       ...(mode === undefined ? {} : { mode }) };
     // API retries carry text and an ID, not the producer's original timestamp.
     // This digest survives terminal payload compaction just like native receipts.
-    const requestHash = createHash("sha256").update(JSON.stringify(["cloud-api-v0", chatId, message])).digest("hex");
+    // Preserve v0 receipts. New session creation also binds the selected provider and settings.
+    const identity = input.strictReplay
+      ? ["cloud-api-session-v1", chatId, message, agentId, model, effort, input.sessionName, input.createdBySessionId]
+      : ["cloud-api-v0", chatId, message];
+    const requestHash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
     return this.enqueue(id, userId, payload, undefined, { tx, requestHash, apiSession: true, sessionName: input.sessionName,
       createdBySessionId: input.createdBySessionId, senderCredential: input.senderCredential, authorize, ...(executionAdmission ? { executionAdmission } : {}) });
   }
@@ -197,7 +203,7 @@ export class CloudV2PromptOutbox {
         return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id, steer: previous.payload?.mode === "steer" };
       }
       if (workspace.state === "failed") throw new HttpError(409, "workspace_unavailable", "This cloud workspace is unavailable");
-      const chat = await this.chat(tx, id, payload.chatId);
+      const chat = await this.ensureChat(tx, id, payload.chatId);
       // Bound retained bytes as well as pending bytes. Terminal prompt bodies
       // duplicate the transcript and may be compacted; their receipts may not.
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
@@ -369,7 +375,7 @@ export class CloudV2PromptOutbox {
 
   /** cause: recorded on what this Stop cancels first; a Stop the worker relays names none. */
   private async stopChat(tx: Tx, id: string, chatId: string, throughEpoch: string, cause: "user" | null = null): Promise<{ chatId: string; epoch: string }> {
-      const chat = await this.chat(tx, id, chatId);
+      const chat = await this.ensureChat(tx, id, chatId);
       if (BigInt(throughEpoch) > BigInt(chat.epoch)) throw new HttpError(409, "prompt_epoch_changed", "Conversation delivery changed");
       if (throughEpoch !== chat.epoch) return { chatId, epoch: chat.epoch };
       const epoch = (BigInt(chat.epoch) + 1n).toString();
@@ -468,7 +474,7 @@ export class CloudV2PromptOutbox {
       assertRecoveryTurnReady(workspace.recoveryHeld);
       if (terminal(row.state)) return { dispatch: false, state: row.state };
       if (workspace.chatDeleted) throw new HttpError(409, "conversation_deleted", "This conversation was deleted");
-      const chat = workspace.chatEpoch === null ? await this.chat(tx, workspace.id, row.chat_id) : { epoch: workspace.chatEpoch };
+      const chat = workspace.chatEpoch === null ? await this.ensureChat(tx, workspace.id, row.chat_id) : { epoch: workspace.chatEpoch };
       if (row.cancel_requested || row.epoch !== chat.epoch || row.access_epoch !== workspace.access_epoch || workspace.state !== "running")
         return { dispatch: false, state: "cancelled" };
       if (row.worker_boot_id !== bootId || row.delivery_id !== input.deliveryId) throw conflict();

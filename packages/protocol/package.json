@@ -110,6 +110,7 @@
     "./workspace-sync": "./src/workspace-sync.ts",
     "./cloud-v2-terminal": "./src/cloud-v2-terminal.ts",
     "./cloud-v2-reads": "./src/cloud-v2-reads.ts",
+    "./workspace-tools": "./src/workspace-tools.ts",
     "./workspace-read-tools": "./src/workspace-read-tools.ts"
   },
   "scripts": {

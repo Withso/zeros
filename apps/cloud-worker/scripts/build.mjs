@@ -108,11 +108,15 @@ async function workerCapabilities() {
 }
 
 try {
-  await build({ absWorkingDir: root, entryPoints: { ...WORKER_ENTRY_POINTS },
+  const { zeros, ...worker } = WORKER_ENTRY_POINTS;
+  const options = { absWorkingDir: root,
     outdir: staging, outExtension: { ".js": ".mjs" }, bundle: true, platform: "node", target: "node24", format: "esm", external,
     banner: { js: 'import { createRequire as createRuntimeRequire } from "node:module"; const require = createRuntimeRequire(import.meta.url);' },
     legalComments: "linked", sourcemap: false, logLevel: "warning",
-  });
+  };
+  await build({ ...options, entryPoints: worker });
+  // Keep the schema runtime out of the ordinary CLI and the per-request Git helpers.
+  await build({ ...options, entryPoints: { zeros }, splitting: true, chunkNames: "zeros-[hash]" });
   for (const name of external) {
     const path = await manifestFor(name, request), manifest = JSON.parse(await readFile(path, "utf8"));
     pins[name] = manifest.version;

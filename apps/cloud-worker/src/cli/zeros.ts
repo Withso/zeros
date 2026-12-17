@@ -1,13 +1,9 @@
-// `zeros cloud`: the Zeros API from inside a cloud workspace. Node built-ins
-// only, so the bundle stays a small dependency-free script on PATH.
+import { type Api, CliError, createApi, EXIT } from "./api";
+export { EXIT } from "./api";
 import { readFile } from "node:fs/promises";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 
-export const EXIT = { ok: 0, runtime: 1, usage: 2, auth: 3, server: 4 } as const;
-const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = 1024 * 1024;
-const REQUEST_TIMEOUT_MS = 30_000;
-
 export interface CliIo {
   env: Readonly<Record<string, string | undefined>>;
   stdout(text: string): void;
@@ -18,13 +14,12 @@ export interface CliIo {
   now?(): number;
 }
 
-class CliError extends Error {
-  constructor(readonly exit: number, message: string) { super(message); }
-}
 const usage = (message: string) => new CliError(EXIT.usage, message);
 
 const HELP = `Usage: zeros cloud <command> [options]
 
+  tools <operation> [--input JSON|-] [--request-id ID]
+  tools catalog                        List shared operations. Pass --input '{"name":"session.create"}' for schemas
   me                                   Who the credential acts as
   models                               Agents, models and effort levels
   repo list                            Repositories you can create a workspace in
@@ -205,71 +200,6 @@ class CliResult {
   constructor(readonly exit: number, readonly value: unknown, readonly note?: string) {}
 }
 
-interface Api { request(method: "GET" | "POST", path: string, options?: { query?: Record<string, string>; body?: unknown; headers?: Record<string, string> }): Promise<unknown> }
-
-function credentialSource(env: CliIo["env"]): { base: URL; credential: string } {
-  const credential = env.ZEROS_API_KEY || env.ZEROS_API_TOKEN, raw = env.ZEROS_API_URL;
-  if (!raw || !credential) {
-    throw new CliError(EXIT.auth, env.ZEROS_API_KEY && !raw
-      ? "ZEROS_API_URL is not set. Set it to your Zeros API base to use ZEROS_API_KEY."
-      : "Zeros API access is not enabled for this workspace. An organization member can turn on \"Workspace API access\" in Settings → General for new workspaces, or set ZEROS_API_KEY and ZEROS_API_URL.");
-  }
-  let base: URL;
-  try { base = new URL(raw); } catch { throw new CliError(EXIT.usage, "ZEROS_API_URL is not a valid URL."); }
-  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname);
-  if (base.protocol !== "https:" && !(base.protocol === "http:" && loopback)) throw new CliError(EXIT.usage, "ZEROS_API_URL must use https.");
-  if (base.username || base.password || base.search || base.hash) throw new CliError(EXIT.usage, "ZEROS_API_URL must be a plain base URL.");
-  return { base, credential };
-}
-
-function createApi(io: CliIo, debug: boolean, scrub: (text: string) => string): Api {
-  const { base, credential } = credentialSource(io.env);
-  const session = io.env.ZEROS_SESSION_ID;
-  return {
-    async request(method, path, options = {}) {
-      const url = new URL(base.href.replace(/\/+$/, "") + path);
-      for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
-      const started = (io.now ?? Date.now)();
-      let response: Response;
-      try {
-        response = await (io.fetch ?? fetch)(url, {
-          method, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          headers: { Authorization: `Bearer ${credential}`, Accept: "application/json", "User-Agent": "zeros-cloud-cli/1",
-            ...(session ? { "X-Zeros-Session-Id": session } : {}), ...(options.body === undefined ? {} : { "Content-Type": "application/json" }), ...options.headers },
-          ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-        });
-      } catch {
-        if (debug) io.stderr(`${method} ${url.pathname}${url.search} failed\n`);
-        throw new CliError(EXIT.server, "The Zeros API could not be reached.");
-      }
-      if (debug) io.stderr(scrub(`${method} ${url.pathname}${url.search} ${response.status} ${(io.now ?? Date.now)() - started}ms\n`));
-      const raw = await bounded(response);
-      let body: unknown;
-      try { body = raw ? JSON.parse(raw) : undefined; } catch { body = undefined; }
-      if (response.ok) return body;
-      const error = (body as { error?: { code?: unknown; message?: unknown } } | undefined)?.error;
-      const detail = typeof error?.message === "string" && error.message ? error.message : `The Zeros API answered ${response.status}.`;
-      const code = typeof error?.code === "string" ? ` (${error.code})` : "";
-      const exit = response.status === 401 || response.status === 403 ? EXIT.auth : response.status >= 500 ? EXIT.server : EXIT.runtime;
-      throw new CliError(exit, scrub(detail + code));
-    },
-  };
-}
-
-async function bounded(response: Response): Promise<string> {
-  if (!response.body) return "";
-  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
-  let bytes = 0;
-  for (;;) {
-    const next = await reader.read();
-    if (next.done) break;
-    bytes += next.value.byteLength;
-    if (bytes > MAX_RESPONSE_BYTES) { await reader.cancel().catch(() => {}); throw new CliError(EXIT.server, "The Zeros API response was too large."); }
-    chunks.push(next.value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 function human(value: unknown): string {
   if (value === undefined || value === null) return "";
   if (typeof value !== "object") return `${String(value)}\n`;
@@ -297,6 +227,24 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
   if (scope === "local") return fail(EXIT.usage, "zeros local runs only in the Zeros app on your Mac. In a cloud workspace, use zeros cloud.");
   if (scope !== "cloud") return fail(EXIT.usage, `Unknown command "${scope}". Run zeros cloud --help.`);
   if (!rest.length || rest[0] === "--help" || rest[0] === "-h" || rest[0] === "help") { io.stdout(HELP); return rest.length ? EXIT.ok : EXIT.usage; }
+  if (rest[0] === "tools") {
+    try {
+      const { values, positionals } = parseArgs({ args: rest.slice(1), options: { ...text("input", "request-id"), ...flag("json", "debug", "help") }, allowPositionals: true });
+      if (values.help) { io.stdout(HELP); return EXIT.ok; }
+      if (positionals.length !== 1) throw usage("Use zeros cloud tools <operation>.");
+      const api = createApi(io, !!values.debug, scrub);
+      const { cloudWorkspaceTool } = await import("./workspace-tools");
+      const input = values.input === "-" ? await io.stdin?.() : values.input;
+      if (values.input === "-" && !input) throw usage("Supply one JSON object on stdin.");
+      const result = await cloudWorkspaceTool(api, io.env, { operation: positionals[0], requestId: values["request-id"],
+        input: input === undefined ? {} : JSON.parse(String(input)) }, true);
+      io.stdout(scrub(JSON.stringify(result)) + "\n");
+      return result.ok ? EXIT.ok : result.error.code === "USAGE" ? EXIT.usage : result.error.code === "AUTH_REQUIRED" ? EXIT.auth : EXIT.runtime;
+    } catch (error) {
+      if (error instanceof CliError) return fail(error.exit, error.message);
+      return fail(EXIT.usage, "Invalid tool arguments. Run zeros cloud tools catalog.");
+    }
+  }
   const name = rest[0] === "me" || rest[0] === "models" ? rest[0] : `${rest[0]} ${rest[1] ?? ""}`.trim();
   const command = commands[name];
   if (!command) return fail(EXIT.usage, `Unknown command "zeros cloud ${name}". Run zeros cloud --help.`);

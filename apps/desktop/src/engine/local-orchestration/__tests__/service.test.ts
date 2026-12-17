@@ -1088,3 +1088,87 @@ function planRequest(sessionId: string): RequestPermissionRequest {
     ],
   } as unknown as RequestPermissionRequest;
 }
+
+describe("shared workspace operations", () => {
+  const run = (operation: string, input: Record<string, unknown> = {}, requestId?: string) =>
+    call(parent, "tools", { operation, input }, requestId);
+
+  it("discovers visible targets and replays creation across the CLI and agent surfaces", async () => {
+    expect(ok(await run("workspace.list"))).toMatchObject({ placement: "local", data: { items: [expect.objectContaining({ workspaceId: "ws_a" })] } });
+    expect(code(await run("session.status", { sessionId: "x" }))).toBe("NOT_FOUND");
+    expect(code(await run("session.status", { sessionId: "o" }))).toBe("NOT_FOUND");
+    const args = { operation: "session.create", input: { workspaceId: "ws_a", text: "Run tests", agent: "claude" } };
+    const created = ok(await call(parent, "tools", args, "attempt1"));
+    expect(created).toMatchObject({ operation: "session.create", data: { sessionId: expect.any(String) } });
+    expect(ok(await service.call({ ...parent, surface: "tool" }, { command: "tools", args, requestId: "attempt1" }))).toMatchObject(created);
+    expect(ports.started).toHaveLength(1);
+    expect(code(await run("session.create", { ...args.input, text: "something else" }, "attempt1"))).toBe("REQUEST_CONFLICT");
+    expect(code(await run("session.cancel", { sessionId: "p" }))).toBe("USAGE");
+  });
+
+  it("does not bypass the active execution or owner when changing placement or mode", async () => {
+    const args = { operation: "message.send", input: { sessionId: "s", text: "hello" } };
+    expect(code(await call({ ...parent, chatId: "o" }, "tools", args, "x"))).toBe("NOT_LOCAL");
+    ports.setLive("p", "turn", "plan");
+    expect(code(await call(parent, "tools", args, "x"))).toBe("MODE_FORBIDS");
+    ports.setLive("p", null);
+    expect(code(await call(parent, "tools", args, "x"))).toBe("NO_CAPABILITY");
+    expect(ok(await run("catalog", { name: "message.send" }))).toMatchObject({ data: { operations: [{ available: false }] } });
+    expect(ok(await run("permission.check", { sessionId: "s" }))).toMatchObject({ data: { readable: true, writable: false } });
+    expect(ports.started).toHaveLength(0);
+  });
+});
+
+it("replays a session subscription and records one agent answer without granting permissions", async () => {
+  const { upsertChat } = await import("../../db/chats");
+  upsertChat(ports.getChat("s")!);
+  const run = (operation: string, input: Record<string, unknown>, requestId?: string) =>
+    call(parent, "tools", { operation, input }, requestId);
+  const sessionId = "s";
+  const { data: { cursor } } = ok<{ data: { cursor: unknown } }>(await run("events.subscribe", { sessionId }));
+  const ask = { sessionId, question: "Which suite?", options: [{ id: "a", label: "Unit" }, { id: "b", label: "Integration" }] };
+  const made = ok<{ data: { id: string } }>(await run("decision.create", ask, "ask1"));
+  expect(ok(await run("decision.create", ask, "ask1"))).toEqual(made);
+  expect(code(await run("decision.create", { ...ask, question: "Other" }, "ask1"))).toBe("REQUEST_CONFLICT");
+  const answer = { sessionId, id: made.data.id, revision: 1, optionId: "a" };
+  expect(code(await run("decision.resolve", { ...answer, optionId: "missing" }, "missing"))).toBe("USAGE");
+  expect(ok(await run("decision.resolve", answer, "answer1"))).toMatchObject({ data: { revision: 2, answer: "a", answeredBy: "agent" } });
+  expect(code(await run("decision.resolve", { ...answer, optionId: "b" }, "answer2"))).toBe("ALREADY_SETTLED");
+  expect(ports.answers).toEqual([]);
+  const report = { sessionId, name: "tests.txt", content: "12 passed", mimeType: "text/plain" };
+  const saved = ok<{ data: { id: string } }>(await run("artifact.share", report, "share1"));
+  expect(ok(await run("artifact.get", { sessionId, id: saved.data.id }))).toMatchObject({ data: { content: report.content } });
+  expect(code(await run("artifact.get", { sessionId: "x", id: saved.data.id }))).toBe("NOT_FOUND");
+  const { data } = ok<{ data: { changes: Array<{ kind: string }>; cursor: unknown } }>(await run("events.next", { cursor }));
+  expect(data.changes.map(c => c.kind)).toEqual(["decision.created", "decision.resolved", "artifact.shared"]);
+  expect(ok(await run("events.next", { cursor: data.cursor }))).toMatchObject({ data: { changes: [] } });
+  expect(code(await run("decision.list", { sessionId: "o" }))).toBe("NOT_FOUND");
+});
+
+it("waits for a record without missing the first change or exposing a hidden chat", async () => {
+  const { upsertChat } = await import("../../db/chats");
+  upsertChat(ports.getChat("s")!);
+  const sessionId = "s";
+  const { data: { cursor } } = ok<{ data: { cursor: unknown } }>(await call(parent, "tools", { operation: "events.subscribe", input: { sessionId } }));
+  const wait = call(parent, "tools", { operation: "events.next", input: { cursor, timeoutMs: 20000 } });
+  const input = { sessionId, name: "status.txt", mimeType: "text/plain", content: "done" };
+  ok(await call(parent, "tools", { operation: "artifact.share", input }, "update"));
+  expect(ok(await wait)).toMatchObject({ data: { changes: [{ kind: "artifact.shared" }] } });
+  const controller = new AbortController();
+  const pending = service.call(parent, { command: "tools", args: { operation: "events.next", input: {
+    cursor: (ok(await wait) as { data: { cursor: unknown } }).data.cursor, timeoutMs: 20000,
+  } } }, controller.signal);
+  controller.abort();
+  expect((await pending).ok).toBe(false);
+});
+
+it("forwards only selected text without granting access to incidental links", async () => {
+  service.onUserMessagePersisted({ chatId: "p", messageId: "grant", text: "Talk to zeros-dev://chat/x", human: true });
+  upsertChatMessagesBulk("p", [{ msgId: "abc", kind: "text", payload: JSON.stringify({ role: "user", text: "Read zeros-dev://chat/s" }), createdAt: 123 }]);
+  const args = { operation: "message.forward", input: { sessionId: "x", sourceSessionId: "p", messageId: "abc" } };
+  const first = ok(await call(parent, "tools", args, "send1"));
+  expect(ok(await call(parent, "tools", args, "send1"))).toEqual(first);
+  expect(ports.started.at(-1)!.text).toContain("Forwarded context");
+  expect(ports.started.at(-1)!.text).toContain("Read zeros-dev://chat/s");
+  expect(code(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "s" }))).toBe("NOT_FOUND");
+});

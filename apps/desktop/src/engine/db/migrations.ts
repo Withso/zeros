@@ -1987,6 +1987,28 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 56,
+  name: "session evidence and coordination decisions",
+  up: `
+    CREATE TABLE session_records (
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      sequence INTEGER NOT NULL,
+      id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('artifact.shared', 'decision.created', 'decision.resolved')),
+      request_id TEXT NOT NULL,
+      actor_chat_id TEXT NOT NULL,
+      request_hash TEXT NOT NULL,
+      document TEXT NOT NULL,
+      content TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY(chat_id, sequence),
+      UNIQUE(chat_id, id, kind),
+      UNIQUE(chat_id, actor_chat_id, request_id)
+    );
+  `,
+});
+
 /** Run all pending migrations in order, each in its own transaction. Idempotent
  *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/

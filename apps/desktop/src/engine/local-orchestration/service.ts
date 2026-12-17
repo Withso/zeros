@@ -14,6 +14,9 @@
 // user's Stop and waits stay current without polling providers.
 // ──────────────────────────────────────────────────────────
 
+import { WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { localTools, localPage, workspaceInfo, sessionInfo, sessionMessages, waitForSessionEvent } from "./workspace-tools";
+import { sessionRecord } from "../db/session-records";
 import { EventEmitter } from "node:events";
 import { randomBytes, randomUUID } from "node:crypto";
 import * as path from "node:path";
@@ -37,6 +40,7 @@ import {
   formatWorkspaceLink,
   LOCAL_WORKSPACE_LINK_OWNER,
   localAgentFamily,
+  localArgsSchemas,
   localFail,
   localModeLevel,
   localOk,
@@ -48,6 +52,7 @@ import {
   type LocalChatState,
   type LocalChatSummary,
   type LocalCommand,
+  type LocalCallCommand,
   type LocalEnvelope,
   type LocalErrorCode,
   type LocalLink,
@@ -223,17 +228,19 @@ export class LocalOrchestrationService {
 
   private async run(
     scope: LocalCallerScope,
-    command: LocalCommand,
+    command: LocalCallCommand,
     args: Record<string, unknown>,
     requestId: string | undefined,
     signal?: AbortSignal,
   ): Promise<unknown> {
     const ctx = this.context(scope);
-    if (LOCAL_MUTATING_COMMANDS.has(command)) {
+    if (command !== "tools" && LOCAL_MUTATING_COMMANDS.has(command)) {
       if (command === "card.answer") this.assertActiveTurn(ctx);
       else this.assertCanMutate(ctx);
     }
     switch (command) {
+      case "tools":
+        return this.workspaceTool(ctx, { ...args, requestId }, signal);
       case "whoami":
         return this.whoami(ctx);
       case "models":
@@ -287,6 +294,105 @@ export class LocalOrchestrationService {
     }
   }
 
+  private workspaceSessionStatus(scope: LocalCallerScope, id: string): WorkspaceStatus {
+    const ctx = this.context(scope);
+    const { chat } = this.visibleChat(ctx, id);
+    const state = this.chatState(chat, scope.chatId);
+    const last = this.lastTurn(chat.id);
+    return { sessionId: chat.id, stream: localPayloadHash("local", [scope.chatId, ctx.owner.id, chat.id, chat.folder]),
+      state: state === "setup_failed" || (state === "idle" && last?.status === "failed") ? "error"
+        : state === "starting" || state === "provisioning" ? "working" : state,
+      revision: JSON.stringify([state, last?.turnId, last?.status]) };
+  }
+
+  private async workspaceTool(ctx: CallContext, raw: unknown, signal?: AbortSignal) {
+    const scope = ctx.scope;
+    const result = await localTools({ chatId: scope.chatId, workspaceId: ctx.owner.id, writable: ctx.callerLevel !== "plan" && this.hasActiveTurn(ctx) },
+      raw, async action => {
+        const current = this.context({ ...scope, explicitSharesOnly: true });
+        const { operation, input, requestId } = action;
+        if (workspaceOperations[operation].effect !== "read") this.assertCanMutate(current);
+        switch (operation) {
+          case "repository.list":
+            return localPage(this.repoList(current).repos.map(r => ({ repository: r.repoId, name: r.name })), input);
+          case "model.list":
+            return localPage((await this.models({})).models.map(m => ({ agent: m.agent, model: m.model, efforts: m.effortLevels })), input);
+          case "workspace.list":
+            return localPage(this.workspaceList(current, {}).workspaces.map(w => workspaceInfo(w, w.state)), input);
+          case "workspace.get":
+          case "workspace.rename":
+          case "workspace.archive": {
+            const args = { workspace: input.workspaceId };
+            const { workspace } = operation === "workspace.get" ? this.workspaceStatus(current, args)
+              : operation === "workspace.rename" ? await this.workspaceRename(current, { ...args, name: input.name })
+              : await this.workspaceArchive(current, args);
+            return workspaceInfo(workspace, workspace.state);
+          }
+          case "workspace.create": {
+            const args = localArgsSchemas["workspace.create"].safeParse({ repo: input.repository, name: input.name, base: input.baseBranch });
+            if (!args.success) throw new WorkspaceToolError("USAGE", "Invalid Local workspace settings.");
+            const { workspace } = await this.withReceipt(current, operation, args.data, requestId, rid => this.workspaceCreate(current, args.data, rid));
+            const fresh = this.workspaceStatus(this.context(scope), { workspace: workspace.workspaceId }).workspace;
+            return workspaceInfo(fresh, fresh.state);
+          }
+          case "session.list":
+            return localPage(this.chatList(current, { workspace: input.workspaceId }).chats.map(sessionInfo), input);
+          case "session.status":
+            return this.workspaceSessionStatus(scope, input.sessionId);
+          case "session.wait": {
+            const { timedOut } = await this.chatWait(current, { targets: [{ chat: input.sessionId }], timeoutMs: input.timeoutMs }, signal);
+            return { ...this.workspaceSessionStatus(scope, input.sessionId), timedOut };
+          }
+          case "events.next":
+            return waitForSessionEvent(this.events, input, () => this.workspaceSessionStatus(scope, input.cursor.sessionId), signal);
+          case "session.create": {
+            const { workspaceId, name, text, ...selection } = input;
+            this.visibleWorkspace(current, workspaceId);
+            const args = { workspace: workspaceId, title: name, message: text, ...selection };
+            const row = await this.withReceipt(current, "chat.create", args, requestId, rid => this.chatCreate(current, args, rid));
+            this.visibleChat(this.context(scope), row.chatId);
+            return sessionInfo(row);
+          }
+          case "session.cancel": {
+            const { outcome } = await this.chatCancel(current, { chat: input.sessionId });
+            return { sessionId: input.sessionId, outcome };
+          }
+          case "message.list":
+          case "message.get":
+            return sessionMessages(this.visibleChat(current, input.sessionId).chat.id, input);
+          case "message.send": {
+            this.visibleChat(current, input.sessionId);
+            const args: LocalArgs<"message.send"> = { chat: input.sessionId, message: input.text,
+              delivery: input.delivery === "steer" ? "steer" : input.delivery === "new_turn" ? "new-turn" : "auto" };
+            const row = await this.withReceipt(current, operation, args, requestId, rid => this.messageSend(current, args, rid));
+            return { ...row, sessionId: input.sessionId };
+          }
+          case "artifact.share":
+          case "artifact.get":
+          case "artifact.list":
+          case "decision.create":
+          case "decision.list":
+          case "decision.resolve": {
+            const { chat } = this.visibleChat(current, input.sessionId);
+            if (workspaceOperations[operation].effect !== "read") {
+              this.assertNotStopped(chat.id);
+              if (chat.archived) throw new WorkspaceToolError("NOT_READY", "The target chat is archived.");
+            }
+            const value = sessionRecord(scope.chatId, action);
+            if (workspaceOperations[operation].effect !== "read") this.changed(chat.id);
+            return value;
+          }
+          default: throw new WorkspaceToolError("UNAVAILABLE", "Unavailable in Local workspaces.");
+        }
+      }, signal);
+    if (!result.ok) {
+      // Preserve the Local distinction between Plan and an expired execution.
+      if (result.error.code === "MODE_FORBIDS") this.assertCanMutate(ctx);
+      throw new LocalOrchestrationError(result.error.code, result.error.message, { retryable: result.error.retryable });
+    }
+    return result;
+  }
+
   private assertCanMutate(ctx: CallContext): void {
     if (ctx.callerLevel === "plan") {
       throw new LocalOrchestrationError(
@@ -299,9 +405,13 @@ export class LocalOrchestrationService {
 
   /** Effects come only from the caller's own running turn — never from a
    * background process left behind after the turn ended or was stopped. */
-  private assertActiveTurn(ctx: CallContext): void {
+  private hasActiveTurn(ctx: CallContext): boolean {
     const live = this.ports.liveChat(ctx.scope.chatId);
-    if (!live.activeTurn || live.activeTurn.cancelled || live.executionId !== ctx.scope.executionId) {
+    return !!live.activeTurn && !live.activeTurn.cancelled && live.executionId === ctx.scope.executionId;
+  }
+
+  private assertActiveTurn(ctx: CallContext): void {
+    if (!this.hasActiveTurn(ctx)) {
       throw new LocalOrchestrationError(
         "NO_CAPABILITY",
         "Start, message and answer other chats only while your own turn is running.",
@@ -1088,7 +1198,7 @@ export class LocalOrchestrationService {
       return { ...base, state: "idle" };
     }
     recordLocalMessageOrigin({ chatId, messageId: turnId, kind: "agent", senderChatId: ctx.scope.chatId });
-    this.grantFromAgentMessage(ctx.scope.chatId, chatId, input.message);
+    this.grantFromAgentMessage(ctx.scope.chatId, chatId, ctx.scope.explicitSharesOnly ? "" : input.message);
     updateLocalRequest(ctx.scope.chatId, input.requestId, {
       state: input.readiness ? "provisioning" : "accepted",
       targetChatId: chatId,
@@ -1289,7 +1399,7 @@ export class LocalOrchestrationService {
         });
       }
       recordLocalMessageOrigin({ chatId: chat.id, messageId, kind: "agent", senderChatId: ctx.scope.chatId });
-      this.grantFromAgentMessage(ctx.scope.chatId, chat.id, args.message);
+      this.grantFromAgentMessage(ctx.scope.chatId, chat.id, ctx.scope.explicitSharesOnly ? "" : args.message);
       const turnId = live.activeTurn.turnId;
       updateLocalRequest(ctx.scope.chatId, requestId, { state: "dispatching", targetChatId: chat.id, turnId });
       const follow = () => {
@@ -1353,7 +1463,7 @@ export class LocalOrchestrationService {
     }
     const settings = this.settingsFor(ctx, chat, { message: args.message }, true);
     recordLocalMessageOrigin({ chatId: chat.id, messageId, kind: "agent", senderChatId: ctx.scope.chatId });
-    this.grantFromAgentMessage(ctx.scope.chatId, chat.id, args.message);
+    this.grantFromAgentMessage(ctx.scope.chatId, chat.id, ctx.scope.explicitSharesOnly ? "" : args.message);
     updateLocalRequest(ctx.scope.chatId, requestId, { state: "dispatching", targetChatId: chat.id, turnId: messageId });
     if (args.notify) {
       upsertLocalFollow({ followerChatId: ctx.scope.chatId, targetChatId: chat.id, events: ["done", "question", "permission"], turnId: messageId });

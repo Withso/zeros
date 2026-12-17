@@ -25,6 +25,8 @@ export interface LocalCallerScope {
   agentId: string;
   /** `cli` or `tool` — only changes wait caps and message-file support. */
   surface: "cli" | "tool";
+  /** Forwarded content must not turn incidental links into additional grants. */
+  explicitSharesOnly?: boolean;
 }
 
 /** Where a chat lives. `worktree` = a managed workspace row; `folder` = a

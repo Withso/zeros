@@ -1,3 +1,5 @@
+import { CloudV2PromptSignals } from "../prompt-signals.js";
+import { activityKey, type ActivityQuery } from "./activity.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { HttpError } from "../../authz.js";
@@ -8,13 +10,14 @@ import type { CloudApiPrompt } from "../prompt-outbox.js";
 import { CloudV2PromptIdSchema } from "../prompt-contract.js";
 import { CloudV2AgentSchema } from "../agent-providers.js";
 import { createCloudWorkspaceOperations } from "../workspace-create.js";
+import type { RecordQuery } from "./session-records.js";
 import type { ApiChatRow } from "./reads.js";
 import { readApiRepositories } from "./repositories.js";
 import type { CloudApiCredential, CloudApiCredentials } from "./credentials.js";
 import { apiInput, apiPage, ApiPageSchema, ApiWorkspaceListSchema, ApiWorkspaceCreateSchema, ApiSessionCreateSchema,
   ApiSessionListSchema, ApiMessageListSchema, ApiMessageSendSchema, ApiRenameSchema, ApiSessionRenameSchema } from "./contract.js";
 
-type Dependencies = { store: CloudV2Store; routes: CloudV2RouteDeps; credentials: CloudApiCredentials; appBaseUrl: string };
+type Dependencies = { observer?: CloudV2PromptSignals; store: CloudV2Store; routes: CloudV2RouteDeps; credentials: CloudApiCredentials; appBaseUrl: string };
 const notFound = () => new HttpError(404, "not_found", "Not found");
 const timestamp = (value: unknown, fallback: string): string => {
   const parsed = typeof value === "number" || typeof value === "string" ? new Date(value) : null;
@@ -34,7 +37,11 @@ function workspaceStatus(workspace: CloudV2Workspace) {
 /** HTTP and remote tools share these operations and the stores' admission rules. */
 export class CloudApiService {
   private readonly operations;
-  constructor(private readonly deps: Dependencies) { this.operations = createCloudWorkspaceOperations(deps.routes); }
+  private readonly observer: CloudV2PromptSignals;
+  constructor(private readonly deps: Dependencies) {
+    this.operations = createCloudWorkspaceOperations(deps.routes);
+    this.observer = deps.observer ?? new CloudV2PromptSignals();
+  }
 
   me(credential: CloudApiCredential) {
     return { userId: credential.userId, email: credential.email, ...(credential.name ? { name: credential.name } : {}),
@@ -171,9 +178,11 @@ export class CloudApiService {
     await this.owned(credential, input.workspaceId);
     await this.authorizePrompt(credential, input.workspaceId);
     const createdBySessionId = await this.deps.store.api.attribution(credential, sourceSessionId);
+    if (input.strictReplay && (!input.sessionId || !input.messageId))
+      throw new HttpError(400, "invalid_request", "Strict replay requires session and message IDs");
     const chatId = input.sessionId ?? randomUUID(), userMessageId = input.messageId ?? randomUUID();
     const result = await this.deps.store.prompts.enqueueApi(input.workspaceId, credential.userId,
-      { chatId, userMessageId, agentId: input.agent, message: input.message, model: input.model, effort: input.effort, sessionName: input.name, createdBySessionId,
+      { strictReplay: input.strictReplay, chatId, userMessageId, agentId: input.agent, message: input.message, model: input.model, effort: input.effort, sessionName: input.name, createdBySessionId,
         senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId } }, undefined,
       tx => this.deps.credentials.assertCurrent(credential, tx));
     return { session: await this.getSession(credential, chatId), message: { id: userMessageId, createdBySessionId: result.createdBySessionId } };
@@ -219,6 +228,32 @@ export class CloudApiService {
     return { replay: result.replay, message: { id: userMessageId, createdBySessionId: result.createdBySessionId,
       delivery: result.steer ? "steering" as const : "queued" as const } };
   }
+  async activity(credential: CloudApiCredential, id: string, query: ActivityQuery, signal: AbortSignal) {
+    const end = Date.now() + query.timeoutMs;
+    const { workspace } = await this.session(credential, id);
+    const events = query.revision !== undefined;
+    const read = () => this.deps.store.api.activity(credential, workspace.id, id, query,
+      tx => this.deps.credentials.assertCurrent(credential, tx));
+    if (!query.timeoutMs) return read();
+    // Subscribe before reading. A hint never carries authority or content, and no transaction spans the wait.
+    const watch = this.observer.wait(activityKey(workspace.id, id, events), end - Date.now(), signal);
+    try {
+      const first = await read();
+      if (events ? first.status.revision !== query.revision || first.hasMessages || first.changes.length
+        : first.status.state !== "working") return first;
+      await watch.wait;
+      signal.throwIfAborted();
+      return await read();
+    } finally { watch.dispose(); }
+  }
+
+  async records(credential: CloudApiCredential, id: string, query: RecordQuery) {
+    const { workspace } = await this.session(credential, id);
+    return this.deps.store.api.records(credential, workspace.id, id, query,
+      tx => this.deps.credentials.assertCurrent(credential, tx),
+      tx => this.deps.store.prompts.ensureChat(tx, workspace.id, id));
+  }
+
   async messages(credential: CloudApiCredential, id: string, query: unknown = {}) {
     const { workspace } = await this.session(credential, id);
     return this.deps.store.api.messages(credential, workspace.id, id, apiInput(ApiMessageListSchema, query));
