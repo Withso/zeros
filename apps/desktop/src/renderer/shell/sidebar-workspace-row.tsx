@@ -100,7 +100,7 @@ import {
 } from "../shared/ui/primitives/context-menu";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { WorkspaceContextMenu } from "../shared/ui/workspace-context-menu";
-import { openWorkspaceInNewShellTab, shellTabForFolder } from "./shell-tabs-store";
+import { openWorkspaceInNewShellTab } from "./shell-tabs-store";
 import { usePrIslandKind } from "./pr/pr-island-state-store";
 import { RepositoryIconDialog } from "./repository-icon-dialog";
 import { useAnyRunActionRunning } from "./terminal/run-activity-store";
@@ -469,7 +469,7 @@ export function SidebarWorkspaceRow({
         if (!eventInsideOwnDom(event)) return;
         if (!surfaceActive || archiving || editingName) return;
         preview.close();
-        // ⌘-click opens it in a new tab (or goes to its tab).
+        // ⌘-click opens it in a new tab.
         if (event.metaKey) openWorkspaceInNewShellTab(workspace.path);
         else onSelect(workspace);
       }}
@@ -604,7 +604,7 @@ export function SidebarWorkspaceRow({
         continueDisabled={working || modeSwitching || cloudAsleep}
         onRename={rename && !archiving && !modeSwitching ? () => { preview.close(); setRenaming(true); } : undefined}
         openInTab={{
-          label: shellTabForFolder(workspace.path) ? "Go to tab" : "Open in new tab",
+          label: "Open in new tab",
           onSelect: () => openWorkspaceInNewShellTab(workspace.path),
         }}
         onOpenRepositorySettings={project && !localFolder

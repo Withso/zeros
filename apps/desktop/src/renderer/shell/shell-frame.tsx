@@ -31,7 +31,7 @@ import React, {
 
 import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
 import { cn } from "../shared/ui/cn";
-import { useAppSidebarWidthCss } from "./app-sidebar-width";
+import { useAppSidebarMinPx, useAppSidebarWidthCss } from "./app-sidebar-width";
 import { HOME_SIDEBAR_DEFAULT_PX, setHomeSidebarWidth } from "./home-sidebar-width";
 import { sidebarCollapseAnimates, toggleSidebarCollapsed, useSidebarCollapsed } from "./sidebar-collapsed";
 import {
@@ -45,7 +45,8 @@ import {
 import { beginContinuousLayoutResize } from "./terminal/continuous-layout-resize";
 import { useHomeSidebarResizeDrag } from "./use-home-sidebar-drag";
 import { useResizeHint } from "./use-resize-hint";
-import { SEAM_HANDLE_CLS, SeamLine } from "./seam-line";
+import { SHELL_RAIL_PX } from "./shell-rail";
+import { RestingSeamLine, SEAM_HANDLE_CLS, SeamLine } from "./seam-line";
 
 /** A row or repository opened from the peek: the peek closes at once, once
  * the row's own click has opened it (an earlier close hides the list first,
@@ -113,6 +114,13 @@ export function ShellFrame({
   const peek = useSidebarPeekPhase();
   const peeking = sidebarPeekShown(peek);
   const docking = peek === "docking-start" || peek === "docking";
+  // A closed peek drops back to the collapsed column at once: its margin was
+  // 0 while it floated, so a transition would slide the island in again.
+  const peekingBefore = useRef(peeking);
+  const leavingPeek = peekingBefore.current && !peeking;
+  useEffect(() => {
+    peekingBefore.current = peeking;
+  }, [peeking]);
   const widthCss = useAppSidebarWidthCss();
   const [windowControls, setWindowControls] = useState<HTMLElement | null>(null);
   const [sidebarNav, setSidebarNav] = useState<HTMLElement | null>(null);
@@ -123,7 +131,8 @@ export function ShellFrame({
   );
   const railRef = useRef<HTMLDivElement | null>(null);
   const [resizing, setResizing] = useState(false);
-  const onResizePointerDown = useHomeSidebarResizeDrag(railRef, setResizing);
+  const sidebarMinPx = useAppSidebarMinPx();
+  const onResizePointerDown = useHomeSidebarResizeDrag(railRef, setResizing, sidebarMinPx, SHELL_RAIL_PX, widthCss);
   const { hintHandlers, hint } = useResizeHint("Drag to resize · Double-click to reset");
 
   // The slide resizes the island every frame: pin heavy retained views the
@@ -221,7 +230,13 @@ export function ShellFrame({
         </div>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-row">
           {/* Above the peeking list, which slides out from under it. */}
-          <div ref={setRail} className="bg-nav-bg relative z-chrome flex w-12 shrink-0" data-rail-slot="" />
+          <div className="bg-nav-bg relative z-chrome flex w-12 shrink-0">
+            <div ref={setRail} className="flex min-w-0 flex-1" data-rail-slot="" />
+            {/* The rail's edge beside the docked column: the seam's faded
+                line, always shown there (17 Dec). The island's own border
+                is the edge where no column is docked. */}
+            <RestingSeamLine shown={!collapsed} className="inset-y-0 right-0" />
+          </div>
           <div className="flex shrink-0 overflow-hidden" data-sidebar-column="">
             {/* Docking a peek: this spacer opens the column under the list,
                 so the island slides right and the list does not slide again. */}
@@ -249,7 +264,7 @@ export function ShellFrame({
                       peek === "entering" || peek === "closing" ? "-translate-x-full" : "translate-x-0",
                     )
                   : cn(
-                      !resizing && animates && "transition-[margin-left,visibility] duration-slow ease-move motion-reduce:transition-none",
+                      !resizing && animates && !leavingPeek && "transition-[margin-left,visibility] duration-slow ease-move motion-reduce:transition-none",
                       collapsed && "invisible",
                     ),
               )}

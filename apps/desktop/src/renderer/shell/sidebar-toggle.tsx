@@ -9,7 +9,7 @@
 // an 80px traffic-light reserve and a 4px gap (x 84–112) in the 38px title
 // bar whether the sidebar is open or collapsed, so toggling never moves it.
 // The reserve keeps the glyph clearly apart from the lights (which end near
-// x 71), and the button is nudged up 1px onto their ~19px midline.
+// x 71). It shares the title bar's centre line with Back and Forward.
 
 import { PanelLeft } from "lucide-react";
 
@@ -24,7 +24,7 @@ export const APP_SIDEBAR_ID = "app-sidebar";
 export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-[var(--traffic-light-reserve,80px)] shrink-0";
 
 const TOGGLE_CLS =
-  "-translate-y-px shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
+  "shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
 
 /** `unavailable`: the page has no sidebar (Home, Customize), so the toggle
  * is dimmed and does nothing. */
