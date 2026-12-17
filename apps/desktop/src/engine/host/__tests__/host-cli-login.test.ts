@@ -1,8 +1,11 @@
+import { execFile } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { discoverHostCliLogin } from "../host-cli-login";
+
+vi.mock("node:child_process", { spy: true });
 
 function fixture(body: string) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-login-"));
@@ -65,6 +68,8 @@ it.skipIf(process.platform === "win32")("checks Antigravity usage only on versio
     expect(await discoverHostCliLogin({ ...input, version })).toMatchObject({ status: "unavailable" });
   }
   expect(await discoverHostCliLogin({ ...input, version: "1.5.23" })).toEqual({ provider: "antigravity", status: "signed-in" });
+  expect(execFile).toHaveBeenLastCalledWith(target.executable, ["usage", "--json"],
+    expect.objectContaining({ timeout: 30_000, maxBuffer: 256 * 1024 }), expect.any(Function));
   for (const [body, status] of [
     ["echo 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.' >&2; exit 1", "signed-out"],
     ["echo 'service unavailable' >&2; exit 1", "unverified"],

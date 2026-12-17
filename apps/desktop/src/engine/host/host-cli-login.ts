@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import type { SdkCredentialStore } from "@cursor/sdk";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
-import { parseAntigravityUsage } from "../agents/adapters/antigravity/usage";
+import { parseAntigravityUsage, USAGE_MAX_STDOUT_BYTES, USAGE_TIMEOUT_MS } from "../agents/adapters/antigravity/usage";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 
 type Target = { executable: string; home: string } & (
@@ -49,7 +49,9 @@ export async function discoverHostCliLogin(
   try {
     const status = await new Promise<Status>(resolve => {
       const child = execFile(executable, args, {
-        cwd, signal, timeout: 8_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, encoding: "utf8",
+        cwd, signal, killSignal: "SIGKILL", encoding: "utf8",
+        timeout: provider === "antigravity" ? USAGE_TIMEOUT_MS : 8_000,
+        maxBuffer: provider === "antigravity" ? USAGE_MAX_STDOUT_BYTES : 64 * 1024,
         env: {
           HOME: home, TMPDIR: cwd, PATH: path, LANG: "C", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           ...(provider === "opencode" && {
