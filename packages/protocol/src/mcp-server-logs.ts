@@ -45,6 +45,11 @@ function fileName(name: string): string {
 export class McpServerLogs {
   private readonly entries = new Map<string, { failure?: McpServerLogEntry["failure"]; lines: string[]; updatedAt?: string; path: string | null }>();
   private readonly writes = new Map<string, Promise<void>>();
+  /** Output waiting for a file's write in flight: one bounded buffer per file,
+   * so a server that prints faster than the disk writes holds no growing queue. */
+  private readonly pending = new Map<string, string>();
+  /** Files a write has landed in: only these are offered as Open logs. */
+  private readonly written = new Set<string>();
   private readonly limits: Required<McpServerLogLimits>;
 
   constructor(private readonly dir: string | null, limits: McpServerLogLimits = {}) {
@@ -61,7 +66,7 @@ export class McpServerLogs {
       if (!stream) continue;
       const decoder = new StringDecoder("utf8");
       let partial = "";
-      const emit = (lines: string[]) => { if (lines.length) this.append(name, lines.map((line) => redact(clip(line)))); };
+      const emit = (lines: string[]) => { if (lines.length) this.append(name, lines.map((line) => clip(redact(line)))); };
       stream.on("data", (chunk: Buffer | string) => {
         partial += typeof chunk === "string" ? chunk : decoder.write(chunk);
         const lines = partial.split(/\r?\n/);
@@ -95,7 +100,7 @@ export class McpServerLogs {
     return [...this.entries].map(([name, entry]) => ({
       name,
       ...(entry.failure ? { failure: { ...entry.failure, lines: entry.failure.lines.slice() } } : {}),
-      ...(entry.updatedAt ? { log: { path: entry.path, lines: entry.lines.slice(), updatedAt: entry.updatedAt } } : {}),
+      ...(entry.updatedAt ? { log: { path: entry.path && this.written.has(entry.path) ? entry.path : null, lines: entry.lines.slice(), updatedAt: entry.updatedAt } } : {}),
     }));
   }
 
@@ -130,12 +135,22 @@ export class McpServerLogs {
     }
   }
 
+  /** Resolves once every write in flight, and any output that joined it, has landed or failed. */
+  async settled(): Promise<void> {
+    while (this.writes.size) await Promise.all(this.writes.values());
+  }
+
   private entry(name: string) {
     let entry = this.entries.get(name);
     this.entries.delete(name);
     entry ??= { lines: [], path: this.dir ? path.join(this.dir, fileName(name)) : null };
     this.entries.set(name, entry);
-    while (this.entries.size > this.limits.servers) this.entries.delete(this.entries.keys().next().value!);
+    while (this.entries.size > this.limits.servers) {
+      const [oldest, forgotten] = this.entries.entries().next().value!;
+      this.entries.delete(oldest);
+      // Only listed servers offer a file, so what was written is forgotten with them.
+      if (forgotten.path) this.written.delete(forgotten.path);
+    }
     return entry;
   }
 
@@ -147,10 +162,31 @@ export class McpServerLogs {
     const file = entry.path;
     if (!file) return;
     const text = `${lines.join("\n")}\n`;
-    const previous = this.writes.get(file) ?? Promise.resolve();
-    const next = previous.then(() => this.write(file, text)).catch(() => {});
-    this.writes.set(file, next);
-    void next.finally(() => { if (this.writes.get(file) === next) this.writes.delete(file); });
+    if (this.writes.has(file)) {
+      // A write is in flight: join the one waiting buffer, newest bytes kept.
+      const waiting = (this.pending.get(file) ?? "") + text;
+      this.pending.set(file, waiting.length > this.limits.fileBytes ? waiting.slice(waiting.length - this.limits.fileBytes) : waiting);
+      return;
+    }
+    const drain = async () => {
+      let next = text;
+      for (;;) {
+        try {
+          await this.write(file, next);
+          this.written.add(file);
+        } catch {
+          // The tail stays in memory; the file is offered only once a write lands.
+        }
+        const waiting = this.pending.get(file);
+        // Retire the writer in the same step that finds nothing waiting, so
+        // output arriving after it starts a new drain instead of being stranded.
+        if (waiting === undefined) { this.writes.delete(file); return; }
+        this.pending.delete(file);
+        next = waiting;
+      }
+    };
+    // drain() reaches its first await before it can retire, so this set comes first.
+    this.writes.set(file, drain());
   }
 
   private async write(file: string, text: string): Promise<void> {
