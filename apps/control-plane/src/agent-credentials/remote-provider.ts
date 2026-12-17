@@ -34,7 +34,7 @@ export async function runRemoteProvider({ material, model, prompt, signal }: Tur
     if (!("apiKey" in material) || !supports(material.kind, model) ||
         !prompt.trim() || Buffer.byteLength(prompt) > maxPromptBytes) throw new Error();
     const claude = material.kind === "claude-api-key";
-    const headers = new Headers({ "content-type": "application/json" });
+    const headers = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
     if (claude) {
       headers.set("x-api-key", material.apiKey);
       headers.set("anthropic-version", "2023-06-01");
@@ -44,7 +44,7 @@ export async function runRemoteProvider({ material, model, prompt, signal }: Tur
     const stop = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     stop.throwIfAborted();
     const request = new Request(claude ? "https://api.anthropic.com/v1/messages" : "https://api.openai.com/v1/responses", {
-      method: "POST", headers, signal: stop, redirect: "error", credentials: "omit", cache: "no-store",
+      method: "POST", headers, signal: stop, redirect: "error", credentials: "omit",
       body: JSON.stringify(claude
         ? { model, messages: [{ role: "user", content: prompt }], max_tokens: 256 }
         : { model, input: prompt, store: false, reasoning: { effort: "none" }, max_output_tokens: 256 }),

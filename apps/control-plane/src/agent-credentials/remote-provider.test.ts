@@ -22,6 +22,7 @@ it.each([claude, codex])("sends one bounded, tool-free request to the pinned end
   expect(req.url).toBe(anthropic ? "https://api.anthropic.com/v1/messages" : "https://api.openai.com/v1/responses");
   expect(req.redirect).toBe("error");
   expect(req.credentials).toBe("omit");
+  expect(req.headers.get("cache-control")).toBe("no-store");
   expect(req.headers.has(anthropic ? "authorization" : "x-api-key")).toBe(false);
   expect(await req.json()).toEqual(anthropic
     ? { model: input.model, max_tokens: 256, messages: [{ role: "user", content: prompt }] }
