@@ -4,6 +4,7 @@
 // browser, such as a remote engine), the dialog says so; a person who chose
 // "Without a browser" already knows.
 import { useEffect, useId, useState } from "react";
+import { Copy } from "lucide-react";
 import { Button } from "../../../shared/ui/primitives/button";
 import { Input } from "../../../shared/ui";
 import { toast } from "../../../shared/ui/primitives/elements";
@@ -60,7 +61,7 @@ export function McpNoBrowserSignInDialog({ state, busy, onCancel, onComplete }: 
               <div className="flex items-center gap-2">
                 <Input id={`${id}-url`} readOnly value={url} onFocus={(event) => event.currentTarget.select()}
                   className="text-fg1 min-w-0 flex-1 font-mono text-xs" />
-                <Button variant="secondary" className="shrink-0" onClick={() => void copy()}>Copy</Button>
+                <Button variant="secondary" className="shrink-0" onClick={() => void copy()}><Copy aria-hidden="true" />Copy</Button>
               </div>
             </div>
             <div className="flex flex-col gap-1.5">
