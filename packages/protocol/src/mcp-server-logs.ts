@@ -66,7 +66,7 @@ export class McpServerLogs {
       if (!stream) continue;
       const decoder = new StringDecoder("utf8");
       let partial = "";
-      const emit = (lines: string[]) => { if (lines.length) this.append(name, lines.map((line) => redact(clip(line)))); };
+      const emit = (lines: string[]) => { if (lines.length) this.append(name, lines.map((line) => clip(redact(line)))); };
       stream.on("data", (chunk: Buffer | string) => {
         partial += typeof chunk === "string" ? chunk : decoder.write(chunk);
         const lines = partial.split(/\r?\n/);

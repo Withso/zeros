@@ -64,4 +64,15 @@ describe("writing one server's output file", () => {
     const read = await new McpServerLogs(dir).read("chatty", 3);
     expect(read?.lines).toEqual(["line 197", "line 198", "line 199"]);
   });
+
+  it("masks a saved value that crosses the line limit before cutting the line", async () => {
+    const logs = new McpServerLogs(null);
+    const out = new PassThrough();
+    logs.capture("long", [out], ["sk-crossing-secret"]);
+    out.write(`${"x".repeat(495)}sk-crossing-secret\n`);
+    await flush();
+    const line = logs.list()[0]?.log?.lines[0] ?? "";
+    expect(line).not.toContain("sk-c");
+    expect(line.startsWith("x".repeat(495))).toBe(true);
+  });
 });
