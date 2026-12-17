@@ -11,7 +11,7 @@ Before the instance's first launch (or after quitting and deleting only that ins
 
 ## B. Used in for one repository (D45, D85; PR 2345)
 1. Customize > MCP > This computer: add the http fixture for every repository.
-2. Open the `alpha-repo` view: the row has a switch. Turn it off: toast "<name> is off in alpha-repo." with Undo; the row reads "Not used in this repository".
+2. Open the `alpha-repo` view: the row has a switch. Turn it off: toast "<name> is off in alpha-repo." with Undo; the row reads "Myself · off in this repository" (drawer: "Off in this repository").
 3. In a chat in `alpha-repo` the agent does not list the fixture's tools; in `beta-repo` it does; in `alpha-wt` (same repository) it does not.
 4. Drawer > Used in lists the repositories on this Mac with the right on/off. Undo restores.
 
