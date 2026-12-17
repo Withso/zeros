@@ -1,4 +1,4 @@
-import { asString, disabledToolsOf, endpointSummary, MCP_SECRET_SENTINEL, transportOf, type RawServer } from "../mcp-server-model";
+import { asString, disabledToolsOf, endpointSummary, MCP_SECRET_SENTINEL, secureDraftFromServer, transportOf, type Draft, type RawServer } from "../mcp-server-model";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
@@ -653,6 +653,16 @@ export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pic
     // A command that exits is a start failure, not an unreachable host (Cust-MCP-States #4).
     default: return row.tone !== "error" ? row.status.label : row.server && transportOf(row.server) === "stdio" ? "Couldn’t start" : "Couldn’t reach the server";
   }
+}
+
+/** A remote server saved without sign-in whose check says it needs one
+ * (a 401 that isn't an API key's): Sign in switches it to sign-in first. */
+export function switchesToSignIn(row: Pick<McpRow, "server" | "status">): boolean {
+  return transportOf(row.server) !== "stdio" && row.server.auth !== "oauth" && row.status.action === "connect";
+}
+/** That server's definition with sign-in, saved through the usual path. */
+export function signInDraft(server: RawServer): Draft {
+  return { ...secureDraftFromServer(server), auth: "oauth" };
 }
 
 /** Whether a place has said how the server runs: connected, or a problem. */

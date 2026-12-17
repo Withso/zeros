@@ -2539,6 +2539,15 @@ export interface ResolvedSettingsWire {
   warnings: string[];
 }
 
+/** A This computer server's last connection check, as the engine keeps it; the cloud's lastCheck has the same shape. */
+export interface McpStoredCheckWire {
+  status: "connected" | "needs-auth" | "failed";
+  toolCount?: number;
+  failedStage?: "validation" | "transport" | "initialize" | "tools";
+  /** ISO 8601. */
+  checkedAt: string;
+}
+
 export interface SettingsReadWire {
   layer: SettingsLayer;
   /** The managed file's path; for the other layers, where in zeros.db the layer lives (not a file). */
@@ -2555,6 +2564,8 @@ export interface SettingsReadWire {
   mcpServersAddedAt?: Record<string, string>;
   /** The tool each imported server came from, by lowercase name ("Cursor"). */
   mcpServersImportedFrom?: Record<string, string>;
+  /** Each server's last connection check (zeros.db), by lowercase name, while its address and sign-in are unchanged. */
+  mcpServersLastCheck?: Record<string, McpStoredCheckWire>;
   /** Raw TOML; layers kept in zeros.db no longer send it. Stays on desktop either way. */
   text?: string;
 }

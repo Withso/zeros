@@ -1058,6 +1058,51 @@ describe("the server drawer", () => {
     expect(JSON.parse(copied)).toEqual({ mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "" } } } });
   });
 
+  // ── A server saved without sign-in whose check says it needs one ──
+
+  const FLORA = { name: "FLORA", transport: "http", url: "https://agents.flora.ai/mcp" };
+  const checkedAt = "2026-12-17T05:00:00Z";
+  const needsSignIn = {
+    "This computer": () => localRows({ servers: [FLORA], gateway: { running: true, error: null, servers: [] }, view: "local", storage: "local", canEdit: true,
+      lastCheck: { flora: { status: "needs-auth", checkedAt } } })[0]!,
+    "a checkout": () => localRows({ servers: [FLORA], gateway: { running: true, error: null, servers: [] }, view: "repo:/repos/app", storage: "repo-local",
+      repoRoot: "/repos/app", canEdit: true, lastCheck: { flora: { status: "needs-auth", checkedAt } } })[0]!,
+    Myself: () => cloudRows([{ id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1, config: FLORA,
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: checkedAt, lastCheck: { status: "needs-auth", checkedAt } }], { editable: true })[0]!,
+    "an organization admin": () => cloudRows([{ id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "organization", repository: null, revision: 1, config: FLORA,
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: checkedAt, lastCheck: { status: "needs-auth", checkedAt } }], { editable: true })[0]!,
+  };
+
+  it.each(Object.keys(needsSignIn) as (keyof typeof needsSignIn)[])("offers Sign in in the status card when %s's check says it needs sign-in", async (place) => {
+    const row = needsSignIn[place]();
+    expect(row.server.auth).toBeUndefined();
+    await render(row);
+    const status = section("Status")!;
+    // An organization's server asks each member for their own account.
+    expect(status.textContent).toContain(place === "an organization admin" ? "Sign in with your account" : "Sign-in needed");
+    expect(status.textContent).toContain("Connect your account to use this server.");
+    const signIn = [...status.querySelectorAll("button")].find((node) => node.textContent === "Sign in")!;
+    expect(signIn.disabled).toBe(false);
+    await act(async () => signIn.click());
+    expect(actions.onSignIn).toHaveBeenCalledOnce();
+    // One next step: the check already answered.
+    expect([...status.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Sign in"]);
+  });
+
+  it("tells a member to ask an admin when an organization server without sign-in needs one", async () => {
+    const row = cloudRows([{ id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "organization", repository: null, revision: 1, config: FLORA,
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: false, updatedAt: checkedAt, lastCheck: { status: "needs-auth", checkedAt } }], { editable: true })[0]!;
+    await render(row);
+    const status = section("Status")!;
+    expect(status.textContent).toContain("Ask an admin of Acme to turn on sign-in.");
+    expect(button("Sign in")).toBeUndefined();
+  });
+
+  it("greys Sign in while the page is offline", async () => {
+    await render(needsSignIn.Myself(), { locked: "Offline · using saved settings" });
+    expect(button("Sign in")!.disabled).toBe(true);
+  });
+
   // ── Sign-in edge cases (Cust-MCP-Signin-2 #1, #2; Cust-MCP-Signin #3) ──
 
   const signInRow = (reason: "expired" | "client" | "redirect", owner: "user" | "organization" = "user", extra: Partial<CloudMcpExtension> = {}) => cloudRows([{

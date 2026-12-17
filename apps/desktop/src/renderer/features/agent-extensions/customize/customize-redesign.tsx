@@ -88,7 +88,7 @@ import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
 import { changeLocalMcpAccount, localAccountServerId, localMcpAccountsSnapshot, refreshLocalMcpAccounts, useLocalMcpAccounts, type LocalMcpAccountChange } from "./mcp-local-accounts";
 import { signInAccount as accountOfSignIn } from "./mcp-accounts-model";
 import { useCloudMcpLogPlaces, useCloudMcpLogs } from "./mcp-cloud-logs";
-import { attentionText, cloudMcpCallbackUrl, localUsedInChoices, mcpSourceText, moveNameClash, NEW_SERVER_TOOL_RULES, thisComputerOnly, editableToolRules, toolAccessEnforced, toolText, withGroupMode, withToolMode, type McpToolGroup, type McpToolMode, type McpToolRules } from "./mcp-drawer-model";
+import { attentionText, cloudMcpCallbackUrl, localUsedInChoices, mcpSourceText, moveNameClash, NEW_SERVER_TOOL_RULES, signInDraft, switchesToSignIn, thisComputerOnly, editableToolRules, toolAccessEnforced, toolText, withGroupMode, withToolMode, type McpToolGroup, type McpToolMode, type McpToolRules } from "./mcp-drawer-model";
 import {
   canSwitchLocalUsedIn,
   canSwitchUsedIn,
@@ -743,7 +743,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   };
   const takenNamesFor = (rows: readonly McpRow[], except?: McpRow) =>
     new Set(rows.filter((row) => row !== except).map((row) => asString(row.server.name)));
-  const saveConnection = (row: McpRow, draft: Draft) => run(async () => {
+  const saveConnection = (row: McpRow, draft: Draft, options: { quiet?: boolean } = {}) => run(async () => {
     const siblings = row.storage === "cloud"
       ? cloudRows.filter((other) => other.owner === row.owner && (other.repository ?? null) === (row.repository ?? null))
       : (row.repoRoot ? repoLocal : local).rows;
@@ -754,8 +754,41 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       const prepared = await prepareLocalConnectionSave({ previous: row.server, server, secrets, repoRoot: row.repoRoot });
       await writeRow(row, prepared.server, prepared.secrets)();
     } });
-    toast.success("MCP server saved");
+    if (!options.quiet) toast.success("MCP server saved");
   }, "Couldn’t save this MCP server.");
+  // Sign in on a server saved without sign-in whose check says it needs one:
+  // save it with sign-in through the usual path (vault, gateway, accounts,
+  // the control plane), then sign in once its row reads back that way.
+  const [signInWhenSaved, setSignInWhenSaved] = useState<{ key: string; owner: string | null; at: number } | null>(null);
+  // `shown`: the row as the drawer shows it, with a check made there.
+  const signInRow = (row: McpRow, shown: McpRow = row) => {
+    if (!switchesToSignIn(shown)) {
+      const target = signInTarget(row);
+      if (!target) return;
+      if (target.kind === "local" && shown.status.tone === "error" && row.server.auth !== "oauth") void signIn.reconnect(target);
+      else void signIn.signIn(target);
+      return;
+    }
+    if (!row.canEdit || signIn.busy) return;
+    const owner = ownerOf(row);
+    void saveConnection(row, signInDraft(row.server), { quiet: true }).then((saved) => {
+      if (saved && mounted.current) setSignInWhenSaved({ key: row.key, owner, at: Date.now() });
+    });
+  };
+  useEffect(() => {
+    if (!signInWhenSaved) return;
+    const row = allRows.find((candidate) => candidate.key === signInWhenSaved.key && ownerOf(candidate) === signInWhenSaved.owner);
+    if (row?.server.auth === "oauth") {
+      setSignInWhenSaved(null);
+      const target = signInTarget(row);
+      if (target) void signIn.signIn(target);
+      return;
+    }
+    // The saved server never read back (another owner, removed): give up quietly.
+    const timer = setTimeout(() => setSignInWhenSaved(null), Math.max(0, signInWhenSaved.at + 8000 - Date.now()));
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- signInTarget is recreated each render; the row list drives it.
+  }, [signInWhenSaved, allRows, ownerOf]);
   // Organization servers: the person's own Use (D5), Used in (D45) and, in a
   // repository view, the account that repository signs in with (D21, D22).
   const changeUse = (row: McpRow, use: boolean) => void run(async () => {
@@ -1059,6 +1092,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       // A reply for another engine connection is not this server's status.
       if (abort.signal.aborted || runtimeExecutionKey(bridge.executionIdentity) !== execution) return;
       rememberMcpConnection(statusKey, row.server, result);
+      // The engine keeps a saved server's check (zeros.db): the list reads it too.
+      if (source.inLocalStore) source.refreshLayer();
     } catch (error) {
       if (!abort.signal.aborted && mounted.current) toast.error(error instanceof Error && error.message ? error.message : "Couldn’t check this MCP server.");
     } finally {
@@ -1138,7 +1173,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       setOpened({ kind: "server", owner: cloud.key, key: row.key });
       lastOpenKey.current = row.key;
       if (row.needsAttention && row.status.action === "connect" && row.status.signIn !== "client" && row.status.signIn !== "redirect"
-        && recoverySignIn.current !== recovery.id) {
+        && !switchesToSignIn(row) && recoverySignIn.current !== recovery.id) {
         recoverySignIn.current = recovery.id;
         const target = signInTarget(row);
         if (target) void signIn.signIn(target);
@@ -1197,8 +1232,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       if (row.status.action === "connect" && (row.status.signIn === "client" || row.status.signIn === "redirect")) {
         return <Button aria-label={`Fix ${name}`} onClick={() => open(row)}>Fix</Button>;
       }
-      if (row.status.action === "connect" && target) {
-        return <Button disabled={rowLocked || busy || signIn.busy} onClick={() => void signIn.signIn(target)}>Sign in</Button>;
+      // Saved without sign-in: only those who may change it switch it to sign-in.
+      if (row.status.action === "connect" && target && (row.canEdit || !switchesToSignIn(row))) {
+        return <Button disabled={rowLocked || busy || signIn.busy} onClick={() => signInRow(row)}>Sign in</Button>;
       }
       // A rejected key or wrong details: the drawer, where they change.
       if (row.status.problem === "rejected" || row.status.problem === "details") {
@@ -1543,12 +1579,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onToolGroupChange: (group, mode) => setToolGroup(openRow, group, mode),
               onSaveConnection: (draft) => saveConnection(openRow, draft),
               onRemove: () => remove(openRow),
-              onSignIn: () => {
-                const target = signInTarget(openRow);
-                if (!target) return;
-                if (target.kind === "local" && openRow.status.tone === "error" && openRow.server.auth !== "oauth") void signIn.reconnect(target);
-                else void signIn.signIn(target);
-              },
+              onSignIn: () => signInRow(openRow, checkedRow ?? openRow),
               ...(openRow.storage !== "cloud" ? {
                 onSignInWithoutBrowser: () => { const target = signInTarget(openRow); if (target) void signIn.signIn(target, { browser: false }); },
                 onRetry: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.reconnect(target); },

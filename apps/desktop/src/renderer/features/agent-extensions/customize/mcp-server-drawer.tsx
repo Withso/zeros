@@ -49,6 +49,7 @@ import {
   serverUrlHint,
   suggestedMoveName,
   statusPill,
+  switchesToSignIn,
   askEnforced,
   cappedToolOptions,
   editableToolRules,
@@ -645,7 +646,14 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const logsOpen = cloudLogsShown && logsOf === row.key;
   const statusText = signingIn ? waitingForCode ? "Waiting for the code…" : "Waiting for the browser…" : statusLine(row);
   const problem = row.tone === "warning" || row.tone === "error";
-  const statusAction = actions.onCheck && (!command || problem) ? (
+  // Saved without sign-in, and its check says it needs one: Sign in switches
+  // it to sign-in, then signs in. Only those who may change it can.
+  const switchToSignIn = !readOnly && switchesToSignIn(row);
+  const statusHint = switchToSignIn && !row.canEdit ? `Ask an admin of ${organizationName ?? "your organization"} to turn on sign-in.`
+    : row.detail ?? row.status.hint ?? undefined;
+  const statusAction = switchToSignIn ? row.canEdit ? (
+    <Button variant="secondary" size="compact" disabled={!!locked || busy || signInWaiting || !enabled} onClick={actions.onSignIn}>Sign in</Button>
+  ) : null : actions.onCheck && (!command || problem) ? (
     <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
       {row.status.tone === "error" ? "Check again" : "Check connection"}
     </Button>
@@ -788,7 +796,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           <section aria-label="Status">
             <SettingsList>
               <SettingsRow label={<span role="status" className={STATUS_TEXT[signingIn ? "warning" : row.tone]}>{statusText}</span>}
-                hint={row.detail ?? row.status.hint ?? undefined}>
+                hint={statusHint}>
                 {statusAction}
               </SettingsRow>
               {row.startFailure && !signingIn ? (

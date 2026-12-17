@@ -28,6 +28,7 @@ import {
   type McpGatewayStatusWire,
   type McpServerIconWire,
   type McpServerLogWire,
+  type McpStoredCheckWire,
   type McpOrganizationStatusWire,
   bridgeMcpServerLogs,
   bridgeMcpOrganizationStatus,
@@ -153,6 +154,8 @@ export function localRows(input: {
   addedAt?: Readonly<Record<string, string>>;
   /** The tool each imported server came from, by lowercase name (zeros.db). */
   importedFrom?: Readonly<Record<string, string>>;
+  /** Each server's last connection check, by lowercase name (zeros.db), so it reads the same after a restart. */
+  lastCheck?: Readonly<Record<string, McpStoredCheckWire>>;
 }): McpRow[] {
   const statuses = new Map<string, GatewayBackendStatusWire>((input.gateway?.servers ?? []).map((row) => [row.name, row]));
   const logs = new Map((input.logs ?? []).map((entry) => [entry.name, entry]));
@@ -165,6 +168,9 @@ export function localRows(input: {
     // A command the engine couldn't start (Cust-MCP-States #4); sign-in and
     // API-key servers report through the gateway instead.
     const failure = transportOf(server) === "stdio" ? logged?.failure : undefined;
+    // A server the gateway doesn't run (no sign-in or API key) has only its
+    // last check; the others report through the gateway.
+    const check = !managed && transportOf(server) !== "stdio" ? input.lastCheck?.[asString(server.name).toLowerCase()] : undefined;
     return finishRow({
       key: ids[index]!,
       server,
@@ -177,13 +183,15 @@ export function localRows(input: {
         return tool ? importedSourceText(tool, input.addedAt?.[name]) : mcpSourceText("added", undefined, input.addedAt?.[name]);
       })(),
       canEdit: input.canEdit,
-      status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, failure ? "error" : status?.state, status?.reason),
+      status: down && isEnabledServer(server) ? GATEWAY_PAUSED
+        : check ? mcpConnectionView(server, checkResult(check)) : mcpConnectionView(server, undefined, failure ? "error" : status?.state, status?.reason),
       detail: (down ? input.gateway?.error : failure ? failure.detail : status?.detail) ?? undefined,
       ...(failure ? { startFailure: failure } : {}),
       ...(logged?.log?.path ? { logPath: logged.log.path } : {}),
       ...(status?.state === "connected" ? { toolCount: status.tools?.length ?? status.toolCount, ...(status.tools ? { tools: status.tools } : {}),
         ...(status.readOnlyTools ? { readOnlyTools: status.readOnlyTools } : {}) } : {}),
       ...(status?.icons?.length ? { icons: status.icons } : {}),
+      ...(check?.status === "connected" && check.toolCount !== undefined && isEnabledServer(server) ? { toolCount: check.toolCount } : {}),
     });
   });
 }
@@ -284,7 +292,7 @@ function cloudStatus(extension: CloudMcpExtension): Pick<McpRow, "status" | "too
   };
 }
 
-const checkResult = (check: CloudMcpLastCheck): McpProbeResult => ({
+const checkResult = (check: CloudMcpLastCheck | McpStoredCheckWire): McpProbeResult => ({
   status: check.status,
   stages: check.failedStage ? [{ stage: check.failedStage, status: "failed" }] : [],
   ...(check.toolCount !== undefined ? { toolCount: check.toolCount } : {}),
@@ -457,6 +465,8 @@ export interface LocalSource {
   /** The loopback address this layer's servers sign in through (D33), once the engine says. */
   callbackUrl: string | null;
   refreshGateway: () => void;
+  /** Reads the layer again, such as after a check the engine kept. */
+  refreshLayer: () => void;
 }
 
 /** One local settings layer: the user layer, or a repository's personal
@@ -469,7 +479,7 @@ export function useLocalMcpSource(input: {
   canEdit: boolean;
 }): LocalSource {
   const { view, repoRoot, repositoryName, active, canEdit } = input;
-  const { layer, loading, error } = useSettingsLayer(repoRoot ? "repo-local" : "user", repoRoot, active);
+  const { layer, loading, error, refresh: refreshLayer } = useSettingsLayer(repoRoot ? "repo-local" : "user", repoRoot, active);
   const servers = useMemo(() => readRawServers(layer?.doc), [layer?.doc]);
   const { bridge, execution, statusKey, gatewayRead } = useMcpGatewayStatusRead(repoRoot, active);
   // A changed configuration revalidates the same gateway key.
@@ -506,13 +516,14 @@ export function useLocalMcpSource(input: {
     ...(logsRead.data ? { logs: logsRead.data } : {}),
     ...(layer?.mcpServersAddedAt ? { addedAt: layer.mcpServersAddedAt } : {}),
     ...(layer?.mcpServersImportedFrom ? { importedFrom: layer.mcpServersImportedFrom } : {}),
-  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, logsRead.data, layer?.mcpServersAddedAt, layer?.mcpServersImportedFrom]);
+    ...(layer?.mcpServersLastCheck ? { lastCheck: layer.mcpServersLastCheck } : {}),
+  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, logsRead.data, layer?.mcpServersAddedAt, layer?.mcpServersImportedFrom, layer?.mcpServersLastCheck]);
   return {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
     gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined,
     gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null,
-    gatewayError: gatewayRead.data?.error ?? null, callbackUrl: gatewayRead.data?.callbackUrl ?? null, refreshGateway,
+    gatewayError: gatewayRead.data?.error ?? null, callbackUrl: gatewayRead.data?.callbackUrl ?? null, refreshGateway, refreshLayer,
   };
 }
 

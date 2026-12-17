@@ -172,6 +172,38 @@ describe("row builders", () => {
     expect(rows[0]!.status.hint).toBe("12 tools available.");
   });
 
+  it("show a This computer server's last check from zeros.db after a restart, and the gateway's state for sign-in servers", () => {
+    const checkedAt = "2026-12-17T05:00:00Z";
+    const rows = localRows({
+      servers: [
+        { name: "FLORA", transport: "http", url: "https://agents.flora.ai/mcp" },
+        { name: "docs", transport: "http", url: "https://docs.example/mcp" },
+        { name: "down", transport: "http", url: "https://down.example/mcp" },
+        { name: "linear", transport: "http", url: "https://linear.example/mcp", auth: "oauth" },
+        { name: "never", transport: "http", url: "https://never.example/mcp" },
+        { name: "off", transport: "http", url: "https://off.example/mcp", enabled: false },
+      ],
+      gateway: { running: true, error: null, servers: [{ name: "linear", url: "https://linear.example/mcp", state: "connected", toolCount: 4 }] },
+      view: "local", storage: "local", canEdit: true,
+      lastCheck: {
+        flora: { status: "needs-auth", checkedAt },
+        docs: { status: "connected", toolCount: 3, checkedAt },
+        down: { status: "failed", failedStage: "transport", checkedAt },
+        // A sign-in server reads its account from the gateway, not an older check.
+        linear: { status: "needs-auth", checkedAt },
+        off: { status: "needs-auth", checkedAt },
+      },
+    });
+    expect(rows.map((row) => [row.status.label, row.status.action, row.toolCount, row.needsAttention])).toEqual([
+      ["Sign-in required", "connect", undefined, true],
+      ["Connected", "check", 3, false],
+      ["Connection failed", "check", undefined, true],
+      ["Connected", "check", 4, false],
+      ["Needs connection", "check", undefined, false],
+      ["Disabled", undefined, undefined, false],
+    ]);
+  });
+
   it("join how a server runs on this computer to the cloud's last check, by id (U1, Cust-MCP-Signin #3)", () => {
     const checkedAt = "2026-12-01T09:00:00.000Z";
     const keyed = { config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "header", header_name: "Authorization" } };
