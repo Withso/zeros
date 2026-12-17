@@ -883,6 +883,8 @@ export class ZerosEngine {
   private readonly mcpServerRoutes: McpServerRoutes;
   private readonly mcpProbes = new Map<string, AbortController>();
   private readonly mcpCommandRuns = new Map<string, AbortController>();
+  /** Retry runs whose process stop wasn't proven, by server name: stopped again before that server runs again. */
+  private readonly mcpUnstoppedCommands = new Map<string, () => Promise<void>>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
   }
@@ -1341,7 +1343,7 @@ export class ZerosEngine {
         const workspace = root ?? os.homedir();
         return await runMcpCommandOnce(server, workspace, root ? personalRepoRoot(root) : workspace, {
           launch: runCommand, logs: this.mcpServerLogs, baseEnv: () => repositoryScriptEnv({}),
-          resolveSecrets: (servers, env) => this.fillSavedMcpValues(servers, env),
+          resolveSecrets: (servers, env) => this.fillSavedMcpValues(servers, env), unstopped: this.mcpUnstoppedCommands,
         }, abort.signal);
       } finally { if (this.mcpCommandRuns.get(id) === abort) this.mcpCommandRuns.delete(id); }
     });

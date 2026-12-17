@@ -32,6 +32,9 @@ export interface McpCommandRunDeps {
   resolveSecrets?: (servers: McpServerRegistration[], env: Record<string, string>) => void;
   /** How long the command gets to answer initialize and tools/list (tests shorten it). */
   timeoutMs?: number;
+  /** Stops not yet proven, by server name, kept by the caller across runs: a new
+   *  run of that server first stops the old process, and never starts while it can't. */
+  unstopped?: Map<string, () => Promise<void>>;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -54,6 +57,14 @@ export async function runMcpCommandOnce(
     if (!signal?.aborted) logs?.recordFailure(server.name, detail);
     return { status: "failed", stages };
   };
+
+  const pending = deps.unstopped?.get(server.name);
+  if (pending) {
+    try { await pending(); deps.unstopped!.delete(server.name); } catch {
+      stages.push({ stage: "validation", status: "failed" });
+      return fail(NOT_STOPPED);
+    }
+  }
 
   let env: Record<string, string>;
   let own: McpCommandServer;
@@ -85,7 +96,11 @@ export async function runMcpCommandOnce(
     started = true;
     // The transport reports a failed stop only to onerror; Retry must know, so it never says "started" for a process still running.
     // One more attempt before giving up; the boundary that owns the process tree keeps it after that.
-    return { ...handle, stop: () => handle.stop().catch(() => handle.stop()).catch((error: unknown) => { stopFailed = true; throw error; }) };
+    return { ...handle, stop: () => handle.stop().catch(() => handle.stop()).catch((error: unknown) => {
+      stopFailed = true;
+      deps.unstopped?.set(server.name, () => handle.stop());
+      throw error;
+    }) };
   },
     logs ? (stderr) => logs.capture(server.name, [stderr], redact) : undefined);
   const client = new CatalogClient({ name: "Zeros command check", version: "1.0.0" });

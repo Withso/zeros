@@ -71,6 +71,23 @@ describe("Retry runs a saved command server once", () => {
     expect(run.logs.recordFailure).toHaveBeenCalledWith("notes", "Zeros couldn’t confirm the command stopped.");
   });
 
+  it("keeps an unproven stop and stops that process before the server runs again", async () => {
+    const unstopped = new Map<string, () => Promise<void>>();
+    const first = deps("answers", { unstopped });
+    first.stop.mockImplementation(async () => { throw new Error("boundary could not prove the stop"); });
+    await runMcpCommandOnce(SERVER, "/work/atlanta", "/repo", first.deps);
+    expect(unstopped.has("notes")).toBe(true);
+    // Still unproven: the next run never starts a second process.
+    const blocked = deps("answers", { unstopped });
+    expect((await runMcpCommandOnce(SERVER, "/work/atlanta", "/repo", blocked.deps)).status).toBe("failed");
+    expect(blocked.deps.launch).not.toHaveBeenCalled();
+    // Proven now: the old process is gone and the run goes ahead.
+    first.stop.mockImplementation(async () => {});
+    const next = deps("answers", { unstopped });
+    expect((await runMcpCommandOnce(SERVER, "/work/atlanta", "/repo", next.deps)).status).toBe("connected");
+    expect(unstopped.has("notes")).toBe(false);
+  });
+
   it("tries a failed stop once more, and reports the run when that one is proven", async () => {
     const run = deps("answers");
     const stop = run.stop.getMockImplementation()!;
