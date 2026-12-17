@@ -97,7 +97,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean }): Promise<boolean>;
+  startTurn(input: { scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
@@ -1246,6 +1246,7 @@ export class HostAdapter {
       let started: boolean;
       try {
         started = await this.deps.port.startTurn({
+          scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt,
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);

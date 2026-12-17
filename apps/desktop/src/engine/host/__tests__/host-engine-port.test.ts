@@ -50,6 +50,9 @@ import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-en
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
 import { RealHostEnginePort, HostEnginePortError, hostRepositorySlug } from "../engine-port";
+import { HostControllers } from "../controllers";
+import { devAgentLogin } from "../dev-agent-login";
+import { generateDeviceKey } from "../device-keys";
 import { HostTextTurns } from "../text-turns";
 import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
@@ -1348,6 +1351,49 @@ async function controllerOn(socketPath: string, controllerId: string, secret: st
 }
 
 describe("a host-selected text provider", () => {
+  it("allows only the approved controller to spend the selected login even with equal repository rights", async () => {
+    const w = world();
+    w.repositories.approve("repo-1", w.repo);
+    const ids = { hostId: HOST, profileId: PROFILE };
+    const controllers = new HostControllers(host!.hostDb, ids);
+    const first = controllers.issue({ repositories: { "repo-1": FULL } });
+    const second = controllers.issue({ repositories: { "repo-1": FULL } });
+    host!.release();
+    host = null;
+    const execute = vi.fn(async () => ({ ok: true, text: "answer" }));
+    const login = {
+      source: "cloud", provider: "claude", model: "claude-haiku-4-5",
+      grantId: randomUUID(), signer: generateDeviceKey().signer, expiresAt: Date.now() + 60_000,
+      scope: { ...ids, controllerId: first.controllerId, grantEpoch: 1, repositoryId: "repo-1" }, execute,
+    } as const;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, ...ids }),
+      composeServices: profile => composeHostServices(profile, {
+        ...ids, createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, devAgentLogin(login, emit)),
+      }),
+    });
+    try {
+      const path = running.services.transport.socketPath!;
+      const a = await controllerOn(path, first.controllerId, first.secret);
+      const b = await controllerOn(path, second.controllerId, second.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const created = await a.operate("workspace.create", repoDestination("repo-1"), {});
+      const destination = workspaceDestination(created.workspaceId as string);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId } });
+      const prompt = { chatId, prompt: "hello" };
+      expect(await b.client.call("operate", operation(b.principal, "AGENT_PROMPT", destination, prompt))).toMatchObject({ ok: false });
+      expect(execute).not.toHaveBeenCalled();
+      const op = operation(a.principal, "AGENT_PROMPT", destination, prompt);
+      expect(await a.client.call("operate", op)).toMatchObject({ ok: true });
+      await a.client.waitFor(f => f.type === "event" && (f as unknown as EventFrame).event.kind === "done");
+      expect(await a.client.call("operate", op)).toMatchObject({ ok: true, replayed: true });
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      await running.stop();
+    }
+  });
+
   it("streams under one receipt, replays without starting twice and drains on shutdown", async () => {
     const w = world();
     host!.release();
