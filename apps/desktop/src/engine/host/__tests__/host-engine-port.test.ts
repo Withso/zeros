@@ -50,6 +50,7 @@ import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-en
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
 import { RealHostEnginePort, HostEnginePortError, hostRepositorySlug } from "../engine-port";
+import { HostTextTurns } from "../text-turns";
 import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
 /** What the adapter does for a create: reserve a native id, then create exactly it. */
@@ -1345,6 +1346,72 @@ async function controllerOn(socketPath: string, controllerId: string, secret: st
   };
   return { client, principal, operate, read, editTurn };
 }
+
+describe("a host-selected text provider", () => {
+  it("streams under one receipt, replays without starting twice and drains on shutdown", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    const started = vi.fn();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let stopped = false;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, new HostTextTurns("claude", async function* (input) {
+          started(input.prompt);
+          yield "hello";
+          await new Promise<void>(resolve => input.signal.addEventListener("abort", () => resolve(), { once: true }));
+          stopped = true;
+          await held;
+        }, emit)),
+      }),
+    });
+    const services = running.services;
+    services.admin.approveRepository("repo-1", w.repo);
+    const auth = services.admin.issueController({ repositories: { "repo-1": FULL } });
+    const c = await controllerOn(services.transport.socketPath!, auth.controllerId, auth.secret);
+    try {
+      expect(await c.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const created = await c.operate("workspace.create", repoDestination("repo-1"), {});
+      const destination = workspaceDestination(created.workspaceId as string);
+      const chatId = randomUUID();
+      expect(await c.operate("chats.upsert", destination, { chat: { chatId } })).toMatchObject({ chat: { agentId: "claude" } });
+      const request = operation(c.principal, "AGENT_PROMPT", destination, { chatId, prompt: "test" });
+      expect(await c.client.call("operate", request)).toMatchObject({ ok: true });
+      await c.client.waitFor(f => f.type === "event" && (f as unknown as EventFrame).event.kind === "text");
+      expect(await c.client.call("operate", request)).toMatchObject({ ok: true, replayed: true });
+      expect(started.mock.calls).toEqual([["test"]]);
+      await c.client.close();
+      expect(stopped).toBe(false);
+      const stopping = running.stop();
+      await vi.waitFor(() => expect(stopped).toBe(true));
+      expect(() => acquireHostProfileLock(hostProfileLayout(w.profile))).toThrow(HostProfileBusyError);
+      release();
+      await stopping;
+    } finally {
+      release();
+      await running.stop();
+    }
+  });
+
+  it("does not start or relabel a chat owned by another provider", async () => {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    const emit = vi.fn();
+    const port = new RealHostEnginePort(w.repositories, emit);
+    const native = (await createVia(port, "a")).nativeWorkspaceId;
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId: "old" });
+    const generate = vi.fn(async function* () { yield "unexpected"; });
+    const other = new RealHostEnginePort(w.repositories, emit, Date.now, new HostTextTurns("claude", generate, emit));
+    await expect(other.upsertChatIfOwnedOrAbsent(native, { chatId: "old" })).rejects.toThrow();
+    await expect(other.startTurn({ nativeWorkspaceId: native, chatId: "old", turnId: "t", prompt: "hi", authorize: () => true })).rejects.toThrow();
+    expect(getChat("old")?.agentId).toBe("fixture");
+    expect(generate).not.toHaveBeenCalled();
+  });
+});
 
 describe("host shutdown drains controlled edits", () => {
   it("keeps the profile owned until a suspended edit whose controller left has settled, across concurrent stops", async () => {
