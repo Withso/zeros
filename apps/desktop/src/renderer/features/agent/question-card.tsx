@@ -282,12 +282,14 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
   actionsRef.current = { send, dismiss };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.repeat || event.isComposing || performance.now() < armedAtRef.current || respondedRef.current) return;
+      if (event.repeat || performance.now() < armedAtRef.current || respondedRef.current) return;
       if (hasShortcutPriorityClaim() || !isInFocusedPane(rootRef.current)) return;
       const active = document.activeElement;
       const inCard = !!active && !!rootRef.current?.contains(active);
       if (!inCard && active instanceof HTMLElement && active !== document.body && active !== document.documentElement) return;
-      if (inCard && ime.shouldIgnoreKeyDown(event)) return;
+      // The guard sees composing keys too, so it knows the Enter a browser
+      // replays after the composition ends.
+      if (inCard ? ime.shouldIgnoreKeyDown(event) : event.isComposing) return;
       if (event.key === "Escape") {
         event.preventDefault();
         actionsRef.current.dismiss();

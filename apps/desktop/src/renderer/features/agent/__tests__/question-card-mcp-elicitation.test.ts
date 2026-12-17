@@ -9,7 +9,7 @@ import { mcpFieldAnswer, mcpFieldChoices, QuestionCard } from "../question-card"
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-afterEach(() => { document.body.innerHTML = ""; });
+afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
 
 const ask = (toolCallId: string): QuestionRequest => ({
   sessionId: "session-a" as never, questionId: "q", nativeRequestId: "n", toolCallId, source: "native_rpc", blocking: true, allowDecline: true,
@@ -89,10 +89,10 @@ it("skips an empty optional field, and Decline and Escape decline and cancel", (
   expect(second.responses).toEqual([{ outcome: { outcome: "declined" } }]);
   act(() => second.root.unmount());
 
+  // The card's arming clock stays fake until the keys are checked.
   vi.useFakeTimers();
   const third = mount(request);
   act(() => { vi.advanceTimersByTime(300); });
-  vi.useRealTimers();
   act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(third.responses).toEqual([{ outcome: { outcome: "dismissed" } }]);
   act(() => third.root.unmount());
@@ -115,21 +115,36 @@ it("shows the form card when the engine addresses the form by its durable row id
   act(() => root.unmount());
 });
 
-it("does not send the form on the Enter that confirms an IME composition", async () => {
+it("does not send the form on the Enter that confirms an IME composition", () => {
   vi.useFakeTimers();
   const { host, root, responses } = mount(form({ file: { type: "string", title: "File" } }, ["file"]));
   act(() => { vi.advanceTimersByTime(300); });
-  vi.useRealTimers();
   const field = host.querySelector<HTMLTextAreaElement>("[data-question-mcp-field] textarea")!;
   type(field, "日本");
   field.focus();
   act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true })); });
   act(() => { field.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); });
   expect(responses).toEqual([]);
-  await act(async () => { await new Promise((resolve) => requestAnimationFrame(resolve)); });
+  act(() => { vi.advanceTimersToNextFrame(); });
   // A later Enter of its own sends.
   act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   expect(responses).toHaveLength(1);
+  act(() => root.unmount());
+});
+
+it("does not send on the Enter Chromium replays after a composition ends", () => {
+  vi.useFakeTimers();
+  const { host, root, responses } = mount(form({ file: { type: "string", title: "File" } }, ["file"]));
+  act(() => { vi.advanceTimersByTime(300); });
+  const field = host.querySelector<HTMLTextAreaElement>("[data-question-mcp-field] textarea")!;
+  type(field, "日本");
+  field.focus();
+  act(() => { field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+  act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true })); });
+  act(() => { field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
+  act(() => { field.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); });
+  act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(responses).toEqual([]);
   act(() => root.unmount());
 });
 
@@ -137,7 +152,6 @@ it("keeps a string field's lines, and Shift+Enter is not Send", () => {
   vi.useFakeTimers();
   const { host, root, responses } = mount(form({ note: { type: "string", title: "Note", default: "a\nb" } }, ["note"]));
   act(() => { vi.advanceTimersByTime(300); });
-  vi.useRealTimers();
   const field = host.querySelector<HTMLTextAreaElement>("[data-question-mcp-field] textarea")!;
   expect(field.value).toBe("a\nb");
   field.focus();
