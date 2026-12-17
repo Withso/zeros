@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, mkdir, open, rename } from "node:fs/promises";
+import { chmod, mkdir, open } from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
@@ -159,13 +159,17 @@ export class McpServerLogs {
     let bytes = Buffer.from(text);
     if (bytes.length > this.limits.fileBytes) bytes = bytes.subarray(bytes.length - this.limits.fileBytes);
     // O_NOFOLLOW: a link put in place of a log is never written through.
-    const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW;
-    let handle = await open(file, flags, 0o600);
+    const handle = await open(file, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
     try {
-      if ((await handle.stat()).size + bytes.length > this.limits.fileBytes) {
-        await handle.close();
-        await rename(file, `${file}.1`);
-        handle = await open(file, flags, 0o600);
+      const { size } = await handle.stat();
+      if (size + bytes.length > this.limits.fileBytes) {
+        // Rotate through the open file, never by its path again: its bytes
+        // become `.1` and it starts over.
+        const kept = Buffer.alloc(size);
+        await handle.read(kept, 0, size, 0);
+        const older = await open(`${file}.1`, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
+        try { await older.write(kept); } finally { await older.close().catch(() => {}); }
+        await handle.truncate(0);
       }
       await handle.chmod(0o600);
       await handle.write(bytes);
