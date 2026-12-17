@@ -14,6 +14,9 @@ import type { Draft } from "../mcp-server-model";
 import { MCP_SECRET_SENTINEL } from "../mcp-server-model";
 import type { McpAccountsActions } from "../customize/mcp-accounts-section";
 import type { McpProbeResult } from "../mcp-server-editor";
+import { pngLogo } from "./mcp-custom-logo-fixture";
+
+vi.mock("../customize/mcp-logo-file", async (original) => ({ ...await original<object>(), mcpLogoFromFile: async () => pngLogo() }));
 
 let host: HTMLDivElement;
 let root: Root;
@@ -84,6 +87,7 @@ beforeEach(() => {
     onToggle: vi.fn(), onToolChange: vi.fn(), onToolGroupChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onOpenBrowserAgain: vi.fn(), onAddToMine: vi.fn(),
     onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onUsedInNew: vi.fn(), onRepositoryAccount: vi.fn(), onMemberToolRules: vi.fn(),
+    onSetLogo: vi.fn(async () => true),
   };
   accountActions = { onSignIn: vi.fn(), onAdd: vi.fn(), onMakeDefault: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), onSignOut: vi.fn(), onRepository: vi.fn() };
   host = document.createElement("div");
@@ -124,6 +128,44 @@ describe("the server drawer", () => {
     expect(draft).toMatchObject({ name: "docs", transport: "http", url: "https://docs.example/v2" });
     // A saved change returns to the details.
     expect(section("Connection")).toBeUndefined();
+  });
+
+  it("changes the logo in Edit without saving the definition, shows it, and resets it (Cust-MCP-Add-flows #2)", async () => {
+    const pick = async () => {
+      const input = host.querySelector<HTMLInputElement>("input[type='file']")!;
+      Object.defineProperty(input, "files", { value: [new File(["x"], "logo.png", { type: "image/png" })], configurable: true });
+      await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+      await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    };
+    await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }));
+    await menu("Edit");
+    expect(button("Change logo")).toBeDefined();
+    await pick();
+    expect(section("Connection")!.querySelector("img")?.getAttribute("src")).toBe(pngLogo());
+    await act(async () => button("Save")!.click());
+    // A logo alone never writes the server, so its running chats go on.
+    expect(actions.onSaveConnection).not.toHaveBeenCalled();
+    expect(actions.onSetLogo).toHaveBeenCalledWith(pngLogo(), "docs");
+    expect(section("Connection")).toBeUndefined();
+
+    // Saved: the header shows it, and Edit offers Reset.
+    const saved = { ...localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }), customLogo: pngLogo() };
+    await render(saved);
+    expect(host.querySelector("img")?.getAttribute("src")).toBe(pngLogo());
+    await menu("Edit");
+    expect(section("Connection")!.textContent).toContain("Your own logo.");
+    await act(async () => button("Reset")!.click());
+    await type(section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "docs-2");
+    await act(async () => button("Save")!.click());
+    expect(actions.onSaveConnection).toHaveBeenCalledTimes(1);
+    expect(actions.onSetLogo).toHaveBeenLastCalledWith(null, "docs-2");
+  });
+
+  it("offers no logo change where the server can't be edited that way", async () => {
+    await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }), { without: ["onSetLogo"] });
+    await menu("Edit");
+    expect(host.querySelector("input[type='file']")).toBeNull();
+    expect(button("Change logo")).toBeUndefined();
   });
 
   it("checks the draft before saving", async () => {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cloudRequestTarget } from "../../../platform/bridge/cloud-runtime-wire";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
+import { pngLogo } from "./mcp-custom-logo-fixture";
 
 const fixture = vi.hoisted(() => ({
   pending: new Map<string, (rows: unknown[]) => void>(),
@@ -63,6 +64,15 @@ describe("row builders", () => {
     ]);
     // Offline locks editing even where the control plane allows it.
     expect(cloudRows([extension("a", "user", "mine")], { editable: false })[0]!.canEdit).toBe(false);
+  });
+
+  it("carry the logo chosen for a server, in every place it lives (Cust-MCP-Add-flows #2)", () => {
+    const logo = pngLogo();
+    const cloud = cloudRows([extension("a", "user", "mine", { logo }), extension("b", "organization", "shared", { logo: null }), extension("c", "user", "old")], { editable: true });
+    expect(cloud.map((row) => row.customLogo)).toEqual([logo, undefined, undefined]);
+    const servers = [{ name: "Docs", transport: "http", url: "https://docs.example/mcp" }, { name: "fs", command: "npx" }];
+    const local = localRows({ servers, gateway: undefined, view: "local", storage: "local", canEdit: true, logos: { docs: logo, fs: "https://fs.example/logo.png" } });
+    expect(local.map((row) => row.customLogo)).toEqual([logo, undefined]);
   });
 
   it("join a local layer with the exact gateway status and pause managed servers when it can't start", () => {

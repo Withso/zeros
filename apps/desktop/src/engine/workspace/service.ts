@@ -5,7 +5,7 @@ import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } 
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
-import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetLogoInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpLogo, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -590,6 +590,7 @@ const WRITE_OPS = new Set<string>([
   "mcp.deleteServer",
   "mcp.restoreServer",
   "mcp.setUsedIn",
+  "mcp.setLogo",
   "codeReview.create",
   "codeReview.reply",
   "codeReview.setResolved",
@@ -4049,6 +4050,12 @@ export class WorkspaceService {
         if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
         if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
         return setStoredMcpUsedIn(mcpSetUsedInInputSchema.parse(params), this.mcpLocalStore);
+      }
+      // LOCAL-ONLY: the logo a This computer server shows (Cust-MCP-Add-flows #2; local MCP store only).
+      case "mcp.setLogo": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return setStoredMcpLogo(mcpSetLogoInputSchema.parse(params), this.mcpLocalStore);
       }
       // LOCAL-ONLY, and not a remote write: secret values leave the vault only for the private host pipe.
       case "mcp.moveToCloud": {

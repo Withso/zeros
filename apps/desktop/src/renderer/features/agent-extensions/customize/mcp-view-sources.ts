@@ -48,6 +48,7 @@ import { mcpConnectionView, type McpConnectionView } from "../mcp-connection-vie
 import type { McpSecretChanges } from "../mcp-form-save";
 import { importToSettings } from "../mcp-import-dialog";
 import { asString, MCP_SECRET_SENTINEL, readRawServers, transportOf, type RawServer } from "../mcp-server-model";
+import { isMcpCustomLogo } from "../../../../../shared/mcp-custom-logo";
 import {
   cloudMcpCache,
   cloudMcpKey,
@@ -116,6 +117,8 @@ export interface McpRow extends McpAvailability {
   found?: DiscoveredMcpSourceWire["servers"][number];
   /** Found rows: the tool it was found in, kept as the server's Source once added. */
   foundIn?: string;
+  /** The logo chosen for it (Cust-MCP-Add-flows #2), shown in place of the one found for it. */
+  customLogo?: string;
 }
 
 const TONE_RANK: Record<McpConnectionView["tone"], number> = { neutral: 0, success: 1, warning: 2, error: 3 };
@@ -166,6 +169,8 @@ export function localRows(input: {
   importedFrom?: Readonly<Record<string, string>>;
   /** Each server's last connection check, by lowercase name (zeros.db), so it reads the same after a restart. */
   lastCheck?: Readonly<Record<string, McpStoredCheckWire>>;
+  /** The logo chosen for each server, by lowercase name (zeros.db). */
+  logos?: Readonly<Record<string, string>>;
 }): McpRow[] {
   const statuses = new Map<string, GatewayBackendStatusWire>((input.gateway?.servers ?? []).map((row) => [row.name, row]));
   const logs = new Map((input.logs ?? []).map((entry) => [entry.name, entry]));
@@ -181,6 +186,7 @@ export function localRows(input: {
     // A server the gateway doesn't run (no sign-in or API key) has only its
     // last check; the others report through the gateway.
     const check = !managed && transportOf(server) !== "stdio" ? input.lastCheck?.[asString(server.name).toLowerCase()] : undefined;
+    const logo = input.logos?.[asString(server.name).toLowerCase()];
     return finishRow({
       key: ids[index]!,
       server,
@@ -202,6 +208,7 @@ export function localRows(input: {
         ...(status.readOnlyTools ? { readOnlyTools: status.readOnlyTools } : {}) } : {}),
       ...(status?.icons?.length ? { icons: status.icons } : {}),
       ...(check?.status === "connected" && check.toolCount !== undefined && isEnabledServer(server) ? { toolCount: check.toolCount } : {}),
+      ...(isMcpCustomLogo(logo) ? { customLogo: logo } : {}),
     });
   });
 }
@@ -283,6 +290,7 @@ export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, 
       ...cloud,
       ...(thisComputer ? { thisComputer } : {}),
       ...(hereOnly ? { detail: running?.detail ?? thisComputer.hint } : {}),
+      ...(isMcpCustomLogo(extension.logo) ? { customLogo: extension.logo } : {}),
     });
   });
 }
@@ -465,6 +473,8 @@ export interface LocalSource {
   error: string | null;
   /** Its servers live in zeros.db, where a removal can be undone and a server can move to Zeros. */
   inLocalStore: boolean;
+  /** The layer has been read, so `rows` is what it holds rather than nothing yet. */
+  layerLoaded: boolean;
   gatewayUpdatedAt: number;
   /** The gateway status of this layer has been read at least once. */
   gatewayLoaded: boolean;
@@ -527,10 +537,11 @@ export function useLocalMcpSource(input: {
     ...(layer?.mcpServersAddedAt ? { addedAt: layer.mcpServersAddedAt } : {}),
     ...(layer?.mcpServersImportedFrom ? { importedFrom: layer.mcpServersImportedFrom } : {}),
     ...(layer?.mcpServersLastCheck ? { lastCheck: layer.mcpServersLastCheck } : {}),
-  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, logsRead.data, layer?.mcpServersAddedAt, layer?.mcpServersImportedFrom, layer?.mcpServersLastCheck]);
+    ...(layer?.mcpServersLogo ? { logos: layer.mcpServersLogo } : {}),
+  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, logsRead.data, layer?.mcpServersAddedAt, layer?.mcpServersImportedFrom, layer?.mcpServersLastCheck, layer?.mcpServersLogo]);
   return {
     bridge, execution, statusKey, servers, rows,
-    loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
+    loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true, layerLoaded: !!layer,
     gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined,
     gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null,
     gatewayError: gatewayRead.data?.error ?? null, callbackUrl: gatewayRead.data?.callbackUrl ?? null, refreshGateway, refreshLayer,
@@ -607,6 +618,17 @@ export async function writeLocalServer(bridge: RuntimeClient, execution: string,
     ...(typeof result.savedId === "string" ? { savedId: result.savedId } : {}),
     ...(typeof result.removedId === "string" ? { removedId: result.removedId } : {}),
   };
+}
+
+/** The logo a This computer server shows (Cust-MCP-Add-flows #2), or null for
+ * the one found for it again (Reset). The server is named as its layer lists
+ * it; the engine answers with the layer, which primes its read. */
+export async function setLocalServerLogo(bridge: RuntimeClient, execution: string, input: { repoRoot?: string; name: string; logo: string | null }): Promise<void> {
+  if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before saving.");
+  const layer = input.repoRoot ? "repo-local" as const : "user" as const;
+  const result = await workspaceOp(bridge, "mcp.setLogo", { layer, ...(input.repoRoot ? { repoRoot: input.repoRoot } : {}), name: input.name, logo: input.logo }) as SettingsReadWire;
+  if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before saving.");
+  primeSettingsLayer(layer, input.repoRoot, result);
 }
 
 /** Undo for a removed This computer server. The layer is read again here, not

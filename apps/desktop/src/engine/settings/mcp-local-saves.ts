@@ -64,6 +64,7 @@ import { opSettingsRead, type SettingsReadOpResult } from "./ops";
 import { personalRepoRoot } from "./personal-repo";
 import { mcpServerSchema, type McpSettingsServer, type RawSettingsDoc } from "./schema";
 import { mcpMacOnlyCommand, type McpMacOnlyCommand } from "../../../shared/mcp-mac-only-command";
+import { isMcpCustomLogo, MCP_CUSTOM_LOGO_MAX_CHARS, mcpCustomLogoOf } from "../../../shared/mcp-custom-logo";
 
 /** Undo keeps a removed server restorable for this long, with its vault entry; after it, purgeExpiredMcpServers deletes both. */
 export const MCP_RESTORE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -231,6 +232,8 @@ interface StoredLayerFacts {
   mcpServersImportedFrom: Record<string, string>;
   /** Each server's last connection check, while it has the address and sign-in that were checked. */
   mcpServersLastCheck: Record<string, McpServerCheck>;
+  /** The logo chosen for a server (Cust-MCP-Add-flows #2), a small PNG data URL; servers without one are left out. */
+  mcpServersLogo: Record<string, string>;
 }
 
 /** A stored layer as settings.read shows it: its servers in the doc, and when each was added (the drawer's Source
@@ -248,6 +251,10 @@ function storedLayer(doc: RawSettingsDoc, repoId: string | null): { doc: RawSett
     mcpServersLastCheck: Object.fromEntries(rows.flatMap((row) => {
       const check = checks.get(row.id);
       return check ? [[row.name.toLowerCase(), { ...check, checkedAt: isoFromStore(check.checkedAt) }]] : [];
+    })),
+    mcpServersLogo: Object.fromEntries(rows.flatMap((row) => {
+      const logo = mcpCustomLogoOf(row.logo);
+      return logo ? [[row.name.toLowerCase(), logo]] : [];
     })),
   };
 }
@@ -564,6 +571,38 @@ export async function setStoredMcpUsedIn(input: z.infer<typeof mcpSetUsedInInput
   store.afterWrite?.({ credentials: false });
   return { ok: true };
 }
+
+export const mcpSetLogoInputSchema = z
+  .object({
+    layer: z.enum(["user", "repo-local"]),
+    repoRoot: z.string().min(1).optional(),
+    name: z.string().min(1).max(256),
+    logo: z.string().max(MCP_CUSTOM_LOGO_MAX_CHARS).nullable(),
+  })
+  .strict();
+
+/** The logo a This computer server shows (Cust-MCP-Add-flows #2), or null to show the one Customize finds again
+ *  (Reset). The server is named as Customize shows it in its layer. Only the logo changes: the editor's entry and
+ *  what the registry runs stay as they were, so nothing reloads. Answers with the layer as settings.read reads it. */
+export async function setStoredMcpLogo(input: z.infer<typeof mcpSetLogoInputSchema>, store: McpLocalStoreDeps): Promise<McpSettingsWrite & StoredLayerFacts> {
+  if (input.logo !== null && !isMcpCustomLogo(input.logo)) throw new Error("Use a PNG logo up to 256 pixels square.");
+  const scope = scopeOf(input);
+  const logo = input.logo === null ? null : { src: input.logo };
+  // Under the settings lock, so a save that read this row's version never finds it changed.
+  await store.vault().exclusive(MCP_SETTINGS_LOCK, async () => {
+    if (!mcpLocalStoreActive()) throw new Error(LOGO_UNAVAILABLE);
+    const wanted = input.name.trim().toLowerCase();
+    const row = scopeRows(scope.repoId).find((candidate) => candidate.name.trim().toLowerCase() === wanted);
+    if (!row) throw new Error("This MCP server is no longer on this computer.");
+    try {
+      updateMcpServer(row.id, row.version, { logo });
+    } catch (error) {
+      throw storeError(error);
+    }
+  });
+  return storedLayerResult(scope);
+}
+const LOGO_UNAVAILABLE = "Changing a server's logo needs the new settings storage on this computer.";
 
 /** D50: once the restore window has passed, a removed This computer server is deleted for good, and so are its
  *  accounts' saved keys and sign-ins in the vault. Runs under the settings lock, so no save or restore interleaves,

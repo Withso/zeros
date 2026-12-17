@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mcpCustomizeOrder, mcpOwnerNames, mcpOwnerWords, mcpRowUrls } from "../composer-tool-owners";
+import { mcpCustomizeOrder, mcpOwnerNames, mcpOwnerWords, mcpRowLogos, mcpRowUrls } from "../composer-tool-owners";
+import { pngLogo } from "../../agent-extensions/__tests__/mcp-custom-logo-fixture";
 import { mcpChatLogoServer } from "../mcp-chat-logo";
 
 const mine = "11111111-1111-4111-8111-111111111111", acme = "22222222-2222-4222-8222-222222222222";
@@ -42,6 +43,11 @@ describe("Tools popover rows (Cust-MCP-Chat #3, Edit-flows #4)", () => {
   it("finds a cloud row's URL from the organization's list, for its logo", () => {
     const urls = mcpRowUrls([row("Linear", acme), row("Local", mine)], [{ id: acme, config: { url: "https://mcp.linear.app/mcp" } }]);
     expect([...urls]).toEqual([[`Linear_${acme.replaceAll("-", "")}`, "https://mcp.linear.app/mcp"]]);
+  });
+
+  it("finds a cloud row's chosen logo from the organization's list (Cust-MCP-Add-flows #2)", () => {
+    const logos = mcpRowLogos([row("Linear", acme), row("Local", mine)], [{ id: acme, logo: pngLogo() }, { id: mine, logo: "https://example.test/a.png" }]);
+    expect([...logos]).toEqual([[`Linear_${acme.replaceAll("-", "")}`, pngLogo()]]);
   });
 
   it("gives a known product's server its catalog logo by name, and anything else its letter", () => {

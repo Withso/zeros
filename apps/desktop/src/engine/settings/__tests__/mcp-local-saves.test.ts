@@ -30,6 +30,7 @@ import {
   recordStoredMcpCheck,
   restoreStoredMcpServer,
   saveMcpServer,
+  setStoredMcpLogo,
   setStoredMcpUsedIn,
   withStoredMcpServers,
   type McpCloudUpload,
@@ -41,6 +42,7 @@ import { mcpSaveInputSchema } from "../mcp-configuration";
 import { mcpResourceHeaders } from "../../agents/gateway/resource-headers";
 import type { CloudMcpExtension } from "../../../renderer/features/agent-extensions/mcp-cloud-api";
 import { cloudRows, localServerFromCloud } from "../../../renderer/features/agent-extensions/customize/mcp-view-sources";
+import { pngLogo } from "../../../renderer/features/agent-extensions/__tests__/mcp-custom-logo-fixture";
 
 const SECRET = "${zeros.secret}";
 const FILES_ID = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
@@ -315,6 +317,57 @@ describe("This computer MCP saves with the local store active", () => {
     await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: false })).rejects.toThrow("on this device");
     await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
     await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: true })).resolves.toMatchObject({ id: FILES_ID });
+  });
+});
+
+describe("a This computer server's chosen logo (Cust-MCP-Add-flows #2)", () => {
+  const logo = pngLogo();
+  const version = (id: string) => getMcpServer(id)!.version;
+
+  it("keeps it in zeros.db, reads it beside the layer by name, and Reset forgets it", async () => {
+    const before = version(FILES_ID);
+    const result = await setStoredMcpLogo({ layer: "user", name: "Files", logo }, store());
+    expect(getMcpServer(FILES_ID)!.logo).toEqual({ src: logo });
+    expect(result.mcpServersLogo).toEqual({ files: logo });
+    expect(withStoredMcpServers(opSettingsRead("user"), undefined).mcpServersLogo).toEqual({ files: logo });
+    // The editor's entry is unchanged, so an open edit still saves.
+    expect(entry("files")).not.toHaveProperty("logo");
+    expect(version(FILES_ID)).toBe(before + 1);
+    const reset = await setStoredMcpLogo({ layer: "user", name: "files", logo: null }, store());
+    expect(getMcpServer(FILES_ID)!.logo).toBeNull();
+    expect(reset.mcpServersLogo).toEqual({});
+  });
+
+  it("keeps the logo through an edit of the server", async () => {
+    await setStoredMcpLogo({ layer: "user", name: "files", logo }, store());
+    const saved = entry("files");
+    await saveMcpServer({ layer: "user", previous: saved, server: { ...saved, enabled: false } }, writers());
+    expect(getMcpServer(FILES_ID)).toMatchObject({ enabled: false, logo: { src: logo } });
+  });
+
+  it("sets a repository server's logo in that repository only", async () => {
+    await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server: { name: "files", transport: "http", url: "https://repo.example.test/files" } }, writers());
+    const result = await setStoredMcpLogo({ layer: "repo-local", repoRoot: app, name: "files", logo }, store());
+    expect(result.mcpServersLogo).toEqual({ files: logo });
+    expect(getMcpServer(FILES_ID)!.logo).toBeNull();
+  });
+
+  it("refuses an SVG, a large image or a server that is gone", async () => {
+    const svg = `data:image/svg+xml;base64,${btoa("<svg xmlns='http://www.w3.org/2000/svg'/>")}`;
+    await expect(setStoredMcpLogo({ layer: "user", name: "files", logo: svg }, store())).rejects.toThrow("PNG");
+    await expect(setStoredMcpLogo({ layer: "user", name: "files", logo: pngLogo(512, 512) }, store())).rejects.toThrow("PNG");
+    await expect(setStoredMcpLogo({ layer: "user", name: "missing", logo }, store())).rejects.toThrow("no longer on this computer");
+    expect(() => updateMcpServer(FILES_ID, version(FILES_ID), { logo: { src: svg } })).toThrow("logo");
+    expect(getMcpServer(FILES_ID)!.logo).toBeNull();
+  });
+
+  it("keeps mcp.setLogo on this device", async () => {
+    const service = new WorkspaceService(root);
+    service.setMcpLocalStore(store());
+    const params = { layer: "user", name: "files", logo };
+    await expect(service.handle("mcp.setLogo", params, { remote: true, hostLocalResources: true })).rejects.toThrow("on this device");
+    await expect(service.handle("mcp.setLogo", params, { hostLocalResources: false })).rejects.toThrow("on this device");
+    await expect(service.handle("mcp.setLogo", params, { hostLocalResources: true })).resolves.toMatchObject({ mcpServersLogo: { files: logo } });
   });
 });
 

@@ -255,6 +255,9 @@ export interface McpServerDrawerActions {
   /** The default for a group's tools without their own rule. */
   onToolGroupChange?: (group: McpToolGroup, mode: McpToolMode) => void;
   onSaveConnection: (draft: Draft) => Promise<boolean>;
+  /** Saves the logo picked in Edit, or null to Reset it (Cust-MCP-Add-flows
+   * #2), for the server as `name` now names it. Absent: it can't be changed. */
+  onSetLogo?: (logo: string | null, name: string) => Promise<boolean>;
   onRemove: () => void;
   onSignIn: () => void;
   onSignInWithoutBrowser?: () => void;
@@ -436,6 +439,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // (the same definition read again) keeps what the person is typing.
   useEffect(() => { setConnection(initial); setFormError(null); }, [initial]);
   const dirty = draftSignature(connection) !== draftSignature(initial);
+  const savedLogo = row.customLogo ?? null;
+  const logoChanged = connection.logo !== undefined && connection.logo !== savedLogo;
   const [toolQuery, setToolQuery] = useState("");
   const toolControls = toolAccessEnforced(row);
   // Q9: Ask shows wherever something asks before the tool runs.
@@ -632,8 +637,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     if (error) { setFormError(error); return; }
     setFormError(null);
     setSaving(true);
-    try { if (await actions.onSaveConnection(draft)) setEditing(false); }
-    finally { setSaving(false); }
+    try {
+      // A logo alone never saves the definition, so running chats go on.
+      const saved = !dirty || await actions.onSaveConnection(draft);
+      if (saved && (!logoChanged || await actions.onSetLogo?.(connection.logo ?? null, draft.name.trim()))) setEditing(false);
+    } finally { setSaving(false); }
   };
 
   // Sign out of the only account asks first (Cust-MCP-Accounts #2): agents
@@ -718,21 +726,22 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
       <>
         <SideDrawerHeader onBack={stopEditing} title={(
           <span className="flex min-w-0 items-center gap-2">
-            <McpLogo server={row.server} size="row" />
+            <McpLogo server={row.server} size="row" custom={savedLogo} />
             <span className="min-w-0 truncate">{`Edit ${name}`}</span>
           </span>
         )} />
         <SideDrawerBody>
           <section aria-label="Connection" className="flex flex-col gap-4">
             <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} savedClientSecret
-              disabled={saving || busy} secretsHere={row.storage !== "cloud"} callbackUrl={callbackUrl} />
+              disabled={saving || busy} secretsHere={row.storage !== "cloud"} callbackUrl={callbackUrl}
+              savedLogo={savedLogo} logoChangeable={!!actions.onSetLogo} />
             {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
           </section>
         </SideDrawerBody>
         <SideDrawerFooter>
           <Button variant="ghost" disabled={saving} onClick={stopEditing}>Cancel</Button>
           {/* Save is always offered (Cust-MCP-Edit-flows #1); with nothing changed it just returns. */}
-          <Button variant="primary" loading={saving} onClick={() => { if (dirty) void save(); else stopEditing(); }}>Save</Button>
+          <Button variant="primary" loading={saving} onClick={() => { if (dirty || logoChanged) void save(); else stopEditing(); }}>Save</Button>
         </SideDrawerFooter>
       </>
     );
@@ -740,7 +749,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
 
   const title = (
     <span className="flex min-w-0 items-center gap-2">
-      <McpLogo server={row.server} size="row" />
+      <McpLogo server={row.server} size="row" custom={savedLogo} />
       <span className="min-w-0 truncate">{name}</span>
     </span>
   );

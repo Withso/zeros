@@ -24,7 +24,8 @@ import { cloudMcpCache, cloudMcpKey, readCloudMcp } from "../agent-extensions/mc
 import { getTeamStoreState } from "../team/team-store";
 import { cloudOrganizationFor } from "../team/cloud-owner";
 import { desktopOrganizationChoices } from "../team/personal-organization";
-import { mcpCustomizeOrder, mcpOwnerNames, mcpRowUrls } from "./composer-tool-owners";
+import { mcpCustomizeOrder, mcpOwnerNames, mcpRowLogos, mcpRowUrls } from "./composer-tool-owners";
+import { mcpCustomLogos, mcpOrganizationLogoPlace } from "../agent-extensions/customize/mcp-custom-logos";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import {
   Popover,
@@ -157,6 +158,20 @@ function ToolsPopover({
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
     return mcpRowUrls(entries, cloudList.data);
   }, [read.data, cloudList.data]);
+  // Chosen logos (Cust-MCP-Add-flows #2): a cloud chat's rows by their own
+  // server, other names by the organization's list, which is remembered for
+  // the Ask card too.
+  const serverLogos = useMemo(() => {
+    if (!cloudList.data || !read.data) return undefined;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return mcpRowLogos(entries, cloudList.data);
+  }, [read.data, cloudList.data]);
+  const logoPlaces = useMemo(() => cloudOrganizationId ? [mcpOrganizationLogoPlace(cloudOrganizationId)] : undefined, [cloudOrganizationId]);
+  useEffect(() => {
+    if (!cloudOrganizationId || !cloudList.data) return;
+    mcpCustomLogos.remember(mcpOrganizationLogoPlace(cloudOrganizationId),
+      cloudList.data.map((extension) => ({ name: typeof extension.config.name === "string" ? extension.config.name : "", logo: extension.logo })));
+  }, [cloudOrganizationId, cloudList.data]);
   // A cloud chat lists its servers in Customize's order (Cust-MCP-Chat #3).
   const customizeOrder = useMemo(() => {
     if (!cloudList.data || !read.data) return undefined;
@@ -359,6 +374,8 @@ function ToolsPopover({
             displayNames={displayNames}
             customizeOrder={customizeOrder}
             serverUrls={serverUrls}
+            serverLogos={serverLogos}
+            logoPlaces={logoPlaces}
           />
         )}
         {(read.error || authError) && (

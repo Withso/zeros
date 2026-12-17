@@ -1,5 +1,7 @@
 import type { SessionToolInventoryEntry } from "@zeros/protocol/agent-extensions";
 
+import { isMcpCustomLogo } from "../../../../shared/mcp-custom-logo";
+
 /** A cloud chat's server row id: `<name>_<Zeros id without dashes>` (cloud worker driverMcpKey). */
 const CLOUD_ROW_ID = /_([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/;
 
@@ -43,6 +45,21 @@ export function mcpRowUrls(
     if (typeof url === "string" && url.trim()) urls.set(entry.id, url.trim());
   }
   return urls;
+}
+
+/** A cloud chat's chosen server logos by row id (Cust-MCP-Add-flows #2). */
+export function mcpRowLogos(
+  entries: readonly Pick<SessionToolInventoryEntry, "id">[],
+  extensions: readonly { id: string; logo?: string | null | undefined }[],
+): Map<string, string> {
+  const logos = new Map<string, string>();
+  const byId = new Map(extensions.map((extension) => [extension.id, extension]));
+  for (const entry of entries) {
+    const match = CLOUD_ROW_ID.exec(entry.id);
+    const logo = match ? byId.get(match.slice(1).join("-"))?.logo : undefined;
+    if (isMcpCustomLogo(logo)) logos.set(entry.id, logo);
+  }
+  return logos;
 }
 
 /** A cloud chat's rows by their server's place in the list Customize reads

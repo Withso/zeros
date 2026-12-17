@@ -42,7 +42,7 @@ import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory 
 import { prefetchExtensions } from "../extensions-cache";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { addCloudMcpAccount, cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, removeCloudMcpAccount, setCloudMcpRequired, setCloudMcpUsedIn, signOutCloudMcpAccount, updateCloudMcpAccount } from "../mcp-cloud-api";
+import { addCloudMcpAccount, cloudMcpCache, probeCloudMcp, readCloudMcp, readCloudMcpRemoval, removeCloudMcpAccount, setCloudMcpLogo, setCloudMcpRequired, setCloudMcpUsedIn, signOutCloudMcpAccount, updateCloudMcpAccount } from "../mcp-cloud-api";
 import type { McpAccountsActions } from "./mcp-accounts-section";
 import { GithubConnectionRequiredError } from "../github-connection-error";
 import type { McpProbeResult } from "../mcp-server-editor";
@@ -81,6 +81,7 @@ import { McpAddDrawerContent } from "./mcp-add-drawer";
 import { ListSection } from "./list-section";
 import { NoticeCard } from "./notice-card";
 import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
+import { MCP_THIS_COMPUTER_LOGO_PLACE, mcpCustomLogos, mcpOrganizationLogoPlace, mcpRepositoryLogoPlace } from "./mcp-custom-logos";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
@@ -110,6 +111,7 @@ import {
   setRepositoryAccount,
   setServerNewRepositories,
   setServerUsedIn,
+  setLocalServerLogo,
   usedInRepository,
   useCloudMcpSource,
   useCloudRepositories,
@@ -130,6 +132,8 @@ const CATEGORY_LABELS: Record<CustomizeCategory, string> = { mcp: "MCP servers",
 const SELECTION_SETTING_KEY = "customize:selection";
 /** How long a removal's Undo stays offered (D39). */
 const UNDO_TOAST_MS = 6000;
+const LOGO_NOT_SAVED = "Added, but its logo wasn’t saved. Change it in its drawer.";
+const logoEntry = (row: McpRow) => ({ name: asString(row.server.name), logo: row.customLogo ?? null });
 const USER_SKILLS_QUERY = { category: "skills", provider: "zeros" } as const;
 
 /** The status dot before a row's status (Set-Prop-customize-mcp): grey for a quiet row (G1). */
@@ -427,6 +431,18 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const cloudRows = useMemo(() => !signedIn ? []
     : movedToCloud.length ? cloud.rows.map((row) => movedToCloud.includes(row.key) ? { ...row, movedToCloud: true } : row) : cloud.rows,
   [signedIn, cloud.rows, movedToCloud]);
+  // Chats and approval cards show the logos chosen here, by place (Cust-MCP-Add-flows #2).
+  useEffect(() => {
+    if (local.layerLoaded) mcpCustomLogos.remember(MCP_THIS_COMPUTER_LOGO_PLACE, local.rows.map(logoEntry));
+  }, [local.layerLoaded, local.rows]);
+  const repoLogoRoot = repoProject?.repoRoot;
+  useEffect(() => {
+    if (repoLogoRoot && repoLocal.layerLoaded) mcpCustomLogos.remember(mcpRepositoryLogoPlace(repoLogoRoot), repoLocal.rows.map(logoEntry));
+  }, [repoLogoRoot, repoLocal.layerLoaded, repoLocal.rows]);
+  const logoOrganization = signedIn ? cloudOrganization?.id ?? null : null;
+  useEffect(() => {
+    if (logoOrganization && cloud.data) mcpCustomLogos.remember(mcpOrganizationLogoPlace(logoOrganization), cloud.rows.map(logoEntry));
+  }, [logoOrganization, cloud.data, cloud.rows]);
   // A checkout on this Mac lists what its organization repository gets too
   // (D84), once the organization knows the repository its origin names: in
   // its catalog, or as a repository server's repository. Without an
@@ -719,6 +735,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         const { key } = toThisComputer
           ? await moveCloudServerToLocal(bridge, local.execution, { key: cloudKey, row, secrets, ...(rename !== undefined ? { name: rename } : {}) })
           : await moveLocalServerToCloud(bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloudKey, ...(rename !== undefined ? { name: rename } : {}) });
+        // A chosen logo goes with the server; the move stands without it.
+        const logo = row.customLogo;
+        if (logo) {
+          await (toThisComputer
+            ? setLocalServerLogo(bridge, local.execution, { name: rename ?? asString(row.server.name), logo })
+            : setCloudMcpLogo(cloudKey, key.replace(/^cloud:/, ""), logo)).catch(() => { toast.error("Moved, but its logo wasn’t kept. Change it in its drawer."); });
+        }
         local.refreshGateway();
         if (!toThisComputer) saveMovedToMyself((keys) => rememberMovedToMyself(keys, key));
         toast.success(toThisComputer ? `${name} moved to This computer` : `${name} moved to Myself`);
@@ -758,6 +781,20 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     } });
     if (!options.quiet) toast.success("MCP server saved");
   }, "Couldn’t save this MCP server.");
+  // A chosen logo (Cust-MCP-Add-flows #2) is saved on its own: it never
+  // rewrites the server, so a running chat keeps going.
+  const saveLogo = async (row: McpRow, name: string, logo: string | null) => {
+    if (row.storage === "cloud") {
+      if (!cloud.key || !row.cloud) throw new Error("Sign in to change this server.");
+      await setCloudMcpLogo(cloud.key, row.cloud.id, logo);
+      return;
+    }
+    const source = row.repoRoot ? repoLocal : local;
+    if (!source.bridge) throw new Error("Connect to the local engine to change this server.");
+    await setLocalServerLogo(source.bridge, source.execution, { ...(row.repoRoot ? { repoRoot: row.repoRoot } : {}), name, logo });
+  };
+  const logoChangeable = (row: McpRow) => row.canEdit && (row.storage === "cloud" ? !!row.cloud
+    : row.storage === "local" || row.storage === "repo-local" ? (row.repoRoot ? repoLocal : local).inLocalStore : false);
   // Sign in on a server saved without sign-in whose check says it needs one:
   // save it with sign-in through the usual path (vault, gateway, accounts,
   // the control plane), then sign in once its row reads back that way.
@@ -962,7 +999,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       return { view: target, viewLabel: row.repository ?? viewLabel(target, { organization: organizationName }), server: row.server };
     }),
   ], [local.rows, repoProject, repoLocal.rows, view, cloudRows, organizationName]);
-  const addServer = (draft: Draft, where: { thisComputer: boolean; required?: boolean; toolRules?: McpToolRules; excluded?: string[] } = { thisComputer: false }) => run(async () => {
+  const addServer = (draft: Draft, where: { thisComputer: boolean; required?: boolean; toolRules?: McpToolRules; excluded?: string[]; logo?: string } = { thisComputer: false }) => run(async () => {
     // "This computer only": Myself writes where the This computer view does;
     // a checkout keeps it in the checkout.
     const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
@@ -1006,6 +1043,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             toast.error("Shared, but in every repository. Choose them again in its drawer.");
           }
         }
+        // The server is saved either way; its logo can be chosen again in its drawer.
+        if (where.logo) await setCloudMcpLogo(cloud.key, saved.id, where.logo).catch(() => { toast.error(LOGO_NOT_SAVED); });
         cloud.refresh();
         return;
       }
@@ -1016,6 +1055,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         repoRoot: targetView === "local" ? undefined : repoProject?.repoRoot, previous: null, server: { ...server, credential_id: crypto.randomUUID() }, secrets,
         ...(toolAccessEnforced({ storage: "local", server }) ? { toolPermissions: NEW_SERVER_TOOL_RULES } : {}),
       });
+      // Servers still in the settings file keep no logo: the engine says so.
+      if (where.logo) {
+        const kept = source.inLocalStore;
+        await setLocalServerLogo(source.bridge, source.execution, {
+          ...(targetView === "local" || !repoProject ? {} : { repoRoot: repoProject.repoRoot }), name: asString(server.name), logo: where.logo,
+        }).catch((error: unknown) => { toast.error(!kept && error instanceof Error && error.message ? `Added without its logo. ${error.message}` : LOGO_NOT_SAVED); });
+      }
       source.refreshGateway();
     } });
     const signsIn = draft.transport !== "stdio" && draft.auth === "oauth";
@@ -1303,7 +1349,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           }}
         >
           {/* Saved settings offline: the row greyed, as its switch (Cust-MCP-Page-states #2). */}
-          <span className={cn("shrink-0", saved && "opacity-50")}><McpLogo server={row.server} size="tile" /></span>
+          <span className={cn("shrink-0", saved && "opacity-50")}><McpLogo server={row.server} size="tile" custom={row.customLogo ?? null} /></span>
           <span className="flex min-w-0 flex-1 flex-col gap-px">
             <span data-customize-row-name="" className={cn("truncate text-xs leading-4.5", saved ? "text-fg3" : "text-fg1")}>{name}</span>
             <span className="text-fg3 flex min-w-0 items-center gap-1.5 text-3xxs leading-4">
@@ -1499,7 +1545,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                           {shownRemoved && view === "org" ? (
                             // Until the member closes its drawer, the removed server keeps its place, greyed.
                             <ListRow variant="settings" selected aria-haspopup="dialog" aria-expanded data-customize-removed-row="">
-                              <span className="opacity-50"><McpLogo server={shownRemoved.server} size="tile" /></span>
+                              <span className="opacity-50"><McpLogo server={shownRemoved.server} size="tile" custom={shownRemoved.customLogo ?? null} /></span>
                               <span className="flex min-w-0 flex-1 flex-col gap-px">
                                 <span className="text-fg3 truncate text-xs leading-4.5">{mcpDisplayName(shownRemoved.server) || "(unnamed)"}</span>
                                 <span className="text-fg3 flex min-w-0 items-center gap-1.5 text-3xxs leading-4">
@@ -1585,6 +1631,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onToolChange: (tool, mode) => setTool(openRow, tool, mode),
               onToolGroupChange: (group, mode) => setToolGroup(openRow, group, mode),
               onSaveConnection: (draft) => saveConnection(openRow, draft),
+              ...(logoChangeable(openRow) ? {
+                onSetLogo: (logo: string | null, name: string) => run(() => saveLogo(openRow, name, logo), "Couldn’t change this logo."),
+              } : {}),
               onRemove: () => remove(openRow),
               onSignIn: () => signInRow(openRow, checkedRow ?? openRow),
               ...(openRow.storage !== "cloud" ? {

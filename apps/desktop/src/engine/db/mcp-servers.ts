@@ -10,6 +10,7 @@ import { openZerosDb } from "./index";
 import { isSecretEnvName } from "../settings/env-names";
 import { SECRET_VALUE_MARKER } from "../settings/store";
 import { mcpReferenceOnlyNames } from "../agents/gateway/resource-headers";
+import { isMcpCustomLogo } from "../../../shared/mcp-custom-logo";
 
 export type McpTransport = "stdio" | "http" | "sse";
 export type McpServerAuth = "none" | "oauth" | "header";
@@ -181,6 +182,9 @@ function validate(server: Editable): void {
   }
   if (!toolPermissionsSchema.safeParse(server.toolPermissions).success)
     throw new McpStoreError("INVALID", "MCP tool permissions are not Off, Ask or Allow");
+  // A chosen logo (Cust-MCP-Add-flows #2) is `{ src }` holding a small PNG data URL, never SVG or an address.
+  if (server.logo !== null && server.logo !== undefined && !isMcpCustomLogo((server.logo as { src?: unknown }).src))
+    throw new McpStoreError("INVALID", "An MCP server logo must be a PNG up to 256 pixels square");
   assertNoMcpSecretValues(server);
 }
 
