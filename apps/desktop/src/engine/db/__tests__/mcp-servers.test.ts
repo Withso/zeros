@@ -26,6 +26,9 @@ import {
   setMcpAccountForRepo,
   setMcpAccountRepos,
   setMcpServerUsedInRepo,
+  setMcpServerNewReposUsed,
+  mcpServerIdsWithNewReposOff,
+  mcpServerIdsOffInRepo,
   softDeleteMcpServer,
   updateMcpServer,
   type McpServerInput,
@@ -285,6 +288,42 @@ describe("MCP Used in exclusions", () => {
     expect(errorCode(() => setMcpServerUsedInRepo("00000000-0000-4000-8000-000000000000", "proj_a", false))).toBe(
       "NOT_FOUND",
     );
+  });
+});
+
+describe("MCP Used in: new repositories", () => {
+  it("keeps a server in the repositories named when new repositories go off, and out of ones added later", () => {
+    freshDb();
+    const linear = insertMcpServer(http("Linear"));
+    setMcpServerUsedInRepo(linear.id, "proj_bbbbbbbbbbbb", false);
+    setMcpServerNewReposUsed(linear.id, false, ["proj_aaaaaaaaaaaa", "proj_bbbbbbbbbbbb"]);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([]);
+    // An excluded repository stays out; one added later starts without it.
+    expect(mcpServerIdsOffInRepo("proj_bbbbbbbbbbbb")).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_cccccccccccc")).toEqual([linear.id]);
+    // A repeated choice keeps the first names.
+    setMcpServerNewReposUsed(linear.id, false, ["proj_dddddddddddd"]);
+    expect(mcpServerIdsOffInRepo("proj_dddddddddddd")).toEqual([linear.id]);
+    // Turning a repository on names it; off again leaves it out after new repositories go on.
+    setMcpServerUsedInRepo(linear.id, "proj_cccccccccccc", true);
+    expect(mcpServerIdsOffInRepo("proj_cccccccccccc")).toEqual([]);
+    setMcpServerUsedInRepo(linear.id, "proj_aaaaaaaaaaaa", false);
+    setMcpServerNewReposUsed(linear.id, true);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_eeeeeeeeeeee")).toEqual([]);
+    expect(errorCode(() => setMcpServerNewReposUsed("00000000-0000-4000-8000-000000000000", false))).toBe("NOT_FOUND");
+  });
+
+  it("survives a soft delete, so Undo brings it back", () => {
+    freshDb();
+    const server = insertMcpServer(http("Linear"));
+    setMcpServerNewReposUsed(server.id, false, ["proj_aaaaaaaaaaaa"]);
+    softDeleteMcpServer(server.id);
+    restoreMcpServer(server.id);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([server.id]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([]);
   });
 });
 

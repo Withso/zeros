@@ -280,7 +280,7 @@ describe("opening a host profile", () => {
     expect(table(host.db, "remote_receipts")).toBeUndefined();
     expect(table(host.db, "remote_workspace_bindings")).toBeUndefined();
     // The desktop migration chain does not move for host state.
-    expect(latestSchemaVersion()).toBe(53);
+    expect(latestSchemaVersion()).toBe(54);
     host.release();
     expect(host.hostDb.open).toBe(false);
     expect(isZerosDbOpen()).toBe(false);
