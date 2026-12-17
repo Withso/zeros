@@ -14,7 +14,9 @@ const account = z.string().min(1).max(256);
 export const McpResolveOmittedSchema = z.array(z.object({ id: z.uuid(), name: z.string().min(1).max(256), reason: z.string().min(1).max(64) })).max(128);
 const resolved = z.object({ accountId: account, servers: z.array(RuntimeMcpServerSchema).max(128), bothRun: z.literal(true).optional(),
   labels: z.record(z.uuid(), z.string().min(1).max(256)).refine(value => Object.keys(value).length <= 128).optional(),
-  omitted: McpResolveOmittedSchema.optional() }).strict();
+  omitted: McpResolveOmittedSchema.optional(),
+  /** The delivered servers the caller owns (Myself), by ID; missing from an older control plane. */
+  mine: z.array(z.uuid()).max(128).optional() }).strict();
 const authorized = z.object({ accountId: account,
   headers: z.record(z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/), z.string().max(16384).refine(value => !/[\r\n\0]/.test(value)))
     .refine(headers => Object.keys(headers).length <= 128),

@@ -50,6 +50,9 @@ export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
 /** The resolve answer labels, by ID, each server it renamed ("Linear · Acme",
  * D21), for the chat's Tools list. */
 export const MCP_LABELS_FEATURE = "mcp-labels-v1";
+/** The resolve answer lists, as `mine`, the delivered servers the caller owns
+ * (Myself), so a workspace this Mac owns starts only those of its commands. */
+export const MCP_OWNERS_FEATURE = "mcp-owners-v1";
 /** The gateway applies the person's own stricter rules for an organization
  * server (`member_tool_permissions`, U9) beside the admin's. */
 export const MCP_MEMBER_TOOL_RULES_FEATURE = "member-tool-rules-v1";
@@ -59,7 +62,7 @@ export const MCP_MEMBER_TOOL_RULES_FEATURE = "member-tool-rules-v1";
 export const MCP_MEMBER_CHOICES_FEATURE = "member-choices-v1";
 export function mcpResolveFeatures(channel: Channel): string[] {
   return [...(BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE, MCP_BOTH_RUN_LOCAL_FEATURE] : []), MCP_TOOL_PERMISSIONS_FEATURE, MCP_LABELS_FEATURE,
-    MCP_MEMBER_TOOL_RULES_FEATURE, MCP_MEMBER_CHOICES_FEATURE];
+    MCP_MEMBER_TOOL_RULES_FEATURE, MCP_MEMBER_CHOICES_FEATURE, MCP_OWNERS_FEATURE];
 }
 const labels = z.record(z.uuid(), z.string().min(1).max(256)).refine(value => Object.keys(value).length <= 128);
 const omitted = z.array(z.object({ id: z.uuid(), name: z.string().min(1).max(256), reason: z.string().min(1).max(64) })).max(128);
@@ -220,7 +223,7 @@ export class McpControlClient {
     const body: unknown = JSON.parse(text);
     const result = request.action === "resolve"
       ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128), bothRun: z.literal(true).optional(), labels: labels.optional(),
-        omitted: omitted.optional() }).parse(body) : AuthorizationSchema.parse(body);
+        omitted: omitted.optional(), mine: z.array(z.uuid()).max(128).optional() }).parse(body) : AuthorizationSchema.parse(body);
     return { accountId: accountId(session), ...result };
   }
 
