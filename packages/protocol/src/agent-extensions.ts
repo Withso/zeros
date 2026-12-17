@@ -237,6 +237,21 @@ export const COUNTED_SESSION_INVENTORY_OP = "tools.session.countedInventory";
 /** The counted inventory plus each MCP server's display label. */
 export const LABELED_SESSION_INVENTORY_OP = "tools.session.labeledInventory";
 
+/** U11: a cloud worker keeps each MCP server's output, masked and bounded,
+ * for the person whose runs started it, and reads it with this operation. A
+ * worker that does so says this capability when a client connects. */
+export const MCP_SERVER_OUTPUT_CAPABILITY = "mcp-server-output-v1";
+export const MCP_SERVER_OUTPUT_OP = "mcp.serverOutput";
+export const mcpServerOutputRequestSchema = z.object({
+  workspaceId: z.string().min(1).max(4096).optional(),
+  serverId: z.uuid(),
+});
+export const mcpServerOutputSchema = z.object({
+  lines: z.array(z.string().max(4096)).max(1000),
+  updatedAt: z.string().max(64).nullable(),
+}).strict();
+export type McpServerOutput = z.infer<typeof mcpServerOutputSchema>;
+
 /** Clients of the counted operation parse each entry strictly. */
 export function countedSessionToolInventory(
   snapshot: SessionToolsInventorySnapshot,

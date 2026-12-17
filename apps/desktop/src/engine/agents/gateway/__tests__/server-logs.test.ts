@@ -71,6 +71,7 @@ describe("MCP server logs on this computer", () => {
     expect((await stat(file)).size).toBeLessThanOrEqual(64);
     expect((await stat(`${file}.1`)).size).toBeLessThanOrEqual(64);
     expect(await readFile(file, "utf8")).toContain("line 5");
+    expect(await readFile(`${file}.1`, "utf8")).toMatch(/^line [0-4] /);
   });
 
   it("caps a single long line and the number of servers it remembers", async () => {

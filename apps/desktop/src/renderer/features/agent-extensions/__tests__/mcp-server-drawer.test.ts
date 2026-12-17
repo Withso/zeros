@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpServerDrawerContent, type McpDrawerRepositories, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
+import type { McpCloudLogs } from "../customize/mcp-cloud-logs";
 import type { LocalMcpAccounts } from "../customize/mcp-local-accounts";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
@@ -25,7 +26,7 @@ const render = (row: McpRow, extra: {
   signingIn?: boolean; waitingForCode?: boolean; signInWaitingFor?: string;
   toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; localNewRepositories?: boolean | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
   callbackUrl?: string | null;
-  accounts?: boolean; localAccounts?: LocalMcpAccounts | null;
+  accounts?: boolean; localAccounts?: LocalMcpAccounts | null; cloudLogs?: McpCloudLogs | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
@@ -35,7 +36,7 @@ const render = (row: McpRow, extra: {
       tools: extra.tools, readOnlyTools: extra.readOnlyTools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null, localNewRepositories: extra.localNewRepositories ?? null,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed, lastCheck: extra.lastCheck, moveDestination: extra.moveDestination ?? null,
-      callbackUrl: extra.callbackUrl ?? null, localAccounts: extra.localAccounts ?? null,
+      callbackUrl: extra.callbackUrl ?? null, localAccounts: extra.localAccounts ?? null, cloudLogs: extra.cloudLogs ?? null,
       actions: {
         ...Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))),
         ...(extra.accounts ? { accounts: accountActions } : {}),
@@ -996,6 +997,49 @@ describe("the server drawer", () => {
     expect(await menuItems()).toEqual(["Edit", "Reconnect", "Copy configuration", "Open logs", "Remove Playwright"]);
     await menu("Open logs");
     expect(onOpenLogs).toHaveBeenCalledOnce();
+  });
+
+  it("shows a Zeros server's output from a connected cloud workspace in the drawer, for members too (U11, Accounts #3)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "organization", repository: null, revision: 1,
+      config: { name: "shared", transport: "stdio", command: "npx", args: ["shared-mcp"] },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: false, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    // No connected cloud workspace keeps logs: nothing to open.
+    await render(row, { cloudLogs: { places: [], read: vi.fn() } });
+    expect(await menuItems()).toEqual(["Reconnect", "Copy configuration"]);
+
+    const read = vi.fn(async (key: string) => key.endsWith("/one")
+      ? { lines: ["npm warn deprecated", "listening on stdio"], updatedAt: "2026-12-16T10:00:00.000Z" }
+      : { lines: [], updatedAt: null });
+    const places = [{ key: "cloud://org/one", label: "atlanta" }, { key: "cloud://org/two", label: "boston" }];
+    await render(row, { cloudLogs: { places, read } });
+    expect(await menuItems()).toEqual(["Reconnect", "Copy configuration", "Open logs"]);
+    await menu("Open logs");
+    const logs = section("Logs")!;
+    expect(read).toHaveBeenCalledWith("cloud://org/one");
+    expect(logs.querySelector("[data-mcp-log]")!.textContent).toBe("npm warn deprecated\nlistening on stdio");
+    // Several workspaces: pick the one to read.
+    expect(logs.querySelector<HTMLButtonElement>('[aria-label="Workspace"]')!.textContent).toContain("atlanta");
+    await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Close logs']")!.click());
+    expect(section("Logs")).toBeUndefined();
+  });
+
+  it("says when a cloud workspace has no output for a server, and offers Retry when it can't be read (U11)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "mine", transport: "stdio", command: "npx", args: ["mine-mcp"] },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    let fail = true;
+    const read = vi.fn(async () => { if (fail) throw new Error("Cloud workspace is disconnected"); return { lines: [], updatedAt: null }; });
+    await render(row, { cloudLogs: { places: [{ key: "cloud://org/one", label: "atlanta" }], read } });
+    await menu("Open logs");
+    expect(section("Logs")!.textContent).toContain("Couldn’t read the logs.");
+    expect(section("Logs")!.querySelector('[aria-label="Workspace"]')).toBeNull();
+    fail = false;
+    await act(async () => button("Retry")!.click());
+    expect(section("Logs")!.textContent).toContain("No output yet");
   });
 
   it("offers Edit, Reconnect, Copy configuration and Remove <name>, and copies no secret values", async () => {
