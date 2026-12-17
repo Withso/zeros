@@ -56,6 +56,9 @@ describe("shared MCP OAuth callback", () => {
       expect(response.headers.get("content-security-policy")).toMatch(/^default-src 'none'; style-src 'sha256-[A-Za-z0-9+/=]+'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$/);
       const page = await response.text();
       expect(page).toContain("<h1>Signed in to &lt;b&gt;linear&lt;/b&gt;</h1>");
+      // The server's tile and a 20px title, as on the control plane (Cust-MCP-Signin-2 #3).
+      expect(page).toContain(`<main><div aria-hidden="true">&lt;</div><h1>`);
+      expect(page).toMatch(/h1\{[^}]*font-size:20px/);
       expect(page).toContain("You can close this tab. Zeros has updated.");
       expect(page).not.toMatch(/<script|<b>/i);
       const denied = await fetch(`${callback.url}?state=denied&error=access_denied`);

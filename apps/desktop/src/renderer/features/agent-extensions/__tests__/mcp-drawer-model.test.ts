@@ -38,6 +38,7 @@ import {
   usedInSummary,
   type ThisComputerOnlyContext,
 } from "../customize/mcp-drawer-model";
+import { MCP_SECRET_SENTINEL } from "../mcp-server-model";
 
 describe("the MCP drawer's Source line", () => {
   const now = new Date(2026, 11, 16, 15, 0).getTime();
@@ -120,11 +121,19 @@ describe("the connection steps (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3)", () 
 
 describe("the Command card (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", () => {
   it("shows the whole command, its variables by name and the working directory", () => {
-    expect(commandFacts({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret", MODE: "ro" } })).toEqual([
+    expect(commandFacts({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: MCP_SECRET_SENTINEL, MODE: MCP_SECRET_SENTINEL } })).toEqual([
       { label: "Command", value: "uvx mcp-postgres --readonly", mono: true },
-      { label: "Environment", value: "DATABASE_URL, MODE", mono: true },
+      { label: "Environment", value: "DATABASE_URL, MODE", mono: true, hint: "2 variables · Keychain" },
       { label: "Working directory", value: "Workspace folder" },
     ]);
+    // A variable that only refers to another one (kept by import) has no value in the Keychain.
+    expect(commandFacts({ name: "db", command: "uvx", env: { MODE: "${MODE}" } })![1]).toEqual(
+      { label: "Environment", value: "MODE", mono: true, hint: "1 variable" });
+    expect(commandFacts({ name: "db", command: "uvx", env: { DATABASE_URL: MCP_SECRET_SENTINEL, MODE: "${MODE}" } })![1]).toEqual(
+      { label: "Environment", value: "DATABASE_URL, MODE", mono: true, hint: "2 variables · 1 in Keychain" });
+    // A Zeros server keeps the values on Zeros.
+    expect(commandFacts({ name: "db", command: "uvx", env: { DATABASE_URL: "secret" } }, "cloud")![1]).toEqual(
+      { label: "Environment", value: "DATABASE_URL", mono: true, hint: "1 variable · Zeros" });
     expect(commandFacts({ name: "docs", command: "node", args: ["./tools/docs-mcp.js"], cwd: "/Users/me/0kit" })).toEqual([
       { label: "Command", value: "node ./tools/docs-mcp.js", mono: true },
       { label: "Working directory", value: "/Users/me/0kit", mono: true },
@@ -165,7 +174,7 @@ describe("This computer only", () => {
 
   it("keeps a server only this Mac can reach ticked, with the reason (D19)", () => {
     for (const url of ["http://localhost:3000/mcp", "http://127.0.0.1:8080", "https://192.168.1.4/mcp", "https://10.0.0.2", "https://printer.local/mcp", "http://[::1]:9/mcp", "https://172.20.0.1"])
-      expect(thisComputerOnly(local({ ...docs, url }), ready)).toEqual({ checked: true, lock: "Its address only works on this Mac." });
+      expect(thisComputerOnly(local({ ...docs, url }), ready)).toEqual({ checked: true, lock: "Its address only works on this Mac.", fixed: true });
     expect(thisComputerOnly(local({ ...docs, url: "http://docs.example/mcp", auth: "oauth" }), ready)?.lock).toBe("Sign-in in Zeros needs an HTTPS address.");
     expect(thisComputerOnly(local({ ...docs, url: "http://docs.example/mcp" }), ready)?.lock).toBeNull();
     expect(thisComputerOnly(local({ name: "fs", transport: "stdio", command: "npx" }), ready)?.lock).toBeNull();
@@ -185,11 +194,37 @@ describe("This computer only", () => {
   it("keeps a command server whose command is a file or that has a working folder ticked, with the reason (D77)", () => {
     const stdio = (server: Record<string, unknown>) => thisComputerOnly(local({ name: "fs", transport: "stdio", ...server }), ready);
     for (const command of ["/usr/local/bin/fs-mcp", "~/bin/fs-mcp", "./fs-mcp", "../tools/fs-mcp", "bin/fs-mcp", "C:\\tools\\fs.exe"])
-      expect(stdio({ command })).toEqual({ checked: true, lock: "Its command is a file on this Mac." });
-    expect(stdio({ command: "npx", cwd: "/Users/me/fs" })).toEqual({ checked: true, lock: "Its working folder is on this Mac." });
+      expect(stdio({ command })).toEqual({ checked: true, lock: "Its command is a file on this Mac.", fixed: true });
+    expect(stdio({ command: "npx", cwd: "/Users/me/fs" })).toEqual({ checked: true, lock: "Its working folder is on this Mac.", fixed: true });
     for (const command of ["npx", "uvx", "node", "docker", "python"]) expect(stdio({ command })?.lock).toBeNull();
     // Even signed out, the reason it can never move comes first.
     expect(thisComputerOnly(local({ name: "fs", transport: "stdio", command: "./fs" }), { ...ready, signedIn: false })?.lock).toBe("Its command is a file on this Mac.");
+  });
+
+  it("keeps a command whose arguments need this computer, locked for good (Cust-MCP-Repos #2, Cust-MCP-States #4)", () => {
+    const stdio = (command: string, args: string[]) => thisComputerOnly(local({ name: "x", transport: "stdio", command, args }), ready);
+    expect(stdio("node", ["./tools/docs-mcp.js"])).toEqual({ checked: true, lock: "Its command uses a file in this repository", fixed: true });
+    expect(stdio("node", ["../docs-mcp.js"])?.lock).toBe("Its command uses a file in this repository");
+    expect(stdio("npx", ["-y", "@playwright/mcp"])).toEqual({ checked: true, lock: "Its command needs a browser on this computer", fixed: true });
+    expect(stdio("npx", ["-y", "@playwright/mcp@latest"])?.lock).toBe("Its command needs a browser on this computer");
+    expect(stdio("npx", ["chrome-devtools-mcp"])?.lock).toBe("Its command needs a browser on this computer");
+    expect(stdio("python", ["/Users/me/server.py"])?.lock).toBe("Its command uses a file on this Mac");
+    expect(stdio("python", ["~/server.py"])?.lock).toBe("Its command uses a file on this Mac");
+    // The inline package option names the same package.
+    expect(stdio("npx", ["--package=@playwright/mcp", "playwright-mcp"])?.lock).toBe("Its command needs a browser on this computer");
+    // A container's paths are inside the container; only a mounted host path stays here.
+    expect(stdio("docker", ["run", "--rm", "-i", "--workdir", "/app", "ghcr.io/github/github-mcp-server"])).toEqual({ checked: true, lock: null });
+    expect(stdio("docker", ["run", "-i", "-w=/app", "img", "/app/server", "./run.sh"])?.fixed).toBeUndefined();
+    expect(stdio("docker", ["run", "-i", "-v", "/Users/me/data:/data", "img"])?.lock).toBe("Its command uses a file on this Mac");
+    expect(stdio("podman", ["run", "-i", "--volume=./data:/data", "img"])?.lock).toBe("Its command uses a file in this repository");
+    expect(stdio("docker", ["run", "-i", "--env-file", "/Users/me/.env", "img"])?.lock).toBe("Its command uses a file on this Mac");
+    // A package name with a slash is not a file.
+    expect(stdio("npx", ["-y", "@modelcontextprotocol/server-filesystem"])).toEqual({ checked: true, lock: null });
+    expect(stdio("uvx", ["mcp-server-fetch"])?.fixed).toBeUndefined();
+    // Even signed out, the reason it can never move comes first.
+    expect(thisComputerOnly(local({ name: "x", transport: "stdio", command: "node", args: ["./x.js"] }), { ...ready, signedIn: false })?.lock)
+      .toBe("Its command uses a file in this repository");
+    expect(thisComputerOnly(local(docs), { ...ready, signedIn: false })?.fixed).toBeUndefined();
   });
 
   it("lets a Myself server with stored keys move, asking for one field per key (D76)", () => {

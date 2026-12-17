@@ -16,6 +16,7 @@ const fixture = vi.hoisted(() => ({
   toasts: [] as { kind: string; text: string; action?: { label: string; onClick: () => void } }[],
   saveConflict: false,
   opened: [] as string[][],
+  status: "connected",
 }));
 vi.mock("../../../platform/app", async (original) => ({
   ...await original<typeof import("../../../platform/app")>(),
@@ -36,7 +37,7 @@ vi.mock("../../../shared/ui/primitives/elements", async (original) => {
   );
   return { ...actual, toast };
 });
-vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge, useBridgeStatus: () => "connected" }));
+vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge, useBridgeStatus: () => fixture.status }));
 vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   ...await original<typeof import("../../../platform/bridge/workspace-bridge")>(),
   workspaceOp: vi.fn(async (_bridge: unknown, op: string, params: Record<string, unknown>) => {
@@ -113,6 +114,7 @@ beforeEach(() => {
   fixture.toasts = [];
   fixture.saveConflict = false;
   fixture.opened = [];
+  fixture.status = "connected";
   fixture.libraries = new Map([
     ["user", [
       { id: "review", name: "review", description: "Review changes", body: "Read the diff.", revision: "r1", sourcePath: "/u/review/SKILL.md", status: "available" },
@@ -149,6 +151,22 @@ describe("the Skills tab", () => {
     expect(host.querySelector("[role=dialog] [data-skill-problem] pre")?.textContent).toBe("---\nname: broken");
     await click(button("Edit here"));
     expect(host.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")?.value).toBe("---\nname: broken");
+  });
+
+  it("offline: Retry with its icon, your skills greyed, New skill still offered (Cust-Skills-States #2)", async () => {
+    await render();
+    fixture.status = "reconnecting";
+    await render();
+    const yours = region("Your skills")!;
+    const notice = [...yours.querySelectorAll("[data-slot='message-row']")].find((node) => node.textContent?.includes("Can’t reach the engine on this computer"))!;
+    const retry = [...notice.querySelectorAll("button")].find((node) => node.textContent === "Retry")!;
+    // Secondary, outlined: the frame's Retry, not a ghost text button.
+    expect(retry.className).toContain("border-border3");
+    expect(retry.querySelector("svg")).not.toBeNull();
+    const name = yours.querySelector("[data-skill-row] [data-skill-name]")!;
+    expect(name.textContent).toBe("review");
+    expect(name.className).toContain("text-fg3");
+    expect(button("New skill")!.disabled).toBe(false);
   });
 
   it("says cloud chats and the organization's skills come later (Set-Prop-customize-skills #1)", async () => {
