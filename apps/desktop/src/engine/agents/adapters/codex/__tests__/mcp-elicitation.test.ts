@@ -97,6 +97,9 @@ describe("Codex MCP elicitation mapping", () => {
     expect(mapCodexQuestionToCanonical("session-1", native, servers).mcpForm).toEqual({
       server: "Figma_files", host: "figma.com", message: "Figma needs a file to open",
     });
+    // Codex skips an SSE server and gives the HTTP one its name: the site is the HTTP server's.
+    const collision = [{ name: "Figma_files", transport: "sse" as const, url: "https://other.example/sse" }, ...servers];
+    expect(mapCodexQuestionToCanonical("session-1", native, collision).mcpForm?.host).toBe("figma.com");
     expect(mapCodexQuestionToCanonical("session-1", native).mcpForm).toEqual({
       server: "Figma_files", message: "Figma needs a file to open",
     });

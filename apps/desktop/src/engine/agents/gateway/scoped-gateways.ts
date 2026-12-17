@@ -75,8 +75,6 @@ export function sameGatewayBackends(left: readonly GatewayBackend[], right: read
   return isDeepStrictEqual(signature(left), signature(right));
 }
 
-/** The account's name is display only (an Ask card's "· as …"): a new one
- * never reconnects a gateway, and the next reload carries it. */
 function signature(backends: readonly GatewayBackend[]): unknown {
-  return backends.map(({ authorization: _authorization, account: _account, ...backend }) => backend);
+  return backends.map(({ authorization: _authorization, ...backend }) => backend);
 }

@@ -233,7 +233,7 @@ function ToolsPopover({
           setAuthState({
             key,
             toolId,
-            error: "Could not open authentication. Refresh and try again.",
+            error: "Could not open authentication. Try Sign in again.",
           });
       } finally {
         if (authFlight.current === key) authFlight.current = null;

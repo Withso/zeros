@@ -4696,8 +4696,10 @@ export function mapCodexQuestionToCanonical(
       request: params,
       expiresAt:
         request.expiresAt ?? Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
+      // Look the name up among the servers Codex was given, under the
+      // names it gave them (codexMcpServers), as Codex reports them.
       serverUrl: configuredMcpServerUrl(
-        mcpServers,
+        mcpServers ? codexMcpServers(mcpServers).servers : undefined,
         typeof params.serverName === "string" ? params.serverName : undefined,
       ),
     });

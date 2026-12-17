@@ -85,6 +85,17 @@ describe("MCP Ask approval card", () => {
     ]);
   });
 
+  it("starts a new line before a group would be clipped, and counts what it leaves out", () => {
+    const args = { ...Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`k${index + 1}`, "y".repeat(24)])), permanent: true };
+    const lines = mcpArgumentLines(args);
+    expect(lines.every((line) => line.length <= 200 && !line.endsWith("…"))).toBe(true);
+    expect(lines.join(" · ")).toContain("permanent: true");
+    const many = mcpArgumentLines(Object.fromEntries(Array.from({ length: 80 }, (_, index) => [`key${index}`, "z".repeat(24)])));
+    expect(many.length).toBe(9);
+    const kept = many.slice(0, 8).join(" · ").split(" · ").length;
+    expect(many.at(-1)).toBe(`… ${80 - kept} more`);
+  });
+
   it("keeps long or many arguments short", () => {
     const lines = mcpArgumentLines(Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`k${index}`, "x".repeat(500)])));
     expect(lines.length).toBeLessThanOrEqual(9);

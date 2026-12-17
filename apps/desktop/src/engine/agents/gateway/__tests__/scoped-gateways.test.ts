@@ -20,8 +20,9 @@ describe("project MCP gateway lifetime", () => {
     mocks.reload.mockReset().mockResolvedValue(undefined);
     mocks.stop.mockReset().mockResolvedValue(undefined);
   });
-  it("never reconnects for a new account name, which is display only", () => {
-    expect(sameGatewayBackends([backend], [{ ...backend, account: "ada@acme.example" }])).toBe(true);
+  it("reloads for a new account name, so an Ask card names the current account", () => {
+    expect(sameGatewayBackends([backend], [{ ...backend, account: "ada@acme.example" }])).toBe(false);
+    expect(sameGatewayBackends([{ ...backend, account: "ada@acme.example" }], [{ ...backend, account: "ada@acme.example" }])).toBe(true);
     expect(sameGatewayBackends([backend], [{ ...backend, url: "https://example.test/other" }])).toBe(false);
   });
   it("shares the admitted initialization without extra startup work", async () => {

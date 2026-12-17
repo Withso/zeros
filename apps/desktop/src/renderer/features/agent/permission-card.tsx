@@ -236,15 +236,21 @@ export function mcpArgumentLines(args: unknown): string[] {
   let shown = 0;
   const flush = () => { if (group.length) { lines.push(clip(group.join(" · "))); group = []; } };
   for (const [name, value] of entries) {
-    if (lines.length + (group.length ? 1 : 0) >= MAX_ARGUMENT_LINES && !(group.length && shortArgument(value))) break;
-    if (shortArgument(value)) {
-      group.push(`${name}: ${String(value)}`);
-    } else {
-      flush();
-      let text: string;
-      try { text = JSON.stringify(value) ?? String(value); } catch { text = String(value); }
-      lines.push(clip(`${name}: ${text}`));
+    const short = shortArgument(value);
+    let text = `${name}: ${String(value)}`;
+    if (!short) {
+      try { text = `${name}: ${JSON.stringify(value) ?? String(value)}`; } catch { /* keep String(value) */ }
     }
+    // A short value joins the open line while the whole line still fits.
+    if (short && group.length && [...group, text].join(" · ").length <= MAX_ARGUMENT_CHARS) {
+      group.push(text);
+      shown++;
+      continue;
+    }
+    flush();
+    if (lines.length >= MAX_ARGUMENT_LINES) break;
+    if (short) group.push(text);
+    else lines.push(clip(text));
     shown++;
   }
   flush();
