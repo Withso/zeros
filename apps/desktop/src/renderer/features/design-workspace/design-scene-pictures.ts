@@ -229,13 +229,14 @@ export class DesignScenePictures {
     if (this.flights.size && (this.overlap !== "ready" || !small(batch) || ![...this.flights.keys()].every(small))) return;
     this.queue.shift();
     const controller = new AbortController();
+    // A queued reply includes the preceding capture. Give that pair more
+    // headroom than a single job, still inside the same transport deadline.
+    const overlapBudget = DESIGN_LIMITS.timeoutMs * (this.flights.size ? 0.7 : 0.5);
     this.flights.set(batch, { controller, generation: this.generation });
     const started = performance.now();
     void this.load(batch, controller.signal).then(() => {
-      // Queue time counts against the same deadline as preparation and capture.
-      // Leave room for both jobs plus transit, and stay serial until refresh.
       if (!controller.signal.aborted && small(batch) && this.overlap !== "slow")
-        this.overlap = performance.now() - started < DESIGN_LIMITS.timeoutMs * 0.4 ? "ready" : "slow";
+        this.overlap = performance.now() - started < overlapBudget ? "ready" : "slow";
     }).catch(() => {
       if (controller.signal.aborted || batch.restore) return;
       for (const item of targets) this.failed.add(item.file);

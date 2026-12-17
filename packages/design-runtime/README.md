@@ -63,8 +63,9 @@ cancels pending work. A connection failure stops the sweep until user action.
 
 The first request runs alone. For small pictures up to 64 pixels, the
 desktop can then send one more group while the worker captures the previous
-group. If a response takes 40% or more of the request deadline, the desktop
-returns to serial requests until refresh. Chromium still captures one sheet
+group. If one sheet takes half the request deadline, or an overlapping
+request takes 70% of it, the desktop returns to serial requests until
+refresh. Chromium still captures one sheet
 at a time. It can start while the worker prepares the rest of a cold sheet.
 
 The desktop caps the drawing surface at four million pixels. Decoded

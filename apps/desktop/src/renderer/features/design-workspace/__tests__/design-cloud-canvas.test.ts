@@ -313,3 +313,29 @@ it("stays serial when one sheet alone consumes most of the response deadline", a
     clock.mockRestore();
   }
 });
+
+it("accounts for queue time on a sheet sent while its neighbour was still painting", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const replies: (() => void)[] = [];
+  const read = vi.fn((_items, _edge, signal: AbortSignal) => new Promise<{tiles: []}>((resolve, reject) => {
+    replies.push(() => resolve({ tiles: [] }));
+    signal.addEventListener("abort", () => reject(signal.reason));
+  }));
+  const pictures = new DesignScenePictures(vi.fn(), vi.fn(), read);
+  try {
+    pictures.demand(frames.map(frame => ({ file: frame.file, edge: 32 })), 0);
+    now = 3_000;
+    replies[0]!();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    now += 4_000;
+    replies[1]!();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(4));
+    now += 2_500;
+    replies[2]!();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(5));
+  } finally {
+    pictures.dispose();
+    clock.mockRestore();
+  }
+});
