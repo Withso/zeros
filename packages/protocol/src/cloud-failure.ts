@@ -26,6 +26,10 @@ export type CloudMcpFailure = z.infer<typeof CloudMcpFailureSchema>;
  * these become a chat's toast (B17); a server that failed to connect when the
  * chat started stays an inline note. Older apps ignore the code. */
 export const CLOUD_MCP_TOOL_CALL_CODE = "mcp-tool-call";
+/** An MCP note's `code` when the agent's call found the server's sign-in
+ * expired and waits for the person to sign in again (D36). Older apps show it
+ * as an inline note. */
+export const CLOUD_MCP_SIGN_IN_WAIT_CODE = "mcp-sign-in-wait";
 /** An MCP note's `code` when the agent called a server removed in Customize
  * (D39): the chat's Add back toast. Older apps show it as an inline note. */
 export const CLOUD_MCP_REMOVED_CODE = "mcp-removed";

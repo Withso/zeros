@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
-import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema, cloudFailureMessage, type CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema, cloudFailureMessage, type CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
 import type { McpFailureDuring } from "./gateway";
 
 export function mcpFailure(serverId: string, error: unknown): CloudMcpFailure {
@@ -19,13 +19,15 @@ export function mcpFailureError(cloud: CloudMcpFailure): Error & { cloud: CloudM
 }
 
 /** The chat's note for a failed MCP server, and its once-per-chat key. A failed
- * call of the agent's own is coded so the app shows it as the chat's toast. */
+ * call of the agent's own, or one waiting for sign-in (D36), is coded so the app
+ * shows it as the chat's toast. */
 export function mcpFailureNotice(sessionId: string, cloud: CloudMcpFailure, serverName: string | undefined, during: McpFailureDuring | undefined,
   at = Date.now()): { key: string; notification: SessionNotification } {
   return {
     key: `${cloud.serverId}:${cloud.reason}${during ? `:${during}` : ""}`,
     notification: { sessionId, update: { sessionUpdate: "error_notice", noticeId: `mcp:${randomUUID()}`, severity: "warning", recoverable: true,
       message: cloudFailureMessage(cloud, serverName), cloud,
-      ...(cloud.reason === "removed" ? { code: CLOUD_MCP_REMOVED_CODE } : during === "tool-call" ? { code: CLOUD_MCP_TOOL_CALL_CODE } : {}), at } },
+      ...(cloud.reason === "removed" ? { code: CLOUD_MCP_REMOVED_CODE }
+        : during ? { code: during === "tool-call" ? CLOUD_MCP_TOOL_CALL_CODE : CLOUD_MCP_SIGN_IN_WAIT_CODE } : {}), at } },
   };
 }

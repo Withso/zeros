@@ -112,3 +112,17 @@ export function ackMcpChatNoticesOp(params: unknown): { acked: number } {
   const input = mcpChatNoticesAckSchema.parse(params);
   return { acked: ackMcpChatNotices(input.chatId, input.keys) };
 }
+
+/** A live gateway as Retry sees it. */
+export interface McpRetryGateway { readonly backends: readonly { name: string }[]; reconnect(): Promise<void> }
+export const mcpChatNoticesRetrySchema = z.object({ serverKey: noticeKey.shape.serverKey }).strict();
+
+/** `mcp.chatNotices.retry` (C5): a Local chat's Retry reconnects the server
+ * whatever its placement: every gateway that fronts it, This computer's,
+ * a project's, or a workspace's organization and Myself servers. False when
+ * no gateway fronts it now. */
+export async function retryMcpChatServer(gateways: readonly McpRetryGateway[], serverKey: string): Promise<boolean> {
+  const fronting = gateways.filter((gateway) => gateway.backends.some((backend) => sanitizeServerName(backend.name) === serverKey));
+  await Promise.all(fronting.map((gateway) => gateway.reconnect()));
+  return fronting.length > 0;
+}
