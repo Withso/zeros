@@ -2,7 +2,7 @@ import type { HostAgentEvent, HostEnginePort } from "./adapter";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
 
 type Request = Parameters<HostEnginePort["startTurn"]>[0];
-type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "authorize">;
+type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "authorize" | "scope">;
 export type GenerateText = (input: { prompt: string; signal: AbortSignal }) => AsyncIterable<string>;
 
 export class ProviderShutdownError extends Error {
@@ -25,15 +25,17 @@ export class HostTextTurns {
 
   constructor(
     readonly agentId: "claude" | "codex" | "cursor" | "opencode",
-    private readonly generate: GenerateText,
+    private readonly generate: (input: Parameters<GenerateText>[0] & { turnId: string }) => AsyncIterable<string>,
     private readonly emit: (event: HostAgentEvent) => void,
+    private readonly permits?: (scope: Request["scope"]) => boolean,
   ) {}
 
   start(input: TextRequest): boolean {
-    const { chatId, turnId } = input;
-    if (this.stopped || this.active.has(chatId) || this.active.size >= 4 || !input.authorize()) return false;
+    const { chatId, turnId, scope } = input;
+    const authorize = () => (!this.permits || this.permits(scope)) && input.authorize();
+    if (this.stopped || this.active.has(chatId) || this.active.size >= 4 || !authorize()) return false;
     const abort = new AbortController();
-    const ended = this.run(input, abort).finally(() => this.active.delete(chatId));
+    const ended = this.run({ ...input, authorize }, abort).finally(() => this.active.delete(chatId));
     this.active.set(chatId, { turnId, abort, ended });
     return true;
   }
@@ -79,7 +81,7 @@ export class HostTextTurns {
     let count = 0;
     let complete = false;
     try {
-      for await (const text of this.generate({ prompt, signal })) {
+      for await (const text of this.generate({ prompt, signal, turnId })) {
         if (!allowed()) break;
         if (!text) continue;
         bytes += Buffer.byteLength(text);
