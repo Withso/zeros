@@ -47,7 +47,9 @@ function decodedText(value: string): string | null {
 function base64Cores(bytes: Buffer): string[] {
   const cores: string[] = [];
   for (const offset of [0, 1, 2]) {
-    const encoded = Buffer.concat([Buffer.alloc(offset), bytes]).toString("base64").replace(/=+$/, "");
+    // Base64 pads with at most two "=".
+    const padded = Buffer.concat([Buffer.alloc(offset), bytes]).toString("base64");
+    const encoded = padded.endsWith("==") ? padded.slice(0, -2) : padded.endsWith("=") ? padded.slice(0, -1) : padded;
     const start = [0, 2, 3][offset]!;
     const end = Math.floor(((offset + bytes.length) * 8) / 6);
     cores.push(encoded.slice(start, end));

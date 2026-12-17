@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, rename } from "node:fs/promises";
+import { chmod, mkdir, open, rename } from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
@@ -110,11 +110,14 @@ export class McpServerLogs {
     await this.writes.get(file);
     let handle;
     try {
-      if (!(await lstat(file)).isFile()) return null;
-      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      // O_NONBLOCK: a pipe put in place of a log can't hold the read open;
+      // whether it is a file is checked on what was opened, not on the path.
+      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0));
     } catch { return null; }
     try {
-      const { size, mtime } = await handle.stat();
+      const stats = await handle.stat();
+      if (!stats.isFile()) return null;
+      const { size, mtime } = stats;
       const length = Math.min(size, READ_BYTES);
       const buffer = Buffer.alloc(length);
       await handle.read(buffer, 0, length, size - length);
