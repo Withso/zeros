@@ -338,7 +338,7 @@ describe("the Customize redesign", () => {
     expect([...sentryRow.querySelectorAll("button")].map((button) => button.textContent)).toContain("Sign in");
     await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Fix notion']")!.click());
     const fix = drawerSection(dialog()!, "Advanced client identity")!;
-    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("http://127.0.0.1:4100/callback");
+    expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("http://127.0.0.1:4100/callback");
   });
 
   it("moves between server rows with the arrow keys, Home and End", async () => {

@@ -649,3 +649,10 @@ export function connectionSteps(input: { result?: McpProbeResult; oauth: boolean
     return { id, label: STEP_LABEL[id], state: "done" };
   });
 }
+
+/** The Server card's hint under URL after a failed check (Cust-MCP-Signin
+ * #4): a server that answered but didn't accept MCP is usually at the wrong
+ * path. Null when the check failed elsewhere. */
+export function serverUrlHint(result?: McpProbeResult): string | null {
+  return result?.stages.some((row) => row.stage === "initialize" && row.status === "failed") ? "Check the address ends in /mcp" : null;
+}
