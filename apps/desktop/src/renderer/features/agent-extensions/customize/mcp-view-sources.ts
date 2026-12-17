@@ -14,7 +14,7 @@
 // workspace runtime routes them to the Mac engine whichever workspace tab is
 // active; cloud reads never depend on the active workspace.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import {
   bridgeMcpScanNative,
@@ -28,7 +28,9 @@ import {
   type McpGatewayStatusWire,
   type McpServerIconWire,
   type McpServerLogWire,
+  type McpOrganizationStatusWire,
   bridgeMcpServerLogs,
+  bridgeMcpOrganizationStatus,
   type McpUsedInWire,
   type SettingsReadWire,
 } from "../../../platform/bridge/workspace-bridge";
@@ -36,7 +38,8 @@ import { runtimeExecutionKey, type RuntimeClient } from "../../../platform/bridg
 import { KeyedAsyncCache } from "../../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../../state/use-cached-read";
 import { useRecoveringRead } from "../../../state/use-recovering-read";
-import { mcpGatewayStatusCache, mcpServerLogsCache, mcpServerLogsKey } from "../../../state/read-caches";
+import { mcpGatewayStatusCache, mcpOrganizationStatusCache, mcpOrganizationStatusKey, mcpServerLogsCache, mcpServerLogsKey } from "../../../state/read-caches";
+import { useBridge } from "../../../platform/bridge/use-bridge";
 import { primeSettingsLayer, useSettingsChanged, useSettingsLayer } from "../../settings/use-settings";
 import { getMcpSecret } from "../../agent/mcp-secrets";
 import { layerLabel, rawFromComposed, useMcpComposedRead, useMcpGatewayStatusRead } from "../customize-mcp";
@@ -59,7 +62,7 @@ import {
   type CloudMcpLastCheck,
 } from "../mcp-cloud-api";
 import type { McpProbeResult } from "../mcp-server-editor";
-import { cloudSecretFields, foundToolName, importedSourceText, mcpRowIds, mcpSourceText, type McpToolRules } from "./mcp-drawer-model";
+import { cloudSecretFields, comparedThisComputer, foundToolName, importedSourceText, mcpRowIds, mcpSourceText, placeKnown, type McpToolRules } from "./mcp-drawer-model";
 import { githubRepositoryOfRemote, rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
@@ -92,6 +95,9 @@ export interface McpRow extends McpAvailability {
   offByCopy?: boolean;
   /** Repository views: its Used in leaves this repository out (D45). */
   notUsedHere?: boolean;
+  /** A Myself or organization server as it runs on this computer, in an
+   * organization-owned Local workspace (U1); `status` stays the cloud's. */
+  thisComputer?: McpConnectionView;
   /** A This computer command server that couldn't start for a chat (Cust-MCP-States #4). */
   startFailure?: NonNullable<McpServerLogWire["failure"]>;
   /** Its output log on this Mac, for Open logs (Cust-MCP-Accounts #3). */
@@ -107,9 +113,14 @@ export interface McpRow extends McpAvailability {
   foundIn?: string;
 }
 
+const TONE_RANK: Record<McpConnectionView["tone"], number> = { neutral: 0, success: 1, warning: 2, error: 3 };
+
 function finishRow(row: Omit<McpRow, "tone" | "needsAttention">): McpRow {
+  // A problem in either place needs attention once both are known (U1).
+  const here = comparedThisComputer(row);
+  const placed = here && TONE_RANK[here.tone] > TONE_RANK[row.status.tone] ? here.tone : row.status.tone;
   // Turned off for yourself (D5): it runs nowhere for you, so it needs nothing.
-  const tone = row.memberOff ? "neutral" : row.status.tone;
+  const tone = row.memberOff ? "neutral" : placed;
   return { ...row, tone, needsAttention: !row.memberOff && rowNeedsAttention({ server: row.server, tone }) };
 }
 
@@ -224,10 +235,19 @@ export function foundRows(sources: readonly DiscoveredMcpSourceWire[] | undefine
 
 /** Control-plane servers of one organization. Members read the
  * organization's servers; `canEdit` comes from the control plane. */
-export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, input: { editable: boolean }): McpRow[] {
+export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, input: {
+  editable: boolean;
+  /** How each server runs on this computer, by id (`mcp.organizationStatus`), for this organization only. */
+  thisComputer?: ReadonlyMap<string, McpOrganizationStatusWire>;
+}): McpRow[] {
   return (extensions ?? []).map((extension) => {
     const views: CustomizeViewId[] = [extension.owner === "organization" ? "org" : "user"];
     if (extension.repository) views.push(`gh:${extension.repository}`);
+    const cloud = cloudStatus(extension);
+    const running = input.thisComputer?.get(extension.id);
+    const thisComputer = running ? mcpConnectionView(extension.config, undefined, running.state, running.reason) : undefined;
+    // A problem only this computer has: its reason, for the drawer.
+    const hereOnly = thisComputer && cloud.status.tone === "success" && placeKnown(thisComputer) && thisComputer.tone !== "success";
     return finishRow({
       key: `cloud:${extension.id}`,
       server: extension.config,
@@ -240,7 +260,9 @@ export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, 
       canEdit: input.editable && extension.canEdit,
       ...(extension.owner === "organization" && (extension.use === false || extension.offByCopy) ? { memberOff: true } : {}),
       ...(extension.owner === "organization" && extension.offByCopy ? { offByCopy: true } : {}),
-      ...cloudStatus(extension),
+      ...cloud,
+      ...(thisComputer ? { thisComputer } : {}),
+      ...(hereOnly ? { detail: running?.detail ?? thisComputer.hint } : {}),
     });
   });
 }
@@ -664,6 +686,36 @@ export function foundServerEntry(row: McpRow): { server: RawServer; secrets: Mcp
  * out, or no cloud) reads nothing. `repositoryKey` carries the chosen GitHub
  * placement: the repository catalog and repository writes use it, so Cloud
  * uses the organization's Cloud GitHub and This Mac keeps the Mac path. */
+/** How this organization's Myself and organization servers run on this Mac
+ * (U1): only its organization-owned Local workspaces run them here. Another
+ * client, or an engine without the op, reads none, and the rows read as before. */
+function useThisComputerZerosStatus(organizationId: string | null, active: boolean): ReadonlyMap<string, McpOrganizationStatusWire> | undefined {
+  const bridge = useBridge();
+  const execution = useSyncExternalStore(
+    useCallback((changed) => bridge?.onExecutionIdentityChange(changed) ?? (() => {}), [bridge]),
+    useCallback(() => bridge ? runtimeExecutionKey(bridge.executionIdentity) : "", [bridge]),
+  );
+  const key = bridge && organizationId ? mcpOrganizationStatusKey(bridge, execution) : null;
+  const read = useCachedRead(mcpOrganizationStatusCache, key, async (requested) => {
+    const matches = () => bridge && requested === mcpOrganizationStatusKey(bridge, runtimeExecutionKey(bridge.executionIdentity));
+    if (!bridge || !matches()) throw new Error("MCP connection changed.");
+    const servers = await bridgeMcpOrganizationStatus(bridge);
+    if (!matches()) throw new Error("MCP connection changed.");
+    return servers;
+  }, { enabled: active, maxAgeMs: 30_000 });
+  const refresh = read.refresh;
+  useEffect(() => {
+    if (!active || !key) return;
+    const onFocus = () => { if (document.visibilityState !== "hidden") refresh(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [active, key, refresh]);
+  const data = key ? read.data : undefined;
+  return useMemo(() => data && organizationId
+    ? new Map(data.filter((entry) => entry.organizationId === organizationId).map((entry) => [entry.id, entry]))
+    : undefined, [data, organizationId]);
+}
+
 export function useCloudMcpSource(input: { organizationId: string | null; githubPlacement?: GithubPlacement; active: boolean; editable: boolean }) {
   const { organizationId, githubPlacement = "local", active, editable } = input;
   const key = organizationId ? cloudMcpKey(organizationId, "local") : null;
@@ -676,7 +728,8 @@ export function useCloudMcpSource(input: { organizationId: string | null; github
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [active, key, refresh]);
-  const rows = useMemo(() => cloudRows(read.data, { editable }), [read.data, editable]);
+  const thisComputer = useThisComputerZerosStatus(organizationId, active);
+  const rows = useMemo(() => cloudRows(read.data, { editable, ...(thisComputer ? { thisComputer } : {}) }), [read.data, editable, thisComputer]);
   return {
     key, repositoryKey, rows, data: read.data, loading: read.loading, refreshing: read.refreshing,
     error: read.error, readError: read.readError, refresh, updatedAt: read.updatedAt,

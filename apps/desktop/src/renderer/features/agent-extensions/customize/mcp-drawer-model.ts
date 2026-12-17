@@ -4,6 +4,7 @@ import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import type { McpRow } from "./mcp-view-sources";
+import type { McpConnectionView } from "../mcp-connection-view";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { CONTROL_PLANE_URL } from "../../team/control-plane";
 import { joinBasePath } from "../../../../../shared/base-url";
@@ -522,7 +523,9 @@ export function toolsUpdatedText(updatedAt: number | null | undefined, now: numb
  * sign-ins made on this computer aren't uploaded (Cust-MCP-RunsIn #4). A known
  * reason a sign-in can't be used comes first (Cust-MCP-Signin #3, Signin-2 #1
  * (D33) and #2 (D34)); a server that reports none reads as needing sign-in. */
-export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">> & { server?: RawServer }): string {
+export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud" | "thisComputer">> & { server?: RawServer }): string {
+  const places = placesStatusText(row);
+  if (places) return places;
   if (row.status.action === "connect") {
     if (row.status.signIn === "expired") return "Sign-in expired";
     if (row.status.signIn === "client") return "Needs a client identity";
@@ -539,6 +542,41 @@ export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pic
     // A command that exits is a start failure, not an unreachable host (Cust-MCP-States #4).
     default: return row.tone !== "error" ? row.status.label : row.server && transportOf(row.server) === "stdio" ? "Couldn’t start" : "Couldn’t reach the server";
   }
+}
+
+/** Whether a place has said how the server runs: connected, or a problem. */
+export const placeKnown = (view: McpConnectionView | undefined): view is McpConnectionView => !!view && view.tone !== "neutral";
+/** This computer's state, when both places have one to set side by side (U1). */
+export const comparedThisComputer = (row: Pick<McpRow, "status" | "thisComputer">): McpConnectionView | undefined =>
+  placeKnown(row.status) && placeKnown(row.thisComputer) ? row.thisComputer : undefined;
+
+/** One place's problem, as the per-place line names it (U1). */
+function placeProblem(view: McpConnectionView): string {
+  if (view.action === "connect") {
+    return view.signIn === "expired" ? "sign-in expired" : view.signIn === "client" ? "needs a client identity"
+      : view.signIn === "redirect" ? "sign-in not allowed" : "sign-in needed";
+  }
+  switch (view.problem) {
+    case "rejected": return "access refused";
+    case "tools": return "tools didn’t load";
+    case "protocol": return "didn’t accept the connection";
+    case "details": return "check its details";
+    default: return "couldn’t reach the server";
+  }
+}
+
+/** A Zeros server that runs differently on this computer and in the cloud
+ * (U1, Cust-MCP-Signin #3): "Works on this computer · cloud: access refused".
+ * Null where either place has no state yet, or both read the same. */
+export function placesStatusText(row: Pick<McpRow, "status"> & Partial<Pick<McpRow, "storage" | "thisComputer">>): string | null {
+  const here = row.storage === "cloud" ? comparedThisComputer({ status: row.status, thisComputer: row.thisComputer }) : undefined;
+  if (!here) return null;
+  const hereWorks = here.tone === "success", cloudWorks = row.status.tone === "success";
+  if (hereWorks && cloudWorks) return null;
+  if (hereWorks) return `Works on this computer · cloud: ${placeProblem(row.status)}`;
+  if (cloudWorks) return `Works in the cloud · this computer: ${placeProblem(here)}`;
+  const herePlace = placeProblem(here), cloudPlace = placeProblem(row.status);
+  return herePlace === cloudPlace ? null : `This computer: ${herePlace} · cloud: ${cloudPlace}`;
 }
 
 /** The drawer header's pill: one or two words for the server's state. */

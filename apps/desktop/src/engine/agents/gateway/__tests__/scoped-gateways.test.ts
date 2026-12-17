@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OAuthVault } from "../oauth-provider";
 import type { GatewayBackend } from "../../mcp-registry";
 
-const mocks = vi.hoisted(() => ({ start: vi.fn(), reload: vi.fn(), stop: vi.fn() }));
+const mocks = vi.hoisted(() => ({ start: vi.fn(), reload: vi.fn(), stop: vi.fn(), getStatuses: vi.fn(() => []) }));
 vi.mock("../server", () => ({
   McpGateway: class {
     start = mocks.start;
     reload = mocks.reload;
     stop = mocks.stop;
+    getStatuses = mocks.getStatuses;
   },
 }));
 import { ScopedMcpGateways } from "../scoped-gateways";
@@ -62,6 +63,17 @@ describe("project MCP gateway lifetime", () => {
     const organization = await gateways.get("organization:workspace-1", [backend]);
     await gateways.get("broken", [backend]).catch(() => {});
     expect(await gateways.gateways()).toEqual([project, organization]);
+    await gateways.stop();
+  });
+  it("reads one open gateway's statuses without opening one (U1)", async () => {
+    const gateways = new ScopedMcpGateways(() => new OAuthVault(), () => undefined);
+    expect(gateways.statuses("organization:workspace")).toBeUndefined();
+    const status = { name: "one", url: backend.url, state: "connected", toolCount: 2 };
+    mocks.getStatuses.mockReturnValue([status] as never);
+    await gateways.get("organization:workspace", [backend]);
+    expect(gateways.statuses("organization:workspace")).toEqual([status]);
+    expect(gateways.statuses("other")).toBeUndefined();
+    expect(mocks.start).toHaveBeenCalledTimes(1);
     await gateways.stop();
   });
 });

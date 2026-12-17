@@ -172,7 +172,7 @@ export function memberUseLocked(row: Pick<McpRow, "server" | "offByCopy"> & { cl
 /** A row's one-line status: what it has when connected ("2 accounts · 24
  * tools"), else its state. */
 export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning" | "cloud">
-  & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+  & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud" | "thisComputer">>): string {
   // Who sets a managed server (Cust-MCP-Repos #3).
   if (row.storage === "inherited") return row.status.label;
   // Only repository views mark it, after the row's origin: "Myself · off in this repository" (Cust-MCP-Repo-view #2).
