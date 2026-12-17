@@ -210,6 +210,52 @@ export function editableToolRules(row: { storage: McpAvailability["storage"]; se
   return { v: 1, ...(off.length ? { tools: Object.fromEntries(off.map((tool) => [tool, "off" as const])) } : {}) };
 }
 
+// ── A member's own stricter rules (U9, Cust-MCP-Roles #2) ──
+
+const STRICTNESS: Record<McpToolMode, number> = { allow: 0, ask: 1, off: 2 };
+/** Off over Ask over Allow: what a tool gets under two sets of rules. */
+export function stricterMode(left: McpToolMode, right: McpToolMode): McpToolMode {
+  return STRICTNESS[right] > STRICTNESS[left] ? right : left;
+}
+
+/** The member's own rules for an organization server: null for none, and
+ * undefined where the control plane keeps none, so none can be set. */
+export function memberToolRulesOf(extension: { memberToolPermissions?: McpToolRules | null } | undefined): McpToolRules | null | undefined {
+  const rules = extension?.memberToolPermissions;
+  if (rules === undefined || rules === null) return rules;
+  return toolRulesOf({ tool_permissions: rules });
+}
+
+/** A mode the member's own rules give a tool, before the admins' cap. */
+export function memberModeOf(rules: McpToolRules | null, tool: string, readOnly: boolean): McpToolMode {
+  if (rules?.tools && Object.hasOwn(rules.tools, tool)) return rules.tools[tool]!;
+  return rules?.defaults?.[readOnly ? "read_only" : "changes"] ?? "allow";
+}
+
+/** Every option looser than the admins' level stays visible but can't be
+ * chosen, its tooltip naming that level. */
+export function cappedToolOptions<T extends { value: McpToolMode; label: string }>(options: readonly T[], cap: McpToolMode): (T & { disabled?: true; disabledReason?: string })[] {
+  if (cap === "allow") return [...options];
+  const reason = cap === "ask" ? "Admins allow Ask at most" : "Admins turned this off";
+  return options.map((option) => STRICTNESS[option.value] < STRICTNESS[cap] ? { ...option, disabled: true as const, disabledReason: reason } : option);
+}
+
+const memberRules = (rules: McpToolRules): McpToolRules | null => rules.defaults || (rules.tools && Object.keys(rules.tools).length) ? rules : null;
+
+/** A group's own rule is kept only while it is stricter than the admins'. */
+export function withMemberGroupMode(rules: McpToolRules | null, group: McpToolGroup, mode: McpToolMode, admin: McpToolMode): McpToolRules | null {
+  return memberRules(withGroupMode(rules ?? { v: 1 }, group, STRICTNESS[mode] > STRICTNESS[admin] ? mode : "allow"));
+}
+
+/** A tool's own rule is kept only where it changes what the tool would get
+ * without it: the stricter of the admins' mode (`admin`) and the member's group. */
+export function withMemberToolMode(rules: McpToolRules | null, tool: string, readOnly: boolean, mode: McpToolMode, admin: McpToolMode): McpToolRules | null {
+  const { [tool]: _previous, ...others } = rules?.tools ?? {};
+  const without: McpToolRules = { v: 1, ...(rules?.defaults ? { defaults: rules.defaults } : {}), ...(Object.keys(others).length ? { tools: others } : {}) };
+  if (stricterMode(admin, memberModeOf(without, tool, readOnly)) === mode) return memberRules(without);
+  return withToolMode(without, tool, mode);
+}
+
 // ── This computer only (D18–D20) ─────────────────────────
 
 export interface CloudSecretField {
