@@ -12,11 +12,9 @@
 
 import { useCallback } from "react";
 
+import { appSidebarDragBounds } from "./app-sidebar-width";
 import { beginContinuousLayoutResize } from "./terminal/continuous-layout-resize";
-import {
-  clampHomeSidebarWidth,
-  setHomeSidebarWidth,
-} from "./home-sidebar-width";
+import { setHomeSidebarWidth } from "./home-sidebar-width";
 
 // Past this much horizontal travel the gesture counts as a DRAG (commits a
 // width); anything less is a click and must not persist a stale value.
@@ -25,10 +23,14 @@ const DRAG_THRESHOLD_PX = 3;
 /** Pointer-down handler for the rail seam. `railRef` is the rail wrapper whose
  *  left edge anchors the drag and whose inline width the live drag writes.
  *  `onResizingChange` toggles the handle's active affordance (fires once when a
- *  real drag begins, and again on release). */
+ *  real drag begins, and again on release). `minPx` is the column's live floor
+ *  (wider while the resource summary shows). The title bar segment above the
+ *  column (`[data-window-controls]`, rail + sidebar wide) follows the drag. */
 export function useHomeSidebarResizeDrag(
   railRef: React.RefObject<HTMLDivElement | null>,
-  onResizingChange?: (resizing: boolean) => void,
+  onResizingChange: ((resizing: boolean) => void) | undefined,
+  minPx: number,
+  railPx: number,
 ): (e: React.PointerEvent<HTMLDivElement>) => void {
   return useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -49,6 +51,15 @@ export function useHomeSidebarResizeDrag(
 
       const left = railEl.getBoundingClientRect().left;
       const startInlineWidth = railEl.style.width;
+      // Bounds match the column's CSS clamp: a drag past them used to show a
+      // width the column then dropped on release, so it snapped back.
+      const bounds = appSidebarDragBounds(minPx, window.innerWidth);
+      const segment = document.querySelector<HTMLElement>("[data-window-controls]");
+      const startSegmentMinWidth = segment?.style.minWidth ?? "";
+      // The segment eases its width when the sidebar folds; a drag moves it
+      // with the pointer instead.
+      const startSegmentTransition = segment?.style.transition ?? "";
+      if (segment) segment.style.transition = "none";
       const startClientX = e.clientX;
       let lastClientX = e.clientX;
       let lastWidth: number | null = null;
@@ -63,9 +74,10 @@ export function useHomeSidebarResizeDrag(
 
       const apply = () => {
         rafId = null;
-        const next = clampHomeSidebarWidth(lastClientX - left);
+        const next = Math.round(Math.min(Math.max(lastClientX - left, bounds.min), bounds.max));
         lastWidth = next;
         railEl.style.width = `${next}px`;
+        if (segment) segment.style.minWidth = `${railPx + next}px`;
       };
 
       const onMove = (ev: PointerEvent) => {
@@ -105,13 +117,17 @@ export function useHomeSidebarResizeDrag(
         } catch {
           /* already released */
         }
-        // Commit only a real drag; the store value then matches the inline
-        // width the drag left behind, so React's next render is a no-op
-        // reconcile. A no-move click restores the starting inline width.
-        if (moved && lastWidth != null) {
-          setHomeSidebarWidth(lastWidth);
-        } else {
-          railEl.style.width = startInlineWidth;
+        // Hand the styles back to React, then commit only a real drag. React
+        // writes the committed clamp before the next paint (pointerup is a
+        // discrete event), and the column keeps following window resizes.
+        railEl.style.width = startInlineWidth;
+        if (segment) segment.style.minWidth = startSegmentMinWidth;
+        if (moved && lastWidth != null) setHomeSidebarWidth(lastWidth);
+        // Back to easing once the committed width has painted.
+        if (segment) {
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            segment.style.transition = startSegmentTransition;
+          }));
         }
         onResizingChange?.(false);
         finishContinuousResize();
@@ -132,6 +148,6 @@ export function useHomeSidebarResizeDrag(
       window.addEventListener("pointercancel", finish);
       window.addEventListener("blur", finish);
     },
-    [railRef, onResizingChange],
+    [railRef, onResizingChange, minPx, railPx],
   );
 }

@@ -42,8 +42,14 @@ describe("followShellDestination", () => {
     expect(state.activeId).toBe("t2");
   });
 
-  it("focuses a tab that already shows the destination", () => {
+  it("opens a destination another tab shows in the tab on screen", () => {
     const state = followShellDestination(open(ws("/a"), ws("/b")), ws("/a"), { layout, makeId: ids() });
+    expect(kinds(state)).toEqual(["/a", "/a"]);
+    expect(state.activeId).toBe("t2");
+  });
+
+  it("brings an open tab forward only when syncing after a boot or organization switch", () => {
+    const state = followShellDestination(open(ws("/a"), ws("/b")), ws("/a"), { focusOpen: true, layout, makeId: ids() });
     expect(kinds(state)).toEqual(["/a", "/b"]);
     expect(state.activeId).toBe("t1");
   });
@@ -56,25 +62,33 @@ describe("followShellDestination", () => {
     expect(state.activeId).toBe("n");
   });
 
-  it("opens cloud workspace tabs and Settings at the end, the same as Local ones", () => {
+  it("opens cloud workspace tabs at the end, the same as Local ones", () => {
     const cloudA = ws("cloud://org-1/ws-a");
     const cloudB = ws("cloud://org-1/ws-b");
     let state = open(cloudA, ws("/local"));
     state = { ...state, activeId: "t1" };
     state = followShellDestination(state, cloudB, { newTab: true, layout, makeId: () => "n" });
     expect(kinds(state)).toEqual(["cloud://org-1/ws-a", "/local", "cloud://org-1/ws-b"]);
-    state = { ...state, activeId: "t1" };
-    state = followShellDestination(state, { kind: "settings" }, { layout, makeId: () => "s" });
-    expect(kinds(state)).toEqual(["cloud://org-1/ws-a", "/local", "cloud://org-1/ws-b", "settings"]);
   });
 
-  it("gives Settings its own tab and returns to the tab it came from", () => {
+  it("opens Settings, Customize and Create in the tab on screen", () => {
     let state = open(ws("/a"), ws("/b"));
     state = { ...state, activeId: "t1" };
     state = followShellDestination(state, { kind: "settings" }, { layout, makeId: () => "s" });
-    expect(kinds(state)).toEqual(["/a", "/b", "settings"]);
+    expect(kinds(state)).toEqual(["settings", "/b"]);
+    expect(state.activeId).toBe("t1");
+    // Another tab may show Settings too.
+    state = { ...state, activeId: "t2" };
+    state = followShellDestination(state, { kind: "settings" }, { layout, makeId: () => "s2" });
+    expect(kinds(state)).toEqual(["settings", "settings"]);
+    state = followShellDestination(state, { kind: "customize" }, { layout, makeId: ids() });
+    expect(kinds(state)).toEqual(["settings", "customize"]);
+    state = followShellDestination(state, { kind: "create", projectId: null }, { layout, makeId: ids() });
+    expect(kinds(state)).toEqual(["settings", "create"]);
+    // Leaving Settings keeps the tab: it shows the next page.
+    state = { ...state, activeId: "t1" };
     state = followShellDestination(state, ws("/a"), { layout, makeId: ids() });
-    expect(kinds(state)).toEqual(["/a", "/b"]);
+    expect(kinds(state)).toEqual(["/a", "create"]);
     expect(state.activeId).toBe("t1");
   });
 
@@ -89,25 +103,23 @@ describe("followShellDestination", () => {
   });
 });
 
-describe("one tab per destination", () => {
-  it("a second + goes to the open new tab page instead of adding another", () => {
+describe("duplicate tabs", () => {
+  it("a second + adds another new tab page", () => {
     const makeId = ids();
     let state = followShellDestination(EMPTY_SHELL_TABS, ws("/a"), { layout, makeId });
     state = followShellDestination(state, { kind: "create", projectId: null }, { newTab: true, layout, makeId });
     state = followShellDestination(state, ws("/b"), { newTab: true, layout, makeId });
     const next = followShellDestination(state, { kind: "create", projectId: "p1" }, { newTab: true, layout, makeId });
-    expect(kinds(next)).toEqual(["/a", "create", "/b"]);
-    expect(next.activeId).toBe(next.tabs[1].id);
-    expect(next.tabs[1].destination).toEqual({ kind: "create", projectId: "p1" });
+    expect(kinds(next)).toEqual(["/a", "create", "/b", "create"]);
+    expect(next.activeId).toBe(next.tabs[3].id);
   });
 
-  it("points a tab at its workspace root and merges tabs on the same workspace", () => {
+  it("points a tab at its workspace root and keeps tabs that share a workspace", () => {
     const state = open(ws("/r/ws/pkg"), ws("/r/other"), ws("/r/ws"));
     const rootOf = (folder: string) => (folder.startsWith("/r/ws") ? "/r/ws" : null);
     const next = normalizeWorkspaceTabs(state, rootOf);
-    expect(kinds(next)).toEqual(["/r/ws", "/r/other"]);
-    // The tab on screen survives the merge.
-    expect(next.activeId).toBe(state.tabs[2].id);
+    expect(kinds(next)).toEqual(["/r/ws", "/r/other", "/r/ws"]);
+    expect(next.activeId).toBe(state.activeId);
     expect(normalizeWorkspaceTabs(next, rootOf)).toBe(next);
   });
 });
@@ -169,25 +181,30 @@ describe("order, keys and layout", () => {
 });
 
 describe("persistence", () => {
-  it("round-trips tabs and never restores Settings", () => {
+  it("round-trips tabs, and a tab left on Settings comes back on its page before", () => {
     let state = open(ws("/a"), ws("/b"));
     state = followShellDestination(state, { kind: "settings" }, { layout, makeId: () => "s" });
+    expect(kinds(state)).toEqual(["/a", "settings"]);
     const parsed = parseShellTabs(serializeShellTabs(state));
     expect(kinds(parsed)).toEqual(["/a", "/b"]);
-    expect(parsed.activeId).toBe("t1");
+    expect(parsed.activeId).toBe("t2");
+    // A tab that only ever showed Settings is not saved.
+    const only = followShellDestination(EMPTY_SHELL_TABS, { kind: "settings" }, { layout, makeId: () => "s" });
+    expect(parseShellTabs(serializeShellTabs(only))).toEqual(EMPTY_SHELL_TABS);
   });
 
-  it("drops invalid and duplicate entries", () => {
+  it("drops invalid entries and repeated ids, keeping duplicate destinations", () => {
     const raw = JSON.stringify({
       tabs: [
         { id: "x", destination: ws("/a") },
         { id: "y", destination: ws("/a") },
+        { id: "y", destination: ws("/b") },
         { id: "z", destination: { kind: "nope" } },
       ],
       activeId: "gone",
     });
     const parsed = parseShellTabs(raw);
-    expect(kinds(parsed)).toEqual(["/a"]);
+    expect(kinds(parsed)).toEqual(["/a", "/a"]);
     expect(parsed.activeId).toBe("x");
     expect(parseShellTabs("{")).toEqual(EMPTY_SHELL_TABS);
   });
@@ -201,7 +218,7 @@ describe("persistence", () => {
     const parsed = parseShellTabs(raw);
     expect(kinds(parsed)).toEqual(["/a"]);
     expect(parsed.activeId).toBe("a");
-    const saved = serializeShellTabs({ tabs: [{ id: "r", destination: ws(remote), layout }, { id: "a", destination: ws("/a"), layout }], activeId: "r", settingsReturnId: null });
+    const saved = serializeShellTabs({ tabs: [{ id: "r", destination: ws(remote), layout }, { id: "a", destination: ws("/a"), layout }], activeId: "r" });
     expect(saved).not.toContain("remote:");
     expect(kinds(parseShellTabs(saved))).toEqual(["/a"]);
   });

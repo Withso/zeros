@@ -4,6 +4,7 @@ import { useResizeHint } from "../../shell/use-resize-hint";
 import {
   COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT,
   COMPOSER_EDITOR_MAX_HEIGHT_VAR,
+  COMPOSER_EDITOR_MIN_HEIGHT_VAR,
   clampComposerEditorMaxHeight,
   getComposerEditorMaxHeight,
   setComposerEditorMaxHeight,
@@ -19,15 +20,26 @@ function paneHeight(card: HTMLElement): number {
   return pane?.clientHeight ?? window.innerHeight;
 }
 
+function setHeightVars(card: HTMLElement, height: string): void {
+  if (height) {
+    card.style.setProperty(COMPOSER_EDITOR_MAX_HEIGHT_VAR, height);
+    card.style.setProperty(COMPOSER_EDITOR_MIN_HEIGHT_VAR, height);
+  } else {
+    card.style.removeProperty(COMPOSER_EDITOR_MAX_HEIGHT_VAR);
+    card.style.removeProperty(COMPOSER_EDITOR_MIN_HEIGHT_VAR);
+  }
+}
+
+/** A dragged height is both the editor's floor and its cap, so it stays where
+ *  it was dropped; without one the editor fits its text up to 200px. */
 function applyStoredHeight(card: HTMLElement): void {
   const stored = getComposerEditorMaxHeight();
-  if (stored == null) card.style.removeProperty(COMPOSER_EDITOR_MAX_HEIGHT_VAR);
-  else card.style.setProperty(COMPOSER_EDITOR_MAX_HEIGHT_VAR, `${clampComposerEditorMaxHeight(stored, paneHeight(card))}px`);
+  setHeightVars(card, stored == null ? "" : `${clampComposerEditorMaxHeight(stored, paneHeight(card))}px`);
 }
 
 /**
- * The composer card's top edge: drag to set how tall the editor may grow,
- * double-click to reset. Pointer only; the editor still scrolls past its cap.
+ * The composer card's top edge: drag to set the editor's height, double-click
+ * to reset. Pointer only; a longer draft scrolls inside it.
  * Only an enabled (visible, active) composer follows pane resizes.
  * Render it as a direct child of the card. Its own element finds the card,
  * because a child's layout effect runs before the parent's ref is attached.
@@ -68,19 +80,17 @@ export function ComposerResizeEdge({ enabled }: { enabled: boolean }) {
     const startHeight = editor.getBoundingClientRect().height;
     const startY = event.clientY;
     const startVar = card.style.getPropertyValue(COMPOSER_EDITOR_MAX_HEIGHT_VAR);
+    const startMinVar = card.style.getPropertyValue(COMPOSER_EDITOR_MIN_HEIGHT_VAR);
     let lastY = startY;
     let height = clampComposerEditorMaxHeight(startHeight, pane);
     let frame: number | null = null;
     let moved = false;
     let finished = false;
 
-    // The edge follows the pointer even over a short draft; on release the
-    // editor keeps only the cap and fits its text again.
     const paint = () => {
       frame = null;
       height = clampComposerEditorMaxHeight(startHeight + startY - lastY, pane);
-      card.style.setProperty(COMPOSER_EDITOR_MAX_HEIGHT_VAR, `${height}px`);
-      editor.style.minHeight = `${height}px`;
+      setHeightVars(card, `${height}px`);
     };
     const onMove = (move: globalThis.PointerEvent) => {
       if (finished) return;
@@ -100,7 +110,6 @@ export function ComposerResizeEdge({ enabled }: { enabled: boolean }) {
         cancelAnimationFrame(frame);
         paint();
       }
-      editor.style.minHeight = "";
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       try {
@@ -111,10 +120,10 @@ export function ComposerResizeEdge({ enabled }: { enabled: boolean }) {
       if (moved) {
         setComposerEditorMaxHeight(height > COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT ? height : null);
         applyStoredHeight(card);
-      } else if (startVar) {
-        card.style.setProperty(COMPOSER_EDITOR_MAX_HEIGHT_VAR, startVar);
       } else {
-        card.style.removeProperty(COMPOSER_EDITOR_MAX_HEIGHT_VAR);
+        setHeightVars(card, "");
+        if (startVar) card.style.setProperty(COMPOSER_EDITOR_MAX_HEIGHT_VAR, startVar);
+        if (startMinVar) card.style.setProperty(COMPOSER_EDITOR_MIN_HEIGHT_VAR, startMinVar);
       }
     };
 

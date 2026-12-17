@@ -121,9 +121,10 @@ describe("app shell navigation", () => {
       expect(SIDEBAR).toContain(keeper);
     }
     // Hidden on Settings: inert, and its polling resource monitor unmounted.
+    // A peek leaves the title bar as it was, so it adds no monitor either.
     expect(SIDEBAR).toContain('{...(hidden ? { inert: "" } : {})}');
     expect(SIDEBAR).toContain(
-      "{!hidden && (\n              <ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />",
+      "{!hidden && !peeking && (\n              <ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />",
     );
   });
 
@@ -329,8 +330,8 @@ describe("sidebar collapse and geometry", () => {
     expect(TOGGLE).toMatch(
       /export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-\[var\(--traffic-light-reserve,80px\)\] shrink-0";/,
     );
-    // Nudged up 1px onto the traffic lights' ~19px midline.
-    expect(TOGGLE).toMatch(/const TOGGLE_CLS =\s*"[^"]*-translate-y-px/);
+    // On the title bar's centre line with Back and Forward (17 Dec).
+    expect(TOGGLE).not.toMatch(/const TOGGLE_CLS =\s*"[^"]*translate-y/);
     // One segment for both states, so the button never moves when pressed;
     // open, it spans the sidebar so Back and Forward end at its edge.
     expect(SIDEBAR).toContain("style={{ minWidth: docked ? `calc(${SHELL_RAIL_PX}px + ${sidebarWidthCss})` : 0 }}");
@@ -378,7 +379,12 @@ describe("sidebar collapse and geometry", () => {
     expect(FRAME).toContain("transition-[margin-left,visibility] duration-slow ease-move motion-reduce:transition-none");
     expect(FRAME).toContain("beginContinuousLayoutResize()");
     expect(FRAME).toMatch(/border-border1 bg-bg1 relative mr-1\.5 mb-1\.5 [^"]*rounded-panel border/);
-    expect(FRAME).toContain('<div ref={setRail} className="bg-nav-bg relative z-chrome flex w-12 shrink-0" data-rail-slot="" />');
+    expect(FRAME).toContain('<div className="bg-nav-bg relative z-chrome flex w-12 shrink-0">');
+    expect(FRAME).toContain('<div ref={setRail} className="flex min-w-0 flex-1" data-rail-slot="" />');
+    // The rail's edge keeps the seam's faded line while a column is docked.
+    expect(FRAME).toContain('<RestingSeamLine shown={!collapsed} className="inset-y-0 right-0" />');
+    // A closed peek drops back without sliding the island in again.
+    expect(FRAME).toContain("!resizing && animates && !leavingPeek &&");
     expect(FRAME).not.toContain('"ml-1.5"');
     expect(FRAME).toContain("setHomeSidebarWidth(HOME_SIDEBAR_DEFAULT_PX);");
     expect(source("styles/zeros-tokens.css")).toContain("--radius-panel: 10px;");

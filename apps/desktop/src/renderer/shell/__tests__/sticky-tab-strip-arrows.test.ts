@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 const arrow = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
-const shown = (label: string) => arrow(label).parentElement!.style.visibility === "visible";
+const shown = (label: string) => arrow(label).parentElement!.style.visibility === "inherit";
 
 it("shows an arrow only on an edge that hides tabs", () => {
   expect(shown("Scroll tabs right")).toBe(true);
@@ -64,6 +64,17 @@ it("shows an arrow only on an edge that hides tabs", () => {
   scrollLeft = nav.scrollWidth - nav.clientWidth;
   act(() => nav.dispatchEvent(new Event("scroll")));
   expect(shown("Scroll tabs right")).toBe(false);
+});
+
+it("never forces an arrow visible inside a hidden retained layer", () => {
+  // `visible` on a child shows it through an `invisible` ancestor (a
+  // retained workspace deck), so a shown arrow inherits instead.
+  for (const label of ["Scroll tabs left", "Scroll tabs right"]) {
+    expect(arrow(label).parentElement!.style.visibility).not.toBe("visible");
+  }
+  scrollLeft = 200;
+  act(() => nav.dispatchEvent(new Event("scroll")));
+  expect(arrow("Scroll tabs left").parentElement!.style.visibility).toBe("inherit");
 });
 
 it("reveals the next hidden tab when an arrow is clicked, without taking focus", () => {

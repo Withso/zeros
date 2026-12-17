@@ -138,9 +138,11 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await expect(row(ids[4])).toHaveAttribute("data-active", "true");
   await page.keyboard.press("Control+Shift+Tab");
   await expect(row(ids[9])).toHaveAttribute("data-active", "true");
-  // A plain click on a workspace that already has a tab focuses that tab.
+  // A plain click opens in the tab on screen, even a workspace another tab
+  // shows: tabs never switch on their own, and two tabs may share one.
   await row(ids[4]).click();
-  await expect.poll(activeTab).toBe(0);
+  await expect(row(ids[4])).toHaveAttribute("data-active", "true");
+  await expect.poll(activeTab).toBe(1);
   await expect(tabs).toHaveCount(2);
   // With room to spare, tabs rest at the Shell frame's 184px in 12/500 type.
   await page.waitForFunction(() => [...document.querySelectorAll("[data-shell-tab-id]")].every(node => node.getAnimations().length === 0));

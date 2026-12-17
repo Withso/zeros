@@ -1,9 +1,13 @@
-// The composer editor's maximum height is one preference on this device,
-// shared by every chat and the Create page. Null keeps the default cap.
+// The composer editor's dragged height is one preference on this device,
+// shared by every chat and the Create page. A dragged height holds the editor
+// at that height (a short draft no longer snaps back); null keeps the default:
+// the editor fits its text up to a 200px cap.
 
 export const COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT = 200;
 /** Read by the editor's max-height class; set on the composer card. */
 export const COMPOSER_EDITOR_MAX_HEIGHT_VAR = "--composer-editor-max-height";
+/** Read by the editor's min-height class; set beside the cap. */
+export const COMPOSER_EDITOR_MIN_HEIGHT_VAR = "--composer-editor-min-height";
 const STORAGE_KEY = "zeros:composer-editor-max-height:v1";
 
 /** Between the default cap and half the pane (never below the default). */
