@@ -1055,10 +1055,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         repoRoot: targetView === "local" ? undefined : repoProject?.repoRoot, previous: null, server: { ...server, credential_id: crypto.randomUUID() }, secrets,
         ...(toolAccessEnforced({ storage: "local", server }) ? { toolPermissions: NEW_SERVER_TOOL_RULES } : {}),
       });
-      if (where.logo && source.inLocalStore) {
+      // Servers still in the settings file keep no logo: the engine says so.
+      if (where.logo) {
+        const kept = source.inLocalStore;
         await setLocalServerLogo(source.bridge, source.execution, {
           ...(targetView === "local" || !repoProject ? {} : { repoRoot: repoProject.repoRoot }), name: asString(server.name), logo: where.logo,
-        }).catch(() => { toast.error(LOGO_NOT_SAVED); });
+        }).catch((error: unknown) => { toast.error(!kept && error instanceof Error && error.message ? `Added without its logo. ${error.message}` : LOGO_NOT_SAVED); });
       }
       source.refreshGateway();
     } });
