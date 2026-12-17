@@ -303,7 +303,10 @@ export const McpToolPermissionsSchema = z.object({
     .refine(value => Object.keys(value).length <= 1024, "Too many MCP tools").optional(),
 }).strict();
 export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
-const mcpIdentity = { id: z.uuid(), name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional() };
+/** `member_tool_permissions` (U9): the delivering person's own stricter rules for an organization server, beside the
+ * admin's `tool_permissions`. The runtime applies the stricter of the two modes for each tool, Off over Ask over Allow. */
+const mcpIdentity = { id: z.uuid(), name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional(),
+  member_tool_permissions: McpToolPermissionsSchema.optional() };
 /** Private delivery only. These values must never enter history or diagnostics. */
 export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
   z.object({ ...mcpIdentity, transport: z.literal("stdio"), command: z.string().min(1).max(4096),
@@ -503,6 +506,10 @@ export const MCP_KEEP_RUNNING_FEATURE = "mcp-keep-running-v1";
  * Read-only and Can make changes defaults) for every transport. Without it a worker gets no `tool_permissions`, Ask as Off in
  * `disabled_tools`, and no server whose rules `disabled_tools` cannot carry (non-Allow defaults, stdio tool rules). */
 export const MCP_TOOL_PERMISSIONS_WORKER_FEATURE = "mcp-tool-permissions-v1";
+/** mcp-member-tool-rules-v1 (U9): the worker applies each server's `member_tool_permissions` beside its `tool_permissions`,
+ * the stricter mode winning for each tool. Without it the control plane folds them into `tool_permissions` and
+ * `disabled_tools`, never looser. */
+export const MCP_MEMBER_TOOL_RULES_WORKER_FEATURE = "mcp-member-tool-rules-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),

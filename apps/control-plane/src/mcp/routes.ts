@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { McpUuidSchema } from "../cloud/contract.js";
 import { rateLimit } from "../ratelimit.js";
-import { legacyRuntimeMcpServers, McpRepositorySchema } from "./model.js";
+import { foldMemberToolPermissions, legacyRuntimeMcpServers, McpRepositorySchema } from "./model.js";
 import { McpOAuth } from "./oauth.js";
 import { MCP_CALLBACK_PATH, MCP_CLIENT_PATH, clientMetadataDocument } from "./oauth-provider.js";
 import { probeMcp } from "./probe.js";
@@ -31,6 +31,11 @@ export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
  * `disabled_tools`. Without it Ask arrives as Off, and a server with a
  * default other than Allow or stdio tool rules is left out. */
 export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
+/** `member-tool-rules-v1`, on resolve, with tool-permissions-v1 (U9): the
+ * desktop applies the caller's own stricter rules beside the admin's, so it
+ * gets `member_tool_permissions`. Without it they are folded into
+ * `tool_permissions` and `disabled_tools`, never looser (foldMemberToolPermissions). */
+export const MCP_MEMBER_TOOL_RULES_FEATURE = "member-tool-rules-v1";
 const resolveFeatures = (c: Context) => new Set((c.req.header(MCP_RESOLVE_FEATURES_HEADER) ?? "").split(",").map(value => value.trim()).filter(Boolean));
 const githubPlacement = (c: Context) => {
   const placement = z.enum(["local", "cloud"]).default("local").safeParse(c.req.query("githubPlacement"));
@@ -60,7 +65,9 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const toolPermissions = features.has(MCP_TOOL_PERMISSIONS_FEATURE);
     const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository, undefined, undefined,
       { bothRun: features.has("both-run-v1"), toolPermissions });
-    return c.json({ servers: toolPermissions ? resolution.servers : legacyRuntimeMcpServers(resolution.servers),
+    const servers = toolPermissions && features.has(MCP_MEMBER_TOOL_RULES_FEATURE) ? resolution.servers
+      : foldMemberToolPermissions(resolution.servers, { prompts: toolPermissions });
+    return c.json({ servers: toolPermissions ? servers : legacyRuntimeMcpServers(servers),
       ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}),
       ...(features.has("both-run-local-v1") && store.bothRun && features.has("both-run-v1") ? { bothRun: true } : {}),
       ...(features.has("mcp-labels-v1") && resolution.labels.size ? { labels: Object.fromEntries(resolution.labels) } : {}) });
@@ -93,6 +100,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     c.get("user").id, c.req.param("id"), c.req.param("accountId")) }));
   app.put(`${base}/:id/mcp/use`, async c =>
     c.json(await store.setUse(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
+  app.put(`${base}/:id/mcp/tool-rules`, async c =>
+    c.json(await store.setMemberToolRules(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/required`, async c =>
     c.json(await store.setRequired(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/used-in`, async c => {
