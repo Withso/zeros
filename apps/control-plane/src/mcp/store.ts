@@ -7,6 +7,7 @@ import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-creden
 import { McpToolPermissionsSchema, McpUuidSchema, type McpToolPermissions, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
+import { isMcpLogo } from "./logo.js";
 import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpExcludedIn, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, noMcpChoices, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpCreateUsedInSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
@@ -29,6 +30,8 @@ export interface McpRow {
   turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null; default_account_id?: string | null; required?: boolean;
   /** Resolve only: the caller's own stricter tool rules for an organization server (U9). */
   member_tool_rules?: unknown;
+  /** List and present only: the logo chosen for it (organization_mcp_logos, migration 0329). */
+  logo?: string | null;
 }
 /** A person as the drawer names them: `you`, or their display name (null
  * when they have none or deleted their account). Never an email. */
@@ -64,6 +67,10 @@ export interface McpExtension {
    * rules, null when they have none. Its presence tells a client this
    * control plane keeps them. Clients in the field ignore it. */
   memberToolPermissions?: McpToolPermissions | null;
+  /** The logo chosen for it (Cust-MCP-Add-flows #2), a small PNG data URL, in
+   * place of the one the desktop finds; null when none was. Its presence
+   * tells a client this control plane keeps logos. Clients in the field ignore it. */
+  logo: string | null;
 }
 /** Every runtime server carries `tool_permissions`, and by default its
  * `disabled_tools` also lists Ask, so a worker that reads only that list
@@ -160,6 +167,8 @@ const lastCheckSql = (user: string) => `(SELECT jsonb_build_object('status',c.st
   FROM organization_mcp_checks c WHERE c.extension_id=e.id AND c.revision=e.revision
     AND (c.user_id=${user} OR (e.owner_user_id IS NULL AND coalesce(e.config->>'auth','none')<>'oauth'))
   ORDER BY c.user_id=${user} DESC,c.checked_at DESC LIMIT 1) AS last_check`;
+/** Selects the server's chosen logo beside `e.*`. */
+const LOGO = `(SELECT l.logo FROM organization_mcp_logos l WHERE l.extension_id=e.id) AS logo`;
 const lastCheckOf = (row: McpRow): McpLastCheck | null => row.last_check ? {
   status: row.last_check.status,
   ...(row.last_check.status === "connected" && row.last_check.tool_count !== null ? { toolCount: row.last_check.tool_count } : {}),
@@ -186,6 +195,7 @@ const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts
     createdBy: authorOf(row) ? { you: authorOf(row) === userId, name: row.created_by_name ?? null } : null,
     lastCheck: lastCheckOf(row),
     ...(row.owner_user_id === null ? { memberToolPermissions: memberRules.get(row.id) ?? null } : {}),
+    logo: row.logo ?? null,
   };
 };
 export type McpSignInReason = "expired" | "client" | "redirect";
@@ -393,7 +403,7 @@ export class McpStore {
       const result = await tx.query<McpRow>(`SELECT e.*, EXISTS(SELECT 1 FROM organization_mcp_oauth g
         WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.binding=e.oauth_binding AND ${connected}) AS connected,
         EXISTS(SELECT 1 FROM organization_mcp_oauth g WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.account_id IS NULL) AS legacy_grant,
-        ${AUTHOR_NAME}, ${lastCheckSql("$2")}, ${MCP_SIGN_IN_REASON} AS sign_in_reason
+        ${AUTHOR_NAME}, ${lastCheckSql("$2")}, ${MCP_SIGN_IN_REASON} AS sign_in_reason, ${LOGO}
         FROM organization_extensions e WHERE e.org_id=$1 AND (e.owner_user_id IS NULL OR e.owner_user_id=$2)
         ORDER BY e.created_at,e.id LIMIT 129`, [organizationId, userId]);
       if (result.rows.length > 128) throw new HttpError(409, "mcp_limit", "Too many MCP configurations");
@@ -682,6 +692,25 @@ export class McpStore {
       return { memberToolPermissions: rules };
     });
   }
+  /** The logo the server shows (Cust-MCP-Add-flows #2), or null to show the
+   * one the desktop finds again (Reset). Whoever can edit the server sets it:
+   * its owner, or an admin for a shared server. Only a small PNG is kept
+   * (isMcpLogo); the server row is never written, so running turns go on. */
+  async setLogo(organizationId: string, userId: string, id: string, raw: unknown): Promise<{ logo: string | null }> {
+    const parsed = z.object({ logo: z.string().nullable() }).strict().safeParse(raw);
+    if (!parsed.success || (parsed.data.logo !== null && !isMcpLogo(parsed.data.logo)))
+      throw new HttpError(422, "invalid_mcp_logo", "Use a PNG logo up to 256 pixels square");
+    const { logo } = parsed.data;
+    return withSystemTx(this.pool, async tx => {
+      const role = await this.mutation(tx, organizationId, userId), row = await this.read(tx, organizationId, userId, id);
+      if (row.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
+      if (logo === null) await tx.query("DELETE FROM organization_mcp_logos WHERE extension_id=$1", [row.id]);
+      else await tx.query(`INSERT INTO organization_mcp_logos(extension_id,org_id,logo,updated_by) VALUES($1,$2,$3,$4)
+        ON CONFLICT (extension_id) DO UPDATE SET logo=excluded.logo,updated_by=excluded.updated_by,updated_at=clock_timestamp()`,
+      [row.id, row.org_id, logo, uuid(userId)]);
+      return { logo };
+    });
+  }
   /** D81: an organization admin requires a shared server ("Members can turn
    * it off" off), or lets members turn it off again. Members' turn-offs are
    * kept and ignored while it is required, so they return when it is not. */
@@ -962,10 +991,11 @@ export class McpStore {
   /** A saved row as the caller sees it, with their sign-in, accounts and choices. */
   private async present(tx: Tx, row: McpRow, userId: string, role: OrganizationRole): Promise<McpExtension> {
     const id = row.id;
-    const extra = (await tx.query<Pick<McpRow, "created_by_name" | "last_check">>(`SELECT ${AUTHOR_NAME}, ${lastCheckSql("$2")}
+    const extra = (await tx.query<Pick<McpRow, "created_by_name" | "last_check" | "logo">>(`SELECT ${AUTHOR_NAME}, ${lastCheckSql("$2")}, ${LOGO}
       FROM organization_extensions e WHERE e.id=$1`, [id, userId])).rows[0];
     row.created_by_name = extra?.created_by_name ?? null;
     row.last_check = extra?.last_check ?? null;
+    row.logo = extra?.logo ?? null;
     row.connected = (await tx.query<{ connected: boolean }>(`SELECT EXISTS(SELECT 1 FROM organization_mcp_oauth g
       WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.binding=$3 AND ${connected}) AS connected`, [id, userId, row.oauth_binding])).rows[0]!.connected;
     row.sign_in_reason = (await tx.query<{ sign_in_reason: McpSignInReason | null }>(`SELECT ${MCP_SIGN_IN_REASON} AS sign_in_reason

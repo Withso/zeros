@@ -102,6 +102,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     c.json(await store.setUse(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/tool-rules`, async c =>
     c.json(await store.setMemberToolRules(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
+  app.put(`${base}/:id/mcp/logo`, async c =>
+    c.json(await store.setLogo(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/required`, async c =>
     c.json(await store.setRequired(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/used-in`, async c => {
