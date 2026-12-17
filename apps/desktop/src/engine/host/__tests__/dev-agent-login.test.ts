@@ -36,19 +36,22 @@ it("signs only for the host-selected agent and exact approved device, grant and 
   await agent.stop();
 });
 
-it("uses a host login only after explicit selection, with no credentials or identity in the provider input", async () => {
-  const owner = scope();
-  const selected = { ...owner };
-  const generate = vi.fn(async function* () { yield "from the host"; });
-  const emit = vi.fn();
-  const agent = devAgentLogin({ source: "host", provider: "claude", scope: selected, generate }, emit);
-  selected.controllerId = randomUUID();
-  expect(agent.start({ ...request(), scope: selected })).toBe(false);
-  expect(agent.start({ ...request(), scope: owner })).toBe(true);
-  await vi.waitFor(() => expect(emit).toHaveBeenCalledWith(expect.objectContaining({ text: "from the host" })));
-  expect(generate).toHaveBeenCalledExactlyOnceWith({ prompt: "hello", signal: expect.any(AbortSignal) });
-  await agent.stop();
-});
+it.each(["claude", "codex", "cursor", "opencode", "antigravity"] as const)(
+  "uses the selected host %s login without exposing credentials or controller identity", async provider => {
+    const owner = scope();
+    const selected = { ...owner };
+    const generate = vi.fn(async function* () { yield "from the host"; });
+    const emit = vi.fn();
+    const agent = devAgentLogin({ source: "host", provider, scope: selected, generate }, emit);
+    expect(agent.agentId).toBe(provider);
+    selected.controllerId = randomUUID();
+    expect(agent.start({ ...request(), scope: selected })).toBe(false);
+    expect(agent.start({ ...request(), scope: owner })).toBe(true);
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith(expect.objectContaining({ text: "from the host" })));
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ prompt: "hello", signal: expect.any(AbortSignal) });
+    await agent.stop();
+  },
+);
 
 it("blocks expired access and never falls back or exposes a broker failure", async () => {
   const owner = scope();
@@ -88,4 +91,31 @@ it("uses only an explicit HTTPS service origin and refuses redirects, extra fiel
   expect(request.url).toBe("https://control.example.test/v1/remote-agent/turn");
   expect(request.credentials).toBe("omit");
   expect(request.redirect).toBe("error");
+});
+
+it.each(["antigravity", "opencode"] as const)("rejects %s as a Cloud login before signing", provider => {
+  const { signer } = generateDeviceKey();
+  const execute = vi.fn();
+  const sign = vi.spyOn(signer, "sign");
+  const stale = {
+    source: "cloud", provider, scope: scope(), signer, grantId: randomUUID(), expiresAt: Date.now() + 1000,
+    model: "invalid", execute,
+  } as unknown as Parameters<typeof devAgentLogin>[0];
+  expect(() => devAgentLogin(stale, vi.fn())).toThrow();
+  expect(sign).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("never guesses a login source or an unknown host provider", () => {
+  const { signer } = generateDeviceKey();
+  const sign = vi.spyOn(signer, "sign");
+  const generate = vi.fn();
+  const execute = vi.fn();
+  for (const selection of [{ source: "other", provider: "claude" }, { source: "host", provider: "other" }]) {
+    const stale = { ...selection, signer, generate, execute, scope: scope() } as unknown as Parameters<typeof devAgentLogin>[0];
+    expect(() => devAgentLogin(stale, vi.fn())).toThrow();
+  }
+  expect(sign).not.toHaveBeenCalled();
+  expect(generate).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
 });

@@ -3,6 +3,8 @@ import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
 
 type Request = Parameters<HostEnginePort["startTurn"]>[0];
 type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "authorize" | "scope">;
+export const HOST_TEXT_PROVIDERS = ["claude", "codex", "cursor", "opencode", "antigravity"] as const;
+export type HostTextProvider = typeof HOST_TEXT_PROVIDERS[number];
 export type GenerateText = (input: { prompt: string; signal: AbortSignal }) => AsyncIterable<string>;
 
 export class ProviderShutdownError extends Error {
@@ -24,7 +26,7 @@ export class HostTextTurns {
   private shutdownError?: ProviderShutdownError;
 
   constructor(
-    readonly agentId: "claude" | "codex" | "cursor" | "opencode",
+    readonly agentId: HostTextProvider,
     private readonly generate: (input: Parameters<GenerateText>[0] & { turnId: string }) => AsyncIterable<string>,
     private readonly emit: (event: HostAgentEvent) => void,
     private readonly permits?: (scope: Request["scope"]) => boolean,
