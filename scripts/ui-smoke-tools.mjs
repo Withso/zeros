@@ -15,7 +15,10 @@ export async function runToolsSmoke({ page, check }) {
   await expect(
     panel.getByRole("heading", { name: "MCP servers in this chat", exact: true }),
   ).toBeVisible();
-  await expect(trigger).toHaveText("Tools3 MCP servers");
+  // Arun, 17 Dec: the trigger is the Customize icon alone; the count is in its name only.
+  await expect(trigger).toHaveAccessibleName("Tools, 3 MCP servers");
+  await expect(trigger).toHaveText("");
+  await expect(trigger.locator("svg[data-customize-icon]")).toHaveCount(1);
   await expect(panel.locator("[data-tool-group]")).toHaveCount(3);
   await expect(panel.locator("li")).toHaveCount(3);
   await expect(
