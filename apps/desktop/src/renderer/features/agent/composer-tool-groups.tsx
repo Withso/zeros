@@ -30,6 +30,7 @@ const STATUS_LABELS = {
   loaded: "Loaded",
   connecting: "Connecting",
   deferred: "Starts on first use",
+  excluded: "Off for this repository",
   disabled: "Disabled",
   unavailable: "Unavailable",
   unverified: "Not verified",
@@ -154,11 +155,19 @@ const DOT: Record<Tone, string> = {
   neutral: "bg-fg3",
 };
 
+/** The servers the Tools trigger counts: the ones this chat gets. Turned-off
+ * servers and those off for this repository are listed, not counted. */
+export function countedMcpServers(entries: readonly Pick<SessionToolInventoryEntry, "status">[]): number {
+  return entries.filter((entry) => entry.status !== "disabled" && entry.status !== "excluded").length;
+}
+
 /** A server's status as the frame words it, and whether it offers Sign in. */
 export function mcpServerStatus(
   entry: Pick<SessionToolInventoryEntry, "status" | "toolCount" | "canAuthenticate">,
   input: { signInFailed: boolean },
 ): { text: string; tone: Tone; signIn: boolean } {
+  // Used in leaves it out of this repository (U6): listed, never signed in.
+  if (entry.status === "excluded") return { text: STATUS_LABELS.excluded, tone: "neutral", signIn: false };
   const signIn = entry.canAuthenticate === true;
   if (signIn && (input.signInFailed || entry.status === "error"))
     return { text: "Sign-in failed", tone: "yellow", signIn };
@@ -328,7 +337,7 @@ function ToolStatus({ entry }: { entry: SessionToolInventoryEntry }) {
       </Tooltip>
     );
   }
-  if (entry.status === "deferred" || entry.status === "connecting")
+  if (entry.status === "deferred" || entry.status === "connecting" || entry.status === "excluded")
     return <span className="text-fg2 shrink-0">{label}</span>;
   if (entry.status === "unverified")
     return (

@@ -10,7 +10,7 @@ import {
 } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { RefreshCw, Settings, Wrench } from "lucide-react";
-import { ComposerToolGroups } from "./composer-tool-groups";
+import { ComposerToolGroups, countedMcpServers } from "./composer-tool-groups";
 import { NativeBrowserAvailability } from "./native-browser-availability";
 import {
   sessionToolGroups,
@@ -159,7 +159,7 @@ function ToolsPopover({
   const serverCount = useMemo(() => {
     if (!read.data) return null;
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
-    return entries.filter((entry) => entry.status !== "disabled").length;
+    return countedMcpServers(entries);
   }, [read.data]);
   const refreshTools = read.refresh;
   useEffect(() => {

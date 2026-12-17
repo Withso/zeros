@@ -187,6 +187,9 @@ export const sessionToolInventoryEntrySchema = z
       "enabled",
       "loaded",
       "unverified",
+      // An MCP server Used in leaves out of this chat's repository (D45):
+      // "Off for this repository". Only the repository operation sends it.
+      "excluded",
     ]),
     detail: z.string().max(1000).optional(),
     canAuthenticate: z.boolean().optional(),
@@ -237,6 +240,54 @@ export const COUNTED_SESSION_INVENTORY_OP = "tools.session.countedInventory";
 /** The counted inventory plus each MCP server's display label. */
 export const LABELED_SESSION_INVENTORY_OP = "tools.session.labeledInventory";
 
+/** The labeled inventory plus the MCP servers Used in leaves out of this
+ * chat's repository, as `excluded` rows ("Off for this repository"). */
+export const REPOSITORY_SESSION_INVENTORY_OP = "tools.session.repositoryInventory";
+
+/** Rows for the MCP servers Used in leaves out of this chat's repository,
+ * by name, after the rows the chat reports. A server the chat lists under
+ * that name runs here, so it gets no row. */
+export function withExcludedMcpServers<T extends SessionToolsInventorySnapshot>(
+  snapshot: T,
+  names: readonly string[] | undefined,
+  id: (name: string) => string,
+): T {
+  if (!names?.length) return snapshot;
+  const add = (entries: readonly SessionToolInventoryEntry[]): SessionToolInventoryEntry[] => {
+    const listed = new Set(entries.map((entry) => entry.name.toLowerCase()));
+    const rows: SessionToolInventoryEntry[] = [];
+    for (const name of names) {
+      const key = name.toLowerCase();
+      if (listed.has(key) || !name) continue;
+      listed.add(key);
+      rows.push({ id: id(name).slice(0, 512), name: name.slice(0, 512), status: "excluded" });
+    }
+    return [...entries, ...rows].slice(0, 1000);
+  };
+  const mcp = sessionToolGroups(snapshot).find((group) => group.kind === "mcp")!;
+  const own = snapshot.groups ?? [];
+  return {
+    ...snapshot,
+    groups: own.some((group) => group.kind === "mcp")
+      ? own.map((group) => group.kind === "mcp" ? { ...group, entries: add(group.entries) } : group)
+      : [...own, { ...mcp, entries: add(mcp.entries) }],
+  };
+}
+
+/** Clients of the labeled operation parse each entry strictly. */
+export function labeledSessionToolInventory(
+  snapshot: SessionToolsInventorySnapshot,
+): SessionToolsInventorySnapshot {
+  if (!snapshot.groups) return snapshot;
+  return {
+    ...snapshot,
+    groups: snapshot.groups.map((group) => ({
+      ...group,
+      entries: group.entries.filter((entry) => entry.status !== "excluded"),
+    })),
+  };
+}
+
 /** U11: a cloud worker keeps each MCP server's output, masked and bounded,
  * for the person whose runs started it, and reads it with this operation. A
  * worker that does so says this capability when a client connects. */
@@ -259,7 +310,7 @@ export function countedSessionToolInventory(
   if (!snapshot.groups) return snapshot;
   return {
     ...snapshot,
-    groups: snapshot.groups.map((group) => ({
+    groups: labeledSessionToolInventory(snapshot).groups!.map((group) => ({
       ...group,
       entries: group.entries.map(({ label: _label, ...entry }) => entry),
     })),
@@ -273,7 +324,7 @@ export function scopedSessionToolInventory(
   if (!snapshot.groups) return snapshot;
   return {
     ...snapshot,
-    groups: snapshot.groups.map((group) => ({
+    groups: labeledSessionToolInventory(snapshot).groups!.map((group) => ({
       ...group,
       entries: group.entries.map(({ toolCount: _count, label: _label, ...entry }) => entry),
     })),
@@ -287,7 +338,7 @@ export function legacySessionToolInventory(
   if (!snapshot.groups) return snapshot;
   return {
     ...snapshot,
-    groups: snapshot.groups.map((group) => ({
+    groups: labeledSessionToolInventory(snapshot).groups!.map((group) => ({
       ...group,
       entries: group.entries.map(({ environmentId: _scope, toolCount: _count, label: _label, status, ...entry }) => ({
         ...entry,

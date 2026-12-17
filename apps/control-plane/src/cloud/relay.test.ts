@@ -1804,6 +1804,20 @@ describe("cloud v2 relay", () => {
     else expect(config).not.toHaveProperty("mcpKeepRunning");
   });
 
+  it.each(["mcp-v1", "mcp-v1,mcp-off-here-v1"])("names servers off for this repository only to a worker that supports it (%s, U6)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const mcpServers = [{ id: workspaceId, name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpOffHere = ["Notion"];
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers, mcpOffHere });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const config = frames.find(frame => frame.t === "config");
+    if (features.includes("mcp-off-here-v1")) expect(config.mcpOffHere).toEqual(mcpOffHere);
+    else expect(config).not.toHaveProperty("mcpOffHere");
+  });
+
   it.each([false, true])("negotiates Creator availability on active config and replaces it after a refresh (supported=%s)", async supported => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1${supported ? ",creator-agent-logins-v1" : ""}`); });
     const original = deps.config;

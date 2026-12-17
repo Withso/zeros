@@ -379,6 +379,29 @@ describe("Used in for This computer servers (D45, D85)", () => {
     expect(listStoredMcpUsedIn({ repoRoots: [app] }).repositories).toEqual([{ repoRoot: app, off: [] }]);
   });
 
+  it("names the servers Used in leaves out for the chat's Tools list, unless another server runs that name (U6)", async () => {
+    const other = path.join(root, "other");
+    mkdirSync(other);
+    git(other, "init", "-q", "-b", "main");
+    expect((await resolveMcpServersForRepo(app)).offHere).toBeUndefined();
+    await setStoredMcpUsedIn({ name: "tracker", repoRoots: [app], used: false }, store());
+    expect((await resolveMcpServersForRepo(app)).offHere).toEqual(["tracker"]);
+    expect((await resolveMcpServersForRepo(other)).offHere).toBeUndefined();
+    expect(resolveMcpServers().offHere).toBeUndefined();
+    // The repository's own server of that name runs there instead.
+    await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server: { name: "tracker", transport: "http", url: "https://repo.example.test/tracker" } }, writers());
+    expect((await resolveMcpServersForRepo(app)).offHere).toBeUndefined();
+  });
+
+  it("names a server New repositories leaves out of a repository added later as off there (U6)", async () => {
+    const later = path.join(root, "later");
+    mkdirSync(later);
+    git(later, "init", "-q", "-b", "main");
+    await setStoredMcpUsedIn({ name: "tracker", newRepositories: false, repoRoots: [app] }, store());
+    expect((await resolveMcpServersForRepo(later)).offHere).toEqual(["tracker"]);
+    expect((await resolveMcpServersForRepo(app)).offHere).toBeUndefined();
+  });
+
   it("New repositories off: a Local chat in a repository added later doesn't get it, the ones listed as used still do", async () => {
     const other = path.join(root, "other"), later = path.join(root, "later");
     for (const folder of [other, later]) {

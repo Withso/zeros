@@ -246,6 +246,10 @@ export interface ResolvedMcpRegistry {
   /** Tools turned Off, by direct server name. Only a gateway route can apply
    *  them; a direct registration cannot hide a tool. */
   directDisabledTools?: Record<string, string[]>;
+  /** This computer servers for every repository that Used in leaves out of
+   *  this one, by name, unless another source runs or turns off that name.
+   *  The chat's Tools list shows them as Off for this repository (U6). */
+  offHere?: string[];
 }
 
 /** Read a settings file's parsed doc for resolution — a malformed layer
@@ -477,11 +481,24 @@ function resolveStoredMcpServers(repoRoot?: string): ResolvedMcpRegistry | null 
       ...rows.filter((row) => row.repoId !== null),
       ...rows.filter((row) => row.repoId === null && !excluded.has(row.id)),
     ].map((row) => storedEntry(row, repoId));
-    return composeEntries([...layerEntries("managed", readLayerDoc(managedSettingsPath())), ...stored], []);
+    const registry = composeEntries([...layerEntries("managed", readLayerDoc(managedSettingsPath())), ...stored], []);
+    const offHere = excludedHere(rows.filter((row) => row.repoId === null && row.enabled && excluded.has(row.id)), registry);
+    return offHere.length ? { ...registry, offHere } : registry;
   } catch (error) {
     console.warn("[agents] MCP store unavailable; reading settings files:", error instanceof Error ? error.message : String(error));
     return null;
   }
+}
+
+/** The names of `rows` no resolved entry uses, once each. */
+function excludedHere(rows: readonly McpServerRecord[], registry: ResolvedMcpRegistry): string[] {
+  const used = new Set([
+    ...registry.servers.map((server) => server.name), ...registry.gatewayBackends.map((backend) => backend.name),
+    ...registry.unavailable.map((server) => server.name), ...(registry.disabled ?? []),
+  ].map((name) => name.toLowerCase()));
+  const names = new Map<string, string>();
+  for (const row of rows) if (!used.has(row.name.toLowerCase()) && !names.has(row.name.toLowerCase())) names.set(row.name.toLowerCase(), row.name);
+  return [...names.values()];
 }
 
 function storedSource(row: McpServerRecord): SettingsLayerName {

@@ -104,6 +104,19 @@ describe("session tools authority", () => {
     } finally { await f.gateway.dispose(); }
   });
 
+  it("lists the servers Used in leaves out of the repository after those that run, once each (U6)", async () => {
+    const f = fixture();
+    f.internal.adapters.get("codex")!.capabilityPorts!.sessionTools!.inventory = vi.fn().mockResolvedValue({ state: "ready", entries: [],
+      groups: [{ kind: "mcp", state: "ready", entries: [{ id: "a", name: "Linear", status: "connected" }] }] });
+    const internal = f.gateway as unknown as { executionMcpOffHere: Map<string, readonly string[]> };
+    internal.executionMcpOffHere.set("session-a", ["Notion", "linear", "notion"]);
+    try {
+      const result = await f.gateway.readSessionToolInventory("codex", "session-a", "/fixture/a");
+      expect(result.groups![0]!.entries.map((entry) => [entry.name, entry.status])).toEqual([["Linear", "connected"], ["Notion", "excluded"]]);
+      expect(result.groups![0]!.entries[1]!.id).toMatch(/^excluded:[0-9a-f]{64}$/);
+    } finally { await f.gateway.dispose(); }
+  });
+
   it("rejects a grouped snapshot arriving after the session ends", async () => {
     const f = fixture();
     let finish!: (value: SessionToolsInventorySnapshot) => void;

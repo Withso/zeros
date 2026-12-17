@@ -417,6 +417,9 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
      * in). A turn already running may keep calling one it started with until it ends; a turn that starts later never gets
      * it. Any other server the configuration leaves out (admin off, delete, scope) goes at once. */
     mcpKeepRunning: z.array(z.uuid()).max(128).optional(),
+    /** mcp-off-here-v1 (U6): servers the person's Used in leaves out of the workspace's repositories, by name, for the
+     * chat's Tools list ("Off for this repository"). Names only: the worker never starts them. */
+    mcpOffHere: z.array(z.string().min(1).max(256)).max(128).optional(),
     workspace: z.object({
       id: z.uuid(),
       organizationId: z.uuid(),
@@ -502,6 +505,8 @@ export const TURN_EVENTS_FEATURE = "turn-events-v1";
 export const LIVE_WAITING_FEATURE = "live-waiting-v1";
 /** mcp-keep-running-v1: the worker parses config.mcpKeepRunning and keeps those servers only for turns already running. */
 export const MCP_KEEP_RUNNING_FEATURE = "mcp-keep-running-v1";
+/** mcp-off-here-v1: the worker parses config.mcpOffHere and lists those servers as off for this repository. */
+export const MCP_OFF_HERE_FEATURE = "mcp-off-here-v1";
 /** mcp-tool-permissions-v1: the worker enforces each server's `tool_permissions` (Off, Ask through the chat, Allow, with
  * Read-only and Can make changes defaults) for every transport. Without it a worker gets no `tool_permissions`, Ask as Off in
  * `disabled_tools`, and no server whose rules `disabled_tools` cannot carry (non-Allow defaults, stdio tool rules). */

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionToolInventoryEntry } from "@zeros/protocol/agent-extensions";
-import { ComposerToolGroups } from "../composer-tool-groups";
+import { ComposerToolGroups, countedMcpServers } from "../composer-tool-groups";
 
 // Keep the disclosure open for static status assertions; the browser smoke
 // covers its actual controls, focus, and retry behavior.
@@ -61,6 +61,19 @@ describe("MCP sign-in rows", () => {
     expect(html).toContain(">1 tool<");
     expect(html).toContain(">Not verified<");
     expect(html.match(/data-mcp-letter-tile|data-mcp-logo/g)?.length).toBe(3);
+  });
+  it("lists a server off for this repository without counting it or offering a sign-in (U6)", () => {
+    const entries = [
+      { id: "linear", name: "Linear", status: "connected", toolCount: 24 },
+      { id: "excluded:notion", name: "Notion", status: "excluded", canAuthenticate: true },
+    ] as const;
+    const html = renderToStaticMarkup(createElement(ComposerToolGroups, {
+      snapshot: { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [...entries] }] },
+      authBusy: null, onAuthenticate: () => {},
+    }));
+    expect(html).toContain(">Off for this repository<");
+    expect(html).not.toContain("Sign in to Notion");
+    expect(countedMcpServers(entries)).toBe(1);
   });
 
   it("lists the agent's own servers after Zeros' ones, marked local", () => {

@@ -5964,6 +5964,21 @@ describe("WorkspaceService", () => {
     expect(counted.groups[0]!.entries[0]).toEqual({ id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 3 });
   });
 
+  it("sends servers off for this repository only to the repository inventory (U6)", async () => {
+    const running = { id: "linear", name: "Linear", status: "connected", toolCount: 3, label: "Linear · Acme" };
+    const off = { id: "excluded:notion", name: "Notion", status: "excluded" };
+    svc.setSessionToolAccess({ list: vi.fn(), authenticate: vi.fn(),
+      inventory: vi.fn().mockResolvedValue({ state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [running, off] }] }) });
+    vi.spyOn(svc, "resolveReadCwd").mockReturnValue("/fixture/a");
+    const query = { workspaceId: "a", sessionId: "session-a", agentId: "codex" };
+    expect(svc.isRemoteAllowed("tools.session.repositoryInventory")).toBe(true);
+    expect(await svc.handle("tools.session.repositoryInventory", query)).toMatchObject({ groups: [{ entries: [running, off] }] });
+    for (const op of ["tools.session.labeledInventory", "tools.session.countedInventory", "tools.session.scopedInventory", "tools.session.inventory"]) {
+      const older = await svc.handle(op, query) as { groups: { entries: { id: string }[] }[] };
+      expect(older.groups[0]!.entries.map((entry) => entry.id)).toEqual(["linear"]);
+    }
+  });
+
   it("opts into grouped inventory while retaining the legacy list and removing remote authentication actions", async () => {
     const list = vi.fn().mockResolvedValue({ state: "ready", entries: [] });
     const inventory = vi.fn().mockResolvedValue({
