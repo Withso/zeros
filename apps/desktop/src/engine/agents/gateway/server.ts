@@ -892,7 +892,7 @@ export class McpGateway {
     const title = toolTitle(tool);
     let decision: Awaited<ReturnType<McpGatewayCallers["approve"]>>;
     try {
-      decision = await this.callers.approve({ caller, server: backend.name, tool: route.tool, ...(title ? { title } : {}),
+      decision = await this.callers.approve({ caller, server: backend.name, tool: route.tool, ...(title ? { title } : {}), url: backend.url,
         readOnly: isReadOnlyTool(tool), arguments: args, canAlwaysAllow, signal });
     } catch {
       decision = "deny";

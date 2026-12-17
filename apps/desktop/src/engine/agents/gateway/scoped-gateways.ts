@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { McpGateway, type McpGatewayOptions } from "./server";
+import { McpGateway, type GatewayBackendStatus, type McpGatewayOptions } from "./server";
 import type { GatewayBackend } from "../mcp-registry";
 import type { McpOAuthCallback } from "./oauth-callback";
 import type { OAuthVault } from "./oauth-provider";
@@ -48,6 +48,8 @@ export class ScopedMcpGateways {
     if (this.entries.get(root)?.gateway !== gateway) throw new Error("This MCP project was removed. Reopen the session.");
   }
   roots(): string[] { return [...this.entries.keys()]; }
+  /** One open gateway's per-backend statuses, without opening one. */
+  statuses(root: string): readonly GatewayBackendStatus[] | undefined { return this.entries.get(root)?.gateway.getStatuses(); }
   /** The open gateways, once each has connected (C5 Retry). */
   async gateways(): Promise<McpGateway[]> {
     const settled = await Promise.allSettled([...this.entries.values()].map(entry => entry.flight));
