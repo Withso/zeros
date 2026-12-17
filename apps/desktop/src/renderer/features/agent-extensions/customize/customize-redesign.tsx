@@ -219,7 +219,8 @@ export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" 
   const accounts = row.cloud?.accounts?.length ?? 0;
   const parts = [
     accounts > 1 ? `${accounts} accounts` : null,
-    row.toolCount ? toolText(row.toolCount) : null,
+    // A last check that found none says so: "0 tools".
+    row.toolCount !== undefined ? toolText(row.toolCount) : null,
   ].filter((part): part is string => !!part);
   return parts.length ? parts.join(" · ") : row.status.label;
 }
@@ -895,6 +896,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     // "This computer only": Myself writes where the This computer view does;
     // a checkout keeps it in the checkout.
     const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
+    // Offline keeps Add for This computer only: saved settings take no new Zeros server (Cust-MCP-Page-states #2).
+    if (toCloud && cloudLocked) {
+      throw new Error(view === "user" || checkoutAdd ? `${cloudLocked}. Tick This computer only to add it here.` : `${cloudLocked}. Try again once you’re back online.`);
+    }
     const targetView: CustomizeViewId = where.thisComputer && view === "user" ? "local" : view;
     const localRows = targetView === "local" ? local.rows : repoLocal.rows;
     // Add shows while the first read runs (Cust-MCP-Page-states #1); saving waits for the names it must not repeat.

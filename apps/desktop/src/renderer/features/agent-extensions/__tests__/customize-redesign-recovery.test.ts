@@ -504,17 +504,17 @@ describe("member choices and repository views in the redesign", () => {
     expect(host.querySelector("[data-customize-add-row]")).toBeNull();
   });
 
-  it("lists a shared server waiting for your own sign-in in Needs attention and in Servers (Cust-MCP-Scope #3)", async () => {
+  it.each([[18, "18 tools"], [0, "0 tools"]])("lists a shared server waiting for your own sign-in in Needs attention and in Servers (Cust-MCP-Scope #3, %i tools)", async (toolCount, tools) => {
     fixture.rows = fixture.rows.map((row) => (row as { id: string }).id === SERVER
       ? { ...(row as object), config: { name: "vercel", transport: "http", url: "https://vercel.example/mcp", auth: "oauth" }, oauth: { status: "needs-auth" },
-        lastCheck: { status: "connected", toolCount: 18, checkedAt: "2026-01-01T00:00:00Z" } } : row);
+        lastCheck: { status: "connected", toolCount, checkedAt: "2026-01-01T00:00:00Z" } } : row);
     setSetting(`customize:view:${ORG}`, "org");
     await render();
     await flush();
     const names = (section: string) => [...host.querySelectorAll(`[aria-label='${section}'] button[aria-haspopup='dialog']`)]
       .map((row) => `${row.querySelector("[data-customize-row-name]")?.textContent} · ${row.querySelector(".text-3xxs .truncate")?.textContent}`);
     expect(names("Needs attention")).toEqual(["vercel · Sign in with your account"]);
-    expect(names("Servers")).toEqual(["vercel · 18 tools", "sentry · Needs connection"]);
+    expect(names("Servers")).toEqual([`vercel · ${tools}`, "sentry · Needs connection"]);
   });
 
   it("offline keeps Add server, and greys the rows it lists on saved settings (Cust-MCP-Page-states #2)", async () => {
@@ -529,6 +529,22 @@ describe("member choices and repository views in the redesign", () => {
     const row = host.querySelector("[aria-label='Servers'] button[aria-haspopup='dialog']")!;
     expect(row.textContent).toContain("Offline · using saved settings");
     expect(row.querySelector("[data-customize-row-name]")!.className).toContain("text-fg3");
+    // Add opens, but a Zeros server isn't written while the list is on saved settings.
+    const { toast } = await import("../../../shared/ui/primitives/elements");
+    const error = vi.spyOn(toast, "error");
+    await act(async () => add.click());
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Custom server"))!.click());
+    const type = async (input: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://docs.example/mcp");
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "docs");
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Add and sign in")!.click());
+    await flush();
+    expect(fixture.saved).toEqual([]);
+    expect(error).toHaveBeenCalledWith("Offline · using saved settings. Tick This computer only to add it here.");
   });
 
   it("an admin changes where a shared server is used, through the chosen GitHub placement", async () => {
