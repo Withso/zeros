@@ -7,7 +7,7 @@ export async function runCodexRuntimeUiSmoke({ page, check, harnessBase }) {
       await page.goto(`${harnessBase}/harness-codex-runtime-ui.html?placement=${placement}&owner=${owner}&theme=${theme}`);
       const scoped = page.locator("#scoped-codex-tools");
       await expect(scoped.getByRole("list", { name: "MCP servers in this chat" }).locator("li")).toHaveCount(3);
-      await expect(scoped.getByText("Starts with this chat")).toBeVisible();
+      await expect(scoped.getByText("Starts on first use")).toBeVisible();
       await expect(scoped.getByRole("status", { name: "Connecting" })).toHaveCount(0);
       await expect(scoped.getByText("(Development)", { exact: true })).toBeVisible();
       await expect(scoped.getByText("(Staging)", { exact: true })).toBeVisible();

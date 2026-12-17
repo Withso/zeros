@@ -712,7 +712,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   };
   // While it connects, can't connect, needs a client identity or can't sign in
   // from Zeros cloud, the drawer holds only that and Metadata
-  // (Cust-MCP-Signin #4, Signin-2 #1–#2, Cust-MCP-Add-flows #3).
+  // (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3). Before it connects, Used in
+  // stays settable, so a client identity or a refused sign-in keeps
+  // Repositories (Signin-2 #1–#2; Arun, 17 Dec: Repositories only).
   const clientFix = needsClient && !readOnly && !signingIn;
   const refusal = cloudSignInRefused && !refusalDismissed;
   const focused = !!steps || clientFix || refusal;
@@ -1071,7 +1073,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {usedIn && !usedInFirst && !focused ? (
+        {usedIn && !usedInFirst && !steps ? (
           <Section title="Repositories">
             <SettingsList>
               {usedInRow}
