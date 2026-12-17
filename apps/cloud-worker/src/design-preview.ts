@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
+import { PreviewDependencies } from "@zeros/design-runtime/preview-dependencies";
 import { extname } from "node:path";
 import { previewScene, previewStyles, registeredFrameSource } from "@zeros/design-runtime/canvas-file";
 import { designComponentRegistry } from "@zeros/design-runtime/component-registry";
@@ -46,6 +48,7 @@ async function catalog(files: FileService, check: () => void): Promise<DesignPre
 /** Resolve only dependencies requested by shared preparation, scoped to this registration.
  * A component or stylesheet cannot traverse an alias, even to another checkout file. */
 function snapshot(files: FileService, directory: string, check: () => void) {
+  const dependencies = new PreviewDependencies();
   const reads = new Map<string, Promise<Buffer | null>>();
   let remaining = 24 * 1024 * 1024;
   const read = async (relative: string, limit: number) => {
@@ -70,11 +73,15 @@ function snapshot(files: FileService, directory: string, check: () => void) {
     const known = reads.get(path);
     if (known) return known;
     if (reads.size >= 384) throw new Error("Too many Design dependencies.");
-    const pending = read(path, limit);
+    const pending = read(path, limit).then(bytes => {
+      dependencies.record(path, limit, bytes);
+      return bytes;
+    });
     reads.set(path, pending);
     return pending;
   }
   return {
+    dependencies, read,
     sources: Object.create(null) as Record<string, string>,
     async readText(path: string) {
       if (!/\.(css|html)$/i.test(path)) return null;
@@ -94,11 +101,14 @@ export class DesignPreviews {
   private tail = Promise.resolve();
   private pending = 0;
   private readonly stop = new AbortController();
-  private last?: DesignPreviewImage;
+  private readonly pictures = new DesignPictureCache<DesignPreviewImage & {
+    design: PreviewDependencies; repository: PreviewDependencies;
+  }>();
 
   constructor(private readonly host: PreviewHost) {}
 
-  async run(files: FileService, request: DesignPreviewRequest, live: () => boolean, signal: AbortSignal) {
+  async run(files: FileService, request: DesignPreviewRequest, live: () => boolean, signal: AbortSignal):
+    Promise<DesignPreviewCatalog | DesignPreviewImage | { revision: string; unchanged: true }> {
     if (this.pending >= DESIGN_LIMITS.pending) throw new Error("Design busy.");
     this.pending++;
     const deadline = AbortSignal.any([signal, this.stop.signal, AbortSignal.timeout(DESIGN_LIMITS.timeoutMs - 1000)]);
@@ -109,12 +119,22 @@ export class DesignPreviews {
       const { directory, directoryId, frameId, revision } = request.params;
       const identity = await registration(files, directory);
       if (identity.directoryId !== directoryId || identity.revision !== revision) throw new DesignSourceConflict();
+      const { workspaceId, repository, knownRevision } = request.params;
+      const key = JSON.stringify([workspaceId, repository, directory, directoryId, revision, frameId]);
+      const cached = this.pictures.get(key);
+      if (cached && await cached.design.matches(snapshot(files, directory, check).read) &&
+          await cached.repository.matches(snapshot(files, "", check).read)) {
+        check();
+        return knownRevision === cached.revision ? { revision: cached.revision, unchanged: true as const }
+          : { revision: cached.revision, png: cached.png };
+      }
       const file = registeredFrameSource(identity.canvas, frameId);
       const { components, pages } = previewScene(identity.canvas);
       const frame = pages.flatMap(page => page.frames).find(item => item.id === frameId)!;
       const viewport = { width: Math.round(frame.width), height: Math.round(frame.height) };
       if (viewport.width * viewport.height > 16_777_216) throw new Error("Frame too large.");
       const inputs = snapshot(files, directory, check);
+      const repo = snapshot(files, "", check);
       const source = await inputs.readText(file);
       if (source === null) throw new Error("Frame missing.");
       const styles = previewStyles(identity.canvas, frameId);
@@ -122,7 +142,6 @@ export class DesignPreviews {
       const runtime = createSnapshotRuntime({
         ...inputs, registry: designComponentRegistry({ frame_info: components }).files,
         async frameStyleSources(_root, _canvas, _file, options) {
-          const repo = snapshot(files, "", check);
           const sheets = [];
           let bytes = 0;
           const read = (path: string) => designStyleSourcePathError(path) ? Promise.resolve(null) : repo.readText(path);
@@ -147,14 +166,14 @@ export class DesignPreviews {
       const { sanitized, surfaceCost } = await runtime.prepare(file, source, viewport);
       check();
       if (!surfaceCost || surfaceCost.imageBytes > 64 * 1024 * 1024 || surfaceCost.nodes > 50_000) throw new Error("Frame exceeds preview budget.");
-      const { workspaceId, repository, knownRevision } = request.params;
       const version = digest(JSON.stringify([workspaceId, repository, directory, directoryId, revision, frameId, viewport]) + sanitized);
       if (knownRevision === version) return { revision: version, unchanged: true as const };
-      if (this.last?.revision === version) return this.last;
-      const png = (await this.host.capture(sanitized, viewport, deadline)).toString("base64");
+      const png = cached?.revision === version ? cached.png : (await this.host.capture(sanitized, viewport, deadline)).toString("base64");
       check();
       if (png.length > DESIGN_LIMITS.pngChars) throw new Error("Preview exceeds transfer budget.");
-      return this.last = { revision: version, png };
+      this.pictures.put(key, { revision: version, png, design: inputs.dependencies, repository: repo.dependencies },
+        inputs.dependencies.metadataBytes + repo.dependencies.metadataBytes);
+      return { revision: version, png };
     });
     this.tail = next.then(() => {}, () => {});
     try { return await next; } finally { this.pending--; }
@@ -163,7 +182,7 @@ export class DesignPreviews {
   async dispose() {
     this.stop.abort();
     await this.tail;
-    this.last = undefined;
+    this.pictures.clear();
     await this.host.dispose();
   }
 }

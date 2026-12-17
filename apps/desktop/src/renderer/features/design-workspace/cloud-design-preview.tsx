@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Maximize, PenTool, RefreshCw, Scan } from "lucide-react";
+import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
+import { DesignFramePicker } from "./design-frame-picker";
 import type { DesignPreviewCatalog, DesignPreviewImage } from "@zeros/protocol/cloud-design";
 import { cloudDesignTarget, directDesignCatalog, directDesignPreview } from "../../platform/bridge/direct-design";
 import { useGitRefreshKey } from "../../shell/use-git-refresh-key";
@@ -15,6 +17,7 @@ function Picker({ label, value, items, onChange }: {
   label: string; value: string; items: { id: string; title: string }[]; onChange: (id: string) => void;
 }) {
   if (!items.length) return null;
+  if (label === "Frame" && items.length > 64) return <DesignFramePicker items={items} value={value} onChange={onChange} />;
   return (
     <Select value={value} onValueChange={onChange}>
       <SelectTrigger aria-label={label} size="compact" className="min-w-0 max-w-40"><SelectValue /></SelectTrigger>
@@ -65,10 +68,16 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
   const page = directory?.pages.find(item => item.id === selection.page) ?? directory?.pages[0];
   const frame = page?.frames.find(item => item.id === selection.frame) ?? page?.frames[0];
   const name = directory?.directory, directoryId = directory?.directoryId, revision = directory?.revision, frameId = frame?.id;
-  const render = useCallback((signal: AbortSignal, known?: DesignPreviewImage) => directDesignPreview(folder, {
-    repository, directory: name!, directoryId: directoryId!, revision: revision!, frameId: frameId!,
-  }, signal, known), [folder, repository, name, directoryId, revision, frameId]);
-  const imageKey = frame ? JSON.stringify([repository, name, directoryId, revision, page?.id, frameId]) : null;
+  const imageKey = frame ? JSON.stringify([folder, repository, name, directoryId, revision, page?.id, frameId]) : null;
+  const [pictures] = useState(() => new DesignPictureCache<DesignPreviewImage>());
+  useEffect(() => { if (!active) pictures.clear(); }, [active, pictures]);
+  const render = useCallback(async (signal: AbortSignal, known?: DesignPreviewImage) => {
+    const image = await directDesignPreview(folder, {
+      repository, directory: name!, directoryId: directoryId!, revision: revision!, frameId: frameId!,
+    }, signal, known ?? pictures.get(imageKey!));
+    if (!signal.aborted) pictures.put(imageKey!, image);
+    return image;
+  }, [folder, repository, name, directoryId, revision, frameId, imageKey, pictures]);
   const image = usePreviewRead<DesignPreviewImage>(imageKey, refresh, render);
   const busy = catalog.busy || image.busy;
   const error = catalog.error ? "Couldn’t read Design from this VM." : image.error ? "Couldn’t render this frame. Check the VM’s Chromium installation and frame size." : null;

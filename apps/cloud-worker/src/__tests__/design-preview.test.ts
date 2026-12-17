@@ -120,3 +120,36 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("renders a bounded PNG 
   expect(DesignReplySchema.safeParse({ type: "WORKSPACE_RESPONSE", requestId: base.id,
     result: { ...result, png: bytes.toString("base64") } }).success).toBe(false);
 }, 20_000);
+
+it("reuses a revisited frame only while every VM input still matches", async () => {
+  const a = await renderRequest();
+  const b = { ...a, params: { ...a.params, frameId: "card" } };
+  const first = await previews.run(files, a, live, signal);
+  await previews.run(files, b, live, signal);
+  expect(await previews.run(files, a, live, signal)).toEqual(first);
+  expect(capture).toHaveBeenCalledTimes(2);
+  await writeFile(join(directory, "pages/card.html"), '<!doctype html><html><body>Changed</body></html>');
+  await previews.run(files, a, live, signal);
+  expect(capture.mock.calls.at(-1)![0]).toContain("Changed");
+  await writeFile(join(root, "theme.css"), "body{background:yellow}");
+  await previews.run(files, a, live, signal);
+  expect(capture.mock.calls.at(-1)![0]).toContain("yellow");
+  await rm(join(directory, "pages/main.html"));
+  await expect(previews.run(files, a, live, signal)).rejects.toThrow();
+  expect(capture).toHaveBeenCalledTimes(4);
+});
+
+it("rechecks absent dependencies and never reuses a frame after replacement with a link", async () => {
+  const a = await renderRequest();
+  const css = join(directory, "tokens.css");
+  await rm(css);
+  await previews.run(files, a, live, signal);
+  await writeFile(css, "body{color:magenta}");
+  await previews.run(files, a, live, signal);
+  expect(capture.mock.calls.at(-1)![0]).toContain("magenta");
+  await rm(css);
+  await symlink(join(root, "theme.css"), css);
+  await previews.run(files, a, live, signal);
+  expect(capture.mock.calls.at(-1)![0]).not.toContain("magenta");
+  expect(capture).toHaveBeenCalledTimes(3);
+});

@@ -66,3 +66,20 @@ Cancel outstanding requests on navigation and teardown. Cancellation stops
 delivery and prevents a pending write from starting publication. Once the
 atomic rename begins, a dropped reply leaves the outcome unknown. Read the
 source again before retrying.
+
+### Repeated visits
+
+The Cloud worker and desktop each retain up to eight recently used pictures
+within an 8 MiB encoded budget. The desktop scopes the cache to the mounted
+owner, boot and repository, and releases the extra entries when hidden.
+A revisit still requires a direct VM response. The worker rechecks the
+registration and canvas revision, then verifies every recorded input through
+the confined file reader, including absent components and repository styles.
+A match can return the previously verified image or just its revision. A miss
+prepares the current source before deciding whether Chromium must render it.
+The cache retains hashes and paths, never file descriptors or source buffers.
+It has no timer and adds no control-plane calls.
+
+Large frame pickers search the full catalog but mount only a small window of
+rows. Filtering and keyboard navigation are local. These optimizations leave
+Local's existing frame residency, tile caches and editing pipeline in place.

@@ -330,3 +330,21 @@ Caveats and open items (2026-11-07):
   at 10–15 fps while preparation continued; total memory peaked at
   2.2–3.4 GiB. The owner chose pictures for zoomed-out pages (sharp, never
   enlarged, full quality once zoomed in); see the overview section above.
+
+## Cloud preview and Local preparation comparison
+
+To isolate a frame picker's cost, alternate the same two frames in small and
+1,000-entry catalogs. Separate opening the menu, selecting to decoded pixels,
+and the worker response. Verify the target title and image each time. In a
+Linux optimized viewer with a loopback worker, the large menu previously
+mounted all 1,000 rows. A windowed picker mounted 13–16. Verify A → B → A
+against a changed dependency and a missing file as well as the warm path.
+Count returned images separately from revision-only replies. A quiet image
+observer cannot prove that no requests occurred.
+
+For Local, compare identical generated source on the original and extracted
+preparers. A pass over 1,000 frames with one shared stylesheet gave identical
+sanitized HTML and 999 stylesheet cache hits on both. Keep aggregate process
+RSS, renderer working set and macOS footprint separate. Record the actual
+active tab with the time series before attributing background CPU to a hidden
+canvas.

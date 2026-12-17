@@ -79,3 +79,30 @@ it("never displays a late image from a previous workspace and shows recoverable 
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!.click());
   expect(container.querySelector("img")?.getAttribute("alt")).toBe("First");
 });
+
+it("bounds a thousand-frame picker and revalidates a return using only its own revision", async () => {
+  const frames = Array.from({ length: 1000 }, (_, n) => ({ id: "item" + n, title: "Screen " + n, width: 800, height: 600 }));
+  vm.catalog.mockResolvedValue({ directories: [{ ...scene.directories[0], pages: [{ id: "home", title: "Home", frames }] }] });
+  vm.preview.mockImplementation(async (_root, params) => ({ png: "png" + params.frameId, revision: params.frameId }));
+  await render();
+  async function choose(title: string) {
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Frame"]')!.click());
+    const search = document.querySelector<HTMLInputElement>('input[role="combobox"]');
+    expect(search).toBeTruthy();
+    expect(document.querySelectorAll('[role="option"]').length).toBeLessThan(40);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, title);
+      search!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      search!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(container.querySelector("img")?.alt).toBe(title);
+  }
+  await choose("Screen 999");
+  expect(vm.preview.mock.calls.at(-1)![3]).toBeUndefined();
+  await choose("Screen 0");
+  expect(vm.preview.mock.calls.at(-1)![3]).toEqual({ png: "pngitem0", revision: "item0" });
+  await render("cloud://owner/second");
+  expect(vm.preview.mock.calls.at(-1)![3]).toBeUndefined();
+});
