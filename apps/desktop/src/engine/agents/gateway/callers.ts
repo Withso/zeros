@@ -16,6 +16,8 @@ export interface McpToolApprovalRequest {
   tool: string;
   /** The tool's display title, when its server gives one. */
   title?: string;
+  /** The server's URL; the card shows only its origin, for the logo. */
+  url?: string;
   readOnly: boolean;
   arguments: Record<string, unknown>;
   /** Always allow can be saved for this server (This computer servers). */
