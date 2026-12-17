@@ -9,7 +9,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
-import { RefreshCw, Settings, Wrench } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { CustomizeIcon } from "../../shared/ui/customize-icon";
 import { ComposerToolGroups, countedMcpServers } from "./composer-tool-groups";
 import { NativeBrowserAvailability } from "./native-browser-availability";
 import {
@@ -29,6 +30,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Tooltip,
 } from "../../shared/ui/primitives";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { workspaceOp } from "../../platform/bridge/workspace-bridge";
@@ -155,7 +157,7 @@ function ToolsPopover({
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
     return mcpRowUrls(entries, cloudList.data);
   }, [read.data, cloudList.data]);
-  // The trigger counts the servers this chat gets once a read has listed them.
+  // The trigger's name counts the servers this chat gets once a read has listed them.
   const serverCount = useMemo(() => {
     if (!read.data) return null;
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
@@ -239,27 +241,21 @@ function ToolsPopover({
         if (nextOpen && enabled) onPrepare?.();
       }}
     >
-      {/* "Tools 5" (Cust-MCP-Chat #3): the count shows once a read listed the servers. */}
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          data-composer-tools-trigger=""
-          ref={trigger}
-          onPointerEnter={warm}
-          onFocus={warm}
-          className="text-fg2"
-        >
-          <Wrench aria-hidden="true" />
-          Tools
-          {serverCount ? (
-            <span className="text-fg3 tabular-nums" data-composer-tools-count="">
-              {serverCount}
-              <span className="sr-only">{serverCount === 1 ? " MCP server" : " MCP servers"}</span>
-            </span>
-          ) : null}
-        </Button>
-      </PopoverTrigger>
+      <Tooltip label="Tools" disabled={visible}>
+        <PopoverTrigger asChild>
+          <IconButton
+            type="button"
+            size="standard"
+            label={serverCount ? `Tools, ${serverCount} ${serverCount === 1 ? "MCP server" : "MCP servers"}` : "Tools"}
+            data-composer-tools-trigger=""
+            ref={trigger}
+            onPointerEnter={warm}
+            onFocus={warm}
+          >
+            <CustomizeIcon />
+          </IconButton>
+        </PopoverTrigger>
+      </Tooltip>
       <PopoverContent
         side="top"
         align="end"
@@ -372,7 +368,7 @@ function ToolsPopover({
               onManageMcp();
             }}
           >
-            <Settings aria-hidden="true" />
+            <CustomizeIcon />
             Manage in Customize
           </Button>
           </div>

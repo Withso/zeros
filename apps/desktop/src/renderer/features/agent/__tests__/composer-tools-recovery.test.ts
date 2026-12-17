@@ -40,3 +40,9 @@ it("offers Manage in Customize for the chat's MCP servers when the chat can open
     agentId: "codex", sessionId: "session", workspaceId: "/personal/a", concealed: false, onManageMcp: () => {},
   }))).toContain("Manage in Customize");
 });
+it("shows the tools trigger as the Customize icon alone, named Tools", () => {
+  const trigger = /<button[^>]*data-composer-tools-trigger[^>]*>([\s\S]*?)<\/button>/.exec(render("/personal/a"));
+  expect(trigger?.[0]).toContain('aria-label="Tools"');
+  expect(trigger?.[1].replace(/<[^>]*>/g, "")).toBe("");
+  expect(trigger?.[1]).toContain('data-customize-icon=""');
+});
