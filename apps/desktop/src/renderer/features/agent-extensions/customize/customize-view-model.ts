@@ -48,6 +48,32 @@ export function decodeGithubPlacement(raw: unknown): GithubPlacement {
   return raw === "cloud" ? "cloud" : "local";
 }
 
+/** Myself servers moved here from This computer that still ask for one sign-in
+ * for cloud chats (Cust-MCP-RunsIn #4), by row key (`cloud:<id>`), oldest
+ * first. Ids are unique across organizations, so one list serves every owner. */
+export const MOVED_TO_MYSELF_KEY = "customize:moved-to-myself";
+export const MOVED_TO_MYSELF_MAX = 64;
+const MOVED_ROW_KEY = /^cloud:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function decodeMovedToMyself(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((key): key is string => typeof key === "string" && MOVED_ROW_KEY.test(key)))].slice(-MOVED_TO_MYSELF_MAX);
+}
+
+export function rememberMovedToMyself(keys: readonly string[], key: string): string[] {
+  return [...keys.filter((other) => other !== key), key].slice(-MOVED_TO_MYSELF_MAX);
+}
+
+/** The moved servers that no longer ask: signed in, or not a sign-in server
+ * any more. Rows of other owners aren't listed here, so they stay. */
+export function settledMovedToMyself(keys: readonly string[], rows: readonly { key: string; server: RawServer; cloud?: { oauth?: { status: string } } }[]): string[] {
+  const listed = new Map(rows.map((row) => [row.key, row]));
+  return keys.filter((key) => {
+    const row = listed.get(key);
+    return !!row && (row.server.auth !== "oauth" || row.cloud?.oauth?.status === "connected");
+  });
+}
+
 /** Every setting remembered for one owner, removed together on eviction. */
 export function customizeOwnerSettingKeys(owner: string): string[] {
   return [customizeViewKey(owner), customizePlacementKey(owner)];
@@ -73,6 +99,16 @@ export function githubRepoOfView(view: CustomizeViewId): string | null {
 export function githubRepositoryOfRemote(url: string | null | undefined): string | null {
   const repository = url ? githubRemoteRepository(url) : null;
   return repository ? `${repository.owner}/${repository.repo}`.toLowerCase() : null;
+}
+
+/** The checkout whose own skills a view lists, read-only: a checkout view's,
+ * or for a GitHub repository view the first checkout of it on this Mac.
+ * Skills stay on this computer (D14), so without a checkout there are none. */
+export function skillsRepoRoot(view: CustomizeViewId, projects: readonly { id: string; repoRoot: string; originUrl?: string | null }[]): string | undefined {
+  const checkout = localRepoOfView(view);
+  if (checkout) return projects.find((project) => project.id === checkout)?.repoRoot;
+  const repository = githubRepoOfView(view)?.toLowerCase();
+  return repository ? projects.find((project) => githubRepositoryOfRemote(project.originUrl) === repository)?.repoRoot : undefined;
 }
 
 /** The organization repository a local checkout is (D84): its origin remote,

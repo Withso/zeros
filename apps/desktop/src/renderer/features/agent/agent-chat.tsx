@@ -5682,6 +5682,7 @@ function AgentChatBody({
             chatId={chatId ?? null}
             active={surfaceActive && interactive && !transcriptReadOnly && !childActive}
             cloud={isCloudWorkspace(chatThread?.folder ?? session.cwd)}
+            running={isStreaming}
             folder={chatThread?.folder ?? session.cwd ?? null}
             messages={session.messages}
             sessionQuery={mcpToastSessionQuery}

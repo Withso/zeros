@@ -66,10 +66,13 @@ function inspectSkillFile(
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
   const fields: Record<string, string> = {};
   const lines = match?.[1].split(/\r?\n/) ?? [];
+  // The file line of each field's key: front matter starts on line 2.
+  const keyLines: Record<string, number> = {};
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
     const entry = /^(name|description):\s*(.*)$/.exec(line);
     if (!entry) continue;
+    keyLines[entry[1]!] = index + 2;
     if (/^[|>][-+]?$/.test(entry[2]!)) {
       const block: string[] = [];
       while (index + 1 < lines.length && /^(\s+|$)/.test(lines[index + 1]!))
@@ -98,10 +101,35 @@ function inspectSkillFile(
       body: raw.slice(match?.[0].length ?? 0).trim(),
       revision: createHash("sha256").update(raw).digest("hex"),
     },
-    ...(!match && /^---\r?\n/.test(raw)
-      ? { warning: "Front matter isn’t closed." }
-      : {}),
+    ...(skillFileWarning(raw, match !== null, lines, keyLines, fields)),
   };
+}
+
+/** What a SKILL.md needs fixed, with the line to look at (Cust-Skills-More #3).
+ * Agents still receive it as they always have; Customize says what's wrong. */
+function skillFileWarning(raw: string, closed: boolean, lines: readonly string[], keyLines: Readonly<Record<string, number>>,
+  fields: Readonly<Record<string, string>>): { warning?: string } {
+  if (!closed && /^---\r?\n/.test(raw)) return { warning: "Line 1: Front matter isn’t closed." };
+  if (fields.description) return {};
+  if (keyLines.description) return { warning: `Line ${keyLines.description}: “description” is empty.` };
+  if (!closed) return { warning: "Line 1: “description” is missing." };
+  // A misspelt key is where it went missing; otherwise it belongs before the closing line.
+  const typo = lines.findIndex((line) => {
+    const key = /^([A-Za-z][\w-]*):/.exec(line)?.[1]?.toLowerCase();
+    return !!key && key !== "name" && editDistance(key, "description") <= 2;
+  });
+  return { warning: `Line ${typo >= 0 ? typo + 2 : lines.length + 2}: “description” is missing.` };
+}
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++)
+      current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    previous = current;
+  }
+  return previous[b.length]!;
 }
 
 export function readSkillFile(file: string): SkillFile | null {

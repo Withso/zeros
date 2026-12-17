@@ -55,4 +55,13 @@ describe("project MCP gateway lifetime", () => {
     expect(mocks.start).toHaveBeenCalledTimes(2);
     await gateways.stop();
   });
+  it("lists its connected gateways, projects' and workspaces' organization ones, for Retry (C5)", async () => {
+    mocks.start.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Couldn't start"));
+    const gateways = new ScopedMcpGateways(() => new OAuthVault(), () => undefined);
+    const project = await gateways.get("project", [backend]);
+    const organization = await gateways.get("organization:workspace-1", [backend]);
+    await gateways.get("broken", [backend]).catch(() => {});
+    expect(await gateways.gateways()).toEqual([project, organization]);
+    await gateways.stop();
+  });
 });

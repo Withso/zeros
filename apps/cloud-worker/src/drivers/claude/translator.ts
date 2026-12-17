@@ -510,10 +510,12 @@ export class ClaudeStreamTranslator {
     nativeToolUseId: string,
     title: string,
     rawInput: unknown,
+    /** An MCP elicitation's row keeps Local's `mcp-elicitation:` id, which the card reads (D47). */
+    id?: string,
   ): string {
     const existing = this.toolCallIds.get(nativeToolUseId);
     if (existing) return existing;
-    const toolCallId = `tool-${randomUUID()}`;
+    const toolCallId = id ?? `tool-${randomUUID()}`;
     this.toolCallIds.set(nativeToolUseId, toolCallId);
     setBoundedMap(this.scopedTools, JSON.stringify(["", nativeToolUseId]), {
       id: toolCallId, announced: true, status: "in_progress",

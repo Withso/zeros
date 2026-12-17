@@ -117,7 +117,7 @@ describe("Zeros skill library", () => {
     expect(listed.map((skill) => [skill.id, skill.status, skill.warning])).toEqual([
       ["large", "invalid", undefined],
       ["review-changes", "available", undefined],
-      ["unclosed", "available", "Front matter isn’t closed."],
+      ["unclosed", "available", "Line 1: Front matter isn’t closed."],
     ]);
     const broken = listed.find((skill) => skill.id === "unclosed")!;
     // Parsed as agents read it: no description, the whole text as its body.
@@ -142,6 +142,28 @@ describe("Zeros skill library", () => {
     );
     expect(repaired.status).toBe("available");
     expect(listZerosSkills().find((skill) => skill.id === "unclosed")?.warning).toBeUndefined();
+  });
+  it("says on which line a SKILL.md needs a fix, still delivering it (Cust-Skills-More #3)", () => {
+    const write = (id: string, text: string) => {
+      const file = path.join(root, "user", "skills", id, "SKILL.md");
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, text);
+    };
+    write("typo", "---\nname: typo\ndescripton: Keep CHANGELOG.md current\n---\nBody");
+    write("missing", "---\nname: missing\nlicense: MIT\n---\nBody");
+    write("empty", "---\nname: empty\n\ndescription:\n---\nBody");
+    write("plain", "Just instructions.");
+    write("good", "---\nname: good\ndescription: |\n  Two\n  lines\n---\nBody");
+    const warnings = Object.fromEntries(listZerosSkills().map((skill) => [skill.id, skill.warning]));
+    expect(warnings).toEqual({
+      empty: "Line 4: “description” is empty.",
+      good: undefined,
+      missing: "Line 4: “description” is missing.",
+      plain: "Line 1: “description” is missing.",
+      typo: "Line 3: “description” is missing.",
+    });
+    // Agents still receive each of them, as before.
+    expect(effectiveZerosSkills().map((skill) => skill.id)).toEqual(["empty", "good", "missing", "plain", "typo"]);
   });
   it("delivers to agents exactly what the previous skill reader delivered, for every kind of file", () => {
     const user = path.join(root, "user", "skills");
