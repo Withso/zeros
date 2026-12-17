@@ -79,7 +79,8 @@ describe("chat reading type", () => {
       '"px-3 py-2 text-xs text-fg3"',
       '"text-fg2 px-3 py-2 text-xs">No lines returned.',
     ]) expect(renderer).toContain(pin);
-    expect(source(`${R}/features/agent/composer-tools.tsx`)).toContain('className="text-fg1 text-xs leading-4.5 font-medium"');
+    // The Tools popover's title is the frame's section label (Cust-MCP-Chat #3), still on the 13px scale.
+    expect(source(`${R}/features/agent/composer-tools.tsx`)).toContain('className="text-fg3 text-xs leading-4.5"');
     expect(source(`${R}/shell/conversation/workspace-title.tsx`)).toContain('"text-fg1 mb-3 truncate text-xs leading-4.5 font-medium"');
   });
 
