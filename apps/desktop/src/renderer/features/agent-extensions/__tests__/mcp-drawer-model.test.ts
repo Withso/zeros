@@ -196,6 +196,14 @@ describe("This computer only", () => {
     expect(stdio("npx", ["chrome-devtools-mcp"])?.lock).toBe("Its command needs a browser on this computer");
     expect(stdio("python", ["/Users/me/server.py"])?.lock).toBe("Its command uses a file on this Mac");
     expect(stdio("python", ["~/server.py"])?.lock).toBe("Its command uses a file on this Mac");
+    // The inline package option names the same package.
+    expect(stdio("npx", ["--package=@playwright/mcp", "playwright-mcp"])?.lock).toBe("Its command needs a browser on this computer");
+    // A container's paths are inside the container; only a mounted host path stays here.
+    expect(stdio("docker", ["run", "--rm", "-i", "--workdir", "/app", "ghcr.io/github/github-mcp-server"])).toEqual({ checked: true, lock: null });
+    expect(stdio("docker", ["run", "-i", "-w=/app", "img", "/app/server", "./run.sh"])?.fixed).toBeUndefined();
+    expect(stdio("docker", ["run", "-i", "-v", "/Users/me/data:/data", "img"])?.lock).toBe("Its command uses a file on this Mac");
+    expect(stdio("podman", ["run", "-i", "--volume=./data:/data", "img"])?.lock).toBe("Its command uses a file in this repository");
+    expect(stdio("docker", ["run", "-i", "--env-file", "/Users/me/.env", "img"])?.lock).toBe("Its command uses a file on this Mac");
     // A package name with a slash is not a file.
     expect(stdio("npx", ["-y", "@modelcontextprotocol/server-filesystem"])).toEqual({ checked: true, lock: null });
     expect(stdio("uvx", ["mcp-server-fetch"])?.fixed).toBeUndefined();

@@ -127,11 +127,13 @@ describe("the Add drawer", () => {
   });
 
   it.each([
-    ["local", "This computer", "Linear is already on This computer. Add your own copy anyway?"],
-    ["org", "Acme", "Acme already shares this server. Add your own copy anyway?"],
-  ])("asks once in the drawer when %s has the same address, and Add server adds anyway (D37, Q6 A)", async (view, viewLabel, warning) => {
+    ["local", "This computer", "Linear is already on This computer. Add your own copy anyway?", false],
+    ["org", "Acme", "Acme already shares this server. Add your own copy anyway?", false],
+    // Adding to a cloud target asks the same way, once.
+    ["org", "Acme", "Acme already shares this server. Add your own copy anyway?", true],
+  ])("asks once in the drawer when %s has the same address, and Add server adds anyway (D37, Q6 A; in cloud: %s)", async (view, viewLabel, warning, inCloud) => {
     const existing = { name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" };
-    await render(false, undefined, false, { findDuplicate: () => ({ view: view as "local" | "org", viewLabel, server: existing }) });
+    await render(false, undefined, false, { inCloud, findDuplicate: () => ({ view: view as "local" | "org", viewLabel, server: existing }) });
     await type(paste()!, "https://mcp.linear.app/mcp");
     await act(async () => paste()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     await act(async () => [...host.querySelector<HTMLElement>("[aria-label='Found']")!.querySelectorAll("button")].find((node) => node.textContent === "Add")!.click());

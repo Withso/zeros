@@ -280,10 +280,32 @@ const BROWSER_PACKAGE = /^(@playwright\/mcp|@modelcontextprotocol\/server-puppet
  * repository (Cust-MCP-Repos #2) or elsewhere on this Mac. */
 export function commandArgsStayHere(server: RawServer): string | null {
   const args = (Array.isArray(server.args) ? server.args : []).filter((arg): arg is string => typeof arg === "string").map((arg) => arg.trim());
-  if (args.some((arg) => BROWSER_PACKAGE.test(arg))) return "Its command needs a browser on this computer";
-  if (args.some((arg) => /^\.\.?[\\/]/.test(arg))) return "Its command uses a file in this repository";
-  if (args.some((arg) => /^(~[\\/]|\/|[A-Za-z]:[\\/])/.test(arg))) return "Its command uses a file on this Mac";
+  // `--package=<name>` names the package as `--package <name>` does.
+  if (args.some((arg) => BROWSER_PACKAGE.test(arg.replace(/^--(?:package|from)=/, "")))) return "Its command needs a browser on this computer";
+  const paths = containerRuntime(asString(server.command)) ? containerHostPaths(args) : args;
+  if (paths.some((arg) => /^\.\.?[\\/]/.test(arg))) return "Its command uses a file in this repository";
+  if (paths.some((arg) => /^(~[\\/]|\/|[A-Za-z]:[\\/])/.test(arg))) return "Its command uses a file on this Mac";
   return null;
+}
+
+const containerRuntime = (command: string) => /^(?:docker|podman)(?:\.exe)?$/i.test(command.trim().split(/[\\/]/).pop() ?? "");
+/** Container options whose value is a path on the host, not in the container. */
+const CONTAINER_HOST_PATH_FLAGS = new Set(["-v", "--volume", "--env-file"]);
+
+/** The host paths a container command uses: a mount's source and an env
+ * file. Every other path (`--workdir /app`, the image's own arguments) is
+ * inside the container. */
+function containerHostPaths(args: readonly string[]): string[] {
+  const paths: string[] = [];
+  args.forEach((arg, index) => {
+    const inline = /^(--volume|--env-file|-v)=(.*)$/.exec(arg);
+    const value = inline ? inline[2]! : index > 0 && CONTAINER_HOST_PATH_FLAGS.has(args[index - 1]!) ? arg : null;
+    if (value === null) return;
+    const flag = inline ? inline[1]! : args[index - 1]!;
+    // A volume is source:target[:options] (a Windows drive's colon kept); an env file is the whole value.
+    paths.push(flag === "--env-file" ? value : value.split(/:(?!\\)/)[0]!);
+  });
+  return paths;
 }
 
 /** The "This computer only" choice for a server, or null where it doesn't
