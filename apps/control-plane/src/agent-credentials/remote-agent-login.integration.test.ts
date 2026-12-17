@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import pg from "pg";
 import { Hono } from "hono";
+import { createRemoteProviderRoutes } from "./remote-provider.js";
 import { createRemoteAgentRoutes } from "./remote-agent-routes.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
@@ -56,6 +57,60 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     }
     return { deps, owner, approval, privateKey, scope, run, service, material, input, approve, request, advance: () => { now += 300_000; } };
   }
+
+  it.each(["claude", "codex"] as const)("runs only an explicitly approved %s API key through the signed route", async provider => {
+    const w = await setup(provider);
+    const upstream = vi.fn(async (request: Request) => {
+      const key = provider === "claude" ? request.headers.get("x-api-key") : request.headers.get("authorization")?.slice(7);
+      if (key !== w.material.apiKey) throw new Error("Unexpected credential");
+      const body = await request.json() as { model: string };
+      return Response.json(provider === "claude" ? {
+        type: "message", role: "assistant", model: body.model, stop_reason: "end_turn", content: [{ type: "text", text: "5" }],
+      } : {
+        status: "completed", model: body.model,
+        output: [{ type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text: "5" }] }],
+      });
+    });
+    const service = () => createRemoteProviderRoutes({ pool, keys, send: upstream });
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", w.owner as never); await next(); });
+    app.route("/", service().owner);
+    const post = (target: Hono, path: string, body: unknown) => target.request("/v1/remote-agent/" + path, {
+      method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" },
+    });
+    expect((await post(app, "approve", w.approval)).status).toBe(403);
+    const fixture = (await w.approve())!;
+    expect((await post(service().host, "turn", w.request(fixture.id))).status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+    const issued = await post(app, "approve", { ...w.approval, consent: "remote-provider-text" });
+    expect(issued.status).toBe(200);
+    const grant = await issued.json() as { id: string; consentId: string };
+    const signed = w.request(grant.id);
+    const tooLong = w.request(grant.id, { prompt: "中".repeat(1500) });
+    expect((await post(service().host, "turn", tooLong)).ok).toBe(false);
+    const budget = await withSystemTx(pool, tx => tx.query("SELECT remaining FROM remote_agent_consents WHERE grant_id=$1", [grant.id]));
+    expect(budget.rows[0].remaining).toBe(4);
+    const reply = await post(service().host, "turn", signed);
+    expect(await reply.json()).toEqual({ ok: true, text: "5" });
+    expect((await post(service().host, "turn", signed)).status).toBe(403);
+    expect((await post(app, "revoke", { consentId: grant.consentId })).ok).toBe(true);
+    expect((await post(service().host, "turn", w.request(grant.id))).status).toBe(403);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not issue a paid model grant for an SDK-only login", async () => {
+    const w = await setup("cursor");
+    const send = vi.fn();
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", w.owner as never); await next(); });
+    app.route("/", createRemoteProviderRoutes({ pool, keys, send }).owner);
+    const response = await app.request("/v1/remote-agent/approve", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...w.approval, consent: "remote-provider-text" }),
+    });
+    expect(response.status).toBe(403);
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it("separates the owner API from signed host traffic and denies unsigned and changed requests", async () => {
     const w = await setup();

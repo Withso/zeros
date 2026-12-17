@@ -21,7 +21,7 @@ const scope = z.strictObject({
   repositoryId: z.string().min(1).max(256), provider: CloudV2AgentSchema, model: z.string().min(1).max(256),
 });
 const approval = scope.extend({
-  consent: z.literal("remote-text"), remember: z.boolean().optional(), organizationId: id, hostKey: encoded(32),
+  consent: z.enum(["remote-text", "remote-provider-text"]), remember: z.boolean().optional(), organizationId: id, hostKey: encoded(32),
   credentialId: id, credentialRevision: revision, connectionRevision: revision,
 });
 const text = z.string().min(1).max(100_000).refine(s => Buffer.byteLength(s) <= 100_000 && !!s.trim());
@@ -34,6 +34,11 @@ export type Dependencies = {
   pool: pg.Pool;
   keys: CloudAgentCredentialKeys;
   now?: () => number;
+  /** Live model use requires a separate approval even for an otherwise identical fixture grant. */
+  provider?: {
+    supports(kind: CloudAgentCredentialMaterial["kind"], model: string): boolean;
+    maxPromptBytes: number;
+  };
   /** Trusted control-plane provider only. Never a host-supplied endpoint or callback. */
   run(input: { material: CloudAgentCredentialMaterial; model: string; prompt: string; signal: AbortSignal }): Promise<string>;
 };
@@ -106,6 +111,7 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
   const parsed = approval.safeParse(input);
   if (!parsed.success) return null;
   const a = parsed.data;
+  if (a.consent !== (deps.provider ? "remote-provider-text" : "remote-text")) return null;
   if (renew && !a.remember) return null;
   const { id: userId, accountRevision, identity: { subject, provider }, authentication: { sessionId, tokenExpiresAt } } = owner;
   if (provider !== "workos" || !sessionId || !tokenExpiresAt || !cloudAgentModels(a.provider).includes(a.model)) return null;
@@ -129,9 +135,9 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
   const check = ({ expected, open = false, issuing = false, spent }: {
     expected?: ExecutionPayer | undefined; open?: boolean; issuing?: boolean; spent?: string;
   }) => withSystemTx(deps.pool, async tx => {
-    const row = (await tx.query<ExecutionPayer & { models: string[]; all_models: boolean }>(`
+    const row = (await tx.query<ExecutionPayer & { kind: CloudAgentCredentialMaterial["kind"]; models: string[]; all_models: boolean }>(`
       SELECT u.id AS "userId", u.auth_revision::text AS "accountRevision", m.authorization_revision::text AS "memberRevision",
-        m.created_at::text AS "memberCreatedAt", c.models, c.all_models
+        m.created_at::text AS "memberCreatedAt", k.kind, c.models, c.all_models
       FROM organization_members m
       JOIN organizations o ON o.id=m.org_id AND o.deleted_at IS NULL AND cloud_organization_enabled(o)
       JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
@@ -151,7 +157,8 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
         AND (v.material_expires_at IS NULL OR v.material_expires_at>clock_timestamp()+interval '60 seconds')`,
     [a.organizationId, userId, sessionId, accountRevision, a.provider, a.credentialId, a.credentialRevision, a.connectionRevision, subject,
       tokenExpiresAt, issuing ? null : consentId, grantId, spent ?? null, new Date(expiresAt)])).rows[0];
-    if (!row || !cloudAgentModelAllowed(a.provider, a.model, row.models, row.all_models)) return null;
+    if (!row || (deps.provider && !deps.provider.supports(row.kind, a.model)) ||
+        !cloudAgentModelAllowed(a.provider, a.model, row.models, row.all_models)) return null;
     const selection = {
       version: 2, source: "personal", payer: expected ?? row, credentialId: a.credentialId,
       credentialRevision: String(a.credentialRevision), connectionRevision: String(a.connectionRevision),
@@ -192,6 +199,7 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
       try {
         const t = turn.parse(value);
         if (!live() || t.grantId !== grantId || signal?.aborted ||
+            (deps.provider && Buffer.byteLength(t.prompt) > deps.provider.maxPromptBytes) ||
             scope.keyof().options.some(k => t[k] !== a[k]) ||
             !verify(null, signedBytes(t), key, Buffer.from(t.signature, "base64url"))) return { ok: false };
         // Commit the spend before provider I/O, even if the reply or this process is lost.
