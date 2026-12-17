@@ -694,6 +694,78 @@ export function mcpServerIdsExcludedInRepo(repoId: string): string[] {
   ).map((row) => row.server_id);
 }
 
+// ── Last connection checks (v55) ────────────────────────────────────────────
+
+export type McpCheckStage = "validation" | "transport" | "initialize" | "tools";
+/** A server's last connection check as Customize lists it; the tool names stay in memory. */
+export interface McpServerCheck {
+  status: "connected" | "needs-auth" | "failed";
+  toolCount?: number;
+  failedStage?: McpCheckStage;
+  /** UTC, as zeros.db keeps it. */
+  checkedAt: string;
+}
+
+type ConnectionFields = Pick<McpServerRecord, "transport" | "url" | "headers" | "auth" | "headerName" | "headerNames" | "oauthClientId" | "oauthScopes" | "oauthClientMode">;
+
+function sortedKeys(value: Record<string, string> | null | undefined): [string, string][] | null {
+  return value ? Object.entries(value).sort(([a], [b]) => a.localeCompare(b)) : null;
+}
+
+/** What a connection check depends on: the address and how the server signs in. */
+export function mcpServerConnection(server: ConnectionFields): string {
+  return JSON.stringify([
+    server.transport, server.url, server.auth, sortedKeys(server.headers), server.headerName ?? null,
+    server.headerNames ?? null, server.oauthClientId ?? null, server.oauthScopes ?? null, server.oauthClientMode ?? null,
+  ]);
+}
+
+export function recordMcpServerCheck(serverId: string, connection: string, check: Omit<McpServerCheck, "checkedAt">): void {
+  openZerosDb()
+    .prepare(
+      `INSERT INTO mcp_server_checks (server_id, connection, status, tool_count, failed_stage, checked_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(server_id) DO UPDATE SET connection = excluded.connection, status = excluded.status,
+         tool_count = excluded.tool_count, failed_stage = excluded.failed_stage, checked_at = excluded.checked_at`,
+    )
+    .run(serverId, connection, check.status, check.toolCount ?? null, check.failedStage ?? null);
+}
+
+export function clearMcpServerCheck(serverId: string): void {
+  openZerosDb().prepare("DELETE FROM mcp_server_checks WHERE server_id = ?").run(serverId);
+}
+
+/** Each server's last check, only while it still has the connection that was checked. */
+export function mcpServerChecks(servers: readonly McpServerRecord[]): Map<string, McpServerCheck> {
+  const checks = new Map<string, McpServerCheck>();
+  if (!servers.length) return checks;
+  const rows = openZerosDb()
+    .prepare(
+      `SELECT server_id, connection, status, tool_count, failed_stage, checked_at FROM mcp_server_checks
+        WHERE server_id IN (${servers.map(() => "?").join(", ")})`,
+    )
+    .all(...servers.map((server) => server.id)) as {
+    server_id: string;
+    connection: string;
+    status: McpServerCheck["status"];
+    tool_count: number | null;
+    failed_stage: McpCheckStage | null;
+    checked_at: string;
+  }[];
+  const byId = new Map(servers.map((server) => [server.id, server]));
+  for (const row of rows) {
+    const server = byId.get(row.server_id);
+    if (!server || row.connection !== mcpServerConnection(server)) continue;
+    checks.set(row.server_id, {
+      status: row.status,
+      ...(row.tool_count !== null ? { toolCount: row.tool_count } : {}),
+      ...(row.failed_stage !== null ? { failedStage: row.failed_stage } : {}),
+      checkedAt: row.checked_at,
+    });
+  }
+  return checks;
+}
+
 // ── Chat notices ────────────────────────────────────────────────────────────
 
 export interface McpChatNotice {

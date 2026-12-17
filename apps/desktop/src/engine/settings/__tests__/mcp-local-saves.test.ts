@@ -27,6 +27,7 @@ import {
   moveStoredMcpServerToCloud,
   mcpMoveToCloudInputSchema,
   purgeExpiredMcpServers,
+  recordStoredMcpCheck,
   restoreStoredMcpServer,
   saveMcpServer,
   setStoredMcpUsedIn,
@@ -984,5 +985,57 @@ describe("a This computer server's accounts with the local store active (Cust-MC
     await saveMcpServer({ layer: "user", previous: saved, server: saved, secrets: { headers: { "X-Fake": NEW_VALUE } } }, writers());
     expect(vault.readEntry(mcpAccountKey(first!.id))?.headers).toEqual({ "X-Fake": NEW_VALUE });
     expect(vault.readEntry(mcpAccountKey(second))).toMatchObject({ headers: { "X-Fake": NEW_VALUE }, tokens: TOKENS });
+  });
+});
+
+describe("a This computer server's last connection check (zeros.db)", () => {
+  const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+  const NEEDS_SIGN_IN = { status: "needs-auth" as const, stages: [
+    { stage: "validation" as const, status: "passed" as const }, { stage: "transport" as const, status: "passed" as const },
+    { stage: "initialize" as const, status: "needs-auth" as const }] };
+  const lastChecks = (repoRoot?: string) => withStoredMcpServers(opSettingsRead(repoRoot ? "repo-local" : "user", repoRoot), repoRoot).mcpServersLastCheck;
+
+  it("keeps the saved server's last check beside the layer, so it reads the same after a restart", () => {
+    expect(lastChecks()).toEqual({});
+    expect(recordStoredMcpCheck(entry("tracker"), {}, undefined, NEEDS_SIGN_IN)).toBe(true);
+    expect(lastChecks()).toEqual({ tracker: { status: "needs-auth", checkedAt: expect.stringMatching(AT) } });
+    recordStoredMcpCheck(entry("tracker"), {}, undefined, { status: "failed", stages: [{ stage: "validation", status: "passed" }, { stage: "transport", status: "failed" }] });
+    expect(lastChecks()).toEqual({ tracker: { status: "failed", failedStage: "transport", checkedAt: expect.stringMatching(AT) } });
+    // The tool names stay in memory; the count is enough for the list.
+    recordStoredMcpCheck(entry("tracker"), {}, undefined, { status: "connected", stages: [], toolCount: 2, tools: ["read", "write"] });
+    expect(lastChecks()).toEqual({ tracker: { status: "connected", toolCount: 2, checkedAt: expect.stringMatching(AT) } });
+  });
+
+  it("records only a saved definition, checked with its saved secrets", () => {
+    const tracker = entry("tracker");
+    expect(recordStoredMcpCheck({ ...tracker, url: "https://other.example.test/tracker" }, {}, undefined, NEEDS_SIGN_IN)).toBe(false);
+    expect(recordStoredMcpCheck({ ...tracker, auth: "oauth" }, {}, undefined, NEEDS_SIGN_IN)).toBe(false);
+    expect(recordStoredMcpCheck({ name: "tracker", transport: "http", url: "https://user.example.test/tracker" }, {}, undefined, NEEDS_SIGN_IN)).toBe(false);
+    expect(recordStoredMcpCheck(tracker, { headers: { "X-Fake": NEW_VALUE } }, undefined, NEEDS_SIGN_IN)).toBe(false);
+    // Another repository's layer, or a command server (never checked), records nothing either.
+    expect(recordStoredMcpCheck(tracker, {}, app, NEEDS_SIGN_IN)).toBe(false);
+    expect(recordStoredMcpCheck(entry("files"), {}, undefined, NEEDS_SIGN_IN)).toBe(false);
+    expect(lastChecks()).toEqual({});
+  });
+
+  it("forgets the check once the address or sign-in changes, and keeps it through other edits", async () => {
+    recordStoredMcpCheck(entry("tracker"), {}, undefined, NEEDS_SIGN_IN);
+    await saveMcpServer({ layer: "user", previous: entry("tracker"), server: { ...entry("tracker"), enabled: false } }, writers());
+    expect(lastChecks()).toEqual({ tracker: expect.objectContaining({ status: "needs-auth" }) });
+    // Sign in switches it to sign-in: the old answer no longer applies, now or if it switches back.
+    const result = await saveMcpServer({ layer: "user", previous: entry("tracker"), server: { ...entry("tracker"), enabled: true, auth: "oauth" } }, writers());
+    expect(result.mcpServersLastCheck).toEqual({});
+    expect(lastChecks()).toEqual({});
+    await saveMcpServer({ layer: "user", previous: entry("tracker"), server: { ...entry("tracker"), auth: undefined } }, writers());
+    expect(lastChecks()).toEqual({});
+  });
+
+  it("keeps a repository server's check in that repository's layer", async () => {
+    await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server: { name: "flora", transport: "http", url: "https://flora.example.test/mcp" } }, writers());
+    const flora = (withStoredMcpServers(opSettingsRead("repo-local", app), app).doc.mcp as { servers: Array<Record<string, unknown>> }).servers[0]!;
+    expect(recordStoredMcpCheck(flora, {}, undefined, NEEDS_SIGN_IN)).toBe(false);
+    expect(recordStoredMcpCheck(flora, {}, app, NEEDS_SIGN_IN)).toBe(true);
+    expect(lastChecks(app)).toEqual({ flora: { status: "needs-auth", checkedAt: expect.stringMatching(AT) } });
+    expect(lastChecks()).toEqual({});
   });
 });

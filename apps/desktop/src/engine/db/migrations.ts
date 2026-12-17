@@ -1969,6 +1969,24 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 55,
+  name: "mcp: the last connection check of each This computer server",
+  up: `
+    -- The last check of a saved server, so Customize shows it after a restart.
+    -- connection is the checked address and sign-in: a save that changes them
+    -- deletes the row, and a read ignores a row that no longer matches.
+    CREATE TABLE mcp_server_checks (
+      server_id    TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,
+      connection   TEXT NOT NULL,
+      status       TEXT NOT NULL CHECK (status IN ('connected', 'needs-auth', 'failed')),
+      tool_count   INTEGER CHECK (tool_count IS NULL OR tool_count >= 0),
+      failed_stage TEXT CHECK (failed_stage IS NULL OR failed_stage IN ('validation', 'transport', 'initialize', 'tools')),
+      checked_at   TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `,
+});
+
 /** Run all pending migrations in order, each in its own transaction. Idempotent
  *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/

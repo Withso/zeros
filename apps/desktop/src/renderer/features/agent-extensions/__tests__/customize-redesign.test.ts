@@ -25,6 +25,8 @@ const fixture = vi.hoisted(() => {
     workspaceOp: vi.fn(),
     auth: { status: "unauthenticated", startBrowserSignIn: vi.fn(async () => ({ ok: true })) },
     inLocalStore: false,
+    lastCheck: null as Record<string, unknown> | null,
+    refreshLayer: vi.fn(),
     toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
     settingsRead: vi.fn(async () => ({ layer: "user", path: "/settings.toml", doc: {}, exists: true })),
     gatewayStatus: vi.fn(async (): Promise<unknown> => ({ running: true, error: null, servers: [] })),
@@ -49,7 +51,8 @@ vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
 }));
 vi.mock("../../settings/use-settings", async (original) => ({
   ...await original<typeof import("../../settings/use-settings")>(),
-  useSettingsLayer: () => ({ layer: { doc: fixture.doc, ...(fixture.inLocalStore ? { mcpServersInLocalStore: true } : {}) }, loading: false, error: null }),
+  useSettingsLayer: () => ({ layer: { doc: fixture.doc, ...(fixture.inLocalStore ? { mcpServersInLocalStore: true } : {}),
+    ...(fixture.lastCheck ? { mcpServersLastCheck: fixture.lastCheck } : {}) }, loading: false, error: null, refresh: fixture.refreshLayer }),
 }));
 vi.mock("../../../platform/native-app-artwork", async (original) => ({
   ...await original<object>(),
@@ -98,6 +101,9 @@ beforeEach(() => {
   fixture.resolveComposed.mockReset();
   fixture.workspaceOp.mockReset();
   fixture.inLocalStore = false;
+  fixture.lastCheck = null;
+  fixture.refreshLayer.mockReset();
+  fixture.authorize.mockClear();
   fixture.toast.mockReset(); fixture.toast.success.mockReset(); fixture.toast.error.mockReset();
   fixture.settingsRead.mockClear();
   fixture.gatewayStatus.mockReset();
@@ -386,6 +392,59 @@ describe("the Customize redesign", () => {
     expect(Object.keys(probe[2] as object).sort()).toEqual(["requestId", "secrets", "server"]);
     expect(dialog()!.textContent).toContain("2 tools");
     expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["Read file", "Write fil"]);
+  });
+
+  // Arun, 17 Dec: FLORA said "Sign-in needed" after Check connection, with no way to sign in.
+  const FLORA = { credential_id: "flora-id", name: "FLORA", transport: "http", url: "https://agents.flora.ai/mcp" };
+  const saveSwitchesToSignIn = () => fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string, params: { server?: Record<string, unknown> }) => {
+    if (op === "mcp.probe") return { status: "needs-auth", stages: [{ stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "needs-auth" }] };
+    if (op === "mcp.saveServer") {
+      fixture.doc = { mcp: { servers: [params.server] } };
+      fixture.lastCheck = null;
+      return { path: "/settings.toml", doc: fixture.doc };
+    }
+    return {};
+  });
+
+  it("signs in a This computer server whose check says it needs sign-in, switching it to sign-in first", async () => {
+    fixture.inLocalStore = true;
+    fixture.doc = { mcp: { servers: [FLORA] } };
+    saveSwitchesToSignIn();
+    await render();
+    await act(async () => rowButton("FLORA")!.click());
+    await act(async () => [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Check connection")!.click());
+    await flush();
+    // The check is kept by the engine: the list reads it again.
+    expect(fixture.refreshLayer).toHaveBeenCalled();
+    const status = drawerSection(dialog()!, "Status")!;
+    expect(status.textContent).toContain("Sign-in needed");
+    await act(async () => [...status.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!.click());
+    await flush();
+    const save = fixture.workspaceOp.mock.calls.find(([, op]) => op === "mcp.saveServer")!;
+    expect(save[2]).toMatchObject({ layer: "user", previous: FLORA, server: { ...FLORA, auth: "oauth" } });
+    expect(fixture.toast.success).not.toHaveBeenCalledWith("MCP server saved");
+    await render();
+    expect(fixture.authorize).toHaveBeenCalledWith(fixture.bridge, "FLORA", undefined, undefined);
+  });
+
+  it("shows a This computer server's last check after a restart, with Sign in on its row", async () => {
+    fixture.inLocalStore = true;
+    fixture.doc = { mcp: { servers: [FLORA] } };
+    fixture.lastCheck = { flora: { status: "needs-auth", checkedAt: "2026-12-17T05:00:00Z" } };
+    saveSwitchesToSignIn();
+    await render();
+    expect(rowButton("FLORA")!.textContent).toContain("Sign-in needed");
+    expect(fixture.workspaceOp.mock.calls.some(([, op]) => op === "mcp.probe")).toBe(false);
+    await act(async () => rowButton("FLORA")!.click());
+    expect(dialog()!.querySelector("[data-mcp-status]")!.textContent).toBe("Not signed in");
+    const rowEnd = rowButton("FLORA")!.parentElement!;
+    await act(async () => [...rowEnd.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!.click());
+    await flush();
+    expect(fixture.workspaceOp.mock.calls.find(([, op]) => op === "mcp.saveServer")![2]).toMatchObject({ server: { ...FLORA, auth: "oauth" } });
+    await render();
+    expect(fixture.authorize).toHaveBeenCalledWith(fixture.bridge, "FLORA", undefined, undefined);
+    // Signed in, the old answer is gone: the gateway reports it from now on.
+    expect(rowButton("FLORA")!.textContent).not.toContain("Sign-in needed");
   });
 
   it("drops a check reply that arrives after the engine connection changed", async () => {
