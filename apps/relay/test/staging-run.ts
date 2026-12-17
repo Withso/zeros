@@ -134,7 +134,16 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
         ),
       });
     const close = () => post("/close", String(index), slot);
-    const remove = () => post("/remove", String(index), slot);
+    const remove = async () => {
+      const attempt = () => post("/remove", String(index), slot);
+      const response = await attempt();
+      // The original slot fences this retry against a replacement. Never
+      // treat a conflict as evidence that the first request succeeded.
+      if (response.status !== 503) return response;
+      await response.body?.cancel();
+      await delay(500);
+      return attempt();
+    };
     const counters = async () => {
       const res = await post("/counters", String(index), slot);
       if (!res.ok) throw Error("meter unavailable");

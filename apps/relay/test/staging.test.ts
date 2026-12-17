@@ -347,3 +347,28 @@ it("stops idle sockets only after a signed pause and only for the current slot",
     await slot.remove();
   }
 }, 15000);
+
+it("retries a transient cleanup failure only with the original slot", async () => {
+  const run = await testStage(provision());
+  const old = await run.reserve(1);
+  expect((await old.register()).status).toBe(201);
+  const real = globalThis.fetch;
+  const seen: Array<string | null> = [];
+  const spy = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/remove")) {
+        seen.push(new Headers(init?.headers).get("x-argument"));
+        if (seen.length === 1) return new Response(null, { status: 503 });
+      }
+      return real(url, init);
+    });
+  onTestFinished(() => spy.mockRestore());
+  expect((await old.remove()).status).toBe(204);
+  expect(seen).toEqual([old.slot, old.slot]);
+  const replacement = await run.reserve(1);
+  expect((await replacement.register()).status).toBe(201);
+  expect((await old.remove()).status).toBe(409);
+  expect(seen.length).toBe(3);
+  expect((await replacement.remove()).status).toBe(204);
+});
