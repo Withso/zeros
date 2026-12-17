@@ -14,7 +14,7 @@
 // focus and on DB_CHANGED(settings), as the legacy page does.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Book, Lock, Plus } from "lucide-react";
+import { Book, Lock, Plus, RefreshCw } from "lucide-react";
 import {
   extensionProviders,
   type ExtensionEntry,
@@ -350,7 +350,7 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
     : undefined;
 
   // ── The list (Set-Prop-customize-skills, Cust-Skills-States) ──
-  const renderRow = (row: SkillRow, trailing?: ReactNode) => {
+  const renderRow = (row: SkillRow, trailing?: ReactNode, dimmed = false) => {
     const selected = (openRow ?? gone)?.key === row.key;
     return (
       <div key={row.key} className="flex items-center gap-4">
@@ -369,9 +369,9 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
             if (moveFocus(listRef.current, event.currentTarget, event.key)) event.preventDefault();
           }}
         >
-          <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md"><Book className="size-3.5" /></span>
+          <span aria-hidden="true" className={cn("bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md", dimmed && "opacity-50")}><Book className="size-3.5" /></span>
           <span className="flex min-w-0 flex-1 flex-col gap-px">
-            <span className="text-fg1 truncate text-xs leading-4.5">{row.entry.name}</span>
+            <span data-skill-name="" className={cn("truncate text-xs leading-4.5", dimmed ? "text-fg3" : "text-fg1")}>{row.entry.name}</span>
             <span className={cn("truncate text-3xxs leading-4", row.attention ? "text-yellow-text" : "text-fg3")}>{skillRowLine(row)}</span>
           </span>
         </ListRow>
@@ -401,7 +401,8 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
   const offline = !connected || !isLocal;
   const empty = !loading && !offline && !!read.data && lists.mine.length === 0 && lists.attention.length === 0;
   const newSkill = (inline: boolean) => (
-    <Button ref={newButton} variant={inline ? "secondary" : "primary"} size={inline ? "compact" : "standard"} className="shrink-0" disabled={busy || offline} onClick={openNew}>
+    // Offline keeps New skill: the draft waits for the engine (Cust-Skills-States #2).
+    <Button ref={newButton} variant={inline ? "secondary" : "primary"} size={inline ? "compact" : "standard"} className="shrink-0" disabled={busy} onClick={openNew}>
       <Plus aria-hidden="true" />New skill
     </Button>
   );
@@ -425,7 +426,7 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
       <ListSection title="Yours" aria-label="Your skills" aria-busy={loading || undefined}>
         {offline ? (
           // Inside the section, with Retry (Cust-Skills-States #2).
-          <MessageRow tone="warning" flush actions={<Button variant="ghost" size="compact" onClick={read.refresh}>Retry</Button>}>
+          <MessageRow tone="warning" flush actions={<Button variant="secondary" size="compact" onClick={read.refresh}><RefreshCw aria-hidden="true" />Retry</Button>}>
             Can’t reach the engine on this computer
           </MessageRow>
         ) : null}
@@ -442,7 +443,7 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
           </div>
         ) : lists.mine.length === 0 && lists.attention.length > 0 ? (
           <p className="text-fg3 m-0 flex min-h-12 items-center text-xs leading-4.5" data-customize-empty="">Nothing else here.</p>
-        ) : lists.mine.map((row) => renderRow(row, mineMark(row)))}
+        ) : lists.mine.map((row) => renderRow(row, mineMark(row), offline))}
       </ListSection>
       {lists.other.length ? (
         <ListSection title="Also on this computer" meta="Read-only">{lists.other.map((row) => renderRow(row, readOnlyMark(row)))}</ListSection>

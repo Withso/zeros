@@ -17,6 +17,8 @@ export interface SettingsNoticeToast {
   description?: string;
   /** Absent for a notice that only informs; its toast is dismissed with ×. */
   actionLabel?: string;
+  /** "success": something already done, shown with the success check (Cust-MCP-Page-states #5). */
+  tone?: "success";
 }
 
 function fileName(file: string): string {
@@ -50,7 +52,7 @@ export function settingsNoticeToast(notice: SettingsNoticeWire): SettingsNoticeT
   if (notice.kind === "mcp-servers-moved") {
     const count = notice.count ?? 0;
     if (count <= 0) return null;
-    return { title: `Moved ${count} ${count === 1 ? "server" : "servers"} from settings.toml to This computer` };
+    return { title: `Moved ${count} ${count === 1 ? "server" : "servers"} from settings.toml to This computer`, tone: "success" };
   }
   if (notice.kind === "mcp-worktree-choices") {
     const servers = notice.servers ?? [];
@@ -145,12 +147,14 @@ export function startSettingsNoticesSync(bridge: RuntimeClient, deps: SettingsNo
               void deps.reveal(notice.file).catch((error: unknown) =>
                 deps.toast.error("Couldn’t show the file", { description: errorText(error, notice.fileLabel) }),
               );
-    deps.toast(copy.title, {
+    const options = {
       id: `settings-notice-${notice.id}`,
       ...(copy.description ? { description: copy.description } : {}),
       duration: Infinity,
       ...(copy.actionLabel ? { action: { label: copy.actionLabel, onClick } } : {}),
-    });
+    };
+    if (copy.tone === "success") deps.toast.success(copy.title, options);
+    else deps.toast(copy.title, options);
   };
 
   const refresh = () => {

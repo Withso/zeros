@@ -28,6 +28,7 @@ import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { Switch } from "../../../shared/ui/primitives/switch";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { NoticeCard } from "./notice-card";
 import {
   frontMatter, homeRelative, skillDraftError, skillMetadata, toggleUsedIn, usedInChoices, usedInLabel,
   type SkillFact, type SkillField, type SkillRepository, type SkillRow,
@@ -378,15 +379,13 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
               <SkillProblem tone={invalid ? "error" : "warning"} title={problemTitle} detail={problemDetail}
                 code={invalid ? null : frontMatter(live?.body)} reload={reloadButton} />
             ) : null}
-            {notice === "changed" ? (
+            {notice === "changed" && conflict && live ? (
               // Cust-Skills-States #3: your edit stays until Reload takes the file's.
-              <MessageRow tone={conflict ? "warning" : "neutral"} role="status" flush
-                actions={conflict && live ? (
-                  <Button variant="ghost" size="compact" disabled={saving} onClick={() => { adopt(live); setNotice(null); }}>
-                    <RefreshCw aria-hidden="true" />Reload
-                  </Button>
-                ) : undefined}>
-                {!live ? "Removed on disk" : conflict ? "This file changed on disk. Your edit is kept." : "Changed on disk"}
+              <NoticeCard tone="warning" role="status" data-skill-changed="" title="This file changed on disk. Your edit is kept."
+                action={<Button variant="secondary" size="compact" disabled={saving} onClick={() => { adopt(live); setNotice(null); }}>Reload</Button>} />
+            ) : notice === "changed" ? (
+              <MessageRow tone={conflict ? "warning" : "neutral"} role="status" flush>
+                {!live ? "Removed on disk" : "Changed on disk"}
               </MessageRow>
             ) : notice === "current" ? (
               <p className="text-fg3 m-0 text-3xxs leading-4" role="status">Up to date</p>
