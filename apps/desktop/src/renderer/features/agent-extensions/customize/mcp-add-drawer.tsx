@@ -69,7 +69,8 @@ export function sharedServerName(draft: Pick<Draft, "transport" | "url" | "comma
   // A name the save accepts (draftError): no control characters, at most
   // 128 characters with its number, and never the gateway's reserved name.
   base = [...base].filter((char) => char.charCodeAt(0) > 31 && char.charCodeAt(0) !== 127).join("").trim() || "server";
-  const named = (suffix: string) => `${base.slice(0, SHARED_NAME_MAX - suffix.length)}${suffix}`;
+  // Each cut is trimmed as the save trims it, before it's checked.
+  const named = (suffix: string) => `${base.slice(0, SHARED_NAME_MAX - suffix.length).trimEnd()}${suffix}`;
   const unavailable = (name: string) => taken.has(name) || name === RESERVED_SERVER_NAME;
   if (!unavailable(named(""))) return named("");
   let number = 2;

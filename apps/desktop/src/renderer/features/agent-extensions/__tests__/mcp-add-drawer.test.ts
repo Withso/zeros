@@ -349,5 +349,9 @@ describe("a shared server's name (Cust-MCP-Edit-flows #2)", () => {
     const second = sharedServerName(draft({ transport: "stdio", command: `/bin/${long}` }), new Set([first]));
     expect(second).toBe(`${"a".repeat(126)}-2`);
     expect(valid(second)).toBeNull();
+    // A cut that ends in spaces is trimmed before it's checked, as the save trims it.
+    const spaced = sharedServerName(draft({ transport: "stdio", command: `/bin/zeros-gateway${" ".repeat(115)}x` }), new Set());
+    expect(spaced).toBe("zeros-gateway-2");
+    expect(valid(spaced)).toBeNull();
   });
 });
