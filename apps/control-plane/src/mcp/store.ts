@@ -4,13 +4,13 @@ import { z } from "zod";
 import { HttpError, roleAtLeast, type OrganizationRole } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
-import { McpUuidSchema, type RuntimeMcpServer } from "../cloud/contract.js";
+import { McpToolPermissionsSchema, McpUuidSchema, type McpToolPermissions, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
 import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
-  assertMcpCommandRunsInCloud, materializeMcp, mcpBothRunNames, mcpOffByCopy, mcpOrganizationNameSuffix, MCP_ORGANIZATION_NAME_SUFFIX, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
+  assertMcpCommandRunsInCloud, materializeMcp, memberToolPermissionsFrom, mcpBothRunNames, mcpOffByCopy, mcpOrganizationNameSuffix, MCP_ORGANIZATION_NAME_SUFFIX, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
 export interface McpRow {
@@ -27,6 +27,8 @@ export interface McpRow {
   sign_in_reason?: McpSignInReason | null;
   /** Resolve only: the caller's choices for the repository resolved. */
   turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null; default_account_id?: string | null; required?: boolean;
+  /** Resolve only: the caller's own stricter tool rules for an organization server (U9). */
+  member_tool_rules?: unknown;
 }
 /** A person as the drawer names them: `you`, or their display name (null
  * when they have none or deleted their account). Never an email. */
@@ -58,6 +60,10 @@ export interface McpExtension {
   accounts: McpAccount[];
   /** Ignored by clients in the field like `accounts`. See McpChoices. */
   use: McpChoices["use"]; required: McpChoices["required"]; usedIn: McpChoices["usedIn"]; accountRepositories: McpChoices["accountRepositories"];
+  /** U9, organization-shared servers only: the caller's own stricter tool
+   * rules, null when they have none. Its presence tells a client this
+   * control plane keeps them. Clients in the field ignore it. */
+  memberToolPermissions?: McpToolPermissions | null;
 }
 /** Every runtime server carries `tool_permissions`, and by default its
  * `disabled_tools` also lists Ask, so a worker that reads only that list
@@ -144,7 +150,8 @@ const connectionOf = (config: McpConfig) => config.transport === "stdio" ? JSON.
   : JSON.stringify([config.transport, config.url, config.auth ?? null, config.header_name ?? null, config.header_names ?? null,
     Object.entries(config.headers ?? {}).sort(), Object.entries(config.env ?? {}).sort(), oauthClientMode(config), config.oauth_client_id ?? null, config.oauth_scopes ?? null]);
 /** `oauth.status` is the Default account's; without accounts, the member's one grant. */
-const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts: McpAccount[], choices: McpChoices): McpExtension => {
+const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts: McpAccount[], choices: McpChoices,
+  memberRules: ReadonlyMap<string, McpToolPermissions> = new Map()): McpExtension => {
   const fallback = accounts.find(account => account.isDefault);
   return {
     id: row.id, kind: row.kind, owner: row.owner_user_id ? "user" : "organization", repository: row.repository,
@@ -157,6 +164,7 @@ const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts
     createdAt: row.created_at.toISOString(),
     createdBy: authorOf(row) ? { you: authorOf(row) === userId, name: row.created_by_name ?? null } : null,
     lastCheck: lastCheckOf(row),
+    ...(row.owner_user_id === null ? { memberToolPermissions: memberRules.get(row.id) ?? null } : {}),
   };
 };
 export type McpSignInReason = "expired" | "client" | "redirect";
@@ -206,6 +214,19 @@ export function startRemovedMcpPurge(pool: pg.Pool, intervalMs = MCP_REMOVED_PUR
   const timer = setInterval(() => void sweep(), intervalMs);
   timer.unref();
   return () => clearInterval(timer);
+}
+/** A stored member rule set (U9), or undefined when there is none or it no longer parses. */
+const memberRulesOf = (value: unknown): McpToolPermissions | undefined => {
+  const parsed = McpToolPermissionsSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+/** U9: the caller's own stricter tool rules for these organization-shared servers. */
+async function mcpMemberToolRules(tx: Tx, userId: string, extensionIds: readonly string[]): Promise<Map<string, McpToolPermissions>> {
+  if (!extensionIds.length) return new Map();
+  const rows = (await tx.query<{ extension_id: string; rules: unknown }>(`SELECT t.extension_id,t.rules FROM organization_mcp_member_tool_rules t
+    JOIN organization_extensions e ON e.id=t.extension_id AND e.owner_user_id IS NULL WHERE t.user_id=$1 AND t.extension_id=ANY($2::uuid[])`,
+  [userId, extensionIds])).rows;
+  return new Map(rows.flatMap(row => { const rules = memberRulesOf(row.rules); return rules ? [[row.extension_id, rules] as const] : []; }));
 }
 export const mcpServerRequired = () => new HttpError(409, "mcp_server_required", "Your organization's admins require this server, so it stays on");
 /** D87: an older one-per-person cloud workspace receives its servers in its
@@ -359,7 +380,8 @@ export class McpStore {
       for (const row of result.rows) if (row.legacy_grant) await defaultMcpAccount(tx, row.id, row.org_id, userId);
       const ids = result.rows.map(row => row.id), accounts = await mcpAccounts(tx, userId, ids), choices = await mcpChoices(tx, userId, ids);
       this.markOffByCopy(result.rows, userId, choices);
-      return result.rows.map(row => publicRow(row, userId, role, accounts.get(row.id) ?? [], choices.get(row.id) ?? noChoices()));
+      const memberRules = await mcpMemberToolRules(tx, userId, ids);
+      return result.rows.map(row => publicRow(row, userId, role, accounts.get(row.id) ?? [], choices.get(row.id) ?? noChoices(), memberRules));
     });
   }
 
@@ -575,6 +597,30 @@ export class McpStore {
       return this.choicesOf(tx, row, userId);
     });
   }
+  /** U9: the caller's own tool rules for an organization-shared server, which
+   * can only make it stricter for them: each tool runs at the stricter of the
+   * admin's mode and theirs. Any member may keep them, admins included; null
+   * (or rules that add nothing) removes them. The server row is never written. */
+  async setMemberToolRules(organizationId: string, userId: string, id: string, raw: unknown): Promise<{ memberToolPermissions: McpToolPermissions | null }> {
+    const parsed = z.object({ toolPermissions: McpToolPermissionsSchema.nullable() }).strict().safeParse(raw);
+    if (!parsed.success && parsed.error.issues.some(issue => issue.message === TOO_MANY_MCP_TOOLS)) throw tooManyMcpTools();
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    const rules = parsed.data.toolPermissions ? memberToolPermissionsFrom(parsed.data.toolPermissions) : null;
+    return withSystemTx(this.pool, async tx => {
+      await this.mutation(tx, organizationId, userId);
+      const row = await this.read(tx, organizationId, userId, id);
+      if (row.owner_user_id !== null) throw new HttpError(422, "mcp_tool_rules_unsupported", "Only a server your organization shares takes your own tool rules");
+      userId = uuid(userId);
+      const changed = rules
+        ? await tx.query(`INSERT INTO organization_mcp_member_tool_rules(extension_id,org_id,user_id,rules) VALUES($1,$2,$3,$4)
+            ON CONFLICT (extension_id,user_id) DO UPDATE SET rules=excluded.rules,updated_at=clock_timestamp()
+            WHERE organization_mcp_member_tool_rules.rules IS DISTINCT FROM excluded.rules`, [row.id, row.org_id, userId, rules])
+        : await tx.query("DELETE FROM organization_mcp_member_tool_rules WHERE extension_id=$1 AND user_id=$2", [row.id, userId]);
+      // An older one-per-person workspace gets its rules in its configuration (D87).
+      if (changed.rowCount) await reloadCreatorWorkspaces(tx, row.org_id, userId);
+      return { memberToolPermissions: rules };
+    });
+  }
   /** D81: an organization admin requires a shared server ("Members can turn
    * it off" off), or lets members turn it off again. Members' turn-offs are
    * kept and ignored while it is required, so they return when it is not. */
@@ -692,18 +738,20 @@ export class McpStore {
         SELECT e.id,e.org_id,e.owner_user_id,to_jsonb(e),coalesce((SELECT jsonb_agg(to_jsonb(x)) FROM organization_mcp_repository_exclusions x
           WHERE x.extension_id=e.id),'[]'::jsonb),EXISTS(SELECT 1 FROM organization_mcp_required r WHERE r.extension_id=e.id),$2::uuid
         FROM organization_extensions e WHERE e.id=$1 RETURNING removed_at`, [row.id, uuid(userId)]);
-      await tx.query(`INSERT INTO organization_mcp_removed_members(server_id,org_id,user_id,accounts,oauth,account_grants,account_repositories,member_off)
+      await tx.query(`INSERT INTO organization_mcp_removed_members(server_id,org_id,user_id,accounts,oauth,account_grants,account_repositories,member_off,member_tool_rules)
         SELECT $1,$2,u.user_id,
           coalesce((SELECT jsonb_agg(to_jsonb(a)) FROM organization_mcp_accounts a WHERE a.extension_id=$1 AND a.owner_user_id=u.user_id),'[]'::jsonb),
           coalesce((SELECT jsonb_agg(to_jsonb(g)) FROM organization_mcp_oauth g WHERE g.extension_id=$1 AND g.owner_user_id=u.user_id),'[]'::jsonb),
           coalesce((SELECT jsonb_agg(to_jsonb(n)) FROM organization_mcp_account_grants n WHERE n.extension_id=$1 AND n.owner_user_id=u.user_id),'[]'::jsonb),
           coalesce((SELECT jsonb_agg(to_jsonb(m)) FROM organization_mcp_account_repositories m WHERE m.extension_id=$1 AND m.owner_user_id=u.user_id),'[]'::jsonb),
-          coalesce((SELECT jsonb_agg(to_jsonb(o)) FROM organization_mcp_member_off o WHERE o.extension_id=$1 AND o.user_id=u.user_id),'[]'::jsonb)
+          coalesce((SELECT jsonb_agg(to_jsonb(o)) FROM organization_mcp_member_off o WHERE o.extension_id=$1 AND o.user_id=u.user_id),'[]'::jsonb),
+          coalesce((SELECT jsonb_agg(to_jsonb(t)) FROM organization_mcp_member_tool_rules t WHERE t.extension_id=$1 AND t.user_id=u.user_id),'[]'::jsonb)
         FROM (SELECT owner_user_id AS user_id FROM organization_mcp_accounts WHERE extension_id=$1
           UNION SELECT owner_user_id FROM organization_mcp_oauth WHERE extension_id=$1
           UNION SELECT owner_user_id FROM organization_mcp_account_grants WHERE extension_id=$1
           UNION SELECT owner_user_id FROM organization_mcp_account_repositories WHERE extension_id=$1
-          UNION SELECT user_id FROM organization_mcp_member_off WHERE extension_id=$1) u`, [row.id, row.org_id]);
+          UNION SELECT user_id FROM organization_mcp_member_off WHERE extension_id=$1
+          UNION SELECT user_id FROM organization_mcp_member_tool_rules WHERE extension_id=$1) u`, [row.id, row.org_id]);
       await tx.query("DELETE FROM organization_extensions WHERE id=$1", [row.id]);
       await purgeRemovedMcp(tx);
       return { restorableUntil: new Date(removed.rows[0]!.removed_at.getTime() + MCP_RESTORE_DAYS * 86_400_000).toISOString() };
@@ -781,6 +829,7 @@ export class McpStore {
         await children("account_grants", "organization_mcp_account_grants", { refresh_claim: null, refresh_started_at: null });
         await children("account_repositories", "organization_mcp_account_repositories");
         await children("member_off", "organization_mcp_member_off");
+        await children("member_tool_rules", "organization_mcp_member_tool_rules");
         if (removed.required) await tx.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1)", [id]);
         if (removed.exclusions.length) await insertSnapshot(tx, "organization_mcp_repository_exclusions", removed.exclusions as Record<string, unknown>[]);
         await tx.query("DELETE FROM organization_mcp_removed WHERE id=$1 AND org_id=$2", [id, organizationId]);
@@ -811,7 +860,8 @@ export class McpStore {
     // As in list: a sign-in an older replica saved has no account yet.
     if ((await tx.query("SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id IS NULL", [id, userId])).rowCount)
       await defaultMcpAccount(tx, id, row.org_id, userId);
-    return publicRow(row, userId, role, (await mcpAccounts(tx, userId, [id])).get(id) ?? [], (await mcpChoices(tx, userId, [id])).get(id) ?? noChoices());
+    return publicRow(row, userId, role, (await mcpAccounts(tx, userId, [id])).get(id) ?? [], (await mcpChoices(tx, userId, [id])).get(id) ?? noChoices(),
+      await mcpMemberToolRules(tx, userId, [id]));
   }
   async draft(organizationId: string, userId: string, raw: unknown): Promise<{ input: McpDraft; config: McpConfig; secrets: McpSecrets; binding: string }> {
     const parsed = McpDraftSchema.safeParse(raw);
@@ -856,7 +906,8 @@ export class McpStore {
           EXISTS(SELECT 1 FROM organization_mcp_repository_exclusions x WHERE x.extension_id=e.id AND ${mcpRepositoryChoice("x", "$3", "$4")}) AS excluded,
           (SELECT m.account_id FROM organization_mcp_account_repositories m WHERE m.extension_id=e.id AND m.owner_user_id=$2
             AND ${mcpRepositoryChoice("m", "$3", "$4")} ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1) AS chosen_account_id,
-          (SELECT a.id FROM organization_mcp_accounts a WHERE a.extension_id=e.id AND a.owner_user_id=$2 AND a.is_default) AS default_account_id
+          (SELECT a.id FROM organization_mcp_accounts a WHERE a.extension_id=e.id AND a.owner_user_id=$2 AND a.is_default) AS default_account_id,
+          (SELECT t.rules FROM organization_mcp_member_tool_rules t WHERE t.extension_id=e.id AND t.user_id=$2 AND e.owner_user_id IS NULL) AS member_tool_rules
         FROM organization_extensions e WHERE e.org_id=$1
         AND (e.owner_user_id IS NULL OR e.owner_user_id=$2) AND (e.repository IS NULL OR (e.repository_id=$4::bigint AND e.repository_identity_revision=e.revision)
           OR ($5::boolean AND e.repository_id IS NULL AND e.repository=$3))
@@ -906,7 +957,10 @@ export class McpStore {
   }
   runtime(row: McpRow, delivery: McpRuntimeDelivery = {}): RuntimeMcpServer {
     const config = materializeMcp(McpConfigSchema.parse(row.config), this.secrets(row)), permissions = toolPermissionsOf(config);
-    const toolPermissions = { tool_permissions: permissions };
+    // U9: the caller's own rules travel beside the admin's; each delivery
+    // boundary folds them in for a consumer that cannot apply both.
+    const member = row.owner_user_id === null ? memberRulesOf(row.member_tool_rules) : undefined;
+    const toolPermissions = { tool_permissions: permissions, ...(member ? { member_tool_permissions: member } : {}) };
     if (config.transport === "stdio") return { id: row.id, name: config.name, transport: "stdio", command: config.command,
       ...(config.args ? { args: config.args } : {}), ...(config.cwd ? { cwd: config.cwd } : {}),
       ...(config.env ? { env: config.env } : {}), ...(config.listen_url ? { listen_url: config.listen_url } : {}), ...toolPermissions };

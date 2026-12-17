@@ -675,6 +675,52 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_checks")).rows[0].n).toBe(0);
   });
 
+  it("adds members' own MCP tool rules beside existing servers without rewriting them, ending a turn or reloading a computer", async () => {
+    await reset();
+    const boundary = LADDER.indexOf("0327_mcp_member_tool_rules.sql");
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), id = randomUUID(), workspace = randomUUID(), kept = randomUUID();
+    await pool.query(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding)
+      VALUES($1,$2,NULL,'mcp',NULL,1,$3,$4,'{}',$5)`, [id, owner.organizationId,
+      { name: "service", transport: "http", url: "https://mcp.example.test/mcp" }, { env: [], headers: [], oauthClientSecret: false }, "ab".repeat(32)]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Fixture','org/project','work','main','stopped')`, [workspace, owner.organizationId, owner.userId]);
+    await pool.query("INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server) VALUES($1,$2,NULL,'{}')", [kept, owner.organizationId]);
+    await pool.query("INSERT INTO organization_mcp_removed_members(server_id,org_id,user_id) VALUES($1,$2,$3)", [kept, owner.organizationId, owner.userId]);
+    const observed = async () => (await pool.query(`SELECT (SELECT to_jsonb(e) FROM organization_extensions e WHERE id=$1) AS server,
+      (SELECT xmin::text FROM organization_extensions WHERE id=$1) AS version,
+      (SELECT login_revision::int FROM cloud_v2_workspaces WHERE id=$2) AS login_revision`, [id, workspace])).rows[0];
+    const before = await observed(), listener = await pool.connect(), notices: string[] = [];
+    try {
+      listener.on("notification", message => notices.push(message.channel));
+      await listener.query("LISTEN zeros_cloud_v2_logins");
+      await applyAndRecord(LADDER[boundary]!);
+      // A member's rules write only their own table.
+      await pool.query("INSERT INTO organization_mcp_member_tool_rules(extension_id,org_id,user_id,rules) VALUES($1,$2,$3,$4)",
+        [id, owner.organizationId, owner.userId, { v: 1, tools: { write: "off" } }]);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual([]);
+      expect(await observed()).toEqual(before);
+    } finally { listener.release(); }
+    // A member kept before this migration keeps no rules.
+    expect((await pool.query("SELECT member_tool_rules FROM organization_mcp_removed_members WHERE server_id=$1", [kept])).rows).toEqual([{ member_tool_rules: [] }]);
+    await expect(pool.query("UPDATE organization_mcp_removed_members SET member_tool_rules='{}'")).rejects.toMatchObject({ code: "23514" });
+    expect((await pool.query("SELECT relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class WHERE relname='organization_mcp_member_tool_rules'")).rows[0])
+      .toEqual({ rls: true, forced: true });
+    expect(await withUserTx(pool, owner.userId, tx => tx.query("SELECT 1 FROM organization_mcp_member_tool_rules"))).toMatchObject({ rowCount: 0 });
+    // Only a member of the server's organization keeps rules, one set each, of the stored shape.
+    await expect(pool.query("INSERT INTO organization_mcp_member_tool_rules(extension_id,org_id,user_id,rules) VALUES($1,$2,$3,'{\"v\":1}')",
+      [id, owner.organizationId, other.userId])).rejects.toMatchObject({ code: "23503" });
+    await expect(pool.query("INSERT INTO organization_mcp_member_tool_rules(extension_id,org_id,user_id,rules) VALUES($1,$2,$3,'{\"v\":1}')",
+      [id, owner.organizationId, owner.userId])).rejects.toMatchObject({ code: "23505" });
+    for (const rules of ['[]', '{"v":2}', '{}'])
+      await expect(pool.query("UPDATE organization_mcp_member_tool_rules SET rules=$1::jsonb", [rules])).rejects.toMatchObject({ code: "23514" });
+    // Leaving the organization or removing the server forgets them.
+    await pool.query("DELETE FROM organization_extensions WHERE id=$1", [id]);
+    expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_member_tool_rules")).rows[0].n).toBe(0);
+  });
+
   it("reads every existing Cloud Computer row unchanged once projects exist, and guards the new receipts", async () => {
     await reset();
     const boundary = LADDER.indexOf("0257_cloud_projects.sql");
