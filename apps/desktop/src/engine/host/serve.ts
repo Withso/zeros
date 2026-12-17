@@ -49,6 +49,7 @@ export interface HostServeProfile {
 
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
+  port?: HostEnginePort;
   adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits">;
   transport: { start(): Promise<void>; stop(): Promise<void> };
 }
@@ -109,6 +110,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
     if (transportStarted && services) await services.transport.stop();
+    await services?.port?.stopTurns?.();
     // A controlled edit runs on after the request that raised it: it settles
     // (and is recorded) before its Git, databases or profile are released.
     if (services) await services.adapter.drainEdits();
