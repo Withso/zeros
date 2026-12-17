@@ -55,8 +55,10 @@ import {
   setCloudMcpAccountRepository,
   setCloudMcpUse,
   setCloudMcpUsedIn,
+  type CloudMcpCreateUsedIn,
   type CloudMcpExtension,
   type CloudMcpLastCheck,
+  type CloudMcpRepositoryOption,
 } from "../mcp-cloud-api";
 import type { McpProbeResult } from "../mcp-server-editor";
 import { cloudSecretFields, foundToolName, importedSourceText, mcpRowIds, mcpSourceText, type McpToolRules } from "./mcp-drawer-model";
@@ -683,7 +685,7 @@ export function useCloudMcpSource(input: { organizationId: string | null; github
   };
 }
 
-export const cloudRepositoriesCache = new KeyedAsyncCache<{ value: string; label: string }[]>(8);
+export const cloudRepositoriesCache = new KeyedAsyncCache<CloudMcpRepositoryOption[]>(8);
 
 /** The organization's repositories from its GitHub catalog, read on demand. */
 export function useCloudRepositories(key: string | null, active: boolean) {
@@ -700,6 +702,39 @@ export async function writeCloudServer(key: string, input: { row: McpRow | null;
     config: input.config,
     ...(input.secrets ? { secrets: input.secrets } : {}),
   });
+}
+
+/** Share's Used in for the create: each repository left out (lowercase
+ * names, as the checklist keeps them) with the GitHub ID the repository list
+ * shows for it, so the control plane leaves out that repository and refuses
+ * one renamed or replaced since. */
+export function createUsedIn(excluded: readonly string[], repositories: readonly CloudMcpRepositoryOption[] | undefined): CloudMcpCreateUsedIn {
+  const ids = new Map((repositories ?? []).flatMap((row) => row.id ? [[row.value.toLowerCase(), row.id] as const] : []));
+  return { excluded: [...new Set(excluded.map((name) => name.toLowerCase()))].map((repository) => {
+    const repositoryId = ids.get(repository);
+    return repositoryId ? { repository, repositoryId } : { repository };
+  }) };
+}
+const controlPlaneCode = (error: unknown) => error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : null;
+/** Share (D45): creates a server for every repository, already left out of
+ * the repositories `usedIn` names, in one request. A control plane before
+ * that refuses the key as an invalid configuration, having created nothing:
+ * the same server is then created without it, and `excludeLater` says its
+ * exclusions are still to save one by one, as before. A repository that
+ * changed or is gone refuses the whole Share and reads the repositories again. */
+export async function shareCloudServer(key: string, input: { owner: "organization" | "user"; config: RawServer; secrets?: McpSecretChanges; usedIn: CloudMcpCreateUsedIn }):
+  Promise<{ extension: CloudMcpExtension; excludeLater: boolean }> {
+  const { usedIn, ...rest } = input;
+  const create = { ...rest, id: crypto.randomUUID(), repository: null, expectedRevision: null };
+  if (!usedIn.excluded.length) return { extension: await saveCloudMcp(key, create), excludeLater: false };
+  try {
+    return { extension: await saveCloudMcp(key, { ...create, usedIn }), excludeLater: false };
+  } catch (error) {
+    const code = controlPlaneCode(error);
+    if (code === "mcp_repository_changed" || code === "repository_not_found") cloudRepositoriesCache.invalidate(key);
+    if (code !== "invalid_mcp_config") throw error;
+  }
+  return { extension: await saveCloudMcp(key, create), excludeLater: true };
 }
 
 /** `restorable`: Zeros keeps the server for Undo (`restoreCloudServer`). */

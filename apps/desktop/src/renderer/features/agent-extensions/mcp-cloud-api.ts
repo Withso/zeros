@@ -72,7 +72,13 @@ function cloudConfig(config: RawServer): RawServer {
   if (origin?.protocol !== "https:") throw new Error("Published identity requires an HTTPS service. Choose Automatic for local development.");
   return { ...config, oauth_client_id: joinBasePath(origin, "/.well-known/mcp-client.json").href };
 }
-export async function saveCloudMcp(key: string, input: { id: string; owner: "organization" | "user"; repository: string | null; expectedRevision: number | null; config: RawServer; secrets?: McpSecretChanges }): Promise<CloudMcpExtension> {
+/** Share's Used in (D45), sent with a create: the repositories the new
+ * server leaves out, each with the GitHub ID the repository list showed. */
+export interface CloudMcpCreateUsedIn { excluded: { repository: string; repositoryId?: string }[] }
+/** `usedIn` only with a create of a server for every repository: the control
+ * plane saves it in the same transaction. One before that refuses the key
+ * as `invalid_mcp_config`. */
+export async function saveCloudMcp(key: string, input: { id: string; owner: "organization" | "user"; repository: string | null; expectedRevision: number | null; config: RawServer; secrets?: McpSecretChanges; usedIn?: CloudMcpCreateUsedIn }): Promise<CloudMcpExtension> {
   const organizationId = assertMcpOwnerKey(key);
   const { id, ...body } = input;
   const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}${githubPlacement(key) === "cloud" ? "?githubPlacement=cloud" : ""}`, z.object({ extension: extensionSchema }), {
@@ -80,7 +86,7 @@ export async function saveCloudMcp(key: string, input: { id: string; owner: "org
   });
   assertMcpOwnerKey(key);
   if (result.extension.id !== id) throw new Error("MCP response changed identity.");
-  cloudMcpCache.invalidate(key);
+  for (const listKey of new Set([key, cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")])) cloudMcpCache.invalidate(listKey);
   return result.extension;
 }
 /** `restorable` is true when Zeros keeps the removed server for Undo
@@ -232,7 +238,9 @@ export async function signOutCloudMcp(key: string, id: string) {
     { method: "DELETE", body: {}, idempotencyKey: crypto.randomUUID() });
 }
 
-export async function readCloudMcpRepositories(key: string) {
+/** A repository Used in can choose; `id` is its GitHub ID, where known. */
+export interface CloudMcpRepositoryOption { value: string; label: string; id?: string }
+export async function readCloudMcpRepositories(key: string): Promise<CloudMcpRepositoryOption[]> {
   const organizationId = assertMcpOwnerKey(key);
   if (githubPlacement(key) === "cloud") {
     const userId = (JSON.parse(key) as string[])[1]!;
@@ -242,13 +250,13 @@ export async function readCloudMcpRepositories(key: string) {
       throw new Error("Dev fixture GitHub provides repository metadata only. Cloud MCP configuration requires a full GitHub connection.");
     if (!connection.selectedMethod || connection.methods[connection.selectedMethod].health !== "connected")
       throw new GithubConnectionRequiredError("Connect cloud GitHub in this organization's settings to choose repositories.");
-    const repositories = new Map<string, { value: string; label: string }>();
+    const repositories = new Map<string, CloudMcpRepositoryOption>();
     for (let page = 1; page <= 100;) {
       const result = await readSelectedCloudRepositories(userId, organizationId, connection.generation, page);
       assertMcpOwnerKey(key);
       for (const row of result.repositories) {
         const repository = `${row.owner}/${row.name}`;
-        repositories.set(repository.toLowerCase(), { value: repository, label: repository });
+        repositories.set(repository.toLowerCase(), { value: repository, label: repository, id: row.id });
       }
       if (result.nextPage === null && result.complete) return [...repositories.values()].sort((a, b) => a.label.localeCompare(b.label));
       if (result.nextPage === null || result.nextPage <= page) break;
@@ -275,7 +283,10 @@ export async function readCloudMcpRepositories(key: string) {
       page = result.nextPage;
     }
   }
-  const result = await cloudAccountRequest(`${base(organizationId)}/mcp/repositories`, z.object({ repositories: z.array(z.object({ repository: z.string(), defaultBranch: z.string().optional() })).max(10000) }));
+  // `repositoryId`: the GitHub ID admission recorded, null once that proof expired.
+  const result = await cloudAccountRequest(`${base(organizationId)}/mcp/repositories`, z.object({ repositories: z.array(z.object({ repository: z.string(),
+    defaultBranch: z.string().optional(), repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/).nullable().optional().catch(undefined) })).max(10000) }));
   assertMcpOwnerKey(key);
-  return result.repositories.map(row => ({ value: row.repository, label: row.repository })).sort((a, b) => a.label.localeCompare(b.label));
+  return result.repositories.map(row => ({ value: row.repository, label: row.repository, ...(row.repositoryId ? { id: row.repositoryId } : {}) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }

@@ -82,8 +82,20 @@ export const McpWriteSchema = z.object({
   kind: z.literal("mcp"), owner: z.enum(["organization", "user"]), repository: McpRepositorySchema.nullable(),
   expectedRevision: z.number().int().positive().safe().nullable(), config: McpConfigSchema,
   secrets: McpSecretsPatchSchema.optional(), oauthAttemptId: McpUuidSchema.optional(),
+  /** Checked on its own (McpCreateUsedInSchema), so a client can tell a
+   * control plane that takes it from one that refuses the key. */
+  usedIn: z.unknown().optional(),
 }).strict();
 export type McpWrite = z.infer<typeof McpWriteSchema>;
+/** The most repositories Share may leave a new server out of in its create. */
+export const MCP_CREATE_EXCLUSIONS = 256;
+/** Share's Used in (D45), sent with the create of a server for every
+ * repository so it is never live in the ones it leaves out: each repository
+ * by name and, where the caller's list knew it, GitHub ID. */
+export const McpCreateUsedInSchema = z.object({
+  excluded: z.array(z.object({ repository: McpRepositorySchema, repositoryId: McpRepositoryIdSchema.optional() }).strict()).max(MCP_CREATE_EXCLUSIONS),
+}).strict();
+export type McpCreateUsedIn = z.infer<typeof McpCreateUsedInSchema>;
 export const McpDraftSchema = z.object({ config: McpConfigSchema, secrets: McpSecretsPatchSchema.optional(),
   extensionId: McpUuidSchema.optional(), expectedRevision: z.number().int().positive().safe().optional(), oauthAttemptId: McpUuidSchema.optional(),
   /** Sign-in only: the caller's account on the saved server to sign in; absent is the Default. */

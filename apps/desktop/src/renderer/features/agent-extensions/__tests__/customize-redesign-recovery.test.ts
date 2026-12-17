@@ -17,7 +17,8 @@ const fixture = vi.hoisted(() => ({
   authStatus: "authenticated",
   features: new Set<string>(),
   readCloudMcp: null as null | ((key: string) => Promise<unknown[]>),
-  repositories: (async () => []) as (key: string) => Promise<{ value: string; label: string }[]>,
+  repositories: (async () => []) as (key: string) => Promise<{ value: string; label: string; id?: string }[]>,
+  save: null as null | ((key: string, input: { id: string; usedIn?: unknown }) => Promise<unknown>),
   probe: null as null | ((...args: unknown[]) => Promise<unknown>),
   saves: [] as string[],
   saved: [] as unknown[],
@@ -63,7 +64,10 @@ vi.mock("../mcp-cloud-api", async () => {
     startCloudMcpAuth: () => { fixture.authStarts++; return new Promise(() => {}); },
     cancelCloudMcpAuth: async () => {},
     cloudMcpAuthStatus: async () => ({ status: "pending" }),
-    saveCloudMcp: vi.fn(async (key: string, input: { id: string }) => { fixture.saves.push(key); fixture.saved.push(input); return { ...(fixture.rows[0] as object), id: input.id }; }),
+    saveCloudMcp: vi.fn(async (key: string, input: { id: string }) => {
+      fixture.saves.push(key); fixture.saved.push(input);
+      return fixture.save ? fixture.save(key, input) : { ...(fixture.rows[0] as object), id: input.id };
+    }),
     removeCloudMcp: vi.fn(),
     readCloudMcpRemoval: async (...args: unknown[]) => {
       fixture.removalReads.push(args);
@@ -111,6 +115,7 @@ beforeEach(() => {
   fixture.features = new Set();
   fixture.readCloudMcp = null;
   fixture.repositories = async () => [];
+  fixture.save = null;
   fixture.probe = null;
   fixture.saves = [];
   fixture.saved = [];
@@ -230,10 +235,73 @@ describe("cloud MCP failure recovery in the redesign", () => {
     expect(error).toHaveBeenCalledExactlyOnceWith("Shared, but members can still turn it off. Try again in its drawer.");
   });
 
-  it("reads the list again only once every Used in exclusion has settled, even when one fails", async () => {
+  const shareExcluding = async (repositories: readonly string[]) => {
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await render();
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => {
+      const input = dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://notion.example/mcp");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => dialog.querySelector<HTMLButtonElement>("button[aria-label^='Used in']")!.click());
+    await flush();
+    for (const repository of repositories) {
+      await act(async () => [...document.querySelectorAll<HTMLElement>("[data-mcp-share-used-in] label")].find((node) => node.textContent === repository)!.click());
+    }
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
+    await flush();
+  };
+
+  it("shares a server with its Used in in the same request, naming each repository by its GitHub ID", async () => {
+    fixture.role = "admin";
+    fixture.rows = [];
+    fixture.repositories = async () => [{ value: "acme/app", label: "acme/app", id: "42" }, { value: "acme/web", label: "acme/web" }];
+    const { toast } = await import("../../../shared/ui/primitives/elements");
+    const error = vi.spyOn(toast, "error");
+    await shareExcluding(["acme/app", "acme/web"]);
+    expect(fixture.saved).toEqual([expect.objectContaining({ owner: "organization", repository: null,
+      usedIn: { excluded: [{ repository: "acme/app", repositoryId: "42" }, { repository: "acme/web" }] } })]);
+    // The repositories' GitHub placement admits them.
+    expect(fixture.saves).toEqual([KEY]);
+    expect(fixture.choices.filter((choice) => choice[0] === "used-in")).toEqual([]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("shares nothing when a repository it leaves out changed, and reads the repositories again", async () => {
+    fixture.role = "admin";
+    fixture.rows = [];
+    let repositoryReads = 0;
+    fixture.repositories = async () => { repositoryReads++; return [{ value: "acme/app", label: "acme/app", id: "42" }]; };
+    const { ControlPlaneError } = await import("../../team/control-plane");
+    let readsAtSave = 0;
+    fixture.save = async () => {
+      readsAtSave = repositoryReads;
+      throw new ControlPlaneError(409, "mcp_repository_changed", "A repository changed. Choose where this server is used again.");
+    };
+    const { toast } = await import("../../../shared/ui/primitives/elements");
+    const error = vi.spyOn(toast, "error");
+    await shareExcluding(["acme/app"]);
+    await flush();
+    expect(fixture.saved).toHaveLength(1);
+    expect(fixture.choices.filter((choice) => choice[0] === "used-in")).toEqual([]);
+    expect(error).toHaveBeenCalledExactlyOnceWith("A repository changed. Choose where this server is used again.");
+    expect(repositoryReads).toBeGreaterThan(readsAtSave);
+  });
+
+  it("with a control plane before Used in on create, shares, then reads the list again only once every exclusion has settled, even when one fails", async () => {
     fixture.role = "admin";
     fixture.rows = [];
     fixture.repositories = async () => [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }];
+    const { ControlPlaneError } = await import("../../team/control-plane");
+    // It refuses the key as it refuses any field it does not know.
+    fixture.save = async (_key, input) => {
+      if (input.usedIn) throw new ControlPlaneError(422, "invalid_mcp_config", "Invalid MCP configuration");
+      return { ...(fixture.rows[0] as object), id: input.id };
+    };
     let reads = 0;
     fixture.readCloudMcp = async () => { reads++; return fixture.rows; };
     let settleWeb: () => void = () => {};
@@ -260,6 +328,9 @@ describe("cloud MCP failure recovery in the redesign", () => {
     const error = vi.spyOn(toast, "error");
     await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
     await flush();
+    // Shared once more without it, under the same ID: the first request created nothing.
+    expect(fixture.saved).toEqual([expect.objectContaining({ usedIn: expect.anything() }), expect.not.objectContaining({ usedIn: expect.anything() })]);
+    expect((fixture.saved[1] as { id: string }).id).toBe((fixture.saved[0] as { id: string }).id);
     expect(fixture.choices.filter((choice) => choice[0] === "used-in").map((choice) => choice[3])).toEqual(["acme/app", "acme/web"]);
     const beforeSettled = reads;
     await act(async () => settleWeb());
