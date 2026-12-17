@@ -282,7 +282,8 @@ it("waits for stable live routing before reservations without retrying mutations
     "https://zeros-relay-staging.test.workers.dev",
     provision(),
   );
-  const statuses = [204, 503, 204, 204, 204, 503];
+  // One stale connection must invalidate the whole second round.
+  const statuses = [...Array(11).fill(204), 503, ...Array(18).fill(204), 503];
   const requests: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
     requests.push(new URL(url).pathname);
@@ -291,7 +292,7 @@ it("waits for stable live routing before reservations without retrying mutations
   try {
     await run.ready("1");
     await expect(run.reserve(0)).rejects.toThrow("reservation refused 503");
-    expect(requests).toEqual([...Array(5).fill("/ready"), "/reserve"]);
+    expect(requests).toEqual([...Array(30).fill("/ready"), "/reserve"]);
   } finally {
     vi.unstubAllGlobals();
   }
@@ -371,4 +372,23 @@ it("retries a transient cleanup failure only with the original slot", async () =
   expect((await old.remove()).status).toBe(409);
   expect(seen.length).toBe(3);
   expect((await replacement.remove()).status).toBe(204);
+});
+
+it("charges deployment and slow slot closure against one drain deadline", async () => {
+  const { closeSlots } = await import("./staging-traffic");
+  const now = vi.spyOn(performance, "now").mockReturnValue(59000);
+  try {
+    const peers = [{ ended: Promise.resolve(59500) }];
+    const close = vi.fn(async () => new Response(null, { status: 204 }));
+    await expect(closeSlots(0, [{ close }], peers)).resolves.toBe(59500);
+    close.mockImplementationOnce(async () => {
+      now.mockReturnValue(60001);
+      return new Response(null, { status: 204 });
+    });
+    await expect(closeSlots(0, [{ close }], peers)).rejects.toThrow("drain");
+    await expect(closeSlots(0, [{ close }], peers)).rejects.toThrow("drain");
+    expect(close).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+  }
 });

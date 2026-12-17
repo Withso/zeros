@@ -18,7 +18,7 @@ import {
 } from "../../../packages/protocol/src/relay/stream";
 import { encode } from "../src/ticket";
 import { rooms } from "../src/staging-proof";
-import { checkBudget, type rehearsal } from "./staging-run";
+import { checkBudget, concurrency, type rehearsal } from "./staging-run";
 
 type Run = ReturnType<typeof rehearsal>;
 type Slot = Awaited<ReturnType<Run["reserve"]>>;
@@ -232,7 +232,7 @@ async function pool(
   let next = 0,
     failed = false;
   const results = await Promise.allSettled(
-    Array.from({ length: 6 }, async () => {
+    Array.from({ length: concurrency }, async () => {
       while (next < count && (!failed || cleanup)) {
         try {
           await job(next++);
@@ -246,6 +246,36 @@ async function pool(
   for (const result of results)
     if (result.status === "rejected") throw result.reason;
   check(!failed, "cleanup incomplete");
+}
+
+export async function closeSlots(
+  begin: number,
+  slots: Pick<Slot, "close">[],
+  peers: Iterable<Pick<Peer, "ended">>,
+) {
+  const deadline = begin + 60_000;
+  const left = () => Math.max(0, deadline - performance.now());
+  check(left() > 0, "drain deadline");
+  const signal = AbortSignal.timeout(Math.ceil(left()));
+  // A hibernated WebSocket can survive code replacement. Wake each
+  // current slot explicitly and verify closure from the client side.
+  await pool(
+    slots.length,
+    async (i) => {
+      check(!signal.aborted && left() > 0, "drain deadline");
+      check((await slots[i].close(signal)).status === 204, "close slot");
+    },
+    true,
+  );
+  check(left() > 0, "drain deadline");
+  const end = await Promise.race([
+    Promise.all(Array.from(peers, (p) => p.ended)).then((times) =>
+      Math.max(...times),
+    ),
+    delay(left(), 0, { ref: false }),
+  ]);
+  check(end >= begin && end <= deadline && left() > 0, "failed to drain");
+  return end - begin;
 }
 
 export async function exercise(
@@ -336,23 +366,7 @@ export async function exercise(
       redeployMs = performance.now() - begin;
       openAfterDeploy = Array.from(peers).filter((p) => p.open).length;
     }
-    // A hibernated WebSocket can survive code replacement. Wake each
-    // current slot explicitly and verify closure from the client side.
-    await pool(
-      slots.length,
-      async (i) => {
-        check((await slots[i].close()).status === 204, "close slot");
-      },
-      true,
-    );
-    const end = await Promise.race([
-      Promise.all(Array.from(peers, (p) => p.ended)).then((times) =>
-        Math.max(...times),
-      ),
-      delay(60_000, 0, { ref: false }),
-    ]);
-    check(end >= begin, "failed to drain");
-    drainMs = end - begin;
+    drainMs = await closeSlots(begin, slots, peers);
     for (const peer of peers) peer.close();
     await pool(slots.length, async (i) => {
       const slot = slots[i];
