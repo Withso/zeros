@@ -9,6 +9,12 @@ import type { Ledger } from "./meter";
 export { OwnerRooms } from "./index";
 
 export class Room extends BaseRoom {
+  closeSlot(slot: string) {
+    if (this.ctx.storage.kv.get<{ slot: string }>("binding")?.slot !== slot)
+      return false;
+    this.closeAll("paused");
+    return true;
+  }
   counters(slot: string) {
     const kv = this.ctx.storage.kv;
     const state = kv.get<Ledger>("usage");
@@ -23,6 +29,9 @@ export class Room extends BaseRoom {
 }
 
 export class Directory extends Routes {
+  paused() {
+    return this.closed() && !this.policy().enabled;
+  }
   freeze() {
     this.ctx.storage.kv.put("closed", true);
   }
@@ -41,7 +50,7 @@ export default {
     const { pathname, search } = new URL(req.url);
     const draining =
       env.ENABLED === "drain" &&
-      ["/remove", "/counters", "/ready"].includes(pathname);
+      ["/remove", "/counters", "/close", "/ready"].includes(pathname);
     const now = Date.now();
     const until = Number(env.RUN_UNTIL);
     if (
@@ -64,9 +73,12 @@ export default {
     )
       return empty(401);
     try {
-      if (pathname === "/ready" && req.method === "POST")
-        return empty(h.get("x-argument") === env.ENABLED ? 204 : 409);
       const gate = env.DIRECTORY.getByName("staging:" + env.TICKET_PUBLIC_KEY);
+      if (pathname === "/ready" && req.method === "POST") {
+        if (h.get("x-argument") !== env.ENABLED) return empty(409);
+        // A Worker may be reachable before its Durable Object bindings.
+        return empty((await gate.closed()) && !draining ? 503 : 204);
+      }
       if (
         ["/register", "/host", "/stream", "/certificate"].includes(pathname)
       ) {
@@ -92,6 +104,11 @@ export default {
         index,
       );
       const argument = h.get("x-argument") ?? "";
+      if (pathname === "/close" && validId(argument, 16)) {
+        if (!(await gate.paused())) return empty(409);
+        const closed = await env.ROOMS.getByName(roomId).closeSlot(argument);
+        return empty(closed ? 204 : 409);
+      }
       if (pathname === "/counters" && validId(argument, 16)) {
         const data = await env.ROOMS.getByName(roomId).counters(argument);
         return data

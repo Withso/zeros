@@ -5,10 +5,11 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { launchLocalWorker } from "./wrangler";
 import { encode } from "../src/ticket";
-import { rehearsal, type provision } from "./staging-run";
+import { rehearsal, type Plan, type provision } from "./staging-run";
 
 export const name = "zeros-relay-staging";
 export type PublicRun = {
+  plan: Plan;
   issuer: { publicKey: Uint8Array };
   operator: { publicKey: Uint8Array };
   until: number;
@@ -27,7 +28,7 @@ export function config(keys: PublicRun, enabled: boolean | "drain") {
     preview_urls: false,
     observability: { enabled: false },
     logpush: false,
-    limits: { cpu_ms: 100 },
+    ...(keys.plan === "free" ? {} : { limits: { cpu_ms: 100 } }),
     vars: {
       ENVIRONMENT: "staging",
       ENABLED: enabled === "drain" ? "drain" : enabled ? "1" : "0",

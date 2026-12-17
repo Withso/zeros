@@ -26,11 +26,17 @@ export function checkBudget(
     throw Error("run budget");
 }
 
-export function provision() {
+export const concurrency = 6;
+export type Plan = "paid" | "free";
+export const runDuration = (plan: Plan) =>
+  plan === "free" ? 6 * 60_000 : duration;
+
+export function provision(plan: Plan = "paid") {
   return {
+    plan,
     issuer: ed25519.keygen(),
     operator: ed25519.keygen(),
-    until: Date.now() + duration,
+    until: Date.now() + runDuration(plan),
   };
 }
 
@@ -74,22 +80,37 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
     index = "",
     arg = "",
     more?: Record<string, string>,
+    deadline?: AbortSignal,
   ) =>
     fetch(origin + path, {
       method: "POST",
       headers: headers(path, index, arg, more),
       redirect: "error",
-      signal: AbortSignal.timeout(10000),
+      signal: deadline
+        ? AbortSignal.any([deadline, AbortSignal.timeout(10000)])
+        : AbortSignal.timeout(10000),
     });
   // Wrangler can announce a bound port before workerd accepts requests.
   // Only the side-effect-free probe can be retried during version cutover.
   async function ready(mode: "1" | "drain") {
-    const end = performance.now() + 20000;
+    const live = origin.startsWith("https:");
+    const end = performance.now() + (live ? 45000 : 20000);
+    let consecutive = 0;
     do {
-      const response = await post("/ready", "", mode).catch(() => undefined);
-      if (response?.status === 204) return;
-      await response?.body?.cancel();
-      await delay(200);
+      // A single keep-alive connection can repeatedly reach the new
+      // version while other connections still reach the previous Worker.
+      const results = await Promise.all(
+        Array.from({ length: live ? concurrency : 1 }, async () => {
+          const response = await post("/ready", "", mode).catch(
+            () => undefined,
+          );
+          await response?.body?.cancel();
+          return response?.status === 204;
+        }),
+      );
+      consecutive = results.every(Boolean) ? consecutive + 1 : 0;
+      if (consecutive >= (live ? 3 : 1)) return;
+      await delay(live ? 2000 : 200);
     } while (performance.now() < end);
     throw Error("staging version unavailable");
   }
@@ -123,7 +144,18 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
           ed25519.sign(registrationMessage(ticket), pair.secretKey),
         ),
       });
-    const remove = () => post("/remove", String(index), slot);
+    const close = (signal: AbortSignal) =>
+      post("/close", String(index), slot, undefined, signal);
+    const remove = async () => {
+      const attempt = () => post("/remove", String(index), slot);
+      const response = await attempt();
+      // The original slot fences this retry against a replacement. Never
+      // treat a conflict as evidence that the first request succeeded.
+      if (response.status !== 503) return response;
+      await response.body?.cancel();
+      await delay(500);
+      return attempt();
+    };
     const counters = async () => {
       const res = await post("/counters", String(index), slot);
       if (!res.ok) throw Error("meter unavailable");
@@ -133,7 +165,7 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
         unsettled: boolean;
       };
     };
-    return { register, remove, pair, roomId, slot, counters };
+    return { register, remove, close, pair, roomId, slot, counters };
   }
   return {
     origin,

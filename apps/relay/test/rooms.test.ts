@@ -279,3 +279,22 @@ it("releases a slot after losing the deletion response, even if a different owne
   await ticket(first.owner);
   await ticket(first.owner);
 });
+
+it("keeps a retry alarm when erasing the room fails after route removal", async () => {
+  const { inspect } = await import("./client");
+  const a = await ticket();
+  expect(await register(a.headers)).toBe(201);
+  const room = await inspect(a.roomId);
+  await room.impair("erase");
+  await expect(a.ledger.remove(a.owner, a.roomId, a.slot)).rejects.toThrow();
+  // A thrown blockConcurrencyWhile can invalidate both RPC stubs.
+  const retry = await inspect(a.roomId);
+  const state = await retry.inspect();
+  expect(state.binding).toMatchObject({ retiring: true });
+  expect(state.deadline).toBeGreaterThan(Date.now());
+  expect(state.deadline).toBeLessThanOrEqual(Date.now() + 60000);
+  expect(
+    await (await ownerRooms(a.owner)).remove(a.owner, a.roomId, a.slot),
+  ).toBe(true);
+  expect((await (await inspect(a.roomId)).inspect()).deadline).toBeNull();
+});

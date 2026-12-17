@@ -177,8 +177,11 @@ export class Room extends DurableObject<Bindings> {
       if (!r || r.owner !== owner || r.slot !== slot) return "absent" as const;
       this.kv.put("binding", { ...r, retiring: true });
       this.closeAll("pass-revoked");
+      // Keep a short retry scheduled through both remote route removal and
+      // local erasure. At our compatibility date SQLite deleteAll atomically
+      // removes the alarm too. A failed erase leaves the room recoverable.
+      await this.ctx.storage.setAlarm(this.now() + minute);
       await directory(this.env).remove(r.roomId, slot);
-      await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
       return "removed" as const;
     });
@@ -200,7 +203,7 @@ export class Room extends DurableObject<Bindings> {
       // full value, even when the closing socket lost its progress.
     }
   }
-  private closeAll(reason: string) {
+  protected closeAll(reason: string) {
     const host = this.host();
     if (host) this.settleHost(host);
     for (const socket of this.sockets()) end(socket, reason);
