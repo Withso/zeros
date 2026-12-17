@@ -10,6 +10,7 @@ import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
 import type { ThisComputerOnly, UsedInChoice } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
+import { MCP_SECRET_SENTINEL } from "../mcp-server-model";
 import type { McpAccountsActions } from "../customize/mcp-accounts-section";
 import type { McpProbeResult } from "../mcp-server-editor";
 
@@ -21,14 +22,15 @@ let accountActions: { [K in keyof McpAccountsActions]-?: ReturnType<typeof vi.fn
 const render = (row: McpRow, extra: {
   tools?: string[]; readOnlyTools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
-  signingIn?: boolean; waitingForCode?: boolean;
+  signingIn?: boolean; waitingForCode?: boolean; signInWaitingFor?: string;
   toolsUpdatedAt?: number; removed?: boolean; lastCheck?: McpProbeResult; localUsedIn?: UsedInChoice[] | null; moveDestination?: { place: string; servers: Record<string, unknown>[] } | null;
   callbackUrl?: string | null;
   accounts?: boolean; localAccounts?: LocalMcpAccounts | null;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
-      row, organizationName: "Acme", busy: false, signingIn: extra.signingIn ?? false, signInWaiting: false, checking: extra.checking ?? false,
+      row, organizationName: "Acme", busy: false, signingIn: extra.signingIn ?? false,
+      signInWaiting: !!extra.signInWaitingFor, signInWaitingFor: extra.signInWaitingFor ?? null, checking: extra.checking ?? false,
       waitingForCode: extra.waitingForCode ?? false,
       tools: extra.tools, readOnlyTools: extra.readOnlyTools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories, localUsedIn: extra.localUsedIn ?? null,
@@ -103,8 +105,13 @@ describe("the server drawer", () => {
     expect(url.value).toBe("https://docs.example/mcp");
     // Editing says what a new URL or sign-in costs (Cust-MCP-Edit-flows #1).
     expect(section("Connection")!.textContent).toContain("Changing the URL or sign-in asks every account to sign in again.");
-    expect(button("Save")!.disabled).toBe(true);
-    await type(url, "https://docs.example/v2");
+    // Save is offered from the start; with nothing changed it only returns (Cust-MCP-Edit-flows #1).
+    expect(button("Save")!.disabled).toBe(false);
+    await act(async () => button("Save")!.click());
+    expect(actions.onSaveConnection).not.toHaveBeenCalled();
+    expect(section("Connection")).toBeUndefined();
+    await menu("Edit");
+    await type(section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://docs.example/v2");
     await act(async () => button("Cancel")!.click());
     expect(section("Connection")).toBeUndefined();
     await menu("Edit");
@@ -150,6 +157,10 @@ describe("the server drawer", () => {
     { tools: ["drop", "list", "publish", "update"], readOnlyTools: ["list"] });
     const groupList = host.querySelector('[aria-label="Tool groups"]')!;
     const groupControls = [...groupList.querySelectorAll('[role="radiogroup"]')];
+    // Each group sits in the one Tools card with its count (Cust-MCP-Drawer G3).
+    expect(section("Tools")!.contains(groupList)).toBe(true);
+    expect(groupList.textContent).toContain("1 tool");
+    expect(groupList.textContent).toContain("3 tools");
     expect(groupControls.map((group) => [group.getAttribute("aria-label"), group.textContent, group.querySelector('[aria-checked="true"]')!.textContent]))
       .toEqual([["Read-only", "OffAskAllow", "Allow"], ["Can make changes", "OffAskAllow", "Ask"]]);
     // A tool's own rule wins; the rest follow their group.
@@ -255,8 +266,39 @@ describe("the server drawer", () => {
       ["Details saved", "done"], ["Server reached", "done"], ["The server didn’t accept the MCP connection", "failed"], ["Load tools", "pending"],
     ]);
     expect(card.textContent).toContain("The server did not complete the MCP connection check");
+    expect(card.querySelector("[data-mcp-check-log]")!.tagName).toBe("P");
+    // Retry beside the title, then the Server card and Metadata only.
+    expect(card.querySelector("h3")!.parentElement!.querySelector("button")!.textContent).toBe("Retry");
+    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
+    const server = section("Server")!;
+    expect(server.textContent).toContain("Check the address ends in /mcp");
+    expect(server.querySelector<HTMLInputElement>("input")!.value).toBe("https://api.github.example/mcp");
     await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Retry")!.click());
     expect(actions.onRetry).toHaveBeenCalledTimes(1);
+    expect(actions.onSaveConnection).not.toHaveBeenCalled();
+  });
+
+  it("saves a fixed address before Retry checks it again (Cust-MCP-Signin #4)", async () => {
+    const extension = (url: string, revision: number) => ({
+      id: "33333333-3333-4333-8333-333333333333", kind: "mcp" as const, owner: "user" as const, repository: null, revision,
+      config: { name: "github", transport: "http", url }, secrets: { env: [], headers: [], oauthClientSecret: false },
+      canEdit: true, updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const failedRow = (url: string, revision: number) => ({ ...cloudRows([extension(url, revision)], { editable: true })[0]!,
+      status: { label: "Connection failed", hint: "", tone: "error" as const, action: "check" as const, problem: "protocol" as const }, tone: "error" as const });
+    const connection: McpProbeResult = { status: "failed", message: "404", stages: [
+      { stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "failed" },
+    ] };
+    actions.onSaveConnection.mockResolvedValue(true);
+    await render(failedRow("https://api.github.example", 1), { lastCheck: connection, without: ["onCheck"] });
+    const url = section("Server")!.querySelector<HTMLInputElement>("input")!;
+    await type(url, "https://api.github.example/mcp");
+    await act(async () => button("Retry")!.click());
+    expect((actions.onSaveConnection.mock.calls[0]![0] as Draft).url).toBe("https://api.github.example/mcp");
+    expect(actions.onRetry).not.toHaveBeenCalled();
+    // The saved server comes back: Retry checks it.
+    await render(failedRow("https://api.github.example/mcp", 2), { lastCheck: connection, without: ["onCheck"] });
+    expect(actions.onRetry).toHaveBeenCalledOnce();
   });
 
   it("shows the steps while signing in, with Cancel and Open browser again (Cust-MCP-Add-flows #3)", async () => {
@@ -265,6 +307,10 @@ describe("the server drawer", () => {
     expect([...card.querySelectorAll("li")].map((step) => step.textContent)).toEqual([
       "Details saved", "Server reached", "MCP connection", "Waiting for your browser sign-in…", "Load tools",
     ]);
+    // The pill says Connecting, and the drawer holds the steps and Metadata only.
+    expect(host.querySelector("[data-mcp-status]")!.textContent).toBe("Connecting");
+    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
+    expect(section("Server")).toBeUndefined();
     await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Open browser again")!.click());
     expect(actions.onOpenBrowserAgain).toHaveBeenCalledTimes(1);
     await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
@@ -298,6 +344,8 @@ describe("the server drawer", () => {
     await render(localRow({ name: "big", transport: "http", url: "https://big.example/mcp" }), { tools });
     const listed = () => section("Tools")!.querySelectorAll("li").length;
     expect(listed()).toBe(6);
+    // "Show more" sits inside the one Tools card, under the list.
+    expect(section("Tools")!.querySelector("ul")!.parentElement!.contains(button("Show 50 more")!)).toBe(true);
     expect(host.querySelector<HTMLInputElement>("input[aria-label='Search tools']")!.placeholder).toBe("Search 120 tools");
     await act(async () => button("Show 50 more")!.click());
     expect(listed()).toBe(56);
@@ -340,16 +388,17 @@ describe("the server drawer", () => {
   });
 
   it("shows a command server's Command card, with no status card or Check connection (Cust-MCP-Repos #2, Cust-MCP-RunsIn #3)", async () => {
-    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: "secret" } }));
+    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres", "--readonly"], env: { DATABASE_URL: MCP_SECRET_SENTINEL } }));
     expect(section("Status")).toBeUndefined();
     expect(button("Check connection")).toBeUndefined();
     const facts = [...section("Command")!.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling!.textContent]);
-    expect(facts).toEqual([["Command", "uvx mcp-postgres --readonly"], ["Environment", "DATABASE_URL"], ["Working directory", "Workspace folder"]]);
+    // Environment says how many and where their values stay (Cust-MCP-RunsIn #3).
+    expect(facts).toEqual([["Command", "uvx mcp-postgres --readonly"], ["Environment1 variable · Keychain", "DATABASE_URL"], ["Working directory", "Workspace folder"]]);
     // The command is not repeated under Metadata.
     expect([...section("Metadata")!.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Source", "Transport", "Available to", "Identifier"]);
-    // A check never runs a command, so nothing offers one.
-    expect(section("Tools")!.textContent).toBe("ToolsIts tools load when a chat starts it.");
-    expect(section("Tools")!.querySelector("button")).toBeNull();
+    // A check never runs a command, so nothing offers one, and until a chat
+    // starts it there is no Tools card (Cust-MCP-States #4, Repos #2).
+    expect(section("Tools")).toBeUndefined();
   });
 
   it("says when tools appear for a server with none yet", async () => {
@@ -369,7 +418,8 @@ describe("the server drawer", () => {
     await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}" } }));
     await menu("Edit");
     expect(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!.closest("[data-slot='input-group']")).not.toBeNull();
-    expect(host.textContent).toContain("Logo found from the package.");
+    // Edit shows the logo without saying where it comes from (Cust-MCP-Edit-flows #1).
+    expect(host.textContent).not.toContain("Logo found from the package.");
     expect(host.textContent).toContain("Values stay in this computer’s Keychain.");
     await act(async () => root.unmount());
     root = createRoot(host);
@@ -501,13 +551,11 @@ describe("the server drawer", () => {
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined, "linear-personal");
   });
 
-  it("keeps a command server whose command is a file on this Mac here, ticked, with the reason (D77)", async () => {
-    await render(localRow({ name: "fs", transport: "stdio", command: "/usr/local/bin/fs-mcp" }), { placement: { checked: true, lock: "Its command is a file on this Mac." } });
-    const box = section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
-    expect(box.checked).toBe(true);
-    expect(box.disabled).toBe(true);
+  it("keeps a command server whose command is a file on this Mac here, with a lock and the reason (D77, Cust-MCP-Repos #2)", async () => {
+    await render(localRow({ name: "fs", transport: "stdio", command: "/usr/local/bin/fs-mcp" }), { placement: { checked: true, lock: "Its command is a file on this Mac.", fixed: true } });
+    expect(section("Use")!.querySelector("input[type=checkbox]")).toBeNull();
+    expect(section("Use")!.querySelector("[data-mcp-placement-locked]")!.getAttribute("aria-label")).toBe("This computer only, locked");
     expect(section("Use")!.textContent).toContain("Its command is a file on this Mac.");
-    await act(async () => box.click());
     expect(button("Move")).toBeUndefined();
   });
 
@@ -552,7 +600,11 @@ describe("the server drawer", () => {
       // Members read the limits but can't change them.
       await render(shared({ config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", tool_permissions: { v: 1, defaults: { changes: "ask" } } } }),
         { repositories, tools: ["search"] });
-      expect([...host.querySelectorAll<HTMLButtonElement>('[aria-label="Tool groups"] [role="radio"]')].every((node) => node.disabled)).toBe(true);
+      // Members read the limits as locked modes (Cust-MCP-Roles #2).
+      expect(host.querySelector('[aria-label="Tool groups"] [role="radiogroup"]')).toBeNull();
+      expect(section("Tools")!.querySelector("li [role='radiogroup']")).toBeNull();
+      expect([...host.querySelectorAll('[aria-label="Tool groups"] [data-mcp-tool-locked]')].map((node) => node.textContent)).toEqual(["Allow", "Ask"]);
+      expect([...section("Tools")!.querySelectorAll("li [data-mcp-tool-locked]")].map((node) => node.textContent)).toEqual(["Ask"]);
     });
 
     it("shows Off for you while the member's own copy is off, and says why (D57)", async () => {
@@ -660,6 +712,7 @@ describe("the server drawer", () => {
       expect(host.querySelector('[role="switch"]')).toBeNull();
       const facts = Object.fromEntries([...host.querySelectorAll("dl > div")].map((fact) => [fact.querySelector("dt")!.textContent, fact.querySelector("dd")!.textContent]));
       expect(facts["Available to"]).toBe("Nobody");
+      expect(facts.URL).toBeUndefined();
     });
 
     it("waits for the repositories quietly, and says when they can't load", async () => {
@@ -717,45 +770,60 @@ describe("the server drawer", () => {
       it("lists a member's own accounts, Default first, with the address, the repositories each is used in and a Default pill", async () => {
         await render(two(), { repositories, accounts: true });
         const list = section("Your accounts")!;
-        expect(list.querySelector("h3")!.textContent).toBe("Your accounts2");
+        // A member's own accounts carry no count (Cust-MCP-Roles #2).
+        expect(list.querySelector("h3")!.textContent).toBe("Your accounts");
         expect([...list.querySelectorAll("[data-mcp-account]")].map((node) => node.getAttribute("data-mcp-account"))).toEqual([acme.id, personal.id]);
         expect(accountRow(acme.id).textContent).toContain("Acme");
         expect(accountRow(acme.id).textContent).toContain("ada@acme.example");
         expect(accountRow(acme.id).querySelector("[data-mcp-account-default]")!.textContent).toBe("Default");
-        expect(accountRow(personal.id).textContent).toContain("ada@example.test · used in app");
+        // Each is the member's own sign-in (Cust-MCP-Roles #2).
+        expect(accountRow(acme.id).textContent).toContain("ada@acme.example · your own sign-in");
+        expect(accountRow(personal.id).textContent).toContain("ada@example.test · your own sign-in · used in app");
         expect(accountRow(personal.id).querySelector("[data-mcp-account-default]")).toBeNull();
         // The single sign-in row gives way to the list.
         expect(list.textContent).not.toContain("Signed in");
         await act(async () => button("Add account")!.click());
         expect(accountActions.onAdd).toHaveBeenCalledOnce();
+        expect(host.querySelector("[data-mcp-add-account-waiting]")).toBeNull();
       });
 
-      it("offers Sign in again, Make default, Use for repositories…, Rename and Remove, and the Default no Make default", async () => {
+      it("says whose sign-in Add account waits for (Cust-MCP-Signin #1)", async () => {
+        await render(two(), { repositories, accounts: true, signInWaitingFor: "Figma" });
+        expect(button("Add account")!.disabled).toBe(true);
+        expect(host.querySelector("[data-mcp-add-account-waiting]")!.textContent).toBe("Finish Figma’s sign-in first");
+      });
+
+      it("offers Set as default, Use for repositories…, Rename, Reconnect and Sign out, and the Default no Set as default (Cust-MCP-States #2)", async () => {
         await render(two(), { repositories, accounts: true });
-        expect(await accountMenu(personal.id)).toEqual(["Sign in again", "Make default", "Use for repositories…", "Rename", "Remove"]);
-        expect(await accountMenu(acme.id)).toEqual(["Sign in again", "Rename", "Remove"]);
-        await accountMenu(personal.id, "Make default");
+        expect(await accountMenu(personal.id)).toEqual(["Set as default", "Use for repositories…", "Rename", "Reconnect", "Sign out"]);
+        expect(await accountMenu(acme.id)).toEqual(["Rename", "Reconnect", "Sign out"]);
+        await accountMenu(personal.id, "Set as default");
         expect(accountActions.onMakeDefault).toHaveBeenCalledExactlyOnceWith(personal.id);
-        await accountMenu(personal.id, "Sign in again");
+        await accountMenu(personal.id, "Reconnect");
         expect(accountActions.onSignIn).toHaveBeenCalledExactlyOnceWith(personal.id);
-        await accountMenu(personal.id, "Remove");
+        // Signing out of one of several accounts removes it.
+        await accountMenu(personal.id, "Sign out");
         expect(accountActions.onRemove).toHaveBeenCalledExactlyOnceWith(personal.id);
         expect(host.querySelector("[data-mcp-only-account]")).toBeNull();
       });
 
-      it("picks the repositories an account is used in, naming the account that holds one now", async () => {
+      it("picks the repositories an account is used in from a popover, naming the account that holds one now (Cust-MCP-Accounts #1)", async () => {
         await render(two(), { repositories, accounts: true });
         await accountMenu(personal.id, "Use for repositories…");
-        const group = host.querySelector<HTMLElement>("[data-mcp-account-repositories]")!;
+        // A popover over the drawer, not a checklist inside the card.
+        expect(host.querySelector("[data-mcp-account-repositories]")).toBeNull();
+        const group = document.querySelector<HTMLElement>("[data-mcp-account-repositories]")!;
+        expect(group.textContent).toContain("Use Personal in");
         const boxes = [...group.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
         expect(boxes.map((box) => box.checked)).toEqual([true, false]);
-        expect(group.textContent).toContain("Ticking one moves it from another account.");
+        expect(group.textContent).toContain("Other repositories use the default. Ticking one moves it from another account.");
+        expect([...group.querySelectorAll("button")].map((node) => node.textContent)).not.toContain("Done");
         await act(async () => boxes[1]!.click());
         expect(accountActions.onRepository).toHaveBeenCalledExactlyOnceWith(personal.id, "acme/old", true);
         await act(async () => boxes[0]!.click());
         expect(accountActions.onRepository).toHaveBeenLastCalledWith(personal.id, "acme/app", false);
-        await act(async () => button("Done")!.click());
-        expect(host.querySelector("[data-mcp-account-repositories]")).toBeNull();
+        await act(async () => { group.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        expect(document.querySelector("[data-mcp-account-repositories]")).toBeNull();
       });
 
       it("renames an account, and an empty name clears it", async () => {
@@ -773,15 +841,18 @@ describe("the server drawer", () => {
 
       it("confirms removing the only account inline and signs it out instead (Cust-MCP-Accounts #2)", async () => {
         await render(shared({ accounts: [{ ...acme, status: "needs-auth" }] }), { repositories, accounts: true });
-        expect(accountRow(acme.id).textContent).toContain("ada@acme.example · Not signed in");
-        expect(await accountMenu(acme.id)).toEqual(["Sign in", "Rename", "Remove"]);
-        await accountMenu(acme.id, "Remove");
+        expect(accountRow(acme.id).textContent).toContain("ada@acme.example · your own sign-in · Not signed in");
+        expect(await accountMenu(acme.id)).toEqual(["Rename", "Sign in", "Sign out"]);
+        await accountMenu(acme.id, "Sign out");
         expect(accountActions.onRemove).not.toHaveBeenCalled();
         const confirm = host.querySelector<HTMLElement>("[data-mcp-only-account]")!;
         expect(confirm.textContent).toContain("This is notion’s only account. Agents lose its tools until you sign in again.");
+        // Sign out is the destructive button, and Add account waits under the confirm.
+        expect(button("Sign out")!.className).toContain("bg-red-solid");
+        expect(button("Add account")).toBeUndefined();
         await act(async () => button("Cancel")!.click());
         expect(host.querySelector("[data-mcp-only-account]")).toBeNull();
-        await accountMenu(acme.id, "Remove");
+        await accountMenu(acme.id, "Sign out");
         await act(async () => button("Sign out")!.click());
         expect(accountActions.onSignOut).toHaveBeenCalledExactlyOnceWith(acme.id);
       });
@@ -806,9 +877,9 @@ describe("the server drawer", () => {
         const list = section("Accounts")!;
         expect([...list.querySelectorAll("[data-mcp-account]")].map((node) => node.getAttribute("data-mcp-account"))).toEqual([acme.id, personal.id]);
         expect(accountRow(personal.id).textContent).toContain("ada@example.test · Not signed in · used in app");
-        expect(await accountMenu(personal.id)).toEqual(["Sign in", "Make default", "Use for repositories…", "Rename", "Remove"]);
+        expect(await accountMenu(personal.id)).toEqual(["Set as default", "Use for repositories…", "Rename", "Sign in", "Sign out"]);
         await accountMenu(personal.id, "Use for repositories…");
-        const boxes = [...host.querySelectorAll<HTMLInputElement>("[data-mcp-account-repositories] input[type=checkbox]")];
+        const boxes = [...document.querySelectorAll<HTMLInputElement>("[data-mcp-account-repositories] input[type=checkbox]")];
         expect(boxes.map((box) => box.checked)).toEqual([true, false]);
         await act(async () => boxes[1]!.click());
         expect(accountActions.onRepository).toHaveBeenCalledExactlyOnceWith(personal.id, "repo-2", true);
@@ -883,14 +954,17 @@ describe("the server drawer", () => {
   it("asks for a client identity in place, with the callback URL to copy, then signs in once it's saved (D33)", async () => {
     const row = signInRow("client");
     await render(row, { callbackUrl: "https://api.zeros.build/mcp/oauth/callback" });
-    expect(section("Status")!.textContent).toContain("Needs a client identity");
+    // One warning in place of the status, then the fields and Metadata only (Cust-MCP-Signin-2 #1).
+    expect(section("Status")).toBeUndefined();
+    expect(host.querySelector("[data-mcp-client-identity]")!.textContent).toBe("notion needs an OAuth app you create on its site. Add its client ID to sign in.");
     const fix = section("Advanced client identity")!;
-    expect(fix.textContent).toContain("notion needs an OAuth app you create on its site. Add its client ID to sign in.");
     expect(fix.textContent).toContain("Saved on Zeros, encrypted");
     expect(fix.textContent).toContain("Paste this into the OAuth app");
-    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("https://api.zeros.build/mcp/oauth/callback");
-    // One Sign in: the account card waits for the identity.
-    expect(section("Account")).toBeUndefined();
+    expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("https://api.zeros.build/mcp/oauth/callback");
+    expect(fix.querySelector("[data-mcp-callback-url]")!.textContent).toBe("api.zeros.build/mcp/oauth/callback");
+    expect(fix.querySelector<HTMLInputElement>("input[aria-label='Scopes']")!.placeholder).toBe("read write");
+    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
+    expect(section("Metadata")).toBeDefined();
     const signIn = [...fix.querySelectorAll("button")].find((node) => node.textContent === "Sign in")!;
     expect(signIn.disabled).toBe(true);
     await type(fix.querySelector<HTMLInputElement>("input[aria-label='Client ID']")!, " client-1 ");
@@ -913,15 +987,15 @@ describe("the server drawer", () => {
       view: "local", storage: "local", canEdit: true })[0]!;
     await render(row, { callbackUrl: "http://127.0.0.1:4100/callback" });
     const fix = section("Advanced client identity")!;
-    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("http://127.0.0.1:4100/callback");
+    expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("http://127.0.0.1:4100/callback");
     expect(fix.textContent).toContain("Saved on this computer, encrypted");
   });
 
   it("tells a member to ask an admin for the client identity, with no fields", async () => {
     await render(signInRow("client", "organization"));
-    const fix = section("Advanced client identity")!;
-    expect(fix.textContent).toContain("Ask an admin of Acme to add its client ID.");
-    expect(fix.querySelector("input")).toBeNull();
+    expect(host.querySelector("[data-mcp-client-identity]")!.textContent).toBe("notion needs an OAuth app. Ask an admin of Acme to add its client ID.");
+    expect(section("Advanced client identity")).toBeUndefined();
+    expect(host.querySelector("input")).toBeNull();
   });
 
   it("shows the callback URL in Edit when the server uses its own client", async () => {
@@ -934,13 +1008,17 @@ describe("the server drawer", () => {
 
   it("offers Keep on this computer for a Myself server that only allows sign-in here (D34)", async () => {
     await render(signInRow("redirect"), { placement: { checked: false, lock: null } });
-    expect(section("Status")!.textContent).toContain("Sign-in not allowed from Zeros cloud");
+    // One warning with its buttons, then Metadata (Cust-MCP-Signin-2 #2).
+    expect(section("Status")).toBeUndefined();
     const notice = host.querySelector<HTMLElement>("[data-mcp-cloud-sign-in]")!;
     expect(notice.textContent).toContain("linear-dev only allows sign-in on this computer, so cloud chats can’t use it.");
+    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
     await act(async () => [...notice.querySelectorAll("button")].find((node) => node.textContent === "Keep on this computer")!.click());
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined);
     await act(async () => [...notice.querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
     expect(host.querySelector("[data-mcp-cloud-sign-in]")).toBeNull();
+    // Dismissed, the drawer's own cards come back.
+    expect(section("Use")).toBeDefined();
   });
 
   it("asks for stored keys before keeping it here, through the move confirm (D34, D76)", async () => {

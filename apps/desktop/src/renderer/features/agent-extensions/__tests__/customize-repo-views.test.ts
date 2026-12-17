@@ -22,6 +22,8 @@ const fixture = vi.hoisted(() => ({
   /** This computer Used in, as the Local engine reads it (null: not in zeros.db). */
   localOff: null as Map<string, Set<string>> | null,
   localSets: [] as Array<{ name: string; repoRoots: readonly string[]; used: boolean }>,
+  /** This computer's servers, as settings list them. */
+  localServers: [{ name: "postgres", command: "pg" }] as Record<string, unknown>[],
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 vi.mock("../../../config/release-channel", async (original) => ({
@@ -32,7 +34,7 @@ vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => null, u
 vi.mock("../../../shared/ui/primitives/elements", async (original) => ({ ...await original<object>(), toast: fixture.toast }));
 vi.mock("../../settings/use-settings", async (original) => ({
   ...await original<typeof import("../../settings/use-settings")>(),
-  useSettingsLayer: () => ({ layer: { doc: { mcp: { servers: [{ name: "postgres", command: "pg" }] } } }, loading: false, error: null }),
+  useSettingsLayer: () => ({ layer: { doc: { mcp: { servers: fixture.localServers } } }, loading: false, error: null }),
 }));
 vi.mock("../../../state/use-projects", async (original) => ({
   ...await original<typeof import("../../../state/use-projects")>(),
@@ -155,6 +157,7 @@ beforeEach(() => {
   fixture.projects = [];
   fixture.localOff = null;
   fixture.localSets = [];
+  fixture.localServers = [{ name: "postgres", command: "pg" }];
   fixture.rows = [
     server(REPO, "user", "repo-docs", { repository: "acme/app" }),
     server(NOTION, "organization", "notion"),
@@ -319,6 +322,30 @@ describe("a repository's own servers (Cust-MCP-Repo-view #2)", () => {
   });
 });
 
+describe("what a repository gets (D42, Cust-MCP-Repo-view #2)", () => {
+  it("leaves out a server that is off everywhere", async () => {
+    fixture.rows = [...fixture.rows, server("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "user", "playwright", {
+      config: { name: "playwright", transport: "http", url: "https://playwright.example/mcp", enabled: false },
+    })];
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(rowsOf("From your views").map(([text]) => String(text).split(" · ")[0])).toEqual(["linearMyself", "postgresThis computer", "notionAcme", "sentryAcme"]);
+  });
+
+  it.each([
+    ["an organization", false, `customize:view:${ORG}`],
+    ["the Local owner", true, "customize:view:local"],
+  ])("a checkout leaves out a This computer server that is off everywhere, and keeps one off only here, for %s", async (_owner, personal, key) => {
+    fixture.personal = personal;
+    fixture.localServers = [{ name: "postgres", command: "pg", enabled: false }, { name: "docs", command: "docs-mcp" }];
+    fixture.localOff = new Map([["/Users/me/app", new Set(["docs"])]]);
+    fixture.projects = [{ id: "p1", name: "app", repoRoot: "/Users/me/app", repoSlug: "app", originUrl: null, addedAt: 0 }];
+    setSetting(key, "repo:p1");
+    await render();
+    expect(rowsOf("From your views")).toEqual([["docsOff in this repository", false]]);
+  });
+});
+
 describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
   it("shows its own servers not running, with their switch greyed", async () => {
     fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
@@ -340,12 +367,17 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
   });
 
 
-  it("says so and keeps its servers", async () => {
+  it("says so, a title and a line, and keeps only its own servers", async () => {
     fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
     await render();
-    expect(host.textContent).toContain("You no longer have access to acme/app on GitHub. Its servers are kept but don’t run in cloud chats until access comes back.");
+    const notice = host.querySelector("[data-customize-lost-access]")!;
+    expect(notice.querySelector("[data-notice-title]")!.textContent).toBe("You no longer have access to acme/app on GitHub");
+    expect(notice.querySelector("[data-notice-detail]")!.textContent).toBe("Its servers are kept but don’t run in cloud chats until access comes back.");
+    expect([...notice.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["GitHub settings"]);
     expect(group("Only in this repository")).not.toBeNull();
+    // Nothing else runs there in cloud chats now (Cust-MCP-Repo-view #5).
+    expect(group("From your views")).toBeNull();
   });
 
   it("says nothing while the repository is still listed", async () => {
@@ -359,7 +391,7 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
     fixture.projects = [{ id: "p1", name: "app", repoRoot: "/Users/me/app", repoSlug: "acme-app", originUrl: "git@github.com:acme/app.git", addedAt: 0 }];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect(host.textContent).toContain("You no longer have access to acme/app on GitHub.");
+    expect(host.querySelector("[data-customize-lost-access]")!.textContent).toContain("You no longer have access to acme/app on GitHub");
   });
 });
 
