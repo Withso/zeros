@@ -80,6 +80,7 @@ import { McpServerDrawerContent, statusLine, type McpServerDrawerActions } from 
 import { McpNoBrowserSignInDialog } from "./mcp-no-browser-sign-in";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
 import { ListSection } from "./list-section";
+import { NoticeCard } from "./notice-card";
 import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
@@ -201,6 +202,10 @@ export function removedToastText(row: Pick<McpRow, "server" | "storage" | "owner
 export function memberUseLocked(row: Pick<McpRow, "server" | "offByCopy"> & { cloud?: Pick<NonNullable<McpRow["cloud"]>, "required"> }): boolean {
   return !isEnabled(row.server) || row.cloud?.required === true || row.offByCopy === true;
 }
+
+/** A repository view lists what agents get there (D42): a server off
+ * everywhere isn't, so it stays in its own view (Cust-MCP-Repo-view #2). */
+const getsHere = (row: McpRow) => isEnabled(row.server);
 
 /** A row's one-line status: what it has when connected ("2 accounts · 24
  * tools"), else its state. */
@@ -444,7 +449,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (view === "user" || view === "org") return { own: cloudRows.filter((row) => row.views.includes(view)), groups: [] };
     if (githubRepo) {
       const rows = repositoryViewRows(githubRepo, cloudRows, localHere, placedRows, lostAccess);
-      return { own: rows.own, groups: [{ title: "From your views", rows: rows.also, note: "Switches here only change this repository." }] };
+      // Lost access: nothing else runs there in cloud chats, so only its own are listed (Cust-MCP-Repo-view #5).
+      if (lostAccess) return { own: rows.own, groups: [] };
+      return { own: rows.own, groups: [{ title: "From your views", rows: rows.also.filter(getsHere), note: "Switches here only change this repository." }] };
     }
     // This computer first: its rows are on the Mac at once, so the
     // organization's, read later, never move them (D84).
@@ -455,10 +462,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     // Off here goes after the rest, as for the organization's (D45); a row
     // switched during this visit keeps its place (D83).
     const listedUsed = (row: McpRow) => placedRows?.get(row.key) ?? !row.notUsedHere;
-    const localUsed = localHere.filter(listedUsed), localOff = localHere.filter((row) => !listedUsed(row));
+    const localUsed = localHere.filter((row) => getsHere(row) && listedUsed(row)), localOff = localHere.filter((row) => getsHere(row) && !listedUsed(row));
     const note = localRoots.length ? { note: "Switches here only change this repository." } : {};
     if (!cloudHere) return { own, groups: [{ title: "From your views", rows: [...localUsed, ...localOff], ...note }] };
-    return { own: [...own, ...cloudHere.own], groups: [{ title: "From your views", rows: [...localUsed, ...cloudHere.also, ...localOff], note: "Switches here only change this repository." }] };
+    return { own: [...own, ...cloudHere.own], groups: [{ title: "From your views", rows: [...localUsed, ...cloudHere.also.filter(getsHere), ...localOff], note: "Switches here only change this repository." }] };
   }, [view, local.rows, extras.inherited, extras.found, cloudRows, githubRepo, repoProject, repoLocal.rows, checkoutRepo, placedRows, lostAccess, localHere, localRoots]);
   // The rows under "Only in this repository" in a repository view.
   const ownKeys = useMemo(() => new Set(lists.own.map((row) => row.key)), [lists.own]);
@@ -1340,6 +1347,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 <SettingsList className="py-12" data-customize-signed-out="">
                   <EmptyState
                     icon={Lock}
+                    tile
                     title={view === "org" ? `Sign in to see ${organizationName ?? "your organization"}’s servers` : "Sign in to see your servers"}
                     action={(
                       <Button variant="primary" onClick={() => {
@@ -1371,10 +1379,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                   {lostAccess
                     ? (
                       // Lost access (Cust-MCP-Repo-view #5): the servers stay, cloud chats stop using them.
-                      <MessageRow tone="warning" flush
-                        actions={<Button variant="secondary" size="compact" onClick={openGithubSettings}>GitHub settings</Button>}>
-                        You no longer have access to {viewRepository} on GitHub. Its servers are kept but don’t run in cloud chats until access comes back.
-                      </MessageRow>
+                      <NoticeCard tone="warning" role="status" data-customize-lost-access=""
+                        title={`You no longer have access to ${viewRepository} on GitHub`}
+                        detail="Its servers are kept but don’t run in cloud chats until access comes back."
+                        action={<Button variant="secondary" size="compact" onClick={openGithubSettings}>GitHub settings</Button>} />
                     ) : null}
                   {attentionRows.length > 0 ? (
                     <ListSection title="Needs attention" meta={String(attentionRows.length)}>{attentionRows.map(renderRow)}</ListSection>

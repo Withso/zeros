@@ -501,13 +501,11 @@ describe("the server drawer", () => {
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined, "linear-personal");
   });
 
-  it("keeps a command server whose command is a file on this Mac here, ticked, with the reason (D77)", async () => {
-    await render(localRow({ name: "fs", transport: "stdio", command: "/usr/local/bin/fs-mcp" }), { placement: { checked: true, lock: "Its command is a file on this Mac." } });
-    const box = section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
-    expect(box.checked).toBe(true);
-    expect(box.disabled).toBe(true);
+  it("keeps a command server whose command is a file on this Mac here, with a lock and the reason (D77, Cust-MCP-Repos #2)", async () => {
+    await render(localRow({ name: "fs", transport: "stdio", command: "/usr/local/bin/fs-mcp" }), { placement: { checked: true, lock: "Its command is a file on this Mac.", fixed: true } });
+    expect(section("Use")!.querySelector("input[type=checkbox]")).toBeNull();
+    expect(section("Use")!.querySelector("[data-mcp-placement-locked]")!.getAttribute("aria-label")).toBe("This computer only, locked");
     expect(section("Use")!.textContent).toContain("Its command is a file on this Mac.");
-    await act(async () => box.click());
     expect(button("Move")).toBeUndefined();
   });
 

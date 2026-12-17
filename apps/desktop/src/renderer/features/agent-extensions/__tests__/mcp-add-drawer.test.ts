@@ -126,6 +126,27 @@ describe("the Add drawer", () => {
     expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "linear", auth: "oauth", url: "https://mcp.linear.app/mcp" }), { thisComputer: false });
   });
 
+  it.each([
+    ["local", "This computer", "Linear is already on This computer. Add your own copy anyway?", false],
+    ["org", "Acme", "Acme already shares this server. Add your own copy anyway?", false],
+    // Adding to a cloud target asks the same way, once.
+    ["org", "Acme", "Acme already shares this server. Add your own copy anyway?", true],
+  ])("asks once in the drawer when %s has the same address, and Add server adds anyway (D37, Q6 A; in cloud: %s)", async (view, viewLabel, warning, inCloud) => {
+    const existing = { name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" };
+    await render(false, undefined, false, { inCloud, findDuplicate: () => ({ view: view as "local" | "org", viewLabel, server: existing }) });
+    await type(paste()!, "https://mcp.linear.app/mcp");
+    await act(async () => paste()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await act(async () => [...host.querySelector<HTMLElement>("[aria-label='Found']")!.querySelectorAll("button")].find((node) => node.textContent === "Add")!.click());
+    await act(async () => button("Add and sign in")!.click());
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(host.querySelector("[role='alert']")!.textContent).toBe(warning);
+    // One Cancel, the drawer's; the add button stays and adds anyway.
+    expect([...host.querySelectorAll("button")].filter((node) => node.textContent === "Cancel")).toHaveLength(1);
+    expect(exact("Add anyway")).toBeUndefined();
+    await act(async () => button("Add and sign in")!.click());
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: "https://mcp.linear.app/mcp" }), { thisComputer: false });
+  });
+
   it("says when pasted text holds nothing to add, and stays on the first step", async () => {
     await render();
     await type(paste()!, "{ \"mcpServers\": ");

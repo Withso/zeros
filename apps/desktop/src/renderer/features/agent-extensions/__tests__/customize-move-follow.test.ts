@@ -313,11 +313,13 @@ describe("moving a server between This computer and Myself", () => {
     await render();
     const choice = async (name: string) => {
       await act(async () => rowButton(name)!.click());
-      const box = storage().querySelector<HTMLInputElement>("input[type=checkbox]")!;
-      return { checked: box.checked, disabled: box.disabled, text: storage().textContent };
+      const box = storage().querySelector<HTMLInputElement>("input[type=checkbox]");
+      // A server that can never move shows a lock in place of the checkbox (Cust-MCP-Repos #2).
+      const locked = !!storage().querySelector("[data-mcp-placement-locked]");
+      return { checked: box?.checked ?? locked, disabled: box?.disabled ?? locked, locked, text: storage().textContent };
     };
-    expect(await choice("fs")).toMatchObject({ checked: true, disabled: true, text: expect.stringContaining("Its command is a file on this Mac.") });
-    expect(await choice("files")).toMatchObject({ checked: true, disabled: true, text: expect.stringContaining("Its working folder is on this Mac.") });
-    expect(await choice("remote")).toMatchObject({ checked: true, disabled: false });
+    expect(await choice("fs")).toMatchObject({ locked: true, text: expect.stringContaining("Its command is a file on this Mac.") });
+    expect(await choice("files")).toMatchObject({ locked: true, text: expect.stringContaining("Its working folder is on this Mac.") });
+    expect(await choice("remote")).toMatchObject({ checked: true, disabled: false, locked: false });
   });
 });
