@@ -18,7 +18,8 @@ const stubStore = new Map<string, string>();
 
 import { setActiveOrganizationSelection } from "../../features/team/active-team";
 import { useWorkspaceStore } from "../../state/workspace-store";
-import { connectShellTabs, getShellTabs, resetShellTabsForTests } from "../shell-tabs-store";
+import { leaveSettingsInShellTab } from "../shell-tabs-actions";
+import { connectShellTabs, getShellTabs, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
 import { SHELL_TABS_STORAGE_PREFIX } from "../shell-tabs-storage";
 import type { SidebarHistoryScope } from "../sidebar-navigation-history";
 
@@ -58,4 +59,41 @@ it("ends an organization switch's sync even when its restore changes nothing", (
   dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
   // Customize lands in the Home tab on screen, not in the other Customize tab.
   expect(strip()).toEqual({ kinds: ["customize", "customize"], active: 1 });
+});
+
+it("Back on a Settings tab returns that tab to its own page", () => {
+  stubStore.set(SHELL_TABS_STORAGE_PREFIX + "personal", JSON.stringify({
+    tabs: [
+      { id: "t1", destination: { kind: "dashboard" } },
+      { id: "t2", destination: { kind: "customize" } },
+    ],
+    activeId: "t1",
+  }));
+  resetShellTabsForTests();
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  showShellTab("t2");
+  expect(useWorkspaceStore.getState().activePage).toBe("customize");
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  expect(strip()).toEqual({ kinds: ["settings", "settings"], active: 1 });
+
+  // The store's one return origin is now t2's Customize; t1 came from Home.
+  showShellTab("t1");
+  expect(leaveSettingsInShellTab()).toBe(true);
+  expect(useWorkspaceStore.getState().activePage).toBe("dashboard");
+  expect(strip()).toEqual({ kinds: ["dashboard", "settings"], active: 0 });
+
+  // Showing t2 again captured Home as the store's origin; t2 still goes back
+  // to its own Customize.
+  showShellTab("t2");
+  expect(leaveSettingsInShellTab()).toBe(true);
+  expect(useWorkspaceStore.getState().activePage).toBe("customize");
+});
+
+it("leaves Settings to the store when the tab opened Settings itself", () => {
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  // The store's own origin keeps the chat, repository and organization checks.
+  expect(leaveSettingsInShellTab()).toBe(false);
 });

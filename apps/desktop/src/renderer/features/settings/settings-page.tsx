@@ -199,6 +199,7 @@ import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
 import { ProjectPage, settingsProjects, type SettingsProject } from "./project-page";
 import { connectSettingsHistory, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
+import { leaveSettingsInShellTab } from "../../shell/shell-tabs-actions";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
 import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
@@ -528,7 +529,9 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   }, [pageActive, active]);
   useEffect(() => connectSettingsHistory({
     open: setActive,
-    leave: () => dispatch({ type: "RETURN_FROM_SETTINGS" }),
+    leave: () => {
+      if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
+    },
   }), [setActive, dispatch]);
 
   // A retained page will not reread persisted selection when a deep link opens it.
@@ -740,7 +743,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   );
 
   const handleBack = () => {
-    dispatch({ type: "RETURN_FROM_SETTINGS" });
+    if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
   };
   // Escape mirrors the visible back control: a GitHub provider page returns
   // to its section's directory first, as its own back button does.

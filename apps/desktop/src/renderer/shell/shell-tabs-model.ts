@@ -168,8 +168,17 @@ export function closeWorkspaceTabs(
 ): { state: ShellTabsState; removed: { tab: ShellTab; index: number }[] } {
   const removed = state.tabs.flatMap((tab, index) =>
     tab.destination.kind === "workspace" && tab.destination.folder === folder ? [{ tab, index }] : []);
-  if (removed.length === 0) return { state, removed };
-  const tabs = state.tabs.filter((tab) => !removed.some((entry) => entry.tab.id === tab.id));
+  // A tab on Settings forgets the archived workspace as its way back.
+  const returnsHere = (tab: ShellTab) =>
+    tab.beforeSettings?.kind === "workspace" && tab.beforeSettings.folder === folder;
+  if (removed.length === 0 && !state.tabs.some(returnsHere)) return { state, removed };
+  const tabs = state.tabs
+    .filter((tab) => !removed.some((entry) => entry.tab.id === tab.id))
+    .map((tab) => {
+      if (!returnsHere(tab)) return tab;
+      const { beforeSettings: _archived, ...rest } = tab;
+      return rest;
+    });
   const activeRemoved = removed.some((entry) => entry.tab.id === state.activeId);
   const fallback = activeRemoved ? tabs[Math.min(removed[0].index, tabs.length - 1)] ?? null : null;
   return {

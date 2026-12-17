@@ -154,6 +154,21 @@ describe("archive closes and Undo restores", () => {
     expect(closed.state.activeId).toBe("t3");
     expect(kinds(restoreShellTabs(closed.state, closed.removed))).toEqual(["/a", "/b", "/c"]);
   });
+
+  it("a tab on Settings forgets the archived workspace as its way back", () => {
+    const state: ShellTabsState = {
+      tabs: [
+        { id: "t1", destination: { kind: "settings" }, beforeSettings: ws("/b"), layout },
+        { id: "t2", destination: { kind: "settings" }, beforeSettings: ws("/c"), layout },
+      ],
+      activeId: "t1",
+    };
+    const closed = closeWorkspaceTabs(state, "/b");
+    expect(closed.removed).toEqual([]);
+    expect(closed.state.tabs[0].beforeSettings).toBeUndefined();
+    expect(closed.state.tabs[1].beforeSettings).toEqual(ws("/c"));
+    expect(closed.state.activeId).toBe("t1");
+  });
 });
 
 describe("order, keys and layout", () => {

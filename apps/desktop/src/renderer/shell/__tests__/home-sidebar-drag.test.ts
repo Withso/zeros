@@ -3,7 +3,7 @@ import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { appSidebarDragBounds } from "../app-sidebar-width";
+import { appSidebarDragBounds, appSidebarWidthCss } from "../app-sidebar-width";
 import { getHomeSidebarWidthForTests, resetHomeSidebarWidthForTests, useHomeSidebarWidth } from "../home-sidebar-width";
 import { useHomeSidebarResizeDrag } from "../use-home-sidebar-drag";
 
@@ -18,17 +18,25 @@ it("keeps a drag inside the column's floor and window cap", () => {
   expect(appSidebarDragBounds(280, 840)).toEqual({ min: 280, max: 280 });
 });
 
+/** jsdom's CSS parser rewrites clamp(); compare through the same parser. */
+function parsed(property: "width" | "minWidth", value: string): string {
+  const probe = document.createElement("div");
+  probe.style[property] = value;
+  return probe.style[property];
+}
+
 let host: HTMLDivElement;
 let root: Root;
 
-/** Renders the committed width the way ShellFrame and AppSidebar do. */
+/** Renders the committed width the way ShellFrame and AppSidebar do,
+ * through the production floor and window cap. */
 function Column({ minPx }: { minPx: number }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const widthCss = `${useHomeSidebarWidth()}px`;
+  const widthCss = appSidebarWidthCss(useHomeSidebarWidth(), minPx);
   const onPointerDown = useHomeSidebarResizeDrag(ref, undefined, minPx, 48, widthCss);
   return createElement("div", null,
     createElement("div", { "data-window-controls": "", style: { minWidth: `calc(48px + ${widthCss})` } }),
-    createElement("div", { ref, "data-column": "", style: { width: widthCss } }),
+    createElement("div", { ref, "data-column": widthCss, style: { width: widthCss } }),
     createElement("div", { "data-handle": "", onPointerDown }));
 }
 
@@ -71,8 +79,16 @@ it("never shows a width below the live floor, so release does not snap back", ()
   pointer(window, "pointerup", 48 + 240);
   expect(getHomeSidebarWidthForTests()).toBe(280);
   // React renders the commit: the column stays where the drag left it.
-  expect(column.style.width).toBe("280px");
-  expect(segment.style.minWidth).toBe("calc(48px + 280px)");
+  expect(column.style.width).toBe(parsed("width", appSidebarWidthCss(280, 280)));
+  expect(segment.style.minWidth).toBe(parsed("minWidth", `calc(48px + ${appSidebarWidthCss(280, 280)})`));
+});
+
+it("renders a saved width below the floor at the floor", () => {
+  const { column } = mount(280);
+  // Saved 256, floor 280: the clamp holds the column at 280 before any drag.
+  expect(getHomeSidebarWidthForTests()).toBe(256);
+  expect(column.style.width).toBe(parsed("width", appSidebarWidthCss(256, 280)));
+  expect(column.dataset.column).toBe("clamp(280px, 256px, calc(100vw - 620px))");
 });
 
 it("moves the title bar segment with the column while dragging", () => {
@@ -86,8 +102,8 @@ it("moves the title bar segment with the column while dragging", () => {
   expect(segment.style.minWidth).toBe("378px");
   pointer(window, "pointerup", 48 + 330);
   expect(getHomeSidebarWidthForTests()).toBe(330);
-  expect(column.style.width).toBe("330px");
-  expect(segment.style.minWidth).toBe("calc(48px + 330px)");
+  expect(column.style.width).toBe(parsed("width", appSidebarWidthCss(330, 220)));
+  expect(segment.style.minWidth).toBe(parsed("minWidth", `calc(48px + ${appSidebarWidthCss(330, 220)})`));
 });
 
 it("a click without travel leaves the width and the segment as React has them", () => {
@@ -95,8 +111,8 @@ it("a click without travel leaves the width and the segment as React has them", 
   pointer(handle, "pointerdown", 48 + 256);
   pointer(window, "pointerup", 48 + 257);
   expect(getHomeSidebarWidthForTests()).toBe(256);
-  expect(column.style.width).toBe("256px");
-  expect(segment.style.minWidth).toBe("calc(48px + 256px)");
+  expect(column.style.width).toBe(parsed("width", appSidebarWidthCss(256, 220)));
+  expect(segment.style.minWidth).toBe(parsed("minWidth", `calc(48px + ${appSidebarWidthCss(256, 220)})`));
 });
 
 it("an earlier drag's easing restore does not land during a later drag", () => {
