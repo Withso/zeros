@@ -55,6 +55,7 @@ import {
   setCloudMcpAccountRepository,
   setCloudMcpUse,
   setCloudMcpUsedIn,
+  setCloudMcpNewRepositories,
   type CloudMcpExtension,
   type CloudMcpLastCheck,
 } from "../mcp-cloud-api";
@@ -284,8 +285,10 @@ export function rowOrigin(row: Pick<McpRow, "storage" | "owner">, organizationNa
  * unless one is excluded. Names compare without case, as the control plane
  * stores them. */
 export function usedInRepository(row: Pick<McpRow, "cloud">, repository: string): boolean {
-  const name = repository.toLowerCase();
-  return !(row.cloud?.usedIn?.excluded ?? []).some((excluded) => excluded.toLowerCase() === name);
+  const name = repository.toLowerCase(), usedIn = row.cloud?.usedIn;
+  if ((usedIn?.excluded ?? []).some((excluded) => excluded.toLowerCase() === name)) return false;
+  // New repositories off: only the repositories it names.
+  return usedIn?.newRepositories !== false || (usedIn.included ?? []).some((included) => included.toLowerCase() === name);
 }
 
 /** A repository view (D42): servers added only for this repository, then the
@@ -365,8 +368,11 @@ export function localViewRoots(view: { repoRoot?: string | null; githubRepositor
 
 export interface LocalUsedIn {
   off: LocalUsedInOff;
-  /** Turn a This computer server on or off in these folders; resolves once the new choices are read back. */
-  set: (input: { name: string; repoRoots: readonly string[]; used: boolean }) => Promise<void>;
+  /** Servers whose New repositories is off, by name without case; null from an engine before it. */
+  newOff: ReadonlySet<string> | null;
+  /** Turn a This computer server on or off in these folders, or in repositories added later (keeping it in the
+   * folders given); resolves once the new choices are read back. */
+  set: (input: { name: string; repoRoots: readonly string[]; used: boolean } | { name: string; repoRoots: readonly string[]; newRepositories: boolean }) => Promise<void>;
 }
 
 const localUsedInCache = new KeyedAsyncCache<McpUsedInWire>(4);
@@ -391,17 +397,19 @@ export function useLocalUsedIn(input: { bridge: RuntimeClient | null; execution:
   useSettingsChanged(useMemo(() => () => { if (active) refresh(); }, [active, refresh]));
   const data = key && read.data?.available ? read.data : null;
   const off = useMemo(() => data ? localUsedInOff(data) : null, [data]);
+  const newOff = useMemo(() => data?.newRepositoriesOff ? new Set(data.newRepositoriesOff.map((name) => name.trim().toLowerCase())) : null, [data]);
   return useMemo(() => {
     if (!off || !bridge || !key) return null;
     return {
       off,
-      set: async ({ name, repoRoots: folders, used }) => {
+      newOff,
+      set: async (input) => {
         if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before changing it.");
-        await bridgeMcpSetUsedIn(bridge, { name, repoRoots: folders, used });
+        await bridgeMcpSetUsedIn(bridge, input);
         await localUsedInCache.load(key, () => fetcher(key), { force: true }).catch(() => undefined);
       },
     };
-  }, [off, bridge, key, execution, fetcher]);
+  }, [off, newOff, bridge, key, execution, fetcher]);
 }
 
 // ── This computer ────────────────────────────────────────
@@ -723,6 +731,12 @@ export async function setMemberUse(key: string, row: McpRow, use: boolean): Prom
 export async function setServerUsedIn(repositoryKey: string, row: McpRow, repository: string, used: boolean): Promise<void> {
   if (!row.cloud || row.repository) throw new Error("This server’s repositories can’t change here.");
   await setCloudMcpUsedIn(repositoryKey, row.cloud.id, repository, used);
+}
+
+/** Used in's New repositories: off keeps it in `repositories` (those shown as used) only. */
+export async function setServerNewRepositories(repositoryKey: string, row: McpRow, used: boolean, repositories: readonly string[]): Promise<void> {
+  if (!row.cloud || row.repository) throw new Error("This server’s repositories can’t change here.");
+  await setCloudMcpNewRepositories(repositoryKey, row.cloud.id, used, repositories);
 }
 
 /** The caller's account for one repository (D21, D22); the Default clears the choice. */

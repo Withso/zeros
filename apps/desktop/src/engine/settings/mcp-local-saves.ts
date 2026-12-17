@@ -12,7 +12,9 @@ import {
   listMcpAccounts,
   mcpAccountServerId,
   listMcpServers,
-  mcpServerIdsExcludedInRepo,
+  mcpServerIdsOffInRepo,
+  mcpServerIdsWithNewReposOff,
+  setMcpServerNewReposUsed,
   McpStoreError,
   purgeRemovedMcpServer,
   removeMcpAccount,
@@ -462,15 +464,20 @@ const usedInRoots = z.array(z.string().min(1).max(4096)).max(512);
 
 export const mcpUsedInInputSchema = z.object({ repoRoots: usedInRoots }).strict();
 
-export const mcpSetUsedInInputSchema = z
-  .object({ name: z.string().trim().min(1).max(256), repoRoots: usedInRoots.min(1).max(64), used: z.boolean() })
-  .strict();
+export const mcpSetUsedInInputSchema = z.union([
+  z.object({ name: z.string().trim().min(1).max(256), repoRoots: usedInRoots.min(1).max(64), used: z.boolean() }).strict(),
+  // New repositories: off keeps the server in `repoRoots` (the folders Customize shows as used) and out of any
+  // repository added later; on uses it in every repository but the excluded ones again.
+  z.object({ name: z.string().trim().min(1).max(256), newRepositories: z.boolean(), repoRoots: usedInRoots.default([]) }).strict(),
+]);
 
 export interface McpUsedInResult {
   /** False while This computer servers still come from settings files: Used in needs the local store. */
   available: boolean;
   /** Per folder asked for: the servers for every repository that are off there, by name. */
   repositories: Array<{ repoRoot: string; off: string[] }>;
+  /** The servers for every repository that new repositories don't use, by name. Engines before it send none. */
+  newRepositoriesOff?: string[];
 }
 
 const USED_IN_UNAVAILABLE = "Turning a server off for one repository needs the new settings storage on this computer.";
@@ -480,15 +487,14 @@ const USED_IN_UNAVAILABLE = "Turning a server off for one repository needs the n
 export function listStoredMcpUsedIn(input: z.infer<typeof mcpUsedInInputSchema>): McpUsedInResult {
   if (!mcpLocalStoreActive()) return { available: false, repositories: [] };
   const names = new Map(scopeRows(null).map((row) => [row.id, row.name]));
+  const named = (ids: readonly string[]) => ids.flatMap((id) => {
+    const name = names.get(id);
+    return name === undefined ? [] : [name];
+  });
   return {
     available: true,
-    repositories: input.repoRoots.map((repoRoot) => ({
-      repoRoot,
-      off: mcpServerIdsExcludedInRepo(storedRepoId(repoRoot)).flatMap((id) => {
-        const name = names.get(id);
-        return name === undefined ? [] : [name];
-      }),
-    })),
+    repositories: input.repoRoots.map((repoRoot) => ({ repoRoot, off: named(mcpServerIdsOffInRepo(storedRepoId(repoRoot))) })),
+    newRepositoriesOff: named(mcpServerIdsWithNewReposOff()),
   };
 }
 
@@ -502,9 +508,11 @@ export async function setStoredMcpUsedIn(input: z.infer<typeof mcpSetUsedInInput
     const row = scopeRows(null).find((candidate) => candidate.name.trim().toLowerCase() === wanted);
     if (!row) throw new Error("This MCP server is no longer on this computer.");
     const repoIds = [...new Set(input.repoRoots.map(storedRepoId))];
-    openZerosDb().transaction(() => {
-      for (const repoId of repoIds) setMcpServerUsedInRepo(row.id, repoId, input.used);
-    })();
+    if ("newRepositories" in input) setMcpServerNewReposUsed(row.id, input.newRepositories, repoIds);
+    else
+      openZerosDb().transaction(() => {
+        for (const repoId of repoIds) setMcpServerUsedInRepo(row.id, repoId, input.used);
+      })();
   });
   store.afterWrite?.({ credentials: false });
   return { ok: true };

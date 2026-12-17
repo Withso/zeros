@@ -17,7 +17,11 @@ const uuid = z.string().uuid();
 const choicesSchema = z.object({
   use: z.boolean(),
   required: z.boolean().optional(),
-  usedIn: z.object({ excluded: z.array(z.string()).max(10000) }),
+  // `included` and `newRepositories` (migration 0328): with New repositories
+  // off, the server is used only where `included` names. Older control planes
+  // send neither, and the drawer offers no New repositories.
+  usedIn: z.object({ excluded: z.array(z.string()).max(10000), included: z.array(z.string()).max(10000).optional(),
+    newRepositories: z.boolean().optional() }),
   accountRepositories: z.array(z.object({ repository: z.string(), accountId: uuid })).max(10000),
   /** D57: the person's own copy of this organization server's name is off,
    * which keeps this one off for them. Only while both run is on. */
@@ -140,6 +144,11 @@ export const setCloudMcpRequired = (key: string, id: string, required: boolean) 
 /** Includes a server in, or excludes it from, one repository for everyone it reaches. */
 export const setCloudMcpUsedIn = (key: string, id: string, repository: string, used: boolean) =>
   saveCloudMcpChoice(key, id, "used-in", { repository, used });
+/** Used in's New repositories: off keeps the server in `repositories` (those
+ * the list shows as used) and out of any added later; on uses it in every
+ * repository but the excluded ones again. */
+export const setCloudMcpNewRepositories = (key: string, id: string, used: boolean, repositories: readonly string[]) =>
+  saveCloudMcpChoice(key, id, "used-in", used ? { newRepositories: true } : { newRepositories: false, repositories: [...repositories] });
 /** The caller's account for one repository; null returns it to the Default. */
 export const setCloudMcpAccountRepository = (key: string, id: string, repository: string, accountId: string | null) =>
   saveCloudMcpChoice(key, id, "account-repositories", { repository, accountId });

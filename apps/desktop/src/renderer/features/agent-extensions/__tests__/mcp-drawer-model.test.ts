@@ -269,6 +269,20 @@ describe("Used in and the account per repository", () => {
     expect(usedInSummary(["a/a", "a/b", "a/c"])).toBe("All but 3 repositories");
   });
 
+  it("with New repositories off, uses only the repositories it names, and lists a named one the catalog lost", () => {
+    const listed = [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }, { value: "acme/new", label: "acme/new" }];
+    expect(usedInChoices(listed, ["acme/web"], ["Acme/App", "acme/web", "acme/gone"])).toEqual([
+      { repository: "acme/app", label: "acme/app", used: true },
+      { repository: "acme/web", label: "acme/web", used: false },
+      { repository: "acme/new", label: "acme/new", used: false },
+      { repository: "acme/gone", label: "acme/gone", used: true },
+    ]);
+    expect(usedInSummary(["acme/web"], ["acme/app", "acme/web"])).toBe("acme/app");
+    expect(usedInSummary([], ["a/b", "a/a"])).toBe("a/a and a/b");
+    expect(usedInSummary([], ["a/a", "a/b", "a/c"])).toBe("3 repositories");
+    expect(usedInSummary([], [])).toBe("No repositories");
+  });
+
   it("chooses a repository's account, otherwise the Default, and nothing before any account", () => {
     const accounts = [
       { id: "default", label: null, identity: "ada@example.test", isDefault: true, status: "connected" as const },
@@ -393,5 +407,12 @@ describe("Used in for a This computer server (D45, D85)", () => {
     expect(usedInChoicesSummary([choice("app", true)])).toBe("All repositories");
     expect(usedInChoicesSummary([choice("To-do app", false), choice("web", false)])).toBe("All but To-do app and web");
     expect(usedInChoicesSummary([choice("a", false), choice("b", false), choice("c", false)])).toBe("All but 3 repositories");
+  });
+
+  it("names the repositories it is used in while New repositories is off", () => {
+    const choice = (label: string, used: boolean) => ({ repository: `/r/${label}`, label, used });
+    expect(usedInChoicesSummary([choice("0kit", true), choice("web", false)], false)).toBe("0kit");
+    expect(usedInChoicesSummary([choice("a", true), choice("b", true), choice("c", true)], false)).toBe("3 repositories");
+    expect(usedInChoicesSummary([choice("a", false)], false)).toBe("No repositories");
   });
 });
