@@ -40,6 +40,25 @@ describe("row and drawer copy (Cust-MCP-Signin #3, Set-Prop-customize-mcp)", () 
     expect(rowStatusText({ ...connect, storage: "cloud", owner: "organization" })).toBe("Sign in with your account");
   });
 
+  it("says where a Zeros server works when this computer and the cloud differ (U1, Cust-MCP-Signin #3)", () => {
+    const works = view("success", { label: "Connected" });
+    const refused = view("error", { problem: "rejected" });
+    const unreachable = view("error", { problem: "unreachable" });
+    const place = (cloud: McpConnectionView, thisComputer?: McpConnectionView) =>
+      ({ ...row(cloud), tone: [cloud, thisComputer].some((item) => item?.tone === "error") ? "error" as const : cloud.tone, storage: "cloud" as const, owner: "user" as const,
+        ...(thisComputer ? { thisComputer } : {}) });
+    expect(attentionText(place(refused, works))).toBe("Works on this computer · cloud: access refused");
+    expect(rowStatusText(place(refused, works))).toBe("Works on this computer · cloud: access refused");
+    expect(statusLine(place(refused, works))).toBe("Works on this computer · cloud: access refused");
+    expect(attentionText(place(works, unreachable))).toBe("Works in the cloud · this computer: couldn’t reach the server");
+    expect(attentionText(place(view("warning", { action: "connect", signIn: "expired" }), unreachable)))
+      .toBe("This computer: couldn’t reach the server · cloud: sign-in expired");
+    // The same problem in both places, or no data from this computer, reads as before.
+    expect(attentionText(place(refused, refused))).toBe("API key rejected");
+    expect(attentionText(place(refused))).toBe("API key rejected");
+    expect(rowStatusText({ ...place(works, works), toolCount: 12 })).toBe("12 tools");
+  });
+
   it("says a server is off in this repository (Cust-MCP-Repo-view #2, #3)", () => {
     const off = { ...row(view("success", { label: "Connected" })), notUsedHere: true };
     expect(statusLine(off)).toBe("Off in this repository");

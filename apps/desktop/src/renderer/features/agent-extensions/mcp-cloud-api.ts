@@ -23,6 +23,14 @@ const choicesSchema = z.object({
    * which keeps this one off for them. Only while both run is on. */
   offByCopy: z.literal(true).optional(),
 });
+const toolMode = z.enum(["off", "ask", "allow"]);
+/** A member's own stricter tool rules for an organization server (U9), in the control plane's form. */
+const memberToolRulesSchema = z.object({
+  v: z.literal(1),
+  defaults: z.object({ read_only: toolMode.optional(), changes: toolMode.optional() }).strict().optional(),
+  tools: z.record(z.string().min(1).max(256), toolMode).optional(),
+}).strict();
+export type CloudMcpMemberToolRules = z.infer<typeof memberToolRulesSchema>;
 const accountSchema = z.object({ id: uuid, label: z.string().nullable(), identity: z.string().nullable(), isDefault: z.boolean(),
   status: z.enum(["connected", "needs-auth"]) });
 export type CloudMcpAccount = z.infer<typeof accountSchema>;
@@ -46,6 +54,11 @@ const extensionSchema = z.object({
     status: z.enum(["connected", "needs-auth", "failed"]), toolCount: z.number().int().min(0).optional(),
     failedStage: z.enum(["validation", "transport", "initialize", "tools"]).optional(), checkedAt: z.string(),
   }).nullable().optional().catch(null),
+  // U9, organization servers on a control plane that keeps them (migration
+  // 0327): the caller's own stricter tool rules, null for none. Absent means
+  // this control plane keeps none, so the drawer offers none; rules this
+  // client can't read count as absent.
+  memberToolPermissions: memberToolRulesSchema.nullable().optional().catch(undefined),
 });
 export type CloudMcpLastCheck = NonNullable<z.infer<typeof extensionSchema>["lastCheck"]>;
 export type CloudMcpExtension = z.infer<typeof extensionSchema>;
@@ -125,13 +138,27 @@ async function saveCloudMcpChoice(key: string, id: string, route: "use" | "requi
     method: "PUT", idempotencyKey: crypto.randomUUID(), body,
   });
   assertMcpOwnerKey(key);
+  listSavedChoices(organizationId, id, choices);
+  return choices;
+}
+/** Both cached lists of the organization take a saved choice, or read again without the server. */
+function listSavedChoices(organizationId: string, id: string, choices: Partial<CloudMcpExtension>) {
   for (const listKey of [cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")]) {
     const listed = cloudMcpCache.getSnapshot(listKey).data;
     if (listed?.some((extension) => extension.id === id))
       cloudMcpCache.setData(listKey, listed.map((extension) => extension.id === id ? { ...extension, ...choices } : extension));
     else cloudMcpCache.invalidate(listKey);
   }
-  return choices;
+}
+/** U9: the caller's own tool rules for an organization server, which can only
+ * make it stricter for them; null clears them. Answers with the rules kept. */
+export async function setCloudMcpMemberToolRules(key: string, id: string, rules: CloudMcpMemberToolRules | null): Promise<CloudMcpMemberToolRules | null> {
+  const organizationId = assertMcpOwnerKey(key);
+  const { memberToolPermissions } = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/tool-rules`,
+    z.object({ memberToolPermissions: memberToolRulesSchema.nullable() }), { method: "PUT", idempotencyKey: crypto.randomUUID(), body: { toolPermissions: rules } });
+  assertMcpOwnerKey(key);
+  listSavedChoices(organizationId, id, { memberToolPermissions });
+  return memberToolPermissions;
 }
 /** Turns an organization server off, or back on, for the caller alone. */
 export const setCloudMcpUse = (key: string, id: string, use: boolean) => saveCloudMcpChoice(key, id, "use", { use });

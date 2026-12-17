@@ -18,17 +18,28 @@ export function isReadOnlyTool(tool: McpToolLike): boolean {
   return typeof annotations === "object" && annotations !== null && (annotations as { readOnlyHint?: unknown }).readOnlyHint === true;
 }
 
+const STRICTNESS: Record<McpToolMode, number> = { allow: 0, ask: 1, off: 2 };
+
 /** Off, Ask or Allow for one tool. `disabledTools` (the older list) is
  * always Off; then the tool's own rule; then its group default; Allow when
- * nothing is set. An unknown stored mode counts as Off. */
+ * nothing is set. An unknown stored mode counts as Off. A member's own rules
+ * for an organization server (`memberToolPermissions`, U9) are read the same
+ * way, and the stricter of the two modes wins, so they never loosen it. */
 export function gatewayToolMode(
-  backend: { disabledTools?: readonly string[]; toolPermissions?: GatewayToolPermissions },
+  backend: { disabledTools?: readonly string[]; toolPermissions?: GatewayToolPermissions; memberToolPermissions?: GatewayToolPermissions },
   tool: McpToolLike,
 ): McpToolMode {
   if (backend.disabledTools?.includes(tool.name)) return "off";
-  const tools = backend.toolPermissions?.tools;
+  const admin = modeIn(backend.toolPermissions, tool);
+  if (!backend.memberToolPermissions) return admin;
+  const member = modeIn(backend.memberToolPermissions, tool);
+  return STRICTNESS[member] > STRICTNESS[admin] ? member : admin;
+}
+
+function modeIn(permissions: GatewayToolPermissions | undefined, tool: McpToolLike): McpToolMode {
+  const tools = permissions?.tools;
   const own = tools && Object.hasOwn(tools, tool.name) ? tools[tool.name] : undefined;
-  const mode = own ?? backend.toolPermissions?.defaults?.[isReadOnlyTool(tool) ? "read" : "write"] ?? "allow";
+  const mode = own ?? permissions?.defaults?.[isReadOnlyTool(tool) ? "read" : "write"] ?? "allow";
   return MODES.has(mode) ? mode : "off";
 }
 

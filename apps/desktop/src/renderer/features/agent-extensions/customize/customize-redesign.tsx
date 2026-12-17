@@ -107,6 +107,7 @@ import {
   restoreLocalServer,
   rowOrigin,
   setMemberUse,
+  setMemberToolRules,
   setRepositoryAccount,
   setServerUsedIn,
   usedInRepository,
@@ -211,7 +212,7 @@ const getsHere = (row: McpRow) => isEnabled(row.server);
 /** A row's one-line status: what it has when connected ("2 accounts · 24
  * tools"), else its state. */
 export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning" | "cloud">
-  & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+  & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud" | "thisComputer">>): string {
   // Who sets a managed server (Cust-MCP-Repos #3).
   if (row.storage === "inherited") return row.status.label;
   // Only repository views mark it, after the row's origin: "Myself · off in this repository" (Cust-MCP-Repo-view #2).
@@ -760,6 +761,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (!cloud.key) throw new Error("Sign in to change this server.");
     await setMemberUse(cloud.key, row, use);
   }, "Couldn’t update this MCP server.");
+  const changeMemberToolRules = (row: McpRow, rules: McpToolRules | null) => void run(async () => {
+    if (!cloud.key) throw new Error("Sign in to change this server.");
+    await setMemberToolRules(cloud.key, row, rules);
+  }, "Couldn’t update this MCP server’s tools.");
   const changeRequired = (row: McpRow, required: boolean) => void run(async () => {
     if (!cloud.key || !row.cloud || row.owner !== "organization") throw new Error("Sign in to change this server.");
     await setCloudMcpRequired(cloud.key, row.cloud.id, required);
@@ -1555,6 +1560,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               ...(openRow.storage === "cloud" && openRow.owner === "organization" ? {
                 onUse: (use: boolean) => changeUse(openRow, use),
                 onRequired: (required: boolean) => changeRequired(openRow, required),
+                // U9: members make its tools stricter for themselves.
+                ...(!openRow.canEdit ? { onMemberToolRules: (rules: McpToolRules | null) => changeMemberToolRules(openRow, rules) } : {}),
               } : {}),
               // Used in: shared servers and your own (D45, D85).
               ...(openRow.storage === "cloud" && !openRow.repository ? { onUsedIn: (repository: string, used: boolean) => changeUsedIn(openRow, repository, used) }

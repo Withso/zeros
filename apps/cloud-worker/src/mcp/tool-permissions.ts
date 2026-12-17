@@ -16,10 +16,18 @@ const stricter = (a: McpToolMode, b: McpToolMode) => strictness[a] >= strictness
  * `tool_permissions` is the whole answer when present: the control plane also
  * lists its Off and Ask tools in `disabled_tools` only for workers that cannot
  * read it. A tool the session has not listed (`readOnly` undefined) takes the
- * stricter default, so a server cannot loosen a rule by skipping its list. */
+ * stricter default, so a server cannot loosen a rule by skipping its list.
+ * `member_tool_permissions` (U9), the person's own rules, are read the same
+ * way, and the stricter of the two modes wins. */
 export function mcpToolMode(config: RuntimeMcpServer, tool: string, readOnly: boolean | undefined): McpToolMode {
   const permissions: McpToolPermissions | undefined = config.tool_permissions;
-  if (!permissions) return config.transport !== "stdio" && config.disabled_tools?.includes(tool) ? "off" : "allow";
+  const admin = permissions ? modeIn(permissions, tool, readOnly)
+    : config.transport !== "stdio" && config.disabled_tools?.includes(tool) ? "off" : "allow";
+  // U9: the person's own rules for an organization server only make it stricter.
+  return config.member_tool_permissions ? stricter(admin, modeIn(config.member_tool_permissions, tool, readOnly)) : admin;
+}
+
+function modeIn(permissions: McpToolPermissions, tool: string, readOnly: boolean | undefined): McpToolMode {
   if (permissions.tools && Object.hasOwn(permissions.tools, tool)) return permissions.tools[tool]!;
   const read = permissions.defaults?.read_only ?? "allow", changes = permissions.defaults?.changes ?? "allow";
   return readOnly === undefined ? stricter(read, changes) : readOnly ? read : changes;

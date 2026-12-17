@@ -4,6 +4,7 @@ import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import type { McpRow } from "./mcp-view-sources";
+import type { McpConnectionView } from "../mcp-connection-view";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { CONTROL_PLANE_URL } from "../../team/control-plane";
 import { joinBasePath } from "../../../../../shared/base-url";
@@ -208,6 +209,52 @@ export function editableToolRules(row: { storage: McpAvailability["storage"]; se
   if (rules) return rules;
   const off = disabledToolsOf(row.server);
   return { v: 1, ...(off.length ? { tools: Object.fromEntries(off.map((tool) => [tool, "off" as const])) } : {}) };
+}
+
+// ── A member's own stricter rules (U9, Cust-MCP-Roles #2) ──
+
+const STRICTNESS: Record<McpToolMode, number> = { allow: 0, ask: 1, off: 2 };
+/** Off over Ask over Allow: what a tool gets under two sets of rules. */
+export function stricterMode(left: McpToolMode, right: McpToolMode): McpToolMode {
+  return STRICTNESS[right] > STRICTNESS[left] ? right : left;
+}
+
+/** The member's own rules for an organization server: null for none, and
+ * undefined where the control plane keeps none, so none can be set. */
+export function memberToolRulesOf(extension: { memberToolPermissions?: McpToolRules | null } | undefined): McpToolRules | null | undefined {
+  const rules = extension?.memberToolPermissions;
+  if (rules === undefined || rules === null) return rules;
+  return toolRulesOf({ tool_permissions: rules });
+}
+
+/** A mode the member's own rules give a tool, before the admins' cap. */
+export function memberModeOf(rules: McpToolRules | null, tool: string, readOnly: boolean): McpToolMode {
+  if (rules?.tools && Object.hasOwn(rules.tools, tool)) return rules.tools[tool]!;
+  return rules?.defaults?.[readOnly ? "read_only" : "changes"] ?? "allow";
+}
+
+/** Every option looser than the admins' level stays visible but can't be
+ * chosen, its tooltip naming that level. */
+export function cappedToolOptions<T extends { value: McpToolMode; label: string }>(options: readonly T[], cap: McpToolMode): (T & { disabled?: true; disabledReason?: string })[] {
+  if (cap === "allow") return [...options];
+  const reason = cap === "ask" ? "Admins allow Ask at most" : "Admins turned this off";
+  return options.map((option) => STRICTNESS[option.value] < STRICTNESS[cap] ? { ...option, disabled: true as const, disabledReason: reason } : option);
+}
+
+const memberRules = (rules: McpToolRules): McpToolRules | null => rules.defaults || (rules.tools && Object.keys(rules.tools).length) ? rules : null;
+
+/** A group's own rule is kept only while it is stricter than the admins'. */
+export function withMemberGroupMode(rules: McpToolRules | null, group: McpToolGroup, mode: McpToolMode, admin: McpToolMode): McpToolRules | null {
+  return memberRules(withGroupMode(rules ?? { v: 1 }, group, STRICTNESS[mode] > STRICTNESS[admin] ? mode : "allow"));
+}
+
+/** A tool's own rule is kept only where it changes what the tool would get
+ * without it: the stricter of the admins' mode (`admin`) and the member's group. */
+export function withMemberToolMode(rules: McpToolRules | null, tool: string, readOnly: boolean, mode: McpToolMode, admin: McpToolMode): McpToolRules | null {
+  const { [tool]: _previous, ...others } = rules?.tools ?? {};
+  const without: McpToolRules = { v: 1, ...(rules?.defaults ? { defaults: rules.defaults } : {}), ...(Object.keys(others).length ? { tools: others } : {}) };
+  if (stricterMode(admin, memberModeOf(without, tool, readOnly)) === mode) return memberRules(without);
+  return withToolMode(without, tool, mode);
 }
 
 // ── This computer only (D18–D20) ─────────────────────────
@@ -573,7 +620,9 @@ export function toolsUpdatedText(updatedAt: number | null | undefined, now: numb
  * sign-ins made on this computer aren't uploaded (Cust-MCP-RunsIn #4). A known
  * reason a sign-in can't be used comes first (Cust-MCP-Signin #3, Signin-2 #1
  * (D33) and #2 (D34)); a server that reports none reads as needing sign-in. */
-export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">> & { server?: RawServer }): string {
+export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud" | "thisComputer">> & { server?: RawServer }): string {
+  const places = placesStatusText(row);
+  if (places) return places;
   if (row.status.action === "connect") {
     if (row.status.signIn === "expired") return "Sign-in expired";
     if (row.status.signIn === "client") return "Needs a client identity";
@@ -590,6 +639,41 @@ export function attentionText(row: Pick<McpRow, "status" | "tone"> & Partial<Pic
     // A command that exits is a start failure, not an unreachable host (Cust-MCP-States #4).
     default: return row.tone !== "error" ? row.status.label : row.server && transportOf(row.server) === "stdio" ? "Couldn’t start" : "Couldn’t reach the server";
   }
+}
+
+/** Whether a place has said how the server runs: connected, or a problem. */
+export const placeKnown = (view: McpConnectionView | undefined): view is McpConnectionView => !!view && view.tone !== "neutral";
+/** This computer's state, when both places have one to set side by side (U1). */
+export const comparedThisComputer = (row: Pick<McpRow, "status" | "thisComputer">): McpConnectionView | undefined =>
+  placeKnown(row.status) && placeKnown(row.thisComputer) ? row.thisComputer : undefined;
+
+/** One place's problem, as the per-place line names it (U1). */
+function placeProblem(view: McpConnectionView): string {
+  if (view.action === "connect") {
+    return view.signIn === "expired" ? "sign-in expired" : view.signIn === "client" ? "needs a client identity"
+      : view.signIn === "redirect" ? "sign-in not allowed" : "sign-in needed";
+  }
+  switch (view.problem) {
+    case "rejected": return "access refused";
+    case "tools": return "tools didn’t load";
+    case "protocol": return "didn’t accept the connection";
+    case "details": return "check its details";
+    default: return "couldn’t reach the server";
+  }
+}
+
+/** A Zeros server that runs differently on this computer and in the cloud
+ * (U1, Cust-MCP-Signin #3): "Works on this computer · cloud: access refused".
+ * Null where either place has no state yet, or both read the same. */
+export function placesStatusText(row: Pick<McpRow, "status"> & Partial<Pick<McpRow, "storage" | "thisComputer">>): string | null {
+  const here = row.storage === "cloud" ? comparedThisComputer({ status: row.status, thisComputer: row.thisComputer }) : undefined;
+  if (!here) return null;
+  const hereWorks = here.tone === "success", cloudWorks = row.status.tone === "success";
+  if (hereWorks && cloudWorks) return null;
+  if (hereWorks) return `Works on this computer · cloud: ${placeProblem(row.status)}`;
+  if (cloudWorks) return `Works in the cloud · this computer: ${placeProblem(here)}`;
+  const herePlace = placeProblem(here), cloudPlace = placeProblem(row.status);
+  return herePlace === cloudPlace ? null : `This computer: ${herePlace} · cloud: ${cloudPlace}`;
 }
 
 /** The drawer header's pill: one or two words for the server's state. */

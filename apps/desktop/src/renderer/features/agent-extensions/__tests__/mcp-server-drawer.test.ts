@@ -83,7 +83,7 @@ beforeEach(() => {
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onToolGroupChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onOpenBrowserAgain: vi.fn(), onAddToMine: vi.fn(),
-    onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
+    onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(), onMemberToolRules: vi.fn(),
   };
   accountActions = { onSignIn: vi.fn(), onAdd: vi.fn(), onMakeDefault: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), onSignOut: vi.fn(), onRepository: vi.fn() };
   host = document.createElement("div");
@@ -587,7 +587,55 @@ describe("the server drawer", () => {
       expect(section("Account")).toBeUndefined();
       expect(section("Your account")!.textContent).toContain("Each member signs in with their own account.");
       expect(section("Your account")!.textContent).toContain("Signed in");
-      expect(section("Tools")!.textContent).toContain("Admins set the most it can do. You can make it stricter.");
+      // A control plane that keeps no member rules: the limits are the admins' alone.
+      expect(section("Tools")!.textContent).toContain("Set by admins");
+      expect(section("Tools")!.textContent).not.toContain("stricter");
+    });
+
+    describe("a member's own stricter tool rules (U9, Cust-MCP-Roles #2)", () => {
+      const notion = { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", tool_permissions: { v: 1, defaults: { changes: "ask" } } };
+      const groups = () => [...host.querySelector('[aria-label="Tool groups"]')!.querySelectorAll<HTMLElement>('[role="radiogroup"]')];
+      const toolGroup = (name: string) => host.querySelector<HTMLElement>(`li [role='radiogroup'][aria-label='${name}']`)!;
+      const segments = (group: HTMLElement) => [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+        .map((node) => [node.textContent, node.getAttribute("aria-checked") === "true", node.getAttribute("aria-disabled") === "true" || node.disabled]);
+      const pick = (group: HTMLElement, label: string) => act(async () => [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((node) => node.textContent === label)!.click());
+
+      it("lets a member choose up to the admins' level and never past it, showing that level", async () => {
+        await render(shared({ config: notion, memberToolPermissions: null }), { repositories, tools: ["search", "update"], readOnlyTools: ["search"] });
+        expect(section("Tools")!.textContent).toContain("Admins set the most it can do. You can make it stricter.");
+        expect(groups().map(segments)).toEqual([
+          [["Off", false, false], ["Ask", false, false], ["Allow", true, false]],
+          [["Off", false, false], ["Ask", true, false], ["Allow", false, true]],
+        ]);
+        expect(host.querySelector('[aria-label="Tool groups"]')!.textContent).toContain("Admins allow Ask at most");
+        expect(segments(toolGroup("Update"))).toEqual([["Off", false, false], ["Ask", true, false], ["Allow", false, true]]);
+        // Allow past the admins' Ask does nothing.
+        await pick(groups()[1]!, "Allow");
+        expect(actions.onMemberToolRules).not.toHaveBeenCalled();
+        await pick(groups()[1]!, "Off");
+        expect(actions.onMemberToolRules).toHaveBeenLastCalledWith({ v: 1, defaults: { changes: "off" } });
+        await pick(toolGroup("Search"), "Ask");
+        expect(actions.onMemberToolRules).toHaveBeenLastCalledWith({ v: 1, tools: { search: "ask" } });
+        expect(actions.onToolGroupChange).not.toHaveBeenCalled();
+        expect(actions.onToolChange).not.toHaveBeenCalled();
+      });
+
+      it("shows the member's own rules where they are stricter, and clears one set back to the admins' level", async () => {
+        await render(shared({ config: notion, memberToolPermissions: { v: 1, defaults: { read_only: "ask" }, tools: { update: "off" } } }),
+          { repositories, tools: ["search", "update"], readOnlyTools: ["search"] });
+        expect(groups().map((group) => group.querySelector('[aria-checked="true"]')!.textContent)).toEqual(["Ask", "Ask"]);
+        expect(segments(toolGroup("Search"))).toEqual([["Off", false, false], ["Ask", true, false], ["Allow", false, false]]);
+        expect(segments(toolGroup("Update"))).toEqual([["Off", true, false], ["Ask", false, false], ["Allow", false, true]]);
+        await pick(toolGroup("Update"), "Ask");
+        expect(actions.onMemberToolRules).toHaveBeenLastCalledWith({ v: 1, defaults: { read_only: "ask" } });
+        await pick(groups()[0]!, "Allow");
+        expect(actions.onMemberToolRules).toHaveBeenLastCalledWith({ v: 1, tools: { update: "off" } });
+      });
+
+      it("keeps everything fixed while offline or saving", async () => {
+        await render(shared({ config: notion, memberToolPermissions: null }), { repositories, tools: ["search"], locked: "You’re offline." });
+        expect([...host.querySelectorAll<HTMLButtonElement>('[aria-label="Tool groups"] [role="radio"]')].every((node) => node.disabled)).toBe(true);
+      });
     });
 
     it("offers an admin Off, Ask and Allow by group on a shared server that lists only Off tools (B16, Q9)", async () => {

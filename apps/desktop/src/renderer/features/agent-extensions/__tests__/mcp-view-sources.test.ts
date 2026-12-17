@@ -13,11 +13,15 @@ const fixture = vi.hoisted(() => ({
   usedInReads: [] as string[][],
   usedInSets: [] as unknown[],
   usedInReply: { available: true, repositories: [] } as { available: boolean; repositories: Array<{ repoRoot: string; off: string[] }> },
+  bridge: null as object | null,
+  organizationStatus: (async () => []) as () => Promise<unknown[]>,
 }));
+vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge }));
 vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   ...await original<object>(),
   bridgeMcpUsedIn: async (_bridge: unknown, repoRoots: string[]) => { fixture.usedInReads.push([...repoRoots]); return fixture.usedInReply; },
   bridgeMcpSetUsedIn: async (_bridge: unknown, input: unknown) => { fixture.usedInSets.push(input); },
+  bridgeMcpOrganizationStatus: () => fixture.organizationStatus(),
 }));
 vi.mock("../mcp-cloud-api", async () => {
   const { KeyedAsyncCache } = await import("../../../shared/lib/keyed-async-cache");
@@ -166,6 +170,36 @@ describe("row builders", () => {
     ]);
     expect(rows[1]!.status.hint).toBe("Couldn’t reach the server. Check the URL.");
     expect(rows[0]!.status.hint).toBe("12 tools available.");
+  });
+
+  it("join how a server runs on this computer to the cloud's last check, by id (U1, Cust-MCP-Signin #3)", () => {
+    const checkedAt = "2026-12-01T09:00:00.000Z";
+    const keyed = { config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "header", header_name: "Authorization" } };
+    const thisComputer = new Map([
+      ["a", { organizationId: "org", id: "a", state: "connected" as const, toolCount: 12 }],
+      ["b", { organizationId: "org", id: "b", state: "error" as const, toolCount: 0, detail: "fetch failed" }],
+      ["c", { organizationId: "org", id: "c", state: "connected" as const, toolCount: 4 }],
+      ["e", { organizationId: "org", id: "e", state: "error" as const, toolCount: 0 }],
+    ]);
+    const rows = cloudRows([
+      extension("a", "user", "notion", { ...keyed, lastCheck: { status: "needs-auth", checkedAt } }),
+      extension("b", "organization", "notion", { ...keyed, lastCheck: { status: "connected", toolCount: 12, checkedAt } }),
+      extension("c", "organization", "notion", { ...keyed, lastCheck: { status: "connected", toolCount: 4, checkedAt } }),
+      extension("d", "user", "notion", { ...keyed, lastCheck: { status: "connected", toolCount: 4, checkedAt } }),
+      // Not checked in the cloud yet: one place's state alone reads as before.
+      extension("e", "user", "notion", keyed),
+    ], { editable: true, thisComputer });
+    // The cloud's check keeps the row's status and its action; this computer's state comes beside it.
+    expect(rows.map((row) => [row.status.label, row.thisComputer?.label, row.tone, row.needsAttention])).toEqual([
+      ["Check API key", "Connected", "error", true],
+      ["Connected", "Connection failed", "error", true],
+      ["Connected", "Connected", "success", false],
+      ["Connected", undefined, "success", false],
+      ["Needs connection", "Connection failed", "neutral", false],
+    ]);
+    // A problem only this computer has gives the drawer its reason.
+    expect(rows[1]!.detail).toBe("fetch failed");
+    expect(rows[0]!.detail).toBeUndefined();
   });
 
   it("tell when a fresh check differs from the listed one", () => {
@@ -389,6 +423,34 @@ describe("the control-plane source", () => {
     // Back on A, its confirmed rows return at once.
     await render("org-a");
     expect(latest!.rows.map((row) => row.key)).toEqual(["cloud:a"]);
+  });
+
+  it("sets this Mac's state of the organization's own servers beside the cloud's, and reads as before when the engine has none (U1)", async () => {
+    const checkedAt = "2026-12-01T09:00:00.000Z";
+    const keyed = { config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "header" }, lastCheck: { status: "needs-auth" as const, checkedAt } };
+    fixture.bridge = { executionIdentity: { kind: "local" }, onExecutionIdentityChange: () => () => {} };
+    fixture.organizationStatus = async () => [
+      { organizationId: "org-c", id: "n", state: "connected", toolCount: 3 },
+      // Another organization's server of the same id never reaches this one's rows.
+      { organizationId: "org-x", id: "m", state: "connected", toolCount: 3 },
+    ];
+    try {
+      await render("org-c");
+      fixture.pending.get("key:org-c")!([extension("n", "user", "notion", keyed), extension("m", "user", "notion", keyed)]);
+      await settle();
+      expect(latest!.rows.map((row) => row.thisComputer?.label)).toEqual(["Connected", undefined]);
+
+      // An older engine refuses the op: the rows keep the cloud's status alone.
+      fixture.organizationStatus = async () => { throw new Error("Unknown op: mcp.organizationStatus"); };
+      fixture.bridge = { executionIdentity: { kind: "local" }, onExecutionIdentityChange: () => () => {} };
+      await render("org-d");
+      fixture.pending.get("key:org-d")!([extension("n", "user", "notion", keyed)]);
+      await settle();
+      expect(latest!.rows.map((row) => [row.status.label, row.thisComputer])).toEqual([["Check API key", undefined]]);
+    } finally {
+      fixture.bridge = null;
+      fixture.organizationStatus = async () => [];
+    }
   });
 
   it("reads nothing without an organization", async () => {

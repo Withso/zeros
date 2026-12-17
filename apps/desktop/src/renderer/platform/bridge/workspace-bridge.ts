@@ -2831,6 +2831,27 @@ export async function bridgeMcpServerOutput(
   return mcpServerOutputSchema.parse(await workspaceOp(bridge, MCP_SERVER_OUTPUT_OP, args, 10_000, true));
 }
 
+/** How a Myself or organization server runs on this Mac, in an
+ * organization-owned Local workspace's gateway (U1), by its control-plane id. */
+export interface McpOrganizationStatusWire {
+  organizationId: string;
+  id: string;
+  state: "connected" | "needs-auth" | "error";
+  toolCount: number;
+  detail?: string;
+  reason?: "expired" | "client";
+}
+
+/** This Mac's runtime state of Zeros servers. Local-only: a paired or cloud
+ *  client, and an engine without the op, read none. */
+export async function bridgeMcpOrganizationStatus(bridge: RuntimeClient): Promise<McpOrganizationStatusWire[]> {
+  const r = (await workspaceOp(bridge, "mcp.organizationStatus", {})) as { servers?: unknown };
+  if (!Array.isArray(r.servers)) return [];
+  return r.servers.filter((entry): entry is McpOrganizationStatusWire => !!entry && typeof entry === "object"
+    && typeof (entry as McpOrganizationStatusWire).organizationId === "string" && typeof (entry as McpOrganizationStatusWire).id === "string"
+    && ["connected", "needs-auth", "error"].includes((entry as McpOrganizationStatusWire).state));
+}
+
 /** Start the interactive OAuth sign-in for a gateway backend (opens the system
  *  browser). */
 export async function bridgeMcpGatewayAuthorize(
