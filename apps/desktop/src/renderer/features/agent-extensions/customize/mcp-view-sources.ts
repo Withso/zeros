@@ -129,6 +129,14 @@ function finishRow(row: Omit<McpRow, "tone" | "needsAttention">): McpRow {
   return { ...row, tone, needsAttention: !row.memberOff && rowNeedsAttention({ server: row.server, tone }) };
 }
 
+/** The open server with a check the drawer just ran as its status, joined
+ * with this computer's state as the list joins it (U1), so the drawer never
+ * reads "Connected" where the row names a problem in either place. */
+export function checkedRow(row: McpRow, check: McpProbeResult): McpRow {
+  const { tone: _tone, needsAttention: _needsAttention, ...rest } = row;
+  return finishRow({ ...rest, status: mcpConnectionView(row.server, check), ...(check.toolCount !== undefined ? { toolCount: check.toolCount } : {}) });
+}
+
 // ── Pure row builders ────────────────────────────────────
 
 /** A sign-in or API-key server while this computer's tool gateway is down. */

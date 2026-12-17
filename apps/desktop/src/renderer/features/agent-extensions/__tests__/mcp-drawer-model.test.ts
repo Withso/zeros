@@ -262,7 +262,7 @@ describe("This computer only", () => {
   it("names the keys that move to Myself with it (D20)", () => {
     const postgres = { name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}", MODE: "readonly" } };
     expect(movedSecretNames(postgres)).toEqual(["DATABASE_URL"]);
-    expect(moveConfirmText(postgres, false).body).toBe("postgres and its DATABASE_URL will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.");
+    expect(moveConfirmText(postgres, false).body).toBe("Postgres and its DATABASE_URL will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.");
     const keyed = { ...docs, auth: "header", header_names: ["X-Key", "X-Team"], headers: { "X-Team": "${zeros.secret}" }, env: { TENANT: "${zeros.secret}" } };
     expect(movedSecretNames(keyed)).toEqual(["TENANT", "X-Team", "X-Key"]);
     expect(moveConfirmText(keyed, false).body).toBe("docs and its TENANT, X-Team and X-Key will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.");
