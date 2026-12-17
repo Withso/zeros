@@ -469,6 +469,22 @@ it("holds a string-id native question while streaming notifications and returns 
   expect(prose(events)).toBe('waiting{"answers":{"route":{"answers":["B","custom"]}}}');
 });
 
+it("asks an MCP server's form in the chat's question card and sends the answer back (D47)", async () => {
+  const { driver, events } = setup();
+  let answer!: (response: QuestionResponse) => void;
+  const onQuestion = vi.fn((_request: QuestionRequest) => new Promise<QuestionResponse>(resolve => { answer = resolve; }));
+  await driver.open({ ...openInput, onQuestion });
+  const turn = driver.prompt(content("elicitation-roundtrip"));
+  await expect.poll(() => prose(events)).toContain("waiting");
+  expect(onQuestion).toHaveBeenCalledOnce();
+  expect(onQuestion.mock.calls[0]![0]).toMatchObject({ toolCallId: "mcp-elicitation:request-elicitation", nativeRequestId: "request-elicitation",
+    blocking: true, allowDecline: true, questions: [{ id: "file", header: "Figma" }] });
+  answer({ outcome: { outcome: "answered", answers: [{ questionId: "file", selectedOptionIds: [], freeText: "Design system v2" }] } });
+  await turn;
+  expect(prose(events)).toBe('waiting{"action":"accept","content":{"file":"Design system v2"},"_meta":null}');
+  expect(events.some(event => event.update.sessionUpdate === "error_notice")).toBe(false);
+});
+
 it("uses Local's read-only native policy for a Plan thread and each turn", async () => {
   const { driver, events } = setup();
   await driver.open({ ...openInput, modeId: "read-only" });

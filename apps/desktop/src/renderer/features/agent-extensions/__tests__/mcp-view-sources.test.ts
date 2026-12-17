@@ -138,6 +138,10 @@ describe("row builders", () => {
     const local = localRows({ servers: [{ name: "Docs", transport: "http", url: "https://docs.example/mcp" }, { name: "fs", command: "npx" }],
       gateway: undefined, view: "local", storage: "local", canEdit: true, addedAt: { docs: added } });
     expect(local.map((row) => row.source)).toEqual(["Added by you · 2 Dec", "Added by you"]);
+    // A server imported from another tool says which (Cust-MCP-Drawer Metadata › Source).
+    const imported = localRows({ servers: [{ name: "Docs", transport: "http", url: "https://docs.example/mcp" }, { name: "fs", command: "npx" }],
+      gateway: undefined, view: "local", storage: "local", canEdit: true, addedAt: { docs: added }, importedFrom: { docs: "Cursor", fs: "Claude Code" } });
+    expect(imported.map((row) => row.source)).toEqual(["Imported from Cursor · 2 Dec", "Imported from Claude Code"]);
   });
 
   it("show the last check of a server without sign-in, and keep sign-in servers on their account", () => {
@@ -183,6 +187,10 @@ describe("row builders", () => {
     expect(foundRows([{ source: "cursor", label: "Cursor", path: "/x", exists: true, servers: [
       { name: "docs", transport: "http", url: "https://docs" }, { name: "linear", transport: "http", url: "https://linear" },
     ] }], own).map((row) => [row.key, row.source, row.needsAttention])).toEqual([["found:cursor:linear", "From Cursor", false]]);
+    // The tool a found server comes from, without the repository it was found in.
+    expect(foundRows([{ source: "claude-project:/r", label: "Claude Code (project) · /r", path: "/x", exists: true, servers: [
+      { name: "db", transport: "stdio", command: "db" },
+    ] }], own).map((row) => row.foundIn)).toEqual(["Claude Code (project)"]);
   });
 });
 
@@ -326,6 +334,8 @@ describe("member choices", () => {
 
 describe("This computer writes", () => {
   it("name no workspace, so the runtime client sends them to the Mac engine", () => {
+    expect(localWriteParams({ previous: null, server: { name: "docs" }, importedFrom: "Cursor" })).toMatchObject({ importedFrom: "Cursor" });
+    expect(localWriteParams({ previous: { name: "docs" }, server: { name: "docs" }, importedFrom: "Cursor" })).not.toHaveProperty("importedFrom");
     const user = localWriteParams({ previous: null, server: { name: "docs" } });
     expect(user).toEqual({ layer: "user", previous: null, server: { name: "docs" } });
     expect(cloudRequestTarget({ type: "WORKSPACE_REQUEST", op: "mcp.saveServer", params: user })).toBeNull();

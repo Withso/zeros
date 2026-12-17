@@ -196,6 +196,10 @@ export const sessionToolInventoryEntrySchema = z
     /** Tools a connected MCP server gave this chat. Only the counted
      * operation sends it; older renderers parse entries strictly. */
     toolCount: z.number().int().min(0).max(100_000).optional(),
+    /** The name to show for a server that runs under a generated name beside
+     * another of the same name, "Linear · Acme" or "Linear · This computer"
+     * (D21, D49). Only the labeled operation sends it. */
+    label: z.string().min(1).max(256).optional(),
   })
   .strict();
 export type SessionToolInventoryEntry = z.infer<
@@ -230,6 +234,22 @@ export type SessionToolsInventorySnapshot = z.infer<
 export const SCOPED_SESSION_INVENTORY_OP = "tools.session.scopedInventory";
 /** The scoped inventory plus each MCP server's tool count. */
 export const COUNTED_SESSION_INVENTORY_OP = "tools.session.countedInventory";
+/** The counted inventory plus each MCP server's display label. */
+export const LABELED_SESSION_INVENTORY_OP = "tools.session.labeledInventory";
+
+/** Clients of the counted operation parse each entry strictly. */
+export function countedSessionToolInventory(
+  snapshot: SessionToolsInventorySnapshot,
+): SessionToolsInventorySnapshot {
+  if (!snapshot.groups) return snapshot;
+  return {
+    ...snapshot,
+    groups: snapshot.groups.map((group) => ({
+      ...group,
+      entries: group.entries.map(({ label: _label, ...entry }) => entry),
+    })),
+  };
+}
 
 /** Clients of the scoped operation parse each entry strictly. */
 export function scopedSessionToolInventory(
@@ -240,7 +260,7 @@ export function scopedSessionToolInventory(
     ...snapshot,
     groups: snapshot.groups.map((group) => ({
       ...group,
-      entries: group.entries.map(({ toolCount: _count, ...entry }) => entry),
+      entries: group.entries.map(({ toolCount: _count, label: _label, ...entry }) => entry),
     })),
   };
 }
@@ -254,7 +274,7 @@ export function legacySessionToolInventory(
     ...snapshot,
     groups: snapshot.groups.map((group) => ({
       ...group,
-      entries: group.entries.map(({ environmentId: _scope, toolCount: _count, status, ...entry }) => ({
+      entries: group.entries.map(({ environmentId: _scope, toolCount: _count, label: _label, status, ...entry }) => ({
         ...entry,
         status: status === "deferred" ? "connecting" : status,
       })),

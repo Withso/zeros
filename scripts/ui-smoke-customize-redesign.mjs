@@ -454,8 +454,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     });
     await chooseView(page, "Myself");
     await expect(page.getByRole("status").filter({ hasText: "Can’t reach Zeros. Servers on this computer still work." })).toBeVisible();
-    // Add stays in place, locked like every other edit (D41).
-    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeDisabled();
+    // Add stays enabled: This computer still takes a server (Cust-MCP-Page-states #2).
+    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeEnabled();
     await expect(row(page, "my-tracker")).toContainText("Offline · using saved settings");
     await shot(page, "offline");
     await row(page, "my-tracker").click();
@@ -490,7 +490,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     const offer = page.locator("[data-customize-import-offer]");
     await expect(offer).toContainText("4 servers found in Cursor and Claude Code");
     await expect(offer).toContainText("figma, postgres, sentry, context7");
-    await expect(page.locator("[data-customize-empty]")).toContainText("No servers yet.");
+    await expect(page.locator("[data-customize-empty]")).toHaveText("No servers yet");
     await expect(page.getByRole("region", { name: "Found in other tools" })).toHaveCount(0);
     await shot(page, "first-run");
     check("A first run offers to import what other tools have, above No servers yet", true);

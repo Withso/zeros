@@ -22,6 +22,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 import { preparePromptFiles } from "./prompt-files";
 import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome, type McpFailureDuring } from "./mcp/gateway";
 import { mcpFailureNotice } from "./mcp/failure";
+import { mcpCallServerId, mcpKeyName } from "./mcp/removed-calls";
 import { withCloudMcp } from "./mcp/session-inventory";
 import { mcpToolDecision, mcpToolPermissionRequest, type McpToolApprovalRequest, type McpToolDecision } from "./mcp/tool-permissions";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
@@ -89,6 +90,8 @@ interface Runtime {
   /** Organization servers this execution's driver received, by provider name, and the latest connection outcome of each. */
   mcpServers?: Map<string, { id: string; name: string }>;
   mcpConnections?: Map<string, McpConnectionOutcome>;
+  /** This execution's calls to Zeros servers, by tool call: the server's id and a name from its native key. */
+  mcpCalls?: Map<string, { serverId: string; keyName?: string }>;
   workspaceTools?: WorkspaceToolGrant;
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
   context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
@@ -182,6 +185,7 @@ export class Agents {
     return true;
   }
   configure(config: WorkerConfig): void {
+    this.rememberMcpNames(config.mcpServers);
     this.fenceReviewConfiguration(config.codeReview);
     if (this.config.loginRevision !== config.loginRevision || this.config.actingUser !== config.actingUser || !config.agents.codex) this.codexCatalog = undefined;
     this.config = config; this.models.configure(config);
@@ -236,7 +240,33 @@ export class Agents {
   /** The name the server was configured with, for the chat's note. */
   private mcpServerName(route: Runtime, serverId: string): string | undefined {
     for (const server of route.mcpServers?.values() ?? []) if (server.id === serverId) return server.name;
-    return (route.context?.lease.mcpServers ?? this.config.mcpServers ?? []).find(server => server.id === serverId)?.name;
+    return (route.context?.lease.mcpServers ?? this.config.mcpServers ?? []).find(server => server.id === serverId)?.name
+      ?? this.mcpNames.get(serverId);
+  }
+  /** Names of servers this worker delivered, so a chat can still name one removed since (D39). */
+  private readonly mcpNames = new Map<string, string>();
+  private rememberMcpNames(servers: readonly { id: string; name: string }[] | undefined): void {
+    for (const server of servers ?? []) { this.mcpNames.delete(server.id); this.mcpNames.set(server.id, server.name); }
+    for (const id of [...this.mcpNames.keys()].slice(0, Math.max(0, this.mcpNames.size - 512))) this.mcpNames.delete(id);
+  }
+  /** D39: the agent called a Zeros server this execution doesn't have, as it
+   * may after the server was removed in Customize. Its failed call earns the
+   * chat's Add back toast, once per server. */
+  private noteRemovedMcpCall(route: Runtime, update: { toolCallId: string; status?: string | null; title?: unknown; rawInput?: unknown }): void {
+    const calls = route.mcpCalls ??= new Map();
+    let call = calls.get(update.toolCallId);
+    if (!call) {
+      const serverId = mcpCallServerId(update);
+      if (!serverId) return;
+      call = { serverId, ...(mcpKeyName(update, serverId) ? { keyName: mcpKeyName(update, serverId) } : {}) };
+      if (calls.size >= 1024) calls.delete(calls.keys().next().value!);
+      calls.set(update.toolCallId, call);
+    }
+    if (update.status !== "failed" || !route.mcpExecutionId) return;
+    calls.delete(update.toolCallId);
+    if ([...route.mcpServers?.values() ?? []].some(server => server.id === call.serverId)) return;
+    if (!this.mcpServerName(route, call.serverId) && call.keyName) this.rememberMcpNames([{ id: call.serverId, name: call.keyName }]);
+    this.mcpFailure(route.mcpExecutionId, { source: "mcp", serverId: call.serverId, reason: "removed" }, "tool-call");
   }
   mcpConnection(executionId: string, serverId: string, outcome: McpConnectionOutcome): void {
     const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
@@ -995,7 +1025,7 @@ export class Agents {
         publish: frame => this.broadcast(frame), update: event => this.update(route, event), activity: () => this.activity(),
         timeout: reason => this.cancelForInput(route, reason),
       }) : undefined;
-      route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map();
+      route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map(); route.mcpCalls = new Map();
       route.unsubscribe = driver.onEvent((event) => {
         if (route.closed || route.driver !== driver) return;
         if (event.update.sessionUpdate === "current_mode_update" && this.provisionalPlanModes.has(route)) return;
@@ -1038,6 +1068,7 @@ export class Agents {
           const tool = notification.update, prior = route.tools?.get(tool.toolCallId);
           route.tools?.set(tool.toolCallId, { nativeId: tool.nativeToolCallId ?? prior?.nativeId, parentId: ("parentToolId" in tool ? tool.parentToolId : undefined) ?? prior?.parentId,
             active: tool.status ? tool.status === "pending" || tool.status === "in_progress" : prior?.active ?? true });
+          this.noteRemovedMcpCall(route, tool);
           this.activity();
         }
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
@@ -1115,6 +1146,7 @@ export class Agents {
         const executionId = route.mcpExecutionId;
         route.mcpServers = new Map(((context ? context.lease.mcpServers : this.config.mcpServers) ?? [])
           .map(server => [driverMcpKey(server), { id: server.id, name: server.name }] as const).filter(([key]) => mcpServers?.[key]));
+        if (context) this.rememberMcpNames(context.lease.mcpServers);
         const assertExecutionCurrent = () => {
           this.assertCurrent(route);
           if (route.driver !== driver || route.mcpExecutionId !== executionId) throw new WorkspaceError("session-expired", "This execution's tools have been retired.");

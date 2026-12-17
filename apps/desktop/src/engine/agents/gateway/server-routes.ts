@@ -24,6 +24,7 @@
 
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Readable } from "node:stream";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -102,8 +103,18 @@ interface Session {
   closed?: Promise<void>;
 }
 
+/** Where a command server's output and start failures go (McpServerLogs):
+ * Customize's "Couldn't start" and Open logs for This computer servers. */
+export interface McpRouteLogs {
+  capture(name: string, streams: readonly (Readable | null | undefined)[], secrets: readonly string[]): void;
+  recordFailure(name: string, detail: string): void;
+  started(names: Iterable<string>): void;
+}
+
 export interface McpServerRoutesOptions {
   fetch?: FetchLike;
+  /** Keeps command servers' stderr, masked, and why one could not start. */
+  logs?: McpRouteLogs;
   /** Starts command servers; the engine passes its execution boundary. */
   launchProcess?: McpProcessLauncher;
   toolListTimeoutMs?: number;
@@ -251,11 +262,15 @@ export class McpServerRoutes implements McpServerRouter {
       });
       try {
         await Promise.race([session.client.connect(this.upstream(session), { signal, timeout: deadline }), aborted]);
+      } catch (error) {
+        await this.recordStartFailure(session);
+        throw error;
       } finally {
         stop();
         aborted.catch(() => {});
       }
       signal.throwIfAborted();
+      if (session.process) this.options.logs?.started([route.spec.name]);
       const server = this.mirror(session, dialect);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: randomUUID,
@@ -285,7 +300,9 @@ export class McpServerRoutes implements McpServerRouter {
     if (upstream.transport === "stdio") {
       const launch = this.options.launchProcess ?? childProcessLauncher;
       const signal = AbortSignal.any([session.route.controller.signal, session.controller.signal]);
-      return session.process = new McpProcessTransport(() => launch(upstream, signal));
+      const logs = this.options.logs, { name, redact } = session.route.spec;
+      return session.process = new McpProcessTransport(() => launch(upstream, signal),
+        logs ? (stderr) => logs.capture(name, [stderr], redact ?? []) : undefined);
     }
     const fetch = this.fetch(session);
     return upstream.transport === "sse"
@@ -365,6 +382,15 @@ export class McpServerRoutes implements McpServerRouter {
       if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); throw failed(); }
       return limitMcpResponse(response, signal);
     };
+  }
+
+  /** A command server that did not answer initialize: why, with its last
+   * output, unless the agent or the chat went away first. */
+  private async recordStartFailure(session: Session): Promise<void> {
+    const logs = this.options.logs, process = session.process;
+    if (!logs || !process || session.route.controller.signal.aborted || session.controller.signal.aborted) return;
+    await process.drained(500);
+    logs.recordFailure(session.route.spec.name, process.failure ?? "The server did not answer in time.");
   }
 
   /** An upstream JSON-RPC error keeps its code and type; its text and data are redacted. */

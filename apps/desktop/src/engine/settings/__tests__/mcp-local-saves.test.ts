@@ -36,6 +36,7 @@ import {
   type McpSettingsWriters,
 } from "../mcp-local-saves";
 import { opSettingsRead } from "../ops";
+import { mcpSaveInputSchema } from "../mcp-configuration";
 import { mcpResourceHeaders } from "../../agents/gateway/resource-headers";
 import type { CloudMcpExtension } from "../../../renderer/features/agent-extensions/mcp-cloud-api";
 import { cloudRows, localServerFromCloud } from "../../../renderer/features/agent-extensions/customize/mcp-view-sources";
@@ -226,6 +227,21 @@ describe("This computer MCP saves with the local store active", () => {
     // Names are unique per layer whatever their case; the key is the lowercase name.
     expect(result.mcpServersAddedAt).toEqual({ search: added(row.id) });
     expect(withStoredMcpServers(opSettingsRead("repo-local", app), app).mcpServersAddedAt).toEqual({ search: added(row.id) });
+  });
+
+  it("keeps the tool a server was imported from and reads it beside the layer (Metadata › Source)", async () => {
+    const server = { name: "Linear", transport: "http", url: "https://linear.example.test/mcp" };
+    const result = await saveMcpServer({ layer: "user", previous: null, server, importedFrom: "Cursor" }, writers());
+    expect(listMcpServers().find((row) => row.name === "Linear")?.source).toBe("imported:tool:Cursor");
+    // Only imported servers are named; one moved from settings.toml or added by hand reads "Added by you".
+    expect(result.mcpServersImportedFrom).toEqual({ linear: "Cursor" });
+    expect(withStoredMcpServers(opSettingsRead("user"), undefined).mcpServersImportedFrom).toEqual({ linear: "Cursor" });
+    // An edit never changes where it came from.
+    const saved = (result.doc.mcp as { servers: Array<Record<string, unknown>> }).servers.find((entry) => entry.name === "Linear")!;
+    await saveMcpServer({ layer: "user", previous: saved, server: { ...saved, enabled: false }, importedFrom: "Codex" }, writers());
+    expect(listMcpServers().find((row) => row.name === "Linear")?.source).toBe("imported:tool:Cursor");
+    expect(mcpSaveInputSchema.safeParse({ layer: "user", previous: null, server, importedFrom: "Cursor" }).success).toBe(true);
+    expect(mcpSaveInputSchema.safeParse({ layer: "user", previous: null, server, importedFrom: "a".repeat(65) }).success).toBe(false);
   });
 
   it("saves a worktree's repository server under the main checkout's id, where the registry reads it", async () => {
