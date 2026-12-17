@@ -77,7 +77,7 @@ describe("settings notice copy", () => {
   });
 
   it("D11: says how many servers moved to This computer, as the frame words it", () => {
-    expect(settingsNoticeToast(movedNotice)).toEqual({ title: "Moved 3 servers from settings.toml to This computer" });
+    expect(settingsNoticeToast(movedNotice)).toEqual({ title: "Moved 3 servers from settings.toml to This computer", tone: "success" });
     expect(settingsNoticeToast({ ...movedNotice, count: 1 })?.title).toBe("Moved 1 server from settings.toml to This computer");
     expect(settingsNoticeToast({ ...movedNotice, count: 0 })).toBeNull();
   });
@@ -186,8 +186,9 @@ describe("settings notices from the Local engine", () => {
     const d = deps([[movedNotice, worktreeNotice], [movedNotice, worktreeNotice]]);
     const stop = startSettingsNoticesSync(bridge.client, d);
     await flush();
-    expect(d.toast).toHaveBeenCalledTimes(2);
-    expect(d.toast).toHaveBeenCalledWith("Moved 3 servers from settings.toml to This computer", {
+    // The move is done: a success toast, with its check (Cust-MCP-Page-states #5).
+    expect(d.toast).toHaveBeenCalledTimes(1);
+    expect(d.toast.success).toHaveBeenCalledExactlyOnceWith("Moved 3 servers from settings.toml to This computer", {
       id: "settings-notice-n3",
       duration: Infinity,
     });
@@ -199,7 +200,8 @@ describe("settings notices from the Local engine", () => {
     expect(d.shown.mock.calls.map((call) => (call as unknown[])[1])).toEqual(["n3", "n4"]);
     bridge.emit(["settingsNotices"]);
     await flush();
-    expect(d.toast).toHaveBeenCalledTimes(2);
+    expect(d.toast).toHaveBeenCalledTimes(1);
+    expect(d.toast.success).toHaveBeenCalledTimes(1);
     stop();
   });
 

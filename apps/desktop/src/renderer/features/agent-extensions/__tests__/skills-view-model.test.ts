@@ -81,6 +81,9 @@ describe("the Skills tab view model", () => {
       { label: "Stored at", value: "~/.zeros/skills/review/SKILL.md", mono: true, title: "/Users/me/.zeros/skills/review/SKILL.md" },
       { label: "Identifier", value: "zeros:review", mono: true },
     ]);
+    // Another tool's: found there (Cust-Skills-More #2).
+    expect(skillMetadata(skillLists(zeros, [{ provider: "claude", inventory: { entries: [{ id: "pdf", name: "pdf", description: "", sourcePath: "/Users/me/.claude/skills/pdf/SKILL.md", status: "configured" }], warnings: [] } }]).other[0]!)[0])
+      .toEqual({ label: "Source", value: "Found in Claude Code" });
     // Built in: inside the app (Cust-Skills-More #1).
     expect(skillMetadata(lists.builtIn[0]!)).toEqual([
       { label: "Source", value: "Built into Zeros" },
