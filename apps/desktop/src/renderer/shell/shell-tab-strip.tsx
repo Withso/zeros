@@ -22,11 +22,12 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Blocks, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "lucide-react";
+import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
 import { useAnyChatUnread } from "../features/agent/chat-unread";
-import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
+import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatFinished, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { setupFailureShown, useSetupFailureAcknowledged } from "../state/setup-failure-acknowledgements";
@@ -34,6 +35,7 @@ import { useWorkspaceStore } from "../state/store";
 import { useProjects } from "../state/use-projects";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { cn } from "../shared/ui/cn";
+import { prefersReducedMotion } from "../shared/ui/motion/soft-motion";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -59,6 +61,7 @@ import {
 import { sidebarChatIdsByWorkspace } from "./use-sidebar-workspace-signals";
 import { workspaceLabel } from "./workspace-tabs";
 import { useRunFailureShown } from "./terminal/run-failure-store";
+import { tabSlideOffsets } from "./shell-tab-motion";
 
 const TAB_MAX_PX = 184;
 const TAB_MIN_PX = 120;
@@ -67,17 +70,111 @@ const TAB_GAP_PX = 2;
 const STRIP_CONTROLS_PX = 64;
 /** Travel before a press on a tab becomes a reorder drag. */
 const DRAG_THRESHOLD_PX = 4;
+/** Shell-Anatomy motion: a new tab grows in and a closed tab's neighbours
+ * close the gap (--duration-slow, --ease-move); a reorder slides the others
+ * over (--duration-base). Web Animations take numbers, so these mirror the
+ * motion tokens in styles/zeros-tokens.css. */
+const TAB_MOVE_MS = 200;
+const TAB_REORDER_MS = 150;
+const TAB_EASE_MOVE = "cubic-bezier(0.4, 0, 0.2, 1)";
+
+/** Tags the strip's own animations so a later change can settle them. */
+const TAB_MOTION_ID = "shell-tab-motion";
+
+/** Each shown tab's left edge against the list, with no motion running. */
+function measureTabs(node: HTMLElement): Map<string, number> {
+  const origin = node.getBoundingClientRect().left;
+  const positions = new Map<string, number>();
+  for (const element of node.querySelectorAll<HTMLElement>("[data-shell-tab-id]")) {
+    positions.set(element.dataset.shellTabId!, element.getBoundingClientRect().left - origin);
+  }
+  return positions;
+}
+
+function tabMotions(node: HTMLElement): Animation[] {
+  return node.getAnimations({ subtree: true }).filter((animation) => animation.id === TAB_MOTION_ID);
+}
+
+/** Animates the tab list when its tabs change: new tabs grow in, the rest
+ * slide from where they were (FLIP, measured against the list so a sidebar
+ * slide never reads as a move). Only a change to the tabs themselves moves
+ * anything: a tab that comes out of the overflow on a resize just appears.
+ * The first paint, an organization switch and Reduce Motion stay instant. */
+function useTabStripMotion(
+  list: { current: HTMLDivElement | null },
+  shownIds: readonly string[],
+  tabIds: readonly string[],
+  dragging: string | null,
+): void {
+  const positions = useRef<Map<string, number> | null>(null);
+  const tabs = useRef<string | null>(null);
+  const shownKey = shownIds.join("\n");
+  const tabsKey = tabIds.join("\n");
+  // A resize moves tabs without changing them: keep the baseline current so
+  // the next change slides from where the tabs really sat.
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => {
+      if (positions.current && tabMotions(node).length === 0) positions.current = measureTabs(node);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [list]);
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (!node) return;
+    // Settle motion still running, so the baseline is a resting position; what
+    // was still in flight carries into the next slide.
+    const painted = measureTabs(node);
+    for (const animation of tabMotions(node)) animation.finish();
+    const next = measureTabs(node);
+    const before = positions.current;
+    const beforeTabs = tabs.current;
+    positions.current = next;
+    tabs.current = tabsKey;
+    if (!before || beforeTabs === null || beforeTabs === tabsKey || prefersReducedMotion()) return;
+    const known = new Set(beforeTabs.split("\n"));
+    const kept = [...next.keys()].filter((id) => before.has(id));
+    if (kept.length === 0) return;
+    const reordered = tabIds.length === known.size && tabIds.every((id) => known.has(id));
+    const duration = reordered ? TAB_REORDER_MS : TAB_MOVE_MS;
+    const options = { duration, easing: TAB_EASE_MOVE, id: TAB_MOTION_ID };
+    const offsets = tabSlideOffsets(before, painted, next);
+    for (const element of node.querySelectorAll<HTMLElement>("[data-shell-tab-id]")) {
+      const id = element.dataset.shellTabId!;
+      if (id === dragging) continue;
+      const was = before.get(id);
+      if (was === undefined) {
+        if (known.has(id)) continue;
+        element.animate(
+          [
+            { opacity: 0, maxWidth: "0px", minWidth: "0px", paddingLeft: "0px", paddingRight: "0px" },
+            { opacity: 1, maxWidth: `${element.getBoundingClientRect().width}px`, minWidth: "0px" },
+          ],
+          options,
+        );
+        continue;
+      }
+      const delta = offsets.get(id) ?? 0;
+      if (Math.abs(delta) < 0.5) continue;
+      element.animate([{ transform: `translateX(${delta}px)` }, { transform: "translateX(0)" }], options);
+    }
+    // Keys only: a re-render with the same tabs measures nothing new.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey, tabsKey]);
+}
 
 const TAB_CLS =
-  "group/tab relative flex h-[26px] min-w-0 shrink items-center gap-1.5 rounded-md pr-1 pl-2 text-xs leading-4 font-medium text-fg3 outline-none transition-colors duration-fast ease-out focus-visible:ring-1 focus-visible:ring-accent data-[state=inactive]:hover:bg-nav-bg-hover data-[state=inactive]:hover:text-fg2 data-[state=active]:bg-bg2 data-[state=active]:text-fg1";
+  "group/tab relative flex h-[26px] min-w-0 shrink items-center gap-1.5 rounded-md pr-1 pl-2 text-3xxs leading-4 font-semibold text-fg3 outline-none transition-colors duration-fast ease-standard focus-visible:ring-1 focus-visible:ring-accent data-[state=inactive]:hover:bg-nav-bg-hover data-[state=inactive]:hover:text-fg2 data-[state=active]:bg-bg2 data-[state=active]:text-fg1";
 const TAB_CLOSE_CLS =
   "size-[18px] shrink-0 rounded-sm text-fg3 opacity-0 hover:bg-bg4 hover:text-fg1 group-hover/tab:opacity-100 group-data-[state=active]/tab:opacity-100 focus-visible:opacity-100";
 const STRIP_BUTTON_CLS = "shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
 const STATUS_DOT_BASE_CLS = "size-1.5 rounded-full";
 
-const PAGE_TABS: Record<"dashboard" | "customize" | "create" | "settings", { label: string; icon: LucideIcon }> = {
+const PAGE_TABS: Record<"dashboard" | "customize" | "create" | "settings", { label: string; icon: LucideIcon | typeof CustomizeIcon }> = {
   dashboard: { label: "Home", icon: House },
-  customize: { label: "Customize", icon: Blocks },
+  customize: { label: "Customize", icon: CustomizeIcon },
   create: { label: "New tab", icon: Plus },
   settings: { label: "Settings", icon: Settings },
 };
@@ -121,6 +218,7 @@ export function ShellTabStrip() {
     return head;
   }, [tabs, fit, activeId]);
   const hidden = tabs.filter((tab) => !shown.includes(tab));
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const activeTab = tabs.find((tab) => tab.id === activeId);
   const currentProjectId = useWorkspaceStore((state) =>
@@ -130,6 +228,9 @@ export function ShellTabStrip() {
   // Pointer reorder: the drop lands where the pointer crosses a neighbour's middle.
   const drag = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
+  const shownIds = useMemo(() => shown.map((tab) => tab.id), [shown]);
+  const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs]);
+  useTabStripMotion(listRef, shownIds, tabIds, dragging);
   const onPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>, id: string) => {
     if (event.button !== 0 || (event.target as Element).closest("button")) return;
     drag.current = { id, startX: event.clientX, moved: false };
@@ -194,7 +295,20 @@ export function ShellTabStrip() {
       data-shell-tab-strip=""
       className="flex h-full min-w-0 flex-1 items-center gap-0.5 pr-2"
     >
-      <div role="tablist" aria-label="Workspace tabs" className="flex h-full min-w-0 items-center gap-0.5" data-tauri-drag-region onKeyDown={onTabListKeyDown}>
+      <div
+        ref={listRef}
+        role="tablist"
+        aria-label="Workspace tabs"
+        className={cn(
+          "flex h-full min-w-0 items-center gap-0.5",
+          // Tabs behind the count: the strip fades out over its last 40px,
+          // unless the tab there is the one on screen.
+          hidden.length > 0 && shown[shown.length - 1]?.id !== activeId &&
+            "[mask-image:linear-gradient(90deg,#000_calc(100%-40px),transparent)]",
+        )}
+        data-tauri-drag-region
+        onKeyDown={onTabListKeyDown}
+      >
         {shown.map((tab) => (
           <ShellTabItem
             key={tab.id}
@@ -220,16 +334,18 @@ export function ShellTabStrip() {
               type="button"
               size="dense"
               label={`${hidden.length} more tabs`}
-              className={cn(STRIP_BUTTON_CLS, "w-auto px-1.5 text-xs font-medium tabular-nums")}
+              className={cn(STRIP_BUTTON_CLS, "w-auto gap-0.5 px-1.5 text-3xxs font-semibold tabular-nums")}
               data-shell-tab-overflow=""
             >
-              +{hidden.length}
+              {hidden.length}
+              <ChevronDown strokeWidth={1.75} />
             </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-60">
             <DropdownMenuRadioGroup value={activeId ?? ""} onValueChange={showShellTab}>
               {tabs.map((tab) => (
                 <DropdownMenuRadioItem key={tab.id} value={tab.id}>
+                  <ShellTabMark tab={tab} workspace={tabWorkspace(tab, workspaces)} />
                   <span className="truncate">{tabTitle(tab, workspaces, projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null)}</span>
                 </DropdownMenuRadioItem>
               ))}
@@ -292,7 +408,6 @@ const ShellTabItem = memo(function ShellTabItem({
 }) {
   const workspace = tabWorkspace(tab, workspaces);
   const title = tabTitle(tab, workspaces, projectName);
-  const destination = tab.destination;
   return (
     <div
       role="tab"
@@ -303,7 +418,7 @@ const ShellTabItem = memo(function ShellTabItem({
       data-shell-tab-id={tab.id}
       data-dragging={dragging || undefined}
       className={cn(TAB_CLS, dragging && "cursor-grabbing")}
-      style={{ flexBasis: TAB_MAX_PX, minWidth: TAB_MIN_PX }}
+      style={{ width: TAB_MAX_PX, minWidth: TAB_MIN_PX }}
       onPointerDown={(event) => onPointerDown(event, tab.id)}
       onPointerMove={onPointerMove}
       onPointerUp={(event) => onPointerUp(event, tab.id)}
@@ -319,18 +434,7 @@ const ShellTabItem = memo(function ShellTabItem({
       }}
       title={title}
     >
-      <span className="text-fg3 flex size-3.5 shrink-0 items-center justify-center" aria-hidden={destination.kind !== "workspace" || undefined}>
-        {destination.kind === "workspace" ? (
-          <WorkspaceTabMark workspace={workspace} folder={destination.folder} />
-        ) : destination.kind === "repo" ? (
-          <FolderGit2 className="size-3.5" strokeWidth={1.5} />
-        ) : (
-          (() => {
-            const Icon = PAGE_TABS[destination.kind].icon;
-            return <Icon className="size-3.5" strokeWidth={1.5} />;
-          })()
-        )}
-      </span>
+      <ShellTabMark tab={tab} workspace={workspace} />
       <span className="min-w-0 flex-1 truncate">{title}</span>
       <IconButton
         type="button"
@@ -349,7 +453,27 @@ const ShellTabItem = memo(function ShellTabItem({
   );
 });
 
-/** The tab's state mark: the agent loader, a status dot, else where it runs. */
+/** A tab's leading mark: a workspace's state, else the page's icon. */
+function ShellTabMark({ tab, workspace }: { tab: ShellTab; workspace: Workspace | null }) {
+  const destination = tab.destination;
+  return (
+    <span className="text-fg3 flex size-3.5 shrink-0 items-center justify-center" aria-hidden={destination.kind !== "workspace" || undefined}>
+      {destination.kind === "workspace" ? (
+        <WorkspaceTabMark workspace={workspace} folder={destination.folder} />
+      ) : destination.kind === "repo" ? (
+        <FolderGit2 className="size-3.5" strokeWidth={1.5} />
+      ) : (
+        (() => {
+          const Icon = PAGE_TABS[destination.kind].icon;
+          return <Icon className="size-3.5" strokeWidth={1.5} />;
+        })()
+      )}
+    </span>
+  );
+}
+
+/** The tab's state mark: the agent loader, a status dot, a check once a
+ * finished run is read, else where it runs. */
 function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; folder: string }) {
   const chats = useWorkspaceStore((state) => state.chats);
   const chatIds = useMemo(
@@ -366,6 +490,7 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const cloudStatus = useCloudWorkspaceStatus(cloud ? folder : null);
   const cloudAsleep = useCloudWorkspaceAsleep(cloud ? folder : null);
   const cloudSending = useAnyChatCloudSendInFlight(chatIds);
+  const finished = useAnyChatFinished(chatIds);
   const status = sidebarRowStatus({
     archiving: false,
     setupFailed: workspace ? setupFailureShown(workspace, setupAcknowledged) : false,
@@ -379,5 +504,9 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const dot = sidebarStatusDot(status);
   if (status?.tone === "working" && activity) return <AgentActivityIndicator activity={activity} />;
   if (dot) return <span className={cn(STATUS_DOT_BASE_CLS, dot)} role="img" aria-label={status?.label} data-shell-tab-mark="status" />;
+  // Finished and read: the unread dot has gone, the check stays.
+  if (!status && finished) {
+    return <Check className="text-green-text size-3.5 shrink-0" strokeWidth={1.75} role="img" aria-label="Done" data-shell-tab-mark="done" />;
+  }
   return <SidebarPlacementIcon cloud={cloud} cloudStatus={cloudStatus} />;
 }

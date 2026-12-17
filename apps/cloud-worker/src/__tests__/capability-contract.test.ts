@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
+import { MCP_SERVER_OUTPUT_CAPABILITY, MCP_SERVER_OUTPUT_OP } from "@zeros/protocol/agent-extensions";
 import { CloudWorker } from "../worker";
 import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
@@ -17,6 +18,7 @@ const PROBES: Record<string, () => ReturnType<typeof browserFrame>> = {
   "sync-batch-v1": workspaceProbe("sync.readBatch", { paths: [] }),
   "sync-have-v2": workspaceProbe("sync.bootstrap", { have: [] }),
   "code-review-v1": workspaceProbe("codeReview.list"),
+  [MCP_SERVER_OUTPUT_CAPABILITY]: workspaceProbe(MCP_SERVER_OUTPUT_OP, { serverId: "33333333-3333-4333-8333-333333333333" }),
   [CLOUD_ANSWER_RECEIPTS_FEATURE]: () => browserFrame("AGENT_PERMISSION_RESPONSE", {
     chatId: "ended-chat", executionId: "expired-execution", permissionId: "expired-permission",
     response: { outcome: { outcome: "selected", optionId: "allow" } },
@@ -48,4 +50,18 @@ it("every capability on ENGINE_READY has a request path the worker answers", asy
       expect(reply).toMatchObject({ type: "AGENT_ERROR", code: "session-expired" });
     }
   }
+});
+
+it("answers the Setup tab's setup output request instead of refusing it", async () => {
+  const f = await repositoryFixture();
+  const relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: f.state, homeDirectory: f.directory, transport: relay, prepareCheckout: async () => {}, drivers: {}, workspaceServices: { watch: false } });
+  cleanups.push(() => worker.dispose());
+  worker.start();
+  await relay.receive({ ...config, agents: {}, workspace: f.scope.workspace });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const frame = browserFrame("WORKSPACE_REQUEST", { op: "workspace.setupInfo", params: { workspaceId: f.scope.workspace.id } });
+  await relay.request(CLIENT_A, frame);
+  expect(relay.response(frame.id)).toMatchObject({ type: "WORKSPACE_RESPONSE",
+    result: { hasCommand: expect.any(Boolean), state: null, log: "", truncated: false } });
 });

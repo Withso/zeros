@@ -62,6 +62,7 @@ const commandTable: Record<string, CommandHandler> = {
   antigravity_settings: notImpl("antigravity_settings", 1),
   cloud_provider_auth: notImpl("cloud_provider_auth", 1),
   cloud_provider_import_mac_key: notImpl("cloud_provider_import_mac_key", 1),
+  cloud_environment_local: notImpl("cloud_environment_local", 1),
 
   // ── App settings (plain-JSON, main-readable) + engine restart ──
   app_setting_get: notImpl("app_setting_get", 1),
@@ -383,6 +384,8 @@ const commandTable: Record<string, CommandHandler> = {
   // app's main.log) — harmless, but noise that looks like a bug in the field.
   window_set_background: notImpl("window_set_background", 0),
   appearance_set_mode: notImpl("appearance_set_mode", 0),
+  app_zoom_get: notImpl("app_zoom_get", 0),
+  app_zoom_set: notImpl("app_zoom_set", 0),
 };
 
 export function listCommandNames(): string[] {

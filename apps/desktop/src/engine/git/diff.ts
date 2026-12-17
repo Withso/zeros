@@ -978,6 +978,8 @@ export interface DiffOptions {
   rawPatch?: boolean;
   /** Complete context for a visible file's native hunk expansion controls. */
   fullContext?: boolean;
+  /** Changes' Hide whitespace: the patch only, never the file list or line totals. */
+  ignoreWhitespace?: boolean;
   /** Return a bounded metadata-only result once the comparison contains more
    *  than this many tracked files. A whole-tree patch can be tens or hundreds
    *  of megabytes for generated/vendor trees; the Changes list needs paths and
@@ -1556,6 +1558,7 @@ export async function diff(opts: DiffOptions): Promise<DiffResult> {
     "diff",
     "--no-color",
     opts.fullContext ? "-U2147483647" : "-U3",
+    ...(opts.ignoreWhitespace ? ["--ignore-all-space"] : []),
   ];
   args.push(...rangeArgs);
   if (filePaths.length) args.push("--", ...filePaths);

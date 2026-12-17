@@ -25,6 +25,16 @@ it("uses the saved Claude review model for the review turn and resumes with the 
   }
 });
 
+it("runs the review process at the repository's review effort and Fast, and the chat's at its own", async () => {
+  const { driver, queries } = setup();
+  await driver.open({ ...input, model: "claude-sonnet-5", effort: "low", reviewModel: "claude-opus-5", reviewEffort: "high", reviewFast: true });
+  for (const [index, prompt, settings] of [[0, "/review", { effortLevel: "high", fastMode: true }], [1, "Continue", { effortLevel: "low", fastMode: false }]] as const) {
+    const turn = driver.prompt(text(prompt)), query = queries[index], sent = await query.read();
+    expect(query.args.options.settings).toMatchObject(settings);
+    query.push(result(sent.uuid)); await turn;
+  }
+});
+
 it("passes explicit app variables to the native query while retaining only the selected login and redacting echoes", async () => {
   const { driver, queries } = setup(), events: SessionNotification[] = [], canary = 'synthetic-app-"query"';
   driver.onEvent(event => events.push(event));
@@ -308,6 +318,35 @@ it("waits for a cloud answer and returns native question labels through the dial
     questions: [{ id: "q0", options: [{ id: "o0", label: "A" }, { id: "o1", label: "B" }], allowOther: true }] });
   answer({ outcome: { outcome: "answered", answers: [{ questionId: "q0", selectedOptionIds: ["o1"], freeText: "because" }] } });
   expect(await dialog).toEqual({ behavior: "completed", result: { questions: payload.questions, answers: { "Which route?": "B, because" } } });
+  query.push(result(sent.uuid)); await turn;
+});
+
+it("asks an MCP server's form in the chat's question card and sends the answer back (D47)", async () => {
+  const { driver, queries } = setup(), events: SessionNotification[] = [];
+  driver.onEvent(event => events.push(event));
+  let answer!: (response: QuestionResponse) => void;
+  const onQuestion = vi.fn((_request: QuestionRequest) => new Promise<QuestionResponse>(resolve => { answer = resolve; }));
+  await driver.open({ ...input, onQuestion });
+  const turn = driver.prompt(text("hello")), query = queries[0], sent = await query.read();
+  const form = { serverName: "Figma", message: "Figma needs a file to open", mode: "form", elicitationId: "figma-1",
+    requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } }, required: ["file"] } };
+  const pending = query.args.options.onElicitation!(form as never, { signal: new AbortController().signal } as never);
+  await tick();
+  expect(onQuestion).toHaveBeenCalledOnce();
+  const request = onQuestion.mock.calls[0]![0];
+  expect(request).toMatchObject({ toolCallId: "mcp-elicitation:figma-1", nativeRequestId: "figma-1", blocking: true, allowDecline: true,
+    questions: [{ id: "file", header: "Figma" }] });
+  // The question's row in the transcript is the same tool call the card answers.
+  expect(events.some(event => event.update.sessionUpdate === "tool_call" && event.update.toolCallId === "mcp-elicitation:figma-1")).toBe(true);
+  answer({ outcome: { outcome: "answered", answers: [{ questionId: "file", selectedOptionIds: [], freeText: "Design system v2" }] } });
+  expect(await pending).toEqual({ action: "accept", content: { file: "Design system v2" } });
+  // Decline goes back as decline; a sign-in link stays unsupported in the cloud.
+  const declined = query.args.options.onElicitation!({ ...form, elicitationId: "figma-2" } as never, { signal: new AbortController().signal } as never);
+  await tick(); answer({ outcome: { outcome: "declined" } });
+  expect(await declined).toMatchObject({ action: "decline" });
+  expect(await query.args.options.onElicitation!({ serverName: "Figma", mode: "url", url: "https://figma.com/oauth", elicitationId: "u" } as never,
+    { signal: new AbortController().signal } as never)).toEqual({ action: "cancel" });
+  expect(onQuestion).toHaveBeenCalledTimes(2);
   query.push(result(sent.uuid)); await turn;
 });
 

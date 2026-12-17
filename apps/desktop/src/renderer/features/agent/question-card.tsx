@@ -40,12 +40,25 @@ import {
 
 import { cn } from "@/renderer/shared/ui/cn";
 import { Button } from "@/renderer/shared/ui/primitives/button";
-import { IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
+import {
+  Checkbox,
+  IconButton,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Textarea,
+  Tooltip,
+} from "@/renderer/shared/ui/primitives";
+import { MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
+import { McpChatLogo } from "./mcp-chat-logo";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import { createImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { isInFocusedPane } from "./pane-focus";
 import { cachedBrowserFavicon } from "../browser/browser-session-activity-store";
 import type {
+  QuestionAnswer,
   QuestionRequest,
   QuestionResponse,
   QuestionSpec,
@@ -172,8 +185,224 @@ export function QuestionCard({ request, onRespond }: QuestionCardProps) {
       question={approval}
       onRespond={onRespond}
     />
+  ) : isMcpForm(request) ? (
+    <McpFormCard request={request} onRespond={onRespond} />
   ) : (
     <StructuredQuestionCard request={request} onRespond={onRespond} />
+  );
+}
+
+/** An MCP server's form whose every field the card can show as a labelled
+ * field. Any other question, MCP's URL and unsupported requests included,
+ * keeps the question card. */
+function isMcpForm(request: QuestionRequest): boolean {
+  // Only buildMcpElicitationQuestion sets mcpForm. The tool-call id is not a
+  // test: Local Codex readdresses it to the durable row's id.
+  return Boolean(request.mcpForm) &&
+    request.questions.length > 0 && request.questions.every((question) => question.mcpField);
+}
+
+/** A field's choices as the card offers them. An optional single choice keeps
+ * Skip, so a default it picked can be undone; elsewhere an empty optional
+ * field is skipped. */
+export function mcpFieldChoices(question: QuestionSpec): QuestionSpec["options"] {
+  return isMulti(question) ? question.options.filter((option) => option.id !== MCP_OPTIONAL_OMIT_ID) : question.options;
+}
+
+interface McpFieldValue {
+  selected: string[];
+  text: string;
+}
+
+/** A field's answer as the elicitation mapping reads it: the chosen options,
+ * else the typed text, else Skip for an optional field. Null while a required
+ * field is empty. */
+export function mcpFieldAnswer(question: QuestionSpec, value: McpFieldValue): QuestionAnswer | null {
+  const optional = question.options.some((option) => option.id === MCP_OPTIONAL_OMIT_ID);
+  if (value.selected.length > 0) return { questionId: question.id, selectedOptionIds: value.selected };
+  if (question.allowOther && (value.text.length > 0 || !optional) && isQuestionFreeTextAnswered(question, value.text)) {
+    return { questionId: question.id, selectedOptionIds: [], freeText: questionFreeTextValue(question, true, value.text) };
+  }
+  return optional ? { questionId: question.id, selectedOptionIds: [MCP_OPTIONAL_OMIT_ID] } : null;
+}
+
+/** Cust-MCP-Chat #4 (D47): the server's logo, its message, "Asked during this
+ * turn · <server>", one labelled field per form field, then Decline / Send.
+ * Escape cancels the request, as the question card's dismiss does. */
+function McpFormCard({ request, onRespond }: QuestionCardProps) {
+  const questions = request.questions;
+  const server = request.mcpForm?.server ?? questions[0]?.header;
+  // The server's site, from its configured address (Cust-MCP-Chat #4).
+  const host = request.mcpForm?.host;
+  const title = request.mcpForm?.message ?? `${server ?? "An MCP server"} needs some information`;
+  const [values, setValues] = useState<Record<string, McpFieldValue>>(() =>
+    Object.fromEntries(questions.map((question) => [question.id, {
+      selected: (question.defaultOptionIds ?? []).filter((id) => id !== MCP_OPTIONAL_OMIT_ID),
+      text: question.defaultFreeText ?? "",
+    }])),
+  );
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const respondedRef = useRef(false);
+  const armedAtRef = useRef(0);
+  const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
+  const ime = imeRef.current ??= createImeEnterGuard();
+  const answers = questions.map((question) => mcpFieldAnswer(question, values[question.id] ?? { selected: [], text: "" }));
+  const ready = answers.every((answer) => answer !== null);
+  const skipRemainingMs = useSkipCountdown(request.expiresAt);
+  const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
+
+  const settle = useCallback((response: QuestionResponse) => {
+    if (respondedRef.current) return;
+    respondedRef.current = true;
+    onRespond(response);
+  }, [onRespond]);
+  const send = useCallback(() => {
+    if (!ready) return;
+    settle({ outcome: { outcome: "answered", answers: answers as QuestionAnswer[] } });
+  }, [answers, ready, settle]);
+  const decline = useCallback(() => settle({ outcome: { outcome: "declined" } }), [settle]);
+  const dismiss = useCallback(() => settle({ outcome: { outcome: "dismissed" } }), [settle]);
+  const set = (id: string, next: Partial<McpFieldValue>) =>
+    setValues((current) => ({ ...current, [id]: { ...(current[id] ?? { selected: [], text: "" }), ...next } }));
+  const toggle = (question: QuestionSpec, optionId: string) => {
+    const current = values[question.id]?.selected ?? [];
+    const exclusive = new Set(question.options.filter((option) => option.exclusive).map((option) => option.id));
+    set(question.id, {
+      selected: current.includes(optionId)
+        ? current.filter((id) => id !== optionId)
+        : exclusive.has(optionId) ? [optionId] : [...current.filter((id) => !exclusive.has(id)), optionId],
+    });
+  };
+
+  useEffect(() => {
+    armedAtRef.current = performance.now() + KEYBOARD_ARM_MS;
+  }, []);
+  // Enter in a field sends (Shift+Enter is a new line, and the Enter that
+  // confirms an IME composition is the IME's); Escape cancels. Keys aimed
+  // outside the card (the composer, another pane, an open menu) are theirs.
+  const actionsRef = useRef({ send, dismiss });
+  actionsRef.current = { send, dismiss };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.repeat || performance.now() < armedAtRef.current || respondedRef.current) return;
+      if (hasShortcutPriorityClaim() || !isInFocusedPane(rootRef.current)) return;
+      const active = document.activeElement;
+      const inCard = !!active && !!rootRef.current?.contains(active);
+      if (!inCard && active instanceof HTMLElement && active !== document.body && active !== document.documentElement) return;
+      // The guard sees composing keys too, so it knows the Enter a browser
+      // replays after the composition ends.
+      if (inCard ? ime.shouldIgnoreKeyDown(event) : event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        actionsRef.current.dismiss();
+      } else if (event.key === "Enter" && !event.shiftKey && active instanceof HTMLTextAreaElement && inCard) {
+        event.preventDefault();
+        actionsRef.current.send();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [ime]);
+
+  return (
+    <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">
+      <div data-question-card="" data-question-mcp-form="" className={cn(DOCK_CARD_CLS, "flex max-h-[min(36rem,50vh)] w-full min-w-0 flex-col")}>
+        <div data-question-header="" className="flex shrink-0 items-start gap-2.5 px-3.5 pt-3">
+          {server ? (
+            <span className="mt-px flex shrink-0">
+              <McpChatLogo name={server} url={host ? `https://${host}/` : undefined} />
+            </span>
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <div className="text-fg1 text-xs leading-4.5 font-medium select-text">{title}</div>
+            {server ? (
+              <div data-question-mcp-source="" className="text-fg3 truncate text-xs leading-4.5">
+                Asked during this turn · {host ?? server}
+              </div>
+            ) : null}
+          </div>
+          {showCountdown ? (
+            <Tooltip label="Cancels when it runs out">
+              <span
+                className={cn(
+                  "text-xxs flex shrink-0 items-center gap-1 pt-0.5 font-mono tracking-wide uppercase tabular-nums",
+                  skipRemainingMs <= 60_000 ? "text-yellow-text" : "text-fg2",
+                )}
+                role="timer"
+                aria-live="off"
+              >
+                <Clock className="size-2.5" aria-hidden="true" />
+                Skips in {formatCountdown(skipRemainingMs)}
+              </span>
+            </Tooltip>
+          ) : null}
+        </div>
+        <div data-question-mcp-fields="" className="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain px-3.5 pt-2.5">
+          {questions.map((question) => {
+            const label = question.mcpField!.label;
+            const value = values[question.id] ?? { selected: [], text: "" };
+            const choices = mcpFieldChoices(question);
+            const fieldId = `mcp-field-${request.questionId}-${question.id}`;
+            return (
+              <div key={question.id} data-question-mcp-field={question.id} className="flex min-w-0 items-start gap-3">
+                <label htmlFor={fieldId} className="text-fg2 w-24 shrink-0 truncate pt-1.5 text-xs leading-4.5">
+                  {label}
+                </label>
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  {choices.every((option) => option.id === MCP_OPTIONAL_OMIT_ID) ? (
+                    // A string may hold several lines: Shift+Enter adds one.
+                    <Textarea
+                      id={fieldId}
+                      rows={1}
+                      value={value.text}
+                      spellCheck={false}
+                      className="min-h-7 max-h-32 max-w-80"
+                      onCompositionStart={ime.onCompositionStart}
+                      onCompositionEnd={ime.onCompositionEnd}
+                      onKeyUp={(event) => ime.onKeyUp(event.nativeEvent)}
+                      onChange={(event) => set(question.id, { text: event.target.value })}
+                    />
+                  ) : isMulti(question) ? (
+                    <div id={fieldId} role="group" aria-label={label} className="flex flex-col gap-1 pt-1">
+                      {choices.map((option) => (
+                        <Checkbox
+                          key={option.id}
+                          checked={value.selected.includes(option.id)}
+                          onChange={() => toggle(question, option.id)}
+                          label={option.label}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <Select value={value.selected[0] ?? ""} onValueChange={(id) => set(question.id, { selected: [id] })}>
+                      <SelectTrigger id={fieldId} width="fixed">
+                        <SelectValue placeholder="Choose…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {choices.map((option) => (
+                          <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                  {question.mcpField!.description ? (
+                    <span className="text-fg3 text-xs leading-4.5">{question.mcpField!.description}</span>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div data-question-footer="" className="border-border1 mt-3 flex shrink-0 items-center justify-between border-t px-2.5 py-2">
+          <Button type="button" variant="ghost" onMouseDown={suppressFocusOnClick} onClick={decline}>
+            Decline
+          </Button>
+          <Button type="button" variant="primary" onMouseDown={suppressFocusOnClick} onClick={send} disabled={!ready}>
+            Send
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -435,10 +664,18 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         <div data-question-header className="flex shrink-0 items-start gap-2">
           {/* Scope/header chip (e.g. COMPONENT SOURCE) intentionally not
             rendered. A very long question scrolls within six lines. */}
-          <QuestionMarkdown
-            text={q.prompt}
-            className="text-fg1 max-h-30 min-w-0 flex-1 overflow-y-auto overscroll-contain font-medium"
-          />
+          <div className="min-w-0 flex-1">
+            <QuestionMarkdown
+              text={q.prompt}
+              className="text-fg1 max-h-30 min-w-0 overflow-y-auto overscroll-contain font-medium"
+            />
+            {/* An MCP server's own ask mid-turn (D47) names the server. */}
+            {request.toolCallId?.startsWith("mcp-elicitation:") && q.header ? (
+              <div data-question-mcp-source="" className="text-fg2 mt-0.5 text-xs leading-4.5">
+                Asked during this turn · {q.header}
+              </div>
+            ) : null}
+          </div>
           {showCountdown ? (
             <Tooltip label="Skips to default">
               <span

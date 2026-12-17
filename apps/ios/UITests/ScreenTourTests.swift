@@ -47,6 +47,17 @@ final class ScreenTourTests: XCTestCase {
             "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
     }
 
+    @MainActor func testWorkingList() {
+        let app = launch(["-fixture-lists"])
+        let list = app.buttons["list-working"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        list.tap()
+        XCTAssertTrue(app.staticTexts["Recently finished"].waitForExistence(timeout: 10))
+        shoot(app, "home-11-working")
+        app.buttons["chip-example/notes"].tap()
+        shoot(app, "home-12-working-one-repository")
+    }
+
     @MainActor func testHomeAndSettings() {
         let app = launch()
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
@@ -95,7 +106,9 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(run.waitForExistence(timeout: 20))
         shoot(app, "chat-01-answer")
         let timeline = app.scrollViews["transcript-timeline"]
-        for _ in 0..<4 where !run.isHittable { timeline.swipeDown() }
+        // A row under the bar still reports hittable, so scroll until it sits below the bar.
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<6 where !(run.isHittable && run.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
         shoot(app, "chat-02-top")
         run.tap()
         shoot(app, "chat-03-steps-opened")
@@ -144,6 +157,59 @@ final class ScreenTourTests: XCTestCase {
         session.tap()
         let plan = app.descendants(matching: .any)["plan-card"].firstMatch
         if plan.waitForExistence(timeout: 10) { shoot(app, "chat-13-plan-review", settled: plan) }
+    }
+
+    @MainActor func testFinished() {
+        let app = launch()
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        let run = app.buttons["List every MCP server and where it is declared"]
+        guard run.waitForExistence(timeout: 10) else { return }
+        run.tap()
+        if app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20) {
+            shoot(app, "chat-16-finished")
+        }
+    }
+
+    @MainActor func testNewActivity() {
+        let app = launch(["-fixture-new-activity"])
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["List every MCP server and where it is declared"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20))
+        let timeline = app.scrollViews["transcript-timeline"]
+        let start = app.descendants(matching: .any)["session-start"].firstMatch
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<8 where !(start.exists && start.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
+        shoot(app, "chat-17-start-of-session", settled: start)
+        let pill = app.buttons["New activity"]
+        let deadline = Date().addingTimeInterval(30)
+        while !pill.exists, Date() < deadline {
+            let top = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            top.press(forDuration: 0.1, thenDragTo: timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+            _ = pill.waitForExistence(timeout: 2)
+        }
+        shoot(app, "chat-18-new-activity", settled: pill)
+    }
+
+    @MainActor func testVoice() throws {
+        let app = launch(["-fixture-voice"])
+        try writable(app)
+        let session = app.buttons["Planning session"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        let mic = app.buttons["voice"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 10))
+        mic.tap()
+        let words = app.descendants(matching: .any)["voice-transcript"].firstMatch
+        _ = words.waitForExistence(timeout: 5)
+        let midway = NSPredicate(format: "label CONTAINS %@", "make the")
+        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: midway, object: words)], timeout: 5)
+        shoot(app, "chat-19-voice")
     }
 
     @MainActor func testLiveAsks() throws {

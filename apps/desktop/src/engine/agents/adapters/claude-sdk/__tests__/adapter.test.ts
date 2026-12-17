@@ -572,6 +572,26 @@ describe("Claude fallback model persistence", () => {
       expect(mock.control.models).toEqual(["claude-opus-5", "claude-sonnet-5"]);
     } finally { await adapter.dispose(); }
   });
+  it("runs a repository Claude review at its review effort and Fast, then restores the chat's", async () => {
+    const mock = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        ANTHROPIC_MODEL: "claude-sonnet-5", ZEROS_THINKING_EFFORT: "low",
+        ZEROS_REVIEW_MODEL: "claude-opus-5", ZEROS_REVIEW_EFFORT: "high", ZEROS_REVIEW_FAST: "1",
+      } });
+      for (const [index, text] of ["/review", "Continue"].entries()) {
+        const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock(text)] });
+        await vi.waitFor(() => expect(mock.inputsSeen).toHaveLength(index + 1));
+        mock.push({ type: "result", subtype: "success", result: "Done", uuid: "result-" + index });
+        await turn;
+      }
+      expect(mock.control.flags.map(({ effortLevel, fastMode }) => ({ effortLevel, fastMode }))).toEqual([
+        { effortLevel: "high", fastMode: true },
+        { effortLevel: "low", fastMode: false },
+      ]);
+    } finally { await adapter.dispose(); }
+  });
   it("ignores retired app fallback and budget settings, including legacy config updates", async () => {
     const mock = makePushableQuery();
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
@@ -1199,6 +1219,10 @@ function makeScriptedQuery(
       q.stopTask = async (taskId: string) => {
         control.stoppedTasks.push(taskId);
       };
+      (q as unknown as { getTaskOutput: (taskId: string) => Promise<unknown> }).getTaskOutput = async (taskId: string) => {
+        if (taskId === "gone") throw new Error("ENOENT: /private/tmp/claude/tasks/gone.output");
+        return { output: `${taskId} line\n`, total_bytes: 20_000, truncated: true };
+      };
     }
     q.setPermissionMode = async (m: string) => {
       if (opts?.rejectModes?.test(m)) {
@@ -1247,7 +1271,7 @@ function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: u
   const inputsSeen: Msg[] = [];
   const output: Msg[] = [];
   const captured: Array<Record<string, unknown>> = [];
-  const control = { closes: 0, models: [] as string[], modes: [] as string[] };
+  const control = { closes: 0, models: [] as string[], modes: [] as string[], flags: [] as Array<Record<string, unknown>> };
   let wakeOutput: (() => void) | null = null;
   let open = true;
   let streamFailure: unknown;
@@ -1300,7 +1324,7 @@ function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: u
     query.stopTask = async () => {};
     query.setPermissionMode = async (mode: string) => { control.modes.push(mode); await opts?.setPermissionMode?.(mode); };
     query.setModel = async (model: string) => { control.models.push(model); await opts?.setModel?.(model); };
-    query.applyFlagSettings = async () => {};
+    query.applyFlagSettings = async (settings: Record<string, unknown>) => { control.flags.push(settings); };
     query.supportedModels = async () => [];
     query.supportedCommands = async () => [];
     if (opts?.getContextUsage) query.getContextUsage = opts.getContextUsage;
@@ -5044,6 +5068,24 @@ describe("ClaudeSdkAdapter", () => {
     await adapter.dispose();
   });
 
+  it("reads a background task's output tail without sharing native error text", async () => {
+    const { queryFn } = makeScriptedQuery(
+      [[initMsg("sdk-1"), resultOk("sdk-1")]],
+      { keepAliveAfterResult: true },
+    );
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("start work")] as never });
+
+    await expect(adapter.readBackgroundTaskOutput({ sessionId: session.sessionId, taskId: "shell-1" }))
+      .resolves.toEqual({ taskId: "shell-1", output: "shell-1 line\n", totalBytes: 20_000, truncated: true });
+    const failure = await adapter.readBackgroundTaskOutput({ sessionId: session.sessionId, taskId: "gone" })
+      .then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentFailureError);
+    expect((failure as Error).message).toBe("Claude could not read that background task's output.");
+    await adapter.dispose();
+  });
+
   it("never lets a scheduled-wakeup stop interrupt the next queued reply", async () => {
     const adapterRef: { current: ClaudeSdkAdapter | null } = { current: null };
     let interruptSawActiveTurn = false;
@@ -8081,6 +8123,39 @@ describe("Claude native MCP identity", () => {
         await decision;
       }
       live.push(resultOk("browser")); await turn;
+    } finally { await adapter.dispose(); }
+  });
+
+  // D52: Zeros asks for gateway tools set to Ask (gateway/tool-approvals.ts),
+  // so Claude's own card would ask a second time.
+  it.each([
+    { approve: true, source: "dynamic", mode: "default", allowed: true },
+    { approve: true, source: "dynamic", mode: "plan", allowed: false },
+    { approve: true, source: "project", mode: "default", allowed: false },
+    { approve: false, source: "dynamic", mode: "default", allowed: false },
+  ])("runs Zeros gateway tools without Claude's own card only when Zeros registered it to ask itself: %j", async ({ approve, source, mode, allowed }) => {
+    const perms: PermCapture[] = [];
+    const live = makePushableQuery();
+    const ctx = makeCtx([], perms);
+    ctx.mcpServers = [{ name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:9/mcp", ...(approve ? { defaultToolsApproval: "approve" as const } : {}) }];
+    const adapter = new ClaudeSdkAdapter(ctx, { queryFn: live.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_PERMISSION_MODE: mode } });
+      const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("File it")] }).catch(() => null);
+      await tick();
+      if (mode === "plan") await adapter.setMode({ sessionId: session.sessionId, modeId: mode });
+      const callback = live.captured[0].canUseTool as (name: string, input: object, options: object) => Promise<unknown>;
+      const decision = callback("mcp__zeros-gateway__Linear__create_issue", { title: "Bug" }, { signal: new AbortController().signal, toolUseID: "gw",
+        mcpServer: { name: "zeros-gateway", source } });
+      if (allowed) {
+        await expect(decision).resolves.toEqual({ behavior: "allow", updatedInput: { title: "Bug" } });
+        expect(perms).toHaveLength(0);
+      } else {
+        await vi.waitFor(() => expect(perms).toHaveLength(1));
+        adapter.respondToPermission({ permissionId: perms[0].id, response: { outcome: { outcome: "selected", optionId: "reject_once" } } });
+        await decision;
+      }
+      live.push(resultOk("gw")); await turn;
     } finally { await adapter.dispose(); }
   });
 

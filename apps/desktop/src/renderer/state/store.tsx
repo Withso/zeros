@@ -37,6 +37,7 @@ export {
   usePendingChatSubmission,
   usePendingAutoSend,
   usePendingAutoSendAt,
+  useParkedTurns,
   usePendingComposerAppend,
   useChats,
   useChatById,
@@ -58,6 +59,13 @@ export interface ComposerDraft {
   json?: object | null;
   /** A parked send keeps its submitted canvas target, including explicit removal. */
   designFrame?: import("../features/agent/design-frame-attachment").DesignFrameAttachmentSelection | null;
+}
+
+/** One message waiting to send before its chat can run it: a queue row. */
+export interface ParkedTurn extends ComposerDraft {
+  /** Stable within its chat, so Edit, Delete and a finished send each remove
+   *  exactly this row. */
+  id: string;
 }
 
 // Lifted out of TurnPromptHeader so an edit survives the chat view's remount.
@@ -251,12 +259,19 @@ export type WorkspaceState = {
   pendingChatSubmission: PendingChatSubmission | null;
 
   // Exact-chat auto-send intents. A prepared workspace can show its composer
-  // before checkout finishes, so Send records the chat id and AgentChat
-  // serializes its own composer once the session is ready. The value is when the
+  // before checkout finishes, so Send parks the turn (parkedTurns) and
+  // AgentChat sends it once the session is ready. The value is when the
   // turn was parked: that stamp bounds the wait, since a session that never
   // settles has no transition to notice. Persisted with the draft, so a reload
   // during setup still delivers it.
   pendingAutoSend: Record<string, number>;
+
+  // The parked messages themselves, keyed by chatId, in the order they were
+  // sent: the queue card shows each as its own row so the composer stays free.
+  // The first starts the session; the rest follow it, each exactly once. They
+  // outlive their arm in `pendingAutoSend`, so messages that couldn't send stay
+  // in view with Retry. Persisted with it. A chat with no rows has no key.
+  parkedTurns: Record<string, ParkedTurn[]>;
 
   // ⌥+click element context, appended to the active chat's composer without
   // submitting; AgentChat consumes it with CONSUME_COMPOSER_APPEND.

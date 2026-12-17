@@ -16,6 +16,7 @@ import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
+import { MCP_SERVER_OUTPUT_OP, mcpServerOutputSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
 import { requestCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrRoute } from "../cloud-github-pr";
 import { cloudRepositoryRoute } from "./cloud-repository-routing";
 import { prepareCloudPromptErasure } from "../cloud-prompt-erasure";
@@ -1065,6 +1066,16 @@ export async function bridgeFileRead(
   })) as ReadFileResult;
 }
 
+/** An image as Git stored it, by blob id: one side of a Changes comparison. */
+export async function bridgeFileBlobRead(
+  bridge: RuntimeClient,
+  workspaceId: string,
+  path: string,
+  blob: string,
+): Promise<ReadFileResult> {
+  return (await workspaceOp(bridge, "file.read", { workspaceId, path, blob })) as ReadFileResult;
+}
+
 /** Write one file's content under a workspace (bounded; secret paths refused for
  *  remote clients). Mirrors bridgeFileRead. */
 export async function bridgeFileWrite(
@@ -1237,6 +1248,7 @@ export async function bridgeGitDiff(
     head?: string;
     rawPatch?: boolean;
     fullContext?: boolean;
+    ignoreWhitespace?: boolean;
     summaryLimit?: number;
     history?: ChangesHistory;
   },
@@ -1259,6 +1271,7 @@ export async function bridgeGitDiff(
       head: args.head,
       rawPatch: args.rawPatch,
       ...(args.fullContext ? { fullContext: true } : {}),
+      ...(args.ignoreWhitespace ? { ignoreWhitespace: true } : {}),
       summaryLimit: args.summaryLimit,
       ...(args.history ? { history: args.history } : {}),
     },
@@ -1678,6 +1691,24 @@ export async function bridgeGhPrRerunFailed(
   )) as { rerun: number };
 }
 
+export async function bridgeGhPrAutoMerge(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; prNumber: number; enable: boolean; method?: "squash" | "merge" | "rebase"; expectedHeadSha?: string },
+): Promise<{ autoMerge: PR["autoMerge"] }> {
+  return (await workspaceOp(
+    bridge,
+    "gh.prAutoMerge",
+    {
+      workspaceId: args.workspaceId,
+      prNumber: args.prNumber,
+      enable: args.enable,
+      ...(args.method ? { method: args.method } : {}),
+      ...(args.expectedHeadSha ? { expectedHeadSha: args.expectedHeadSha } : {}),
+    },
+    NETWORK_GIT_TIMEOUT_MS,
+  )) as { autoMerge: PR["autoMerge"] };
+}
+
 export async function bridgeGhPrCommits(
   bridge: RuntimeClient,
   args: { workspaceId: string; prNumber: number },
@@ -1814,8 +1845,9 @@ export async function bridgeGhPrMerge(
     expectedHeadSha?: string;
     commitTitle?: string;
     commitMessage?: string;
+    deleteBranch?: boolean;
   },
-): Promise<{ sha: string }> {
+): Promise<{ sha: string; branchDeletion?: { status: "deleted" | "skipped" | "failed"; branch?: string; reason?: string } }> {
   return (await workspaceOp(
     bridge,
     "gh.prMerge",
@@ -1826,9 +1858,11 @@ export async function bridgeGhPrMerge(
       ...(args.expectedHeadSha ? { expectedHeadSha: args.expectedHeadSha } : {}),
       commitTitle: args.commitTitle,
       commitMessage: args.commitMessage,
+      // An older engine ignores it and leaves the branch.
+      ...(args.deleteBranch ? { deleteBranch: true } : {}),
     },
     NETWORK_GIT_TIMEOUT_MS,
-  )) as { sha: string };
+  )) as { sha: string; branchDeletion?: { status: "deleted" | "skipped" | "failed"; branch?: string; reason?: string } };
 }
 
 export async function bridgeGhPrComment(
@@ -2505,6 +2539,15 @@ export interface ResolvedSettingsWire {
   warnings: string[];
 }
 
+/** A This computer server's last connection check, as the engine keeps it; the cloud's lastCheck has the same shape. */
+export interface McpStoredCheckWire {
+  status: "connected" | "needs-auth" | "failed";
+  toolCount?: number;
+  failedStage?: "validation" | "transport" | "initialize" | "tools";
+  /** ISO 8601. */
+  checkedAt: string;
+}
+
 export interface SettingsReadWire {
   layer: SettingsLayer;
   /** The managed file's path; for the other layers, where in zeros.db the layer lives (not a file). */
@@ -2517,6 +2560,14 @@ export interface SettingsReadWire {
   fileError?: string;
   /** The layer's MCP servers come from zeros.db, not its file: `doc` has them even with `fileError`. */
   mcpServersInLocalStore?: true;
+  /** With `mcpServersInLocalStore`: when each server was added (ISO 8601), by lowercase name. */
+  mcpServersAddedAt?: Record<string, string>;
+  /** The tool each imported server came from, by lowercase name ("Cursor"). */
+  mcpServersImportedFrom?: Record<string, string>;
+  /** Each server's last connection check (zeros.db), by lowercase name, while its address and sign-in are unchanged. */
+  mcpServersLastCheck?: Record<string, McpStoredCheckWire>;
+  /** The logo chosen for each server (zeros.db), a small PNG data URL, by lowercase name; others are left out. */
+  mcpServersLogo?: Record<string, string>;
   /** Raw TOML; layers kept in zeros.db no longer send it. Stays on desktop either way. */
   text?: string;
 }
@@ -2658,6 +2709,35 @@ export interface DiscoveredMcpSourceWire {
   warning?: string;
 }
 
+/** Used in for This computer servers (D45, D85): per folder asked for, the servers for every repository that
+ * are off there, by name. `available` is false while those servers still come from settings files. */
+export interface McpUsedInWire {
+  available: boolean;
+  repositories: Array<{ repoRoot: string; off: string[] }>;
+  /** Servers for every repository that new repositories don't use, by name. Engines before it send none. */
+  newRepositoriesOff?: string[];
+}
+
+/** Local engine only: where This computer servers are off, for these repository folders. */
+export async function bridgeMcpUsedIn(bridge: RuntimeClient, repoRoots: readonly string[]): Promise<McpUsedInWire> {
+  const res = (await workspaceOp(bridge, "mcp.usedIn", { repoRoots: [...repoRoots] }, 10_000, true)) as Partial<McpUsedInWire> | null;
+  return {
+    available: res?.available === true,
+    repositories: Array.isArray(res?.repositories) ? res.repositories : [],
+    ...(Array.isArray(res?.newRepositoriesOff) ? { newRepositoriesOff: res.newRepositoriesOff.filter((name) => typeof name === "string") } : {}),
+  };
+}
+
+/** Local engine only: turn a This computer server off (or on again) in these repositories only; or, with
+ *  `newRepositories`, in repositories added later, keeping it in `repoRoots` (the folders shown as used). */
+export async function bridgeMcpSetUsedIn(
+  bridge: RuntimeClient,
+  input: { name: string; repoRoots: readonly string[]; used: boolean } | { name: string; repoRoots: readonly string[]; newRepositories: boolean },
+): Promise<void> {
+  const choice = "newRepositories" in input ? { newRepositories: input.newRepositories } : { used: input.used };
+  await workspaceOp(bridge, "mcp.setUsedIn", { name: input.name, repoRoots: [...input.repoRoots], ...choice }, 10_000, true);
+}
+
 /** Scanning home MCP configs is host-local: remote calls fail; a reply without sources reads as empty. */
 export async function bridgeMcpScanNative(
   bridge: RuntimeClient,
@@ -2700,9 +2780,14 @@ export interface GatewayBackendStatusWire {
   toolCount: number;
   /** Pre-filter tool names are needed so users can re-enable excluded tools. */
   tools?: string[];
+  /** Tools the server marks read-only (`readOnlyHint`); they follow the Read-only group. */
+  readOnlyTools?: string[];
   detail?: string;
   /** Icons the server reported when it connected (`serverInfo.icons`). */
   icons?: McpServerIconWire[];
+  /** With "needs-auth": a sign-in saved here stopped working ("expired"), or
+   *  the server needs its own OAuth app ("client", D33). Older engines send none. */
+  reason?: "expired" | "client";
 }
 /** A server-reported icon: an anonymous https URL or approved image data. */
 export interface McpServerIconWire {
@@ -2714,6 +2799,8 @@ export interface McpGatewayStatusWire {
   /** Expose gateway failure so a backend needing OAuth cannot silently disappear. */
   error: string | null;
   servers: GatewayBackendStatusWire[];
+  /** The loopback address a server's own OAuth app registers (D33); older engines send none. */
+  callbackUrl?: string;
 }
 
 /** Per-backend gateway status (connected / needs-auth / error + tool count).
@@ -2732,7 +2819,55 @@ export async function bridgeMcpGatewayStatus(
     running: r.running ?? false,
     error: r.error ?? null,
     servers: r.servers ?? [],
+    ...(typeof r.callbackUrl === "string" ? { callbackUrl: r.callbackUrl } : {}),
   };
+}
+
+/** One This computer server's latest start failure, with the output lines
+ * before it, and the masked tail of output from a server the engine runs
+ * itself (`log.path`: its file on this Mac). */
+export interface McpServerLogWire {
+  name: string;
+  failure?: { at: string; detail: string; lines: string[] };
+  log?: { path: string | null; lines: string[]; updatedAt: string };
+}
+
+/** This computer's MCP start failures and logs. Local-only: a paired or cloud
+ *  client is refused. */
+export async function bridgeMcpServerLogs(bridge: RuntimeClient): Promise<McpServerLogWire[]> {
+  const r = (await workspaceOp(bridge, "mcp.serverLogs", {})) as { servers?: McpServerLogWire[] };
+  return Array.isArray(r.servers) ? r.servers : [];
+}
+
+/** U11: one Myself or organization server's output kept by a cloud
+ *  workspace's worker, from the asking person's own runs. Connected
+ *  workspaces only: reading logs never wakes a machine. */
+export async function bridgeMcpServerOutput(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; serverId: string },
+): Promise<McpServerOutput> {
+  return mcpServerOutputSchema.parse(await workspaceOp(bridge, MCP_SERVER_OUTPUT_OP, args, 10_000, true));
+}
+
+/** How a Myself or organization server runs on this Mac, in an
+ * organization-owned Local workspace's gateway (U1), by its control-plane id. */
+export interface McpOrganizationStatusWire {
+  organizationId: string;
+  id: string;
+  state: "connected" | "needs-auth" | "error";
+  toolCount: number;
+  detail?: string;
+  reason?: "expired" | "client";
+}
+
+/** This Mac's runtime state of Zeros servers. Local-only: a paired or cloud
+ *  client, and an engine without the op, read none. */
+export async function bridgeMcpOrganizationStatus(bridge: RuntimeClient): Promise<McpOrganizationStatusWire[]> {
+  const r = (await workspaceOp(bridge, "mcp.organizationStatus", {})) as { servers?: unknown };
+  if (!Array.isArray(r.servers)) return [];
+  return r.servers.filter((entry): entry is McpOrganizationStatusWire => !!entry && typeof entry === "object"
+    && typeof (entry as McpOrganizationStatusWire).organizationId === "string" && typeof (entry as McpOrganizationStatusWire).id === "string"
+    && ["connected", "needs-auth", "error"].includes((entry as McpOrganizationStatusWire).state));
 }
 
 /** Start the interactive OAuth sign-in for a gateway backend (opens the system
@@ -2741,9 +2876,11 @@ export async function bridgeMcpGatewayAuthorize(
   bridge: RuntimeClient,
   server: string,
   repoRoot?: string,
+  /** One of a This computer server's accounts; none signs in the one the server runs with. */
+  accountId?: string,
 ): Promise<GatewayBackendStatusWire> {
   const r = (await workspaceOp(bridge, "mcp.gateway.authorize", {
-    server, ...(repoRoot ? { repoRoot } : {}),
+    server, ...(repoRoot ? { repoRoot } : {}), ...(accountId ? { accountId } : {}),
   }, 330_000)) as {
     status: GatewayBackendStatusWire;
   };
@@ -2791,9 +2928,10 @@ export async function bridgeMcpGatewayBeginAuth(
   bridge: RuntimeClient,
   server: string,
   repoRoot?: string,
+  accountId?: string,
 ): Promise<string> {
   const r = (await workspaceOp(bridge, "mcp.gateway.beginAuth", {
-    server, ...(repoRoot ? { repoRoot } : {}),
+    server, ...(repoRoot ? { repoRoot } : {}), ...(accountId ? { accountId } : {}),
   }, 60_000)) as {
     authorizationUrl?: string;
   };
@@ -2849,11 +2987,20 @@ export async function bridgeSettingsWriteRaw(
 /** A notice about this Mac's own settings files (engine/settings/notices.ts). Never carries a value. */
 export interface SettingsNoticeWire {
   id: string;
-  kind: "change-not-applied" | "mcp-keys-moved";
+  kind: "change-not-applied" | "mcp-keys-moved" | "mcp-servers-moved" | "mcp-worktree-choices" | "mcp-server-removed";
+  /** The settings file; for mcp-worktree-choices and mcp-server-removed, the repository's main checkout. */
   file: string;
   fileLabel: string;
   setting?: string;
   more?: number;
+  /** mcp-servers-moved: how many servers moved to This computer. */
+  count?: number;
+  /** mcp-worktree-choices: servers whose worktree-only choice now applies to the repository. */
+  servers?: string[];
+  /** mcp-server-removed: the removed server, its name, and the free name Undo restores it under. */
+  serverId?: string;
+  server?: string;
+  restoreAs?: string;
 }
 
 /** Local engine only: notices no window has shown yet. */

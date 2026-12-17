@@ -29,8 +29,8 @@ export function loadOrganizationPresentation(owner: string) {
 }
 
 export function persistOrganizationPresentation(owner: string, organizations: readonly OrganizationSummary[], activeId: string | null): void {
-  // The switcher uses semantic icons. Large inline logos must not evict an
-  // otherwise complete membership list from the presentation budget.
+  // Large inline logos must not evict an otherwise complete membership list
+  // from the presentation budget; icons show a building until `/v1/me` lands.
   const parsed = Snapshot.safeParse({ organizations: organizations.map(org => ({ ...org, logo: null })), activeId });
   if (parsed.success) writeAccountPresentation(ORGANIZATION_PRESENTATION_KEY, owner, parsed.data, MAX_BYTES);
 }

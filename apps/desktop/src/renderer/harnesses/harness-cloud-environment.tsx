@@ -10,7 +10,21 @@ const computer = new URLSearchParams(location.search).has("computer");
 const organizations = ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"];
 window.__ZEROS_NATIVE__ = {
   on: () => () => {},
-  async invoke<T>(command: string): Promise<T> {
+  async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+    // Names only, as main returns them; copy answers without any value.
+    if (command === "cloud_environment_local" && args?.action === "list") return { ok: true, variables: [
+      { name: "STRIPE_KEY", tooLarge: false, pointsToThisMac: false }, { name: "APP_API_KEY", tooLarge: false, pointsToThisMac: false },
+      { name: "DATABASE_URL", tooLarge: false, pointsToThisMac: true }, { name: "OPENAI_API_KEY", tooLarge: false, pointsToThisMac: false },
+    ] } as T;
+    if (command === "cloud_environment_local") {
+      // Stands in for main: synthetic values, one PATCH, metadata back.
+      const copy = args as { organizationId: string; repositoryId: string; repository: string; expectedRevision: number; names: string[] };
+      const response = await fetch(`https://api.example.test/v1/cloud-v2/organizations/${copy.organizationId}/environment/${copy.repositoryId}?repository=${encodeURIComponent(copy.repository)}`, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expectedRevision: copy.expectedRevision, variables: Object.fromEntries(copy.names.map(name => [name, `synthetic-${name}`])) }) });
+      const body = await response.json() as { environment?: unknown; error?: { code?: string } };
+      return (response.ok ? { ok: true, environment: body.environment } : { ok: false, code: body.error?.code ?? "unavailable" }) as T;
+    }
     if (command === "auth_get_access_token") return { access_token: `synthetic-environment-session-${accountId}` } as T;
     if (command === "auth_get_session_user") return { sub: accountId, accountId, email: "fixture@example.test", name: "Fixture", provider: "workos" } as T;
     return null as T;

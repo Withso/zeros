@@ -15,11 +15,17 @@ import { retainProviderFailure } from "../../provider-failure";
 import { WorkspaceError } from "../../workspace/scope";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
+import { answerMcpElicitation, buildMcpElicitationQuestion, mcpElicitationAuditInput, type McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
 import { driverTiming } from "../../agent-timings";
 import { JsonRpcProcess, RpcError } from "../shared/json-rpc-process";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { CodexEventMapper } from "./event-mapper";
+import { WORKSPACE_TOOLS_MCP_KEY } from "../../mcp/workspace-tools";
 import { CodexBackgroundWork } from "./background-work";
+/** D52: the worker gateway asks the chat before a user server's tool set to
+ * Ask runs, so Codex does not ask again; and it waits as long as that card
+ * may (CLOUD_INPUT_TIMEOUT_MS) plus a tool's own two minutes, not its 60 s. */
+const GATEWAY_TOOL_APPROVAL = { default_tools_approval_mode: "approve", tool_timeout_sec: CLOUD_INPUT_TIMEOUT_MS / 1000 + 120 } as const;
 
 export const CODEX_VERSION = "0.175.0";
 
@@ -158,7 +164,8 @@ export class CodexDriver implements Driver {
         developerInstructions: cloudAgentInstructions(input),
         modelProvider: "zeros_proxy", approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandbox: codexModePolicy(this.modeId).sandboxMode,
         ...codexApprovalsReviewer(this.policyRequirements, input.model),
-        ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers }])) } } : {}),
+        ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers,
+          ...(name === WORKSPACE_TOOLS_MCP_KEY ? {} : GATEWAY_TOOL_APPROVAL) }])) } } : {}),
       });
       if (this.state !== "opening" || typeof response?.thread?.id !== "string" || !response.thread.id)
         throw new Error("Codex returned an invalid session.");
@@ -206,13 +213,31 @@ export class CodexDriver implements Driver {
     const turn: Turn = { review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
       fastTier: this.selectedFastTier(this.model), stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn; this.prompting = true;
+    const reviewSettings = review ? this.reviewSettings() : undefined;
     try {
+      // An older native without the method reviews at the chat's settings.
+      if (reviewSettings) await this.rpc!.request("thread/settings/update", reviewSettings).catch(() => {});
       this.dispatchTurn(turn, true);
       const response = await promise;
       // Native cancellation can leave independent work. Stop closes inventory before interrupting.
       await this.inventory?.afterTurn();
       return response;
-    } finally { this.prompting = false; }
+    } finally {
+      this.prompting = false;
+      // Every turn/start also sends the chat's effort and tier, so a failed restore is corrected next turn.
+      if (reviewSettings) await this.rpc?.request("thread/settings/update",
+        { threadId: this.nativeSessionId, effort: this.effort ?? null, serviceTier: null }).catch(() => {});
+    }
+  }
+
+  /** The repository's review effort and Fast, applied only with its own Codex review model. */
+  private reviewSettings(): { threadId: string; effort?: string; serviceTier?: string } | undefined {
+    const model = this.input?.reviewModel;
+    if (!model || model.startsWith("claude-")) return undefined;
+    const effort = codexEffort(this.input?.reviewEffort);
+    const serviceTier = this.input?.reviewFast ? serviceTierForSpeed("fast", this.fastModels.get(model)) : null;
+    if (!effort && !serviceTier) return undefined;
+    return { threadId: this.nativeSessionId!, ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) };
   }
 
   /** Local's compactContext: the contextCompaction item becomes the standalone
@@ -521,15 +546,16 @@ export class CodexDriver implements Driver {
   private async nativeRequest(method: string, params: unknown, id: string | number): Promise<unknown> {
     const input = this.input, turn = this.active, p = record(params);
     const question = method === "item/tool/requestUserInput";
+    const elicitation = method === "mcpServer/elicitation/request";
     const approval = isCodexApprovalMethod(method);
     const sameThread = p.threadId === undefined || p.threadId === this.nativeSessionId;
-    if (sameThread && turn && !turn.id && p.turnId !== undefined && (question || approval)) {
+    if (sameThread && turn && !turn.id && p.turnId !== undefined && (question || approval || elicitation)) {
       // Input can precede turn/start's bounded ACK; its ID must match before publication.
       await nativeInputResponse(() => turn.ack, turn.abort.signal, undefined);
     }
     const current = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping && !turn.retryTimer &&
       !turn.abort.signal.aborted && sameThread && (p.turnId === undefined || p.turnId === turn.id);
-    if (current && (question || approval)) this.mapper!.disallowTurnRetry();
+    if (current && (question || approval || (elicitation && input.onQuestion))) this.mapper!.disallowTurnRetry();
     if (question) {
       if (!current) return { answers: {} };
       if (!input.onQuestion) { this.unsupportedInput("question", params); return { answers: {} }; }
@@ -551,8 +577,23 @@ export class CodexDriver implements Driver {
         { outcome: { outcome: "cancelled" } } as RequestPermissionResponse);
       return mapCodexPermissionResponse(native, response);
     }
-    if (method === "mcpServer/elicitation/request") {
-      this.unsupportedInput("elicitation", params); return { action: "cancel", content: null, _meta: null };
+    if (elicitation) {
+      // An MCP server's own form mid-turn (D47) takes the composer's place as
+      // the chat's question card, as in Local. A sign-in link opens on the
+      // person's device, which a cloud turn can't reach.
+      if (current && input.onQuestion && p.mode !== "url") {
+        const native = p as McpElicitationRequestLike;
+        const nativeRequestId = (typeof native.elicitationId === "string" && native.elicitationId) || String(id);
+        const request = buildMcpElicitationQuestion({ sessionId: input.sessionId, questionId: randomUUID(), nativeRequestId,
+          toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+        request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId) ?? request.toolCallId;
+        const response = await nativeInputResponse(() => input.onQuestion!(cleanInteraction(request, input), turn.abort.signal), turn.abort.signal,
+          { outcome: { outcome: "dismissed" } } as QuestionResponse);
+        const answer = answerMcpElicitation(native, response);
+        return answer.openUrl ? { action: "cancel", content: null, _meta: null } : answer.response;
+      }
+      this.unsupportedInput("elicitation", params);
+      return { action: "cancel", content: null, _meta: null };
     }
     throw new RpcError("Unsupported worker request.", -32601);
   }

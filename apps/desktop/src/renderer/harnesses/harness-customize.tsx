@@ -45,8 +45,16 @@ if (redesignFixture)
     { id: "review-changes", name: "review-changes", description: "Review changed code for correctness", body: "Inspect the diff and check behavior.",
       revision: "r1", sourcePath: "/Users/fixture/.zeros/skills/review-changes/SKILL.md", status: "available" },
     { id: "release-notes", name: "release-notes", description: "", body: "---\nname: release-notes\ndescription: Draft release notes\n\nSummarize merged pull requests.",
-      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Front matter isn’t closed." },
+      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Line 1: Front matter isn’t closed." },
     { id: "changelog", name: "changelog", description: "", sourcePath: "/Users/fixture/.zeros/skills/changelog/SKILL.md", status: "invalid", statusDetail: "SKILL.md can’t be read." },
+  ]);
+// Repo A's own .zeros/skills: one that overrides yours there, one of its own.
+if (redesignFixture)
+  libraries.set("/fixture/repo-a", [
+    { id: "review-changes", name: "review-changes", description: "Review changes the Repo A way", body: "Follow CONTRIBUTING.md.",
+      revision: "ra1", sourcePath: "/fixture/repo-a/.zeros/skills/review-changes/SKILL.md", status: "available" },
+    { id: "review-ui", name: "review-ui", description: "Review a UI change", body: "Check the frames.",
+      revision: "ra2", sourcePath: "/fixture/repo-a/.zeros/skills/review-ui/SKILL.md", status: "available" },
   ]);
 const builtinSkills: ExtensionEntry[] = redesignFixture ? [
   { id: "builtin:zeros-design", name: "zeros-design", description: "Author and verify Zeros Design frames.", body: "# Zeros Design\n\nRead rules.md first.",
@@ -226,12 +234,36 @@ RuntimeClient.prototype.request = async function <
     document.getElementById("last-write")!.textContent = JSON.stringify(params);
   }
   if (request.op === "skills.setZerosEnabled") {
-    libraries.set(
-      scope,
-      (libraries.get(scope) ?? []).map((entry) => entry.id === params.name
-        ? { ...entry, status: params.enabled ? "available" as const : "disabled" as const } : entry),
-    );
+    if (params.builtin) {
+      for (const [index, entry] of builtinSkills.entries())
+        if (entry.name === params.name) builtinSkills[index] = { ...entry, status: params.enabled ? "available" : "disabled" };
+    } else
+      libraries.set(
+        scope,
+        (libraries.get(scope) ?? []).map((entry) => entry.id === params.name
+          ? { ...entry, status: params.enabled ? "available" as const : "disabled" as const } : entry),
+      );
     result = { ok: true };
+    document.getElementById("last-write")!.textContent = JSON.stringify(params);
+  }
+  if (request.op === "skills.setZerosUsedIn") {
+    libraries.set("user", (libraries.get("user") ?? []).map((entry) => {
+      if (entry.id !== params.name) return entry;
+      const { usedIn: _usedIn, ...rest } = entry;
+      return Array.isArray(params.repoRoots) ? { ...rest, usedIn: params.repoRoots as string[] } : rest;
+    }));
+    result = { ok: true };
+    document.getElementById("last-write")!.textContent = JSON.stringify(params);
+  }
+  if (request.op === "skills.renameZeros") {
+    const library = libraries.get(scope) ?? [];
+    if (library.some((skill) => skill.id === params.newName)) throw new Error(`A skill named ${String(params.newName)} already exists.`);
+    const current = library.find((skill) => skill.id === params.name);
+    if (!current || current.revision !== params.expectedRevision) throw new Error("This skill changed. Refresh it before renaming it.");
+    const entry: ExtensionEntry = { ...current, id: String(params.newName), name: String(params.newName), revision: `renamed-${++skillRevision}`,
+      sourcePath: current.sourcePath.replace(`/${String(params.name)}/SKILL.md`, `/${String(params.newName)}/SKILL.md`) };
+    libraries.set(scope, [...library.filter((skill) => skill.id !== params.name), entry]);
+    result = entry;
     document.getElementById("last-write")!.textContent = JSON.stringify(params);
   }
   if (request.op === "skills.removeZeros") {

@@ -9,6 +9,8 @@ struct TranscriptScreen: View {
     @State private var position = ScrollPosition(idType: String.self)
     @State private var placedTimeline = false
     @State private var atBottom = true
+    /// The chat changed while you were scrolled up: the jump button says so, and your place stays where it is.
+    @State private var unseen = false
     /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
     @State private var refreshing = false
     @State private var planFailed = false
@@ -23,6 +25,10 @@ struct TranscriptScreen: View {
     @State private var userScrolled = false
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
+    private var agentOptions: CloudAgentOptions? {
+        if case .options(let options) = workspaces.agentOptions(key)?.value { return options }
+        return nil
+    }
     /// Only a session started here has no summary: chat routes are otherwise opened from a listed one.
     private var isNew: Bool { store.metadata == nil }
     private var title: String { store.metadata.map(sessionTitle) ?? String(localized: "New session") }
@@ -88,6 +94,7 @@ struct TranscriptScreen: View {
                 ProgressView("Loading chat").frame(maxHeight: .infinity)
             }
             Spacer(minLength: 0)
+            if let pullRequest { pullRequestBar(pullRequest) }
             // In the stack, not a safe-area inset over the timeline, so the timeline ends where the composer starts.
             ChatComposerArea(store: store, workspaces: workspaces)
         }
@@ -199,6 +206,8 @@ struct TranscriptScreen: View {
                     Button("Load earlier messages") {
                         Task { await store.open(older: true) }
                     }.frame(minHeight: 44).disabled(store.transcript.loading)
+                } else {
+                    SessionStart(summary: store.metadata, options: agentOptions)
                 }
                 ForEach(page.groups) { group in
                     if group.entries.count >= 3 {
@@ -261,6 +270,13 @@ struct TranscriptScreen: View {
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
         }
+        // Any newer revision of the same chat is activity: a new row, and a row that changed in place too, such as a
+        // tool finishing. Older pages and a refresh that finds nothing new keep the revision as it was.
+        .onChange(of: ChatRevision(page.read)) { old, new in
+            guard old.key == new.key, new.revision > old.revision, placedTimeline else { return }
+            if !atBottom || refreshing { unseen = true }
+        }
+        .onChange(of: atBottom) { _, bottom in if bottom { unseen = false } }
         // A new text size reflows the whole chat: one that was at its end stays at its end, once the reflow is done too.
         .onChange(of: typeSize) {
             guard atBottom, !refreshing else { return }
@@ -287,14 +303,31 @@ struct TranscriptScreen: View {
         }
         .overlay(alignment: .bottom) {
             if !atBottom {
-                Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
-                    Image("lucide-arrow-down").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
-                        .accessibilityHidden(true)
-                        .frame(width: 32, height: 32)
+                Group {
+                    if unseen {
+                        Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                            Label {
+                                Text("New activity")
+                            } icon: {
+                                Image("lucide-arrow-down").accessibilityHidden(true)
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(ZerosColor.ink)
+                            .frame(minHeight: 32)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                    } else {
+                        Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                            Image("lucide-arrow-down").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                                .accessibilityHidden(true)
+                                .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel("Latest messages")
+                    }
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel("Latest messages")
                 .padding(.bottom, 8)
                 .transition(.opacity)
             }
@@ -316,6 +349,8 @@ struct TranscriptScreen: View {
                 .padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
             if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
+                // The finished turn ends with what it changed.
+                if footer.isLast && !footer.changes.isEmpty { FinishedChanges(changes: footer.changes) }
                 TurnFooterBar(footer: footer, copy: copy)
             }
         }
@@ -334,9 +369,46 @@ struct TranscriptScreen: View {
         }
     }
 
+    private nonisolated struct ChatRevision: Equatable {
+        let key: ChatCacheKey
+        let revision: Int
+        init(_ read: ChatCacheRead) {
+            key = read.key
+            revision = read.snapshot?.revision ?? 0
+        }
+    }
+
     private nonisolated struct TimelineEnd: Equatable {
         let near: Bool
         let height: CGFloat
+    }
+
+    /// The workspace's pull request, shown above the composer once the newest turn has finished.
+    private var pullRequest: (number: Int, url: URL)? {
+        guard !store.sender.busy, outgoing.isEmpty, let page = store.transcript.value,
+              page.footers.values.contains(where: \.isLast),
+              let github = workspaces.document(key)?.github, let number = github.prNumber,
+              !["closed", "merged"].contains(github.prState?.lowercased() ?? ""),
+              let raw = github.prUrl, let url = URL(string: raw), url.scheme == "https", url.host != nil
+        else { return nil }
+        return (number, url)
+    }
+
+    private func pullRequestBar(_ pullRequest: (number: Int, url: URL)) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            Link(destination: pullRequest.url) {
+                HStack(spacing: 6) {
+                    Image("lucide-git-pull-request").accessibilityHidden(true)
+                    Text("View PR")
+                    Text(verbatim: "#\(pullRequest.number)").foregroundStyle(ZerosColor.secondary)
+                }
+                .font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+            }
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("view-pr")
+        }
+        .padding(.horizontal, 20).padding(.vertical, 6)
     }
 
     /// The chat's agent while there may be something live to answer; nil when there is nothing to listen for.
@@ -689,6 +761,53 @@ private struct TurnFooterBar: View {
     }
 }
 
+/// What the finished turn changed, as the Finished board draws it: "Changes" with a count, then each file with its tag,
+/// a letter for modified or deleted, and its lines added and removed.
+private struct FinishedChanges: View {
+    let changes: [TurnChange]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Changes").font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Text(verbatim: "\(changes.count)").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            }
+            .padding(.bottom, 6)
+            ForEach(Array(changes.prefix(20).enumerated()), id: \.offset) { _, change in
+                HStack(spacing: 8) {
+                    Text(verbatim: change.deleted ? "D" : "M")
+                        .font(ZerosType.toolTarget.weight(.semibold))
+                        .foregroundStyle(change.deleted ? ZerosColor.deletionText : Color("yellow-text"))
+                        .frame(width: 14)
+                        .accessibilityLabel(change.deleted ? Text("Deleted") : Text("Modified"))
+                    FileTag(name: change.file)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 4) {
+                        Text(verbatim: "+\(change.added)").foregroundStyle(ZerosColor.additionText)
+                        Text(verbatim: "−\(change.removed)").foregroundStyle(ZerosColor.deletionText)
+                    }
+                    .font(ZerosType.toolTarget).fixedSize()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("\(change.added) lines added, \(change.removed) removed"))
+                }
+                .frame(minHeight: 32)
+                .accessibilityElement(children: .combine)
+            }
+            if changes.count > 20 {
+                Text("\(changes.count - 20) more files").font(.footnote).foregroundStyle(ZerosColor.secondary).padding(.top, 4)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color("border2")) }
+        .padding(.top, 4).padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("finished-changes")
+    }
+}
+
 /// "Select text" from a message's menu: the whole message, free to select any part of it.
 private struct SelectTextSheet: View {
     let text: String
@@ -774,5 +893,31 @@ private struct PlanCard: View {
             .accessibilityHint("Keeps the agent in Plan mode so you can ask for changes")
         Button { actions.answer(id, .approve) } label: { ActionTitle("Approve and build") }
             .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
+    }
+}
+
+/// The top of a chat's history, as on the board: when and where the session began, so there is nothing above it to
+/// look for.
+struct SessionStart: View {
+    let summary: CloudChatSummary?
+    let options: CloudAgentOptions?
+
+    var body: some View {
+        let fields = summary?.fields ?? [:]
+        VStack(spacing: 2) {
+            if let started = SessionStartText.started(fields) {
+                Text("Session started \(started, format: .dateTime.day().month(.wide).hour().minute())")
+            } else {
+                Text("Start of the session")
+            }
+            Text(verbatim: SessionStartText.place(fields, options: options))
+        }
+        .font(.footnote)
+        .foregroundStyle(ZerosColor.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session-start")
     }
 }

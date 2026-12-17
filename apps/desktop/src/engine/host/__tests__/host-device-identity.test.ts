@@ -299,7 +299,7 @@ describe("host.db schema 5", () => {
 
   it("ties each credential kind to its own fields and keeps device keys unique, fixed and final", () => {
     const db = open(path.join(tempDir(), "host.db"));
-    expect(latestHostSchemaVersion()).toBe(8);
+    expect(latestHostSchemaVersion()).toBe(11);
     const key = generateDeviceKey().signer.publicKey;
     const hash = "a".repeat(64);
     expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: key })).toThrow(/CHECK/);
@@ -381,7 +381,7 @@ describe("host.db schema 5", () => {
     check.close();
 
     const again = open(file);
-    expect((again.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(8);
+    expect((again.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(latestHostSchemaVersion());
     const reopened = new HostControllers(again, { hostId: HOST, profileId: PROFILE });
     expect(reopened.authenticate(kept.controllerId, kept.secret)).toMatchObject({ controllerId: kept.controllerId, epoch: 1 });
     expect(reopened.record(revoked.controllerId)).toMatchObject({ epoch: 2, revokedAt: expect.any(Number) });

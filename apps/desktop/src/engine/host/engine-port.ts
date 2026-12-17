@@ -12,6 +12,7 @@ import type {
   HostDiffView, HostEnginePort, HostWorkspaceView,
 } from "./adapter";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
+import type { HostTextTurns } from "./text-turns";
 import type { HostRepositories } from "./repositories";
 
 export class HostEnginePortError extends Error {
@@ -30,8 +31,8 @@ const chatView = (row: ChatRow): HostChatView => ({
 /**
  * The real engine behind the host adapter for the gate 1 proof: worktrees are
  * created by the engine's own create path with repository automation off,
- * chats are the engine's rows scoped to one workspace's folder, and turns run
- * on the offline fixture provider only.
+ * chats are scoped to one workspace's folder. Only a host composition can
+ * substitute a tool-free agent for the offline fixture.
  */
 export class RealHostEnginePort implements HostEnginePort {
   readonly provider: FixtureProvider;
@@ -44,6 +45,7 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly repositories: HostRepositories,
     emit: (event: HostAgentEvent) => void,
     private readonly now: () => number = Date.now,
+    private readonly textTurns?: HostTextTurns,
   ) {
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
@@ -220,41 +222,48 @@ export class RealHostEnginePort implements HostEnginePort {
   ): Promise<HostChatClaim> {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) throw new HostEnginePortError("Workspace not found.");
-    if (chat.agentId !== undefined && chat.agentId !== FIXTURE_AGENT)
-      throw new HostEnginePortError("This host runs the fixture agent only.");
+    const agentId = this.textTurns?.agentId ?? FIXTURE_AGENT;
+    if (chat.agentId !== undefined && chat.agentId !== agentId)
+      throw new HostEnginePortError(this.textTurns ? "The host selected a different agent." : "This host runs the fixture agent only.");
     const now = this.now();
     // One immediate transaction reads the stored row, decides, and writes. The
     // host builds the whole row: nothing a controller sends picks the folder,
     // extra directories, provider binding or permission posture.
-    const claim = upsertChatIfOwnedOrAbsent(chat.chatId, ws.path, (existing): ChatRow => ({
-      id: chat.chatId,
-      folder: ws.path,
-      agentId: FIXTURE_AGENT,
-      agentName: "Fixture",
-      model: null,
-      effort: "",
-      permissionMode: existing?.permissionMode ?? "default",
-      lastModeId: null,
-      prePlanModeId: null,
-      fast: false,
-      additionalDirectories: [],
-      title: chat.title ?? existing?.title ?? "",
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      sessionId: null,
-      providerBinding: null,
-      providerMetadata: null,
-      pinned: existing?.pinned ?? false,
-      archived: false,
-      sourceChatId: null,
-      kind: null,
-    }));
+    const claim = upsertChatIfOwnedOrAbsent(chat.chatId, ws.path, (existing): ChatRow => {
+      if (existing && existing.agentId !== agentId) throw new HostEnginePortError("The chat belongs to another agent.");
+      return {
+        id: chat.chatId,
+        folder: ws.path,
+        agentId,
+        agentName: this.textTurns ? agentId : "Fixture",
+        model: null,
+        effort: "",
+        permissionMode: existing?.permissionMode ?? "default",
+        lastModeId: null,
+        prePlanModeId: null,
+        fast: false,
+        additionalDirectories: [],
+        title: chat.title ?? existing?.title ?? "",
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        sessionId: null,
+        providerBinding: null,
+        providerMetadata: null,
+        pinned: existing?.pinned ?? false,
+        archived: false,
+        sourceChatId: null,
+        kind: null,
+      };
+    });
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
   async startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean }): Promise<boolean> {
     if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId)
       throw new HostEnginePortError("That chat belongs to another workspace.");
+    if (getChat(input.chatId)?.agentId !== (this.textTurns?.agentId ?? FIXTURE_AGENT))
+      throw new HostEnginePortError("The chat belongs to another agent.");
+    if (this.textTurns) return this.textTurns.start(input);
     // Nothing is awaited between this check and the start.
     if (!input.authorize()) return false;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
@@ -263,7 +272,12 @@ export class RealHostEnginePort implements HostEnginePort {
 
   async cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }> {
     if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId) return { cancelled: false };
+    if (this.textTurns) return { cancelled: this.textTurns.cancel(input.chatId, input.turnId) };
     return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
+  }
+
+  async stopTurns(): Promise<void> {
+    await this.textTurns?.stop();
   }
 
   async answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean> {

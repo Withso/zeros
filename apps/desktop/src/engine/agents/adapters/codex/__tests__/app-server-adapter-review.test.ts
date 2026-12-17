@@ -140,6 +140,20 @@ describe("Codex native review command", () => {
     await instance.dispose();
   });
 
+  it("runs the repository review effort and Fast with its review model, then restores the chat's", async () => {
+    const instance = adapter();
+    const created = await instance.newSession({ cwd: "/tmp/proj", env: {
+      ZEROS_THINKING_EFFORT: "low", ZEROS_REVIEW_MODEL: "gpt-5.6-terra", ZEROS_REVIEW_EFFORT: "xhigh", ZEROS_REVIEW_FAST: "1",
+    } });
+    runtime.requestTyped.mockClear();
+    await instance.prompt({ sessionId: created.session.sessionId, prompt: [{ type: "text", text: "/review" }] });
+    const updates = (runtime.requestTyped.mock.calls as unknown as Array<[string, unknown]>)
+      .filter(([method]) => method === "thread/settings/update").map(([, params]) => params);
+    expect(updates[0]).toEqual(expect.objectContaining({ model: "gpt-5.6-terra", effort: "xhigh", serviceTier: "fast" }));
+    expect(updates.at(-1)).toEqual(expect.objectContaining({ model: "gpt-5", effort: "low", serviceTier: null }));
+    await instance.dispose();
+  });
+
   it.each([
     ["gpt-5.6-terra", { serviceTier: "fast" }],
     ["gpt-5.6-sol", { serviceTier: null }],

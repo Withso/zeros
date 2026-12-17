@@ -6,7 +6,7 @@ import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitAppr
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { TurnUsageLedger } from "../shared/turn-usage";
-import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
@@ -130,7 +130,7 @@ import {
   withProviderConnection,
 } from "../shared/provider-connection";
 import { claudeMcpStdio } from "../../mcp-working-directory";
-import { materializeMcpServerRegistrations } from "../../mcp-registration";
+import { configuredMcpServerUrl, materializeMcpServerRegistrations } from "../../mcp-registration";
 import {
   isNativeCodeActor,
   nativeMcpPassthroughEnabled,
@@ -179,6 +179,7 @@ import {
 import type { PreparedBoundary } from "../../containment/types";
 import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-authority";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 
 /** Which CLI tier we last logged, so the breadcrumb lands once per engine boot
  *  (and again if the tier ever changes mid-run) instead of once per turn. */
@@ -648,6 +649,8 @@ interface SdkSession {
   modelSelection: FallbackModelSelection;
   pendingModelReapply: { model: string } | null;
   reviewModelActive?: boolean;
+  /** The repository's review effort or Fast is live on the query for a /review turn. */
+  reviewFlagsActive?: boolean;
   pendingModelControlStop: (() => void) | null;
   /** The SDK's own session id, captured from `system/init`. Used for
    *  `resume`; null until the first turn has started. Persisted to the
@@ -1671,11 +1674,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       if (review?.startsWith("claude-")) {
         state.pendingModelReapply = { model: review };
         state.reviewModelActive = true;
+        await this.applyReviewFlags(state, true);
       } else if (state.reviewModelActive) {
         const previous = state.model ?? state.env?.ANTHROPIC_MODEL?.trim();
         if (previous) state.pendingModelReapply = { model: previous };
         else if (state.query) await this.setQueryModelWithinDeadline(state.query);
         state.reviewModelActive = false;
+        await this.applyReviewFlags(state, false);
       }
 
       while (state.pendingModelReapply && state.query) {
@@ -3014,6 +3019,48 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
   }
 
+  async readBackgroundTaskOutput(opts: {
+    sessionId: string;
+    taskId: string;
+  }): Promise<BackgroundTaskOutput> {
+    const state = this.mustState(opts.sessionId);
+    // The SDK reads the tail the terminal's /tasks view shows; it is a runtime
+    // method its type declarations do not list yet.
+    const getTaskOutput = (
+      state.query as unknown as {
+        getTaskOutput?: (taskId: string) => Promise<{ output?: unknown; total_bytes?: unknown; truncated?: unknown }>;
+      } | null
+    )?.getTaskOutput;
+    if (!state.query || typeof getTaskOutput !== "function") {
+      throw new AgentFailureError({
+        kind: state.query ? "protocol-error" : "transport-closed",
+        message: state.query
+          ? "This Claude version cannot show background task output; update Claude Code."
+          : "This task's output is no longer available.",
+        stage: "readBackgroundTaskOutput",
+        agentId: this.agentId,
+      });
+    }
+    let reply: { output?: unknown; total_bytes?: unknown; truncated?: unknown };
+    try {
+      reply = await getTaskOutput.call(state.query, opts.taskId);
+    } catch {
+      // Native error text can carry private paths or commands.
+      throw new AgentFailureError({
+        kind: "protocol-error",
+        message: "Claude could not read that background task's output.",
+        stage: "readBackgroundTaskOutput",
+        agentId: this.agentId,
+      });
+    }
+    return {
+      taskId: opts.taskId,
+      output: typeof reply?.output === "string" ? reply.output : "",
+      totalBytes: typeof reply?.total_bytes === "number" && reply.total_bytes >= 0 ? reply.total_bytes : 0,
+      truncated: reply?.truncated === true,
+    };
+  }
+
   async setMode(opts: { sessionId: string; modeId: string }): Promise<void> {
     const state = this.mustState(opts.sessionId);
     const requestedMode = normalizeModeId(opts.modeId);
@@ -3808,6 +3855,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         toolCallId,
         request: native,
         expiresAt: Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
+        serverUrl: configuredMcpServerUrl(state.mcpServers ?? this.ctx.mcpServers, native.serverName),
       });
 
       return new Promise<ElicitationResult>((resolve) => {
@@ -4451,6 +4499,26 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     return state;
   }
 
+  /** A /review turn with the repository's review model takes its review effort
+   *  and Fast; the next turn puts the chat's back. Only live-mutable efforts
+   *  apply ("max" is creation-time), so the settings screen offers only those. */
+  private async applyReviewFlags(state: SdkSession, review: boolean): Promise<void> {
+    const effort = state.env?.ZEROS_REVIEW_EFFORT?.trim();
+    const effortLevel = effort && ["low", "medium", "high", "xhigh"].includes(effort) ? effort as Settings["effortLevel"] : undefined;
+    const fast = state.env?.ZEROS_REVIEW_FAST === "1";
+    if (review ? !effortLevel && !fast : !state.reviewFlagsActive) return;
+    state.reviewFlagsActive = review;
+    const chat = this.buildFlagSettings(state);
+    try {
+      await state.query?.applyFlagSettings(review
+        ? { ...chat, ...(effortLevel ? { effortLevel } : {}), ...(fast ? { fastMode: true } : {}) }
+        // Explicit null clears a review effort the chat itself does not set.
+        : { ...chat, effortLevel: chat.effortLevel ?? null });
+    } catch {
+      /* older CLI: the review runs with the chat's settings */
+    }
+  }
+
   /** Derive the live-mutable knobs (effort ≤ xhigh, fast, ultracode, and the
    *  COMPLETE permissions set) from state.env into a flag-settings object.
    *  This is the single source of truth shared by buildOptions (creation-time,
@@ -4682,7 +4750,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             state.browserUse && !sessionMcp.some((server) => server.name === "claude-in-chrome"),
             new Set(
               sessionMcp
-                .filter((server) => server.transport === "http" && ZEROS_CONTROL_NAMESPACES.includes(server.name))
+                .filter((server) => server.transport === "http" && (ZEROS_CONTROL_NAMESPACES.includes(server.name) ||
+                  // D52: the Zeros gateway asks for tools set to Ask itself.
+                  (server.name === MCP_GATEWAY_SERVER_NAME && server.defaultToolsApproval === "approve")))
                 .map((server) => server.name),
             ),
           ),

@@ -142,6 +142,22 @@ database("execution material ownership and pins", () => {
       .toBe(lease.environment.versionId);
   });
 
+  it("leases tool rules only to a worker that enforces them, leaving out what an older one cannot (B16)", async () => {
+    const mcp = new McpStore(pool, f.keys, async () => []);
+    const put = (config: Record<string, unknown>) => mcp.put(f.organizationId, f.viewer.id, randomUUID(), {
+      kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: config as never });
+    const process = await put({ name: "process", transport: "stdio", command: "fixture-server", tool_permissions: { v: 1, tools: { drop: "off" } } });
+    const remote = await put({ name: "remote", transport: "http", url: "https://tools.example.test/mcp", tool_permissions: { v: 1, tools: { write: "ask" } } });
+    await ready(); const active = await turn();
+    const leased = async (features?: string) => ((await (await f.worker("turn-lease", active.lease, features ? { features } : {})).json()).mcpServers as { id: string }[])
+      .sort((a, b) => a.id.localeCompare(b.id));
+    expect(await leased()).toEqual([{ id: remote.id, name: "remote", transport: "http", url: "https://tools.example.test/mcp", auth: "none", disabled_tools: ["write"] }]);
+    expect(await leased(`${f.features},mcp-tool-permissions-v1`)).toEqual([
+      { id: process.id, name: "process", transport: "stdio", command: "fixture-server", tool_permissions: { v: 1, tools: { drop: "off" } } },
+      { id: remote.id, name: "remote", transport: "http", url: "https://tools.example.test/mcp", auth: "none", disabled_tools: ["write"], tool_permissions: { v: 1, tools: { write: "ask" } } },
+    ].sort((a, b) => a.id.localeCompare(b.id)));
+  });
+
   it("selects only this sender's MCP servers and revokes on their definition change", async () => {
     const mcp = new McpStore(pool, f.keys, async () => []);
     const put = (user = f.creator, owner: "organization" | "user" = "user") => mcp.put(f.organizationId, user.id, randomUUID(), {
@@ -259,15 +275,30 @@ database("execution material ownership and pins", () => {
         VALUES($1,$3,$4,$5,true,NULL),($2,$3,$4,$5,false,'Work')`, [fallback, work, id, f.organizationId, f.viewer.id]);
       const running = await started("running");
       expect((await authorize(running.contextId, id)).status).toBe(200);
-      expect(authorization.mock.lastCall?.[4]).toBeNull();
+      // The turn records the Default it started with (0324), so it keeps it too.
+      expect(authorization.mock.lastCall?.[4]).toBe(fallback);
       await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: work });
       expect((await authorize(running.contextId, id)).status).toBe(200);
-      expect(authorization.mock.lastCall?.[4]).toBeNull();
+      expect(authorization.mock.lastCall?.[4]).toBe(fallback);
       const next = await started("next");
       expect((await authorize(next.contextId, id)).status).toBe(200);
       expect(authorization.mock.lastCall?.[4]).toBe(work);
       // And back: the next turn keeps the Work account through a return to the Default.
       await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: null });
+      expect((await authorize(next.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBe(work);
+    });
+
+    it("keeps a running turn's Default when another account becomes the Default, and uses the new one from the next turn", async () => {
+      const { mcp, id, authorization } = await setup();
+      const fallback = randomUUID(), work = randomUUID();
+      await pool.query(`INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label)
+        VALUES($1,$3,$4,$5,true,NULL),($2,$3,$4,$5,false,'Work')`, [fallback, work, id, f.organizationId, f.viewer.id]);
+      const running = await started("running");
+      await mcp.updateAccount(f.organizationId, f.viewer.id, id, work, { isDefault: true });
+      expect((await authorize(running.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBe(fallback);
+      const next = await started("next");
       expect((await authorize(next.contextId, id)).status).toBe(200);
       expect(authorization.mock.lastCall?.[4]).toBe(work);
     });
@@ -376,6 +407,19 @@ database("execution material ownership and pins", () => {
       expect((await f.worker("activity", { idle: true }, { features: features() })).status).toBe(200);
       expect((await authorize(had)).status).toBe(404);
       expect(await configuration()).not.toHaveProperty("mcpKeepRunning");
+    });
+
+    it("names a server its creator's Used in leaves out of the repository, by name, to a worker that lists it (U6)", async () => {
+      const { mcp, shared } = await setup();
+      const kept = await shared("kept"), excluded = await shared("Notion"), off = await shared("off");
+      await mcp.setUsedIn(f.organizationId, f.creator.id, excluded, { repository: "example/project", used: false });
+      // Turned off for yourself is not off for this repository.
+      await mcp.setUse(f.organizationId, f.creator.id, off, { use: false });
+      const response = await f.worker("config", undefined, { method: "GET", features: `${features()},mcp-off-here-v1` });
+      const config = (await response.json()).config as { mcpServers?: { id: string }[]; mcpOffHere?: string[] };
+      expect(config.mcpServers!.map(server => server.id)).toEqual([kept]);
+      expect(config.mcpOffHere).toEqual(["Notion"]);
+      expect(await configuration()).not.toHaveProperty("mcpOffHere");
     });
 
     it("refuses a kept server once an admin turns it off", async () => {

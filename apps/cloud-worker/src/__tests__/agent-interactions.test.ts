@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { QuestionRequest } from "@zeros/protocol/agent-events";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import { CloudWorker } from "../worker";
+import type { Agents } from "../agents";
 import { SessionStore } from "../sessions/session-store";
 import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
 import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
@@ -304,4 +305,38 @@ it("retires pending input before replacing a driver and refuses callbacks from t
   expect(await oldCallback({ ...f.request, questionId: "retired", nativeRequestId: "retired" })).toMatchObject({ outcome: { outcome: "dismissed" } });
   expect(f.relay.bridge("AGENT_QUESTION_REQUEST")).toHaveLength(count);
   replacement.complete();
+});
+
+it("asks the chat for an MCP tool set to Ask and keeps asking after a switch to full access (D51)", async () => {
+  const f = await fixture();
+  const agents = (f.worker as unknown as { agents: Agents }).agents;
+  const routes = (agents as unknown as { routes: Map<string, { mcpExecutionId?: string }> }).routes;
+  const mcpExecutionId = [...routes.values()].find(route => route.mcpExecutionId)!.mcpExecutionId!;
+  const ask = () => agents.mcpApproval(mcpExecutionId, { serverId: "11111111-1111-4111-8111-111111111111", server: "Linear", tool: "create_issue",
+    readOnly: false, arguments: { title: "Bug" }, url: "https://mcp.linear.app/mcp/key-in-path" }, new AbortController().signal);
+  let decided = false;
+  const first = ask().then(value => { decided = true; return value; });
+  await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
+  const frame = f.relay.bridge("AGENT_PERMISSION_REQUEST")[0].frame as Extract<BridgeMessage, { type: "AGENT_PERMISSION_REQUEST" }>;
+  // Cust-MCP-Chat #1: the title reads as the action; the logo gets the origin only.
+  expect(frame.request).toMatchObject({ title: "Linear wants to create an issue", useOptionNames: true, allowLocalPolicies: false,
+    executionId: f.executionId, mcpTool: { server: "Linear", tool: "create_issue", readOnly: false, origin: "https://mcp.linear.app" },
+    contextItems: ["create_issue", "Can make changes"], toolCall: { title: "create_issue", kind: "other", rawInput: { title: "Bug" } },
+    options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
+  expect(JSON.stringify(frame.request)).not.toContain("key-in-path");
+  const answer = (permissionId: string, optionId: string) => f.relay.request(CLIENT_A, browserFrame("AGENT_PERMISSION_RESPONSE", {
+    chatId: "chat", executionId: f.executionId, permissionId, response: { outcome: { outcome: "selected", optionId } } }));
+  await f.relay.request(CLIENT_A, browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", sessionId: f.executionId,
+    executionId: f.executionId, modeId: "full-access" }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(decided).toBe(false);
+  await answer(frame.permissionId, "allow_once");
+  expect(await first).toBe("allow");
+  const second = ask();
+  await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(2);
+  await answer((f.relay.bridge("AGENT_PERMISSION_REQUEST")[1].frame as typeof frame).permissionId, "deny");
+  expect(await second).toBe("deny");
+  expect(await agents.mcpApproval("22222222-2222-4222-8222-222222222222", { serverId: "11111111-1111-4111-8111-111111111111", server: "Linear",
+    tool: "create_issue", readOnly: false, arguments: {} }, new AbortController().signal)).toBe("deny");
+  f.driver.complete();
 });

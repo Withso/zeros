@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { McpConfigSchema, mcpBothRunNames, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
-  reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS } from "./model.js";
+import { McpConfigSchema, legacyRuntimeMcpServers, mcpBothRunNames, mcpOrganizationNameSuffix, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
+  reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS, assertMcpCommandRunsInCloud,
+  foldMemberToolPermissions, memberToolPermissionsFrom, strictestToolPermissions } from "./model.js";
 
 describe("organization MCP configuration", () => {
   it("seals every new variable/header and retains only explicit same-row references", () => {
@@ -13,6 +14,19 @@ describe("organization MCP configuration", () => {
     expect(mergeMcpSecrets(saved.config, {}, saved.secrets).secrets).toEqual(saved.secrets);
     expect(() => mergeMcpSecrets(saved.config, { headers: { Authorization: null } }, saved.secrets)).toThrow();
     expect(() => mergeMcpSecrets(saved.config, {}, {})).toThrow();
+  });
+
+  it("refuses a command or working folder on one computer, keeping one saved so before (D19, D77)", () => {
+    const stdio = (extra: Record<string, unknown>) => McpConfigSchema.parse({ name: "db", transport: "stdio", command: "npx", ...extra });
+    for (const command of ["/Users/me/bin/db-mcp", "~/bin/db-mcp", "./db-mcp", "../db-mcp", "bin/db-mcp", "C:\\tools\\db.exe", "~", "."])
+      expect(() => assertMcpCommandRunsInCloud(stdio({ command }), undefined)).toThrow(expect.objectContaining({ status: 422, code: "mcp_command_on_this_computer" }));
+    expect(() => assertMcpCommandRunsInCloud(stdio({ cwd: "/Users/me/db" }), undefined)).toThrow(expect.objectContaining({ status: 422 }));
+    for (const command of ["npx", "uvx", "node", "docker", "python"]) expect(() => assertMcpCommandRunsInCloud(stdio({ command }), undefined)).not.toThrow();
+    expect(() => assertMcpCommandRunsInCloud(McpConfigSchema.parse({ name: "web", transport: "http", url: "https://example.test/mcp" }), undefined)).not.toThrow();
+    // Saved before the rule: edits that keep its command and folder still save; changing them to another path doesn't.
+    const saved = stdio({ command: "/opt/db-mcp", cwd: "/srv/db" });
+    expect(() => assertMcpCommandRunsInCloud({ ...saved, enabled: false }, saved)).not.toThrow();
+    expect(() => assertMcpCommandRunsInCloud({ ...saved, command: "/opt/other" }, saved)).toThrow();
   });
 
   it("requires loopback HTTP for a launched endpoint, preserving legacy SSE", () => {
@@ -90,6 +104,26 @@ describe("organization MCP configuration", () => {
     const named = mcpBothRunNames([{ id: id(1), name: long, owner: "user" }, { id: id(2), name: long, owner: "organization" }]).get(id(2))!;
     expect(named).toBe(`${"x".repeat(124)}-org`);
     expect(named.length).toBeLessThanOrEqual(128);
+  });
+
+  it("names the organization's server by its organization (D21), each candidate free of the other names", () => {
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    expect(mcpBothRunNames([{ id: id(1), name: "linear", owner: "user" }, { id: id(2), name: "linear", owner: "organization" }], "-acme"))
+      .toEqual(new Map([[id(2), "linear-acme"]]));
+    expect(mcpBothRunNames([{ id: id(1), name: "linear", owner: "user" }, { id: id(2), name: "linear", owner: "organization" },
+      { id: id(3), name: "LINEAR-acme ", owner: "organization" }], "-acme").get(id(2))).toBe("linear-acme-00000000");
+  });
+
+  it("turns an organization's name into a tool-namespace suffix, -org when nothing of it survives", () => {
+    expect(mcpOrganizationNameSuffix("Acme")).toBe("-acme");
+    expect(mcpOrganizationNameSuffix("  Acme, Inc. ")).toBe("-acme-inc");
+    expect(mcpOrganizationNameSuffix("Café Zürich")).toBe("-cafe-zurich");
+    expect(mcpOrganizationNameSuffix("株式会社")).toBe("-org");
+    expect(mcpOrganizationNameSuffix("")).toBe("-org");
+    expect(mcpOrganizationNameSuffix(null)).toBe("-org");
+    const long = mcpOrganizationNameSuffix(`${"a".repeat(31)} ${"b".repeat(40)}`);
+    expect(long).toBe(`-${"a".repeat(31)}`);
+    expect(long.length).toBeLessThanOrEqual(33);
   });
 
   it("compares the complete canonical OAuth identity without treating tool policy or names as credentials", () => {
@@ -186,12 +220,44 @@ describe("organization MCP configuration", () => {
       expect(reconcileToolPermissions(parse(cleared), stored)).toEqual(remote);
     });
 
-    it("rejects tool rules no consumer enforces yet", () => {
+    it("stores group defaults and stdio tool rules now that runtimes enforce them (B16)", () => {
       const stdio = { name: "s", transport: "stdio" as const, command: "server" };
-      for (const config of [{ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" } } }, { ...remote, tool_permissions: { v: 1, defaults: { read_only: "off" } } },
-        { ...stdio, tool_permissions: { v: 1, tools: { drop: "ask" } } }, { ...stdio, tool_permissions: { v: 1, tools: { drop: "off" } } }])
-        expect(() => reconcileToolPermissions(parse(config))).toThrow(expect.objectContaining({ status: 422, code: "mcp_tool_permission_unsupported" }));
+      expect(reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, defaults: { read_only: "allow", changes: "ask" } } })))
+        .toEqual({ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" } } });
+      // Under a default other than Allow, an Allow rule is an exception and is kept.
+      expect(reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, defaults: { read_only: "off" }, tools: { a: "allow", drop: "off" } } })))
+        .toEqual({ ...remote, tool_permissions: { v: 1, defaults: { read_only: "off" }, tools: { a: "allow", drop: "off" } }, disabled_tools: ["drop"] });
+      for (const mode of ["ask", "off"] as const)
+        expect(reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, tools: { drop: mode, keep: "allow" } } })))
+          .toEqual({ ...stdio, tool_permissions: { v: 1, tools: { drop: mode } } });
+      expect(reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, defaults: { changes: "ask" } } })))
+        .toEqual({ ...stdio, tool_permissions: { v: 1, defaults: { changes: "ask" } } });
       expect(reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, defaults: { changes: "allow" }, tools: { a: "allow" } } }))).toEqual(stdio);
+    });
+
+    it("keeps defaults and stdio rules through an older editor's save", () => {
+      const stdio = { name: "s", transport: "stdio" as const, command: "server" };
+      const stored = reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { drop: "off" } } }));
+      expect(reconcileToolPermissions(parse({ ...remote, disabled_tools: ["drop", "new"] }), stored))
+        .toEqual({ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { drop: "off", new: "off" } }, disabled_tools: ["drop", "new"] });
+      const process = reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, tools: { drop: "off" } } }));
+      expect(reconcileToolPermissions(parse({ ...stdio, args: ["--fast"] }), process)).toEqual({ ...stdio, args: ["--fast"], tool_permissions: { v: 1, tools: { drop: "off" } } });
+    });
+
+    it("leaves out, for a consumer that cannot read tool permissions, every server whose rules disabled_tools cannot carry", () => {
+      const id = "11111111-1111-4111-8111-111111111111";
+      const servers = [
+        { id, name: "plain", transport: "http" as const, url: "https://a.test/mcp", disabled_tools: ["write", "drop"], tool_permissions: { v: 1 as const, tools: { write: "ask" as const, drop: "off" as const } } },
+        { id, name: "defaults", transport: "http" as const, url: "https://b.test/mcp", tool_permissions: { v: 1 as const, defaults: { changes: "ask" as const } } },
+        { id, name: "process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const, tools: { drop: "off" as const } } },
+        { id, name: "open-process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const } },
+        { id, name: "legacy", transport: "sse" as const, url: "https://c.test/mcp" },
+      ];
+      expect(legacyRuntimeMcpServers(servers)).toEqual([
+        { id, name: "plain", transport: "http", url: "https://a.test/mcp", disabled_tools: ["write", "drop"] },
+        { id, name: "open-process", transport: "stdio", command: "server" },
+        { id, name: "legacy", transport: "sse", url: "https://c.test/mcp" },
+      ]);
     });
 
     it("drops a legacy __proto__ entry and names the tool limit", () => {
@@ -204,5 +270,62 @@ describe("organization MCP configuration", () => {
       expect(reconcileToolPermissions(parse({ ...remote, disabled_tools: many("b", 1024) }), full).disabled_tools).toHaveLength(1024);
       expect(McpConfigSchema.safeParse({ ...remote, disabled_tools: many("b", 1025) }).error?.issues[0]?.message).toBe(TOO_MANY_MCP_TOOLS);
     });
+  });
+});
+
+describe("member tool rules (U9)", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  type Mode = "off" | "ask" | "allow";
+  const remote = (tool_permissions: object, disabled_tools?: string[]) => ({ id, name: "linear", transport: "http" as const, url: "https://a.test/mcp",
+    ...(disabled_tools ? { disabled_tools } : {}), tool_permissions: { v: 1 as const, ...tool_permissions } });
+
+  it("keeps a member's rules in the stored form, dropping what adds nothing", () => {
+    expect(memberToolPermissionsFrom({ v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { create: "allow", drop: "off" } }))
+      .toEqual({ v: 1, defaults: { changes: "ask" }, tools: { create: "allow", drop: "off" } });
+    // Allow is the member's default: an Allow rule without a stricter default of theirs says nothing.
+    expect(memberToolPermissionsFrom({ v: 1, tools: { create: "allow" } })).toBeNull();
+    expect(memberToolPermissionsFrom({ v: 1, defaults: { read_only: "allow" } })).toBeNull();
+  });
+
+  it("takes, for each group and tool, the stricter of the admin's and the member's mode", () => {
+    const admin = { v: 1 as const, defaults: { changes: "ask" as Mode }, tools: { create: "allow" as Mode, search: "off" as Mode } };
+    const member = { v: 1 as const, defaults: { read_only: "ask" as Mode }, tools: { create: "off" as Mode, list: "allow" as Mode } };
+    expect(strictestToolPermissions(admin, member)).toEqual({ v: 1, defaults: { read_only: "ask", changes: "ask" },
+      // create: Off from the member. search: Off from the admin. list: the member's Allow under
+      // their own Ask default for reading still meets the admin's Ask for changing tools.
+      tools: { create: "off", search: "off", list: "ask" } });
+    // Nothing from the member: the admin's rules as they are.
+    expect(strictestToolPermissions(admin, { v: 1 })).toEqual(admin);
+  });
+
+  it("is exact where the group does not matter and never looser where it does", () => {
+    // The admin allows `fetch` by name; the member asks before changing tools. Unlisted,
+    // `fetch` could be either group, so a consumer without the member's rules asks.
+    const folded = strictestToolPermissions({ v: 1, defaults: { changes: "off" }, tools: { fetch: "allow" } }, { v: 1, defaults: { changes: "ask" } });
+    expect(folded).toEqual({ v: 1, defaults: { changes: "off" }, tools: { fetch: "ask" } });
+  });
+
+  it("folds the member's rules in for a consumer that cannot apply them, listing Off (and Ask where it cannot ask) in disabled_tools", () => {
+    const servers = [
+      { ...remote({ tools: { write: "ask" } }, ["write"]), member_tool_permissions: { v: 1 as const, tools: { read: "off", write: "off" } } },
+      remote({ tools: { drop: "off" } }, ["drop"]),
+      { id, name: "process", transport: "stdio" as const, command: "server", member_tool_permissions: { v: 1 as const, defaults: { changes: "ask" as const } } },
+    ];
+    expect(foldMemberToolPermissions(servers, { prompts: false })).toEqual([
+      remote({ tools: { write: "off", read: "off" } }, ["write", "read"]),
+      remote({ tools: { drop: "off" } }, ["drop"]),
+      { id, name: "process", transport: "stdio", command: "server", tool_permissions: { v: 1, defaults: { changes: "ask" } } },
+    ]);
+    const asks = { ...remote({}), member_tool_permissions: { v: 1 as const, tools: { write: "ask" as const } } };
+    expect(foldMemberToolPermissions([asks], { prompts: true })).toEqual([remote({ tools: { write: "ask" } })]);
+    expect(foldMemberToolPermissions([asks], { prompts: false })).toEqual([remote({ tools: { write: "ask" } }, ["write"])]);
+    // Then a consumer that reads only disabled_tools leaves out what it can't carry, as for the admin's rules.
+    expect(legacyRuntimeMcpServers(foldMemberToolPermissions(servers, { prompts: false })).map(server => server.name)).toEqual(["linear", "linear"]);
+  });
+
+  it("leaves out a server whose folded rules pass the tool limit rather than run its tools", () => {
+    const many = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [`a${i}`, "off" as Mode]));
+    const more = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [`b${i}`, "off" as Mode]));
+    expect(foldMemberToolPermissions([{ ...remote({ tools: many }), member_tool_permissions: { v: 1, tools: more } }], { prompts: true })).toEqual([]);
   });
 });

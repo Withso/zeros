@@ -1760,6 +1760,35 @@ describe("cloud v2 relay", () => {
     else expect(frames.find(frame => frame.t === "config")).not.toHaveProperty("mcpServers");
   });
 
+  it.each(["mcp-v1", "mcp-v1,mcp-tool-permissions-v1"])("delivers tool rules only to a worker that enforces them (%s, B16)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const ask = { id: workspaceId, name: "ask", transport: "http" as const, url: "https://mcp.example.test", disabled_tools: ["write"], tool_permissions: { v: 1 as const, tools: { write: "ask" as const } } };
+    const process = { id: "6f1c2a4e-3b5d-4c7e-9a1b-2d3e4f5a6b7c", name: "process", transport: "stdio" as const, command: "server", tool_permissions: { v: 1 as const, tools: { drop: "off" as const } } };
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers: [ask, process] });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const { tool_permissions: _permissions, ...legacy } = ask;
+    expect(frames.find(frame => frame.t === "config").mcpServers).toEqual(features.includes("mcp-tool-permissions-v1") ? [ask, process] : [legacy]);
+  });
+
+  it.each(["mcp-v1,mcp-tool-permissions-v1", "mcp-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1"])("delivers a member's own tool rules only to a worker that applies them (%s, U9)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const linear = { id: workspaceId, name: "linear", transport: "http" as const, url: "https://mcp.example.test",
+      tool_permissions: { v: 1 as const }, member_tool_permissions: { v: 1 as const, tools: { write: "ask" as const } } };
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers: [linear] });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const { member_tool_permissions: _member, ...admin } = linear;
+    expect(frames.find(frame => frame.t === "config").mcpServers).toEqual(features.includes("mcp-member-tool-rules-v1") ? [linear]
+      : [{ ...admin, disabled_tools: ["write"], tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+  });
+
   it.each(["mcp-v1", "mcp-v1,mcp-keep-running-v1"])("delivers the servers a running turn may keep only to a worker that supports it (%s, D87)", async features => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const mcpServers = [{ id: workspaceId, name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpKeepRunning = ["6f1c2a4e-3b5d-4c7e-9a1b-2d3e4f5a6b7c"];
@@ -1773,6 +1802,20 @@ describe("cloud v2 relay", () => {
     expect(config.mcpServers).toEqual(mcpServers);
     if (features.includes("mcp-keep-running-v1")) expect(config.mcpKeepRunning).toEqual(mcpKeepRunning);
     else expect(config).not.toHaveProperty("mcpKeepRunning");
+  });
+
+  it.each(["mcp-v1", "mcp-v1,mcp-off-here-v1"])("names servers off for this repository only to a worker that supports it (%s, U6)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const mcpServers = [{ id: workspaceId, name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpOffHere = ["Notion"];
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers, mcpOffHere });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const config = frames.find(frame => frame.t === "config");
+    if (features.includes("mcp-off-here-v1")) expect(config.mcpOffHere).toEqual(mcpOffHere);
+    else expect(config).not.toHaveProperty("mcpOffHere");
   });
 
   it.each([false, true])("negotiates Creator availability on active config and replaces it after a refresh (supported=%s)", async supported => {
@@ -2192,6 +2235,40 @@ describe("cloud v2 relay", () => {
       if (supportsBehavior) expect(frame.workspace.behavior).toEqual(behavior);
       else expect(frame.workspace).not.toHaveProperty("behavior");
     }
+  });
+
+  it.each([false, true])("sends the review effort only to a worker that parses it (review-effort=%s)", async supportsEffort => {
+    workerServer.on("headers", headers => {
+      headers.push("X-Zeros-Worker-Features: repository-behavior-v1" + (supportsEffort ? ",review-effort-v1" : ""));
+    });
+    const original = deps.config;
+    const behavior = { review: "gpt-5.6-terra", review_effort: "high", review_fast: true };
+    deps.config = async workspace => {
+      const config = await original(workspace);
+      return { ...config, workspace: { ...config.workspace, behavior } };
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    expect(frames.find(frame => frame.t === "config").workspace.behavior)
+      .toEqual(supportsEffort ? behavior : { review: "gpt-5.6-terra" });
+  });
+
+  it.each(["repository-behavior-v1", "repository-behavior-v1,repository-run-actions-v1"])("sends repository run actions only to a worker that layers them: %s", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const original = deps.config;
+    const run_actions = [{ id: "dev", name: "Dev", command: "pnpm dev" }];
+    deps.config = async workspace => {
+      const config = await original(workspace);
+      return { ...config, workspace: { ...config.workspace, behavior: { archive_on_merge: true, run_actions } } };
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    expect(frames.find(frame => frame.t === "config").workspace.behavior).toEqual(features.includes("repository-run-actions-v1")
+      ? { archive_on_merge: true, run_actions } : { archive_on_merge: true });
   });
 
   it.each(["", "agent-interactions-v10", "mcp-v1, agent-interactions-v1"])("gates interaction config on the actual worker handshake: %s", async features => {

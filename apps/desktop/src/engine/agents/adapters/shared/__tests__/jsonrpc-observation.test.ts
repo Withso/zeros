@@ -66,3 +66,19 @@ describe("trusted per-request native write observation", () => {
     expect(observed).not.toHaveBeenCalled();
   });
 });
+
+describe("JSON-RPC frame handling", () => {
+  it.each(["startup banner", "{}", "oversized"])("only strict clients stop on %s", input => {
+    const line = input === "oversized" ? "x".repeat(8 * 1024 * 1024) : input;
+    for (const strictFrames of [undefined, true]) {
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+      const client = new JsonRpcStdioClient(child as unknown as ChildProcess, { strictFrames });
+      clients.push(client);
+      const update = vi.fn();
+      client.onNotification("update", update);
+      child.stdout.write(line + "\n");
+      child.stdout.write('{"jsonrpc":"2.0","method":"update","params":{}}\n');
+      expect(update).toHaveBeenCalledTimes(strictFrames ? 0 : 1);
+    }
+  });
+});

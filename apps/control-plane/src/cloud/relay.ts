@@ -1,4 +1,4 @@
-import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSupportsHistoryGzip } from "./worker-connection.js";
+import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSupportsHistoryGzip, workerSupportsReviewEffort } from "./worker-connection.js";
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
 // cross-replica app affinity is needed. Only app sockets are retained here.
@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
-import { CLOUD_V2_CLIENT_OPERATIONS, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, type CloudV2ControlFrame, type CloudV2ContextReason } from "./contract.js";
+import { CLOUD_V2_CLIENT_OPERATIONS, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, workerBehavior, type CloudV2ControlFrame, type CloudV2ContextReason } from "./contract.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
 import { type AppAccess, type AppAccessRead, appAccessKey, appAccessMismatch } from "./app-access-cache.js";
 import type { WorkerSessionCacheEntry } from "./worker-session-cache.js";
@@ -18,7 +18,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -30,6 +30,7 @@ import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthe
 import { CLOUD_PROMPT_RECEIPTS_PROTOCOL, type CloudPromptReceiptFrame, type CloudPromptReceiptStreamFrame } from "./prompt-contract.js";
 import type { PromptReceiptSink } from "./prompt-receipts.js";
 import type { DeployDrain } from "./deploy-drain.js";
+import { workerRuntimeMcpServers } from "../mcp/model.js";
 
 const ADMISSION_RETRY_MIN_MS = 250, ADMISSION_RETRY_MAX_MS = 2_000;
 const OUTPUT_AUTHORITY_ATTEMPTS = 3;
@@ -1151,16 +1152,21 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (await this.current(room) !== "allowed" || room.worker !== ws) return false;
       if (revision !== await this.deps.store.loginRevision(room.workspace.id)) { flight.requested = true; flight.force = true; continue; }
       if (room.worker !== ws || room.revoked) return false;
-      const { api: _api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser, mcpServers, mcpKeepRunning, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, historyBatch: _historyBatch, turnEvents: _turnEvents, liveWaiting: _liveWaiting, bootTimings: _bootTimings, environment, environmentReload, runtimeUpdate, pushSignals, ...legacy } = config;
+      const { api: _api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser, mcpServers, mcpKeepRunning, mcpOffHere, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, historyBatch: _historyBatch, turnEvents: _turnEvents, liveWaiting: _liveWaiting, bootTimings: _bootTimings, environment, environmentReload, runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !workerSupportsEnvironment(ws)) throw new Error("Cloud environment runtime support is required.");
       if (config.workspace.devFixture && !workerSupportsDevFixtureGit(ws)) throw new Error("Dev fixture Git runtime support is required.");
       const { setup, setupScript, baseCommit, github, behavior, repositories, sourceExisting, ...workspaceConfig } = config.workspace;
-      const supportsBehavior = workerSupportsRepositoryBehavior(ws);
+      const supports = { behavior: workerSupportsRepositoryBehavior(ws), reviewEffort: workerSupportsReviewEffort(ws),
+        runActions: workerSupportsRepositoryRunActions(ws) };
+      const primaryBehavior = workerBehavior(behavior, supports);
       if (setupScript !== undefined && !workerSupportsRepositorySetup(ws)) throw new Error("Repository setup runtime support is required.");
       const acceptPushSignals = workerSupportsPushSignals(ws) && config.promptOutbox === 1 && pushSignals === 1;
       send(ws, { ...legacy, workspace: { ...workspaceConfig,
-        ...(behavior && supportsBehavior ? { behavior } : {}),
-        ...(repositories ? { repositories: supportsBehavior ? repositories : repositories.map(({ behavior: _behavior, ...entry }) => entry) } : {}),
+        ...(primaryBehavior ? { behavior: primaryBehavior } : {}),
+        ...(repositories ? { repositories: repositories.map(({ behavior: entryBehavior, ...entry }) => {
+          const allowed = workerBehavior(entryBehavior, supports);
+          return allowed ? { ...entry, behavior: allowed } : entry;
+        }) } : {}),
         ...(setupScript !== undefined ? { setupScript } : {}),
         ...(workerSupportsGithub(ws) && github ? { github } : {}),
         ...(workerSupportsSetup(ws) && setup !== undefined ? { setup } : {}),
@@ -1185,8 +1191,11 @@ export class CloudV2Relay implements PromptReceiptSink {
         ...(workerSupportsCheckoutUpstream(ws) && this.deps.checkoutUpstream ? { checkoutUpstream: 1 } : {}),
         // Direct reads serve creator-only workspaces; an activated one keeps its PR reads on this route.
         ...(workerSupportsDirectGithub(ws) && this.deps.directGithub && config.actingUser !== 1 ? { directGithub: 1 } : {}),
-        ...(workerSupportsMcp(ws) && mcpServers ? { mcpServers } : {}),
+        ...(workerSupportsMcp(ws) && mcpServers ? { mcpServers: workerRuntimeMcpServers(mcpServers,
+          { toolPermissions: workerSupportsMcpToolPermissions(ws), memberToolRules: workerSupportsMcpMemberToolRules(ws) }) } : {}),
         ...(workerSupportsMcp(ws) && workerSupportsMcpKeepRunning(ws) && mcpServers && mcpKeepRunning?.length ? { mcpKeepRunning } : {}),
+        // An older worker lists only the servers it runs.
+        ...(workerSupportsMcp(ws) && workerSupportsMcpOffHere(ws) && mcpOffHere?.length ? { mcpOffHere } : {}),
         ...(workerSupportsAgentInteractions(ws) && agentInteractions === 1 ? { agentInteractions } : {}),
         ...(config.actingUser === 1 && workerSupportsCreatorLogins(ws) && agentLogins ? { agentLogins } : {}),
         ...(config.actingUser === 1 && workerSupportsCreatorModels(ws) && agentModels ? { agentModels } : {}),

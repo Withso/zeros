@@ -1668,8 +1668,18 @@ export class CloudV2Store {
   async relayActivity(binding: CloudV2WorkerBinding, idle: boolean, waiting?: CloudV2WaitingReport): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
     type ActivityRow = Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prompts_pending: boolean };
     const proof = relayProof(binding);
-    // live-waiting-v1: on the idle path the set rides in the same statement, under the same boot proof.
-    const { rows } = idle ? await withSystemStatement<ActivityRow>(this.pool, sql`${waiting ? sql`WITH ${waitingCtes(waiting, binding.workspaceId, binding.bootId, proof)} ` : sql``}
+    // live-waiting-v1: on the idle path the set rides in the same statement, under the same boot proof. So does
+    // clearing an older workspace's kept servers, with workerActivity's guard (D87, D94): a report naming chats that
+    // wait keeps them, and one without the set goes by the set already recorded on this boot's prompts. Its
+    // sub-statements share one snapshot, so the guard reads that record before this report's set changes it, as there.
+    const kept = waiting?.chats.length ? null : sql`kept_cleared AS (UPDATE cloud_v2_workspace_mcp_servers m SET kept='{}',updated_at=clock_timestamp()
+      WHERE m.workspace_id=${SqlFragment.uuid(binding.workspaceId)} AND m.kept<>'{}'
+        AND EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=m.workspace_id AND ${proof} AND w.execution_mode<>'active')
+        ${waiting ? sql`` : sql`AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=m.workspace_id
+          AND p.worker_boot_id=${SqlFragment.uuid(binding.bootId)} AND p.state IN ('dispatching','accepted') AND p.awaiting_input)`}
+      RETURNING 1)`;
+    const ctes = [...(kept ? [kept] : []), ...(waiting ? [waitingCtes(waiting, binding.workspaceId, binding.bootId, proof)] : [])];
+    const { rows } = idle ? await withSystemStatement<ActivityRow>(this.pool, sql`${ctes.length ? sql`WITH ${SqlFragment.list(ctes)} ` : sql``}
       SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL} AS prompts_pending
       FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(binding.workspaceId)} AND ${proof}`)
       : await withSystemTx(this.pool, async tx => {

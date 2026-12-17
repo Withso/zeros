@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ExtensionEntry } from "@zeros/protocol/agent-extensions";
 
-import { copyInput, copyName, frontMatter, skillDraftError, skillLists, skillMetadata, skillLocation, skillRowLine } from "../customize/skills-view-model";
+import { copyInput, copyName, frontMatter, skillDraftError, skillLists, skillMetadata, skillLocation, skillRowLine, skillWhere, toggleUsedIn, usedInChoices, usedInLabel } from "../customize/skills-view-model";
 
 const entry = (id: string, extra: Partial<ExtensionEntry> = {}): ExtensionEntry => ({
   id, name: id, description: `${id} description`, sourcePath: `/Users/me/.zeros/skills/${id}/SKILL.md`, status: "available", ...extra,
@@ -32,6 +32,48 @@ describe("the Skills tab view model", () => {
     expect(skillRowLine(lists.other[0]!)).toBe(`From Claude Code · ${skillLocation(lists.other[0]!.entry.sourcePath)}`);
   });
 
+  it("lists the repository's .zeros/skills first under Also on this computer, saying which override yours (Set-Prop-customize-skills)", () => {
+    const repository = { entries: [
+      entry("review", { sourcePath: "/r/.zeros/skills/review/SKILL.md" }),
+      entry("review-ui", { sourcePath: "/r/.zeros/skills/review-ui/SKILL.md" }),
+      entry("alpha", { status: "disabled", sourcePath: "/r/.zeros/skills/alpha/SKILL.md" }),
+      entry("builtin:zeros-design", { name: "zeros-design", sourceId: "builtin", readOnly: true }),
+    ], warnings: [] };
+    const lists = skillLists(zeros, [{ provider: "claude", inventory: claude }], repository);
+    expect(lists.other.map((row) => [row.key, row.group, row.readOnly])).toEqual([
+      ["repo:alpha", "repo", true], ["repo:review", "repo", true], ["repo:review-ui", "repo", true], ["other:claude:/Users/me/.claude/skills/pdf/SKILL.md", "other", true],
+    ]);
+    expect(lists.builtIn).toHaveLength(1);
+    expect(skillRowLine(lists.other[1]!)).toBe("From Zeros · .zeros/skills, overrides yours for this repository");
+    expect(skillRowLine(lists.other[2]!)).toBe("From Zeros · .zeros/skills");
+    // Off in the repository, it doesn't take your skill's place.
+    expect(skillRowLine(lists.other[0]!)).toBe("From Zeros · .zeros/skills");
+    expect(skillWhere(lists.other[1]!, [])).toBe("Zeros");
+    expect(skillMetadata(lists.other[1]!)).toEqual([
+      { label: "Source", value: "From this repository" },
+      { label: "Stored at", value: "/r/.zeros/skills/review/SKILL.md", mono: true, title: "/r/.zeros/skills/review/SKILL.md" },
+      { label: "Identifier", value: "zeros:review", mono: true },
+    ]);
+  });
+
+  it("says where each skill is used: Used in for yours, the Design tab for zeros-design (Set-Prop-customize-skills)", () => {
+    const repositories = [{ repoRoot: "/code/0kit", name: "0kit" }, { repoRoot: "/code/atlanta", name: "atlanta" }];
+    const lists = skillLists({ entries: [entry("a"), entry("b", { usedIn: ["/code/0kit"] }), entry("c", { usedIn: ["/code/0kit", "/gone/old"] }), entry("d", { usedIn: ["/1", "/2", "/3"] }),
+      entry("builtin:zeros-design", { name: "zeros-design", readOnly: true, sourceId: "builtin" }), entry("builtin:zeros-local-cli", { name: "zeros-local-cli", readOnly: true, sourceId: "builtin" })], warnings: [] }, []);
+    expect(lists.mine.map((row) => skillWhere(row, repositories))).toEqual(["All repositories", "0kit", "0kit and old", "3 repositories"]);
+    expect(lists.builtIn.map((row) => skillWhere(row, repositories))).toEqual(["Design tab", "All repositories"]);
+    expect(usedInLabel(undefined, repositories)).toBe("All repositories");
+    expect(usedInChoices(["/code/atlanta", "/gone/old"], repositories)).toEqual([
+      { repoRoot: "/code/0kit", label: "0kit", used: false },
+      { repoRoot: "/code/atlanta", label: "atlanta", used: true },
+      { repoRoot: "/gone/old", label: "old", used: true },
+    ]);
+    expect(toggleUsedIn(undefined, "/code/0kit", true)).toEqual(["/code/0kit"]);
+    expect(toggleUsedIn(["/code/0kit"], "/code/atlanta", true)).toEqual(["/code/0kit", "/code/atlanta"]);
+    // Unticking the last one uses it in every repository again.
+    expect(toggleUsedIn(["/code/0kit"], "/code/0kit", false)).toBeNull();
+  });
+
   it("puts Metadata in order: Source for a read-only skill, Stored at, Identifier", () => {
     const lists = skillLists(zeros, []);
     // Yours: where it's stored, with ~ for home, and what agents call it (Cust-Skills-More #3).
@@ -39,6 +81,9 @@ describe("the Skills tab view model", () => {
       { label: "Stored at", value: "~/.zeros/skills/review/SKILL.md", mono: true, title: "/Users/me/.zeros/skills/review/SKILL.md" },
       { label: "Identifier", value: "zeros:review", mono: true },
     ]);
+    // Another tool's: found there (Cust-Skills-More #2).
+    expect(skillMetadata(skillLists(zeros, [{ provider: "claude", inventory: { entries: [{ id: "pdf", name: "pdf", description: "", sourcePath: "/Users/me/.claude/skills/pdf/SKILL.md", status: "configured" }], warnings: [] } }]).other[0]!)[0])
+      .toEqual({ label: "Source", value: "Found in Claude Code" });
     // Built in: inside the app (Cust-Skills-More #1).
     expect(skillMetadata(lists.builtIn[0]!)).toEqual([
       { label: "Source", value: "Built into Zeros" },

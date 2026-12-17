@@ -78,9 +78,12 @@ import {
   type RowActions,
 } from "./changes-tab";
 import { sumLineCounts, type ChangedFile } from "./changes-parse";
+import { SeamLine } from "../../seam-line";
 import { DiscardDialog } from "./discard-file";
 import { FileViewer } from "./file-viewer";
 import { ChangesDiffViewer } from "./changes-diff-viewer";
+import { withoutListPatches } from "./changes-diff-data";
+import { useHideWhitespace } from "./hide-whitespace-store";
 import { useFilesSidebarFraction } from "./files-sidebar-width";
 import { useSidebarResizeDrag } from "./use-sidebar-drag";
 import { useResizeHint } from "../../use-resize-hint";
@@ -394,6 +397,12 @@ export function ChangesSurface({
     () => model.effectiveSections.flatMap((section) => section.files),
     [model.effectiveSections],
   );
+  const hideWhitespace = useHideWhitespace();
+  const viewerFiles = useMemo(
+    () => (hideWhitespace ? withoutListPatches(diffFiles) : diffFiles),
+    [hideWhitespace, diffFiles],
+  );
+  // Hide whitespace changes every card's patch, so its cards start fresh.
   const diffOwnerKey = JSON.stringify([
     workspaceId,
     tab.id,
@@ -401,6 +410,7 @@ export function ChangesSurface({
     model.turnFilter?.chatId,
     model.turnFilter?.turnId,
     baseBranch,
+    ...(hideWhitespace ? ["hide-whitespace"] : []),
   ]);
   const queryForFile = useCallback(
     (file: ChangedFile): WorkspaceFileDiffQuery => {
@@ -417,9 +427,10 @@ export function ChangesSurface({
         ...(intent.diffScope === "all" || intent.diffHistory?.kind === "commits"
           ? { baseBranch }
           : {}),
+        ...(hideWhitespace ? { ignoreWhitespace: true } : {}),
       };
     },
-    [workspaceId, model.scope, model.turnFilter, baseBranch],
+    [workspaceId, model.scope, model.turnFilter, baseBranch, hideWhitespace],
   );
   const orderedPaths = useMemo(
     () =>
@@ -929,7 +940,7 @@ export function ChangesSurface({
               <ChangesDiffViewer
                 key={diffOwnerKey}
                 active={active}
-                files={diffFiles}
+                files={viewerFiles}
                 selected={selected}
                 selectionRequest={selectionRequest}
                 requestedFile={tab.changesRequestedFile}
@@ -1073,11 +1084,13 @@ export function ChangesSurface({
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize changes sidebar"
-                className="absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
+                className="group/seam absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
                 onPointerDown={onResizePointerDown}
                 onMouseDown={(e) => e.preventDefault()}
                 {...hintHandlers}
-              />
+              >
+                <SeamLine orientation="vertical" className="inset-y-0 left-[3px]" />
+              </div>
               {hint}
             </div>
 

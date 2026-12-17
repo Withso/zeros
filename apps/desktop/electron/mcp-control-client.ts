@@ -38,12 +38,31 @@ const FAILURE = "MCP request could not complete.";
  * server resolve delivered can also sign in. */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 export const MCP_BOTH_RUN_FEATURE = "both-run-v1";
+/** The resolve answer says `bothRun: true` when both run applied, so the
+ * engine also runs a This computer server beside a Zeros server of its name (D49). */
+export const MCP_BOTH_RUN_LOCAL_FEATURE = "both-run-local-v1";
 /** Both run ships with the Customize redesign: the same channels as the
  * renderer's `customize-redesign` flag (release-channel.ts), kept in step. */
 const BOTH_RUN_CHANNELS: readonly Channel[] = ["dev", "alpha"];
+/** This desktop's gateway asks before a tool set to Ask runs, so it takes
+ * Ask as `tool_permissions` instead of as Off in `disabled_tools`. */
+export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
+/** The resolve answer labels, by ID, each server it renamed ("Linear · Acme",
+ * D21), for the chat's Tools list. */
+export const MCP_LABELS_FEATURE = "mcp-labels-v1";
+/** The gateway applies the person's own stricter rules for an organization
+ * server (`member_tool_permissions`, U9) beside the admin's. */
+export const MCP_MEMBER_TOOL_RULES_FEATURE = "member-tool-rules-v1";
+/** The resolve answer lists, as `omitted`, the servers the person's own
+ * choices left out of the repository, so the chat's Tools list can show
+ * Used in's as Off for this repository (U6). */
+export const MCP_MEMBER_CHOICES_FEATURE = "member-choices-v1";
 export function mcpResolveFeatures(channel: Channel): string[] {
-  return BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE] : [];
+  return [...(BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE, MCP_BOTH_RUN_LOCAL_FEATURE] : []), MCP_TOOL_PERMISSIONS_FEATURE, MCP_LABELS_FEATURE,
+    MCP_MEMBER_TOOL_RULES_FEATURE, MCP_MEMBER_CHOICES_FEATURE];
 }
+const labels = z.record(z.uuid(), z.string().min(1).max(256)).refine(value => Object.keys(value).length <= 128);
+const omitted = z.array(z.object({ id: z.uuid(), name: z.string().min(1).max(256), reason: z.string().min(1).max(64) })).max(128);
 const account = z.string().min(1).max(256).refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
 const common = { type: z.literal("mcp.request"), requestId: z.string().uuid(), organizationId: z.string().uuid(),
   repository: z.string().max(255).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).refine(value => !value.split("/").some(part => part === "." || part === "..")),
@@ -199,7 +218,9 @@ export class McpControlClient {
     const text = await readBounded(response.body, signal);
     await assertCurrent();
     const body: unknown = JSON.parse(text);
-    const result = request.action === "resolve" ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128) }).parse(body) : AuthorizationSchema.parse(body);
+    const result = request.action === "resolve"
+      ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128), bothRun: z.literal(true).optional(), labels: labels.optional(),
+        omitted: omitted.optional() }).parse(body) : AuthorizationSchema.parse(body);
     return { accountId: accountId(session), ...result };
   }
 

@@ -496,6 +496,15 @@ it("includes committed, worktree and untracked changes from the fork point", asy
   expect(await service.handle("git.diff", { mode: "worktree-vs-base", summaryLimit: 0 })).toMatchObject({ summary: true, hunks: [], files: expect.arrayContaining([{ path: "committed.txt", status: "added", additions: 1, deletions: 0, binary: false }]) });
 });
 
+it("leaves whitespace-only edits out of a file's patch only when asked", async () => {
+  const { root, scope } = await repositoryFixture(); const service = new GitService(scope);
+  await writeFile(join(root, "readme.txt"), "  initial\n");
+  const read = (extra: Record<string, unknown> = {}) => service.handle("git.diff", { mode: "worktree-vs-head", filePath: "readme.txt", rawPatch: true, ...extra }) as Promise<{ patch: string }>;
+  expect((await read()).patch).toContain("+  initial");
+  expect((await read({ ignoreWhitespace: true })).patch).toBe("");
+  expect((await read({ ignoreWhitespace: true, fullContext: true })).patch).toBe("");
+});
+
 it("blames committed lines, leaves uncommitted ones out, and has nothing for a file without history", async () => {
   const { root, scope, git } = await repositoryFixture(); const service = new GitService(scope);
   const initial = await git("rev-parse", "HEAD");

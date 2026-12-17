@@ -69,7 +69,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(row(page, "review-changes")).toBeVisible();
   check("Remove takes the skill out and Undo puts it back", true);
 
-  // New skill: the drawer in create mode, the Use switch first; the name is fixed once created.
+  // New skill: the drawer in create mode, the Use switch first; the name stays editable (rename) once created.
   await page.getByRole("button", { name: "New skill", exact: true }).click();
   const create = page.getByRole("dialog", { name: "New skill", exact: true });
   await settled(create);
@@ -83,7 +83,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await create.getByRole("button", { name: "Create skill", exact: true }).click();
   const created = page.getByRole("dialog", { name: "triage-issues", exact: true });
   await expect(created).toBeVisible();
-  await expect(created.getByLabel("Name", { exact: true })).not.toBeEditable();
+  await expect(created.getByLabel("Name", { exact: true })).toBeEditable();
   await expect(page.locator("#last-write")).toContainText('"expectedRevision":null');
   await page.keyboard.press("Escape");
   await expect(row(page, "triage-issues")).toBeFocused();
@@ -153,7 +153,9 @@ async function installCloudFixture(page, { role }) {
   const me = { user: { id: USER, email: "fixture@example.test", displayName: "Fixture", staffRole: null }, teams: [organization], organizations: [organization] };
   const extension = (id, owner, config, extra = {}) => ({ id, kind: "mcp", owner, repository: null, revision: 1, config,
     secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: owner === "user" || role !== "member",
-    updatedAt: new Date(0).toISOString(), ...extra });
+    updatedAt: new Date(0).toISOString(),
+    // A control plane that keeps members' own tool rules (U9) sends them on every organization row, null for none.
+    ...(owner === "organization" ? { memberToolPermissions: null } : {}), ...extra });
   const state = {
     rows: [
       extension("66666666-6666-4666-8666-666666666661", "user", { name: "my-tracker", transport: "http", url: "https://tracker.example.test/mcp", auth: "oauth" }, { oauth: { status: "needs-auth" }, usedIn: { excluded: [] } }),
@@ -161,6 +163,7 @@ async function installCloudFixture(page, { role }) {
       extension("66666666-6666-4666-8666-666666666663", "organization", { name: "app-search", transport: "http", url: "https://search.example.test/mcp" }, { repository: "acme/app" }),
     ],
     writes: [],
+    memberToolRules: [],
     authStarts: 0,
   };
   await page.addInitScript(({ user }) => {
@@ -198,6 +201,13 @@ async function installCloudFixture(page, { role }) {
       return json({ status: "connected" });
     }
     if (url.pathname.endsWith("/extensions") && request.method() === "GET") return json({ extensions: structuredClone(state.rows) });
+    if (url.pathname.endsWith("/mcp/tool-rules") && request.method() === "PUT") {
+      const { toolPermissions } = request.postDataJSON();
+      const ruled = state.rows.find((row) => url.pathname.includes(`/${row.id}/`));
+      state.memberToolRules.push(toolPermissions);
+      if (ruled) ruled.memberToolPermissions = toolPermissions;
+      return json({ memberToolPermissions: toolPermissions });
+    }
     const id = url.pathname.split("/").at(-1);
     if (request.method() === "PUT") {
       const input = request.postDataJSON();
@@ -287,7 +297,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
 
     await row(page, "filesystem").click();
     await expect(page.getByRole("dialog")).toHaveCount(1);
-    await expect(page.getByRole("dialog", { name: "filesystem", exact: true }).locator("dl")).toContainText("npx fixture-files --root .");
+    await expect(page.getByRole("dialog", { name: "filesystem", exact: true }).getByRole("region", { name: "Command", exact: true })).toContainText("npx fixture-files --root .");
     await expect(docs).not.toHaveAttribute("data-selected", /.*/);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -326,10 +336,12 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(page.getByRole("option", { name: /acme\/app/ })).toBeVisible();
     await expect(page.getByRole("option", { name: /Repo A/ })).toHaveCount(0);
     await expect(page.getByText("From the GitHub accounts connected to Acme and the repositories on this computer.")).toBeVisible();
-    // The keys the search owns (Cust-Keyboard #1).
-    await expect(page.locator("[data-customize-picker-keys]")).toHaveText(/to move.*to pick.*back/);
+    // The keys the search owns show once keys are used, not for the pointer (Cust-Keyboard #1, Cust-MCP-Repo-view #1).
+    await expect(page.locator("[data-customize-picker-keys]")).toHaveCount(0);
     await search.fill("site");
     await expect(page.getByRole("option")).toHaveText(["acme/site"]);
+    await expect(page.locator("[data-customize-picker-keys]")).toHaveText(/to move.*to pick.*back/);
+    await expect(page.getByText("From the GitHub accounts connected to Acme and the repositories on this computer.")).toHaveCount(0);
     await search.fill("app");
     await shot(page, "dropdown-repositories");
     await page.getByRole("option", { name: /acme\/app/ }).click();
@@ -372,16 +384,22 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(page.getByRole("menuitem")).toHaveText(["Reconnect", "Copy configuration"]);
     await page.keyboard.press("Escape");
     await expect(shared.getByText("Connection", { exact: true })).toHaveCount(0);
-    await expect(shared.getByRole("radiogroup", { name: "search" })).toBeVisible();
-    await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio")).toHaveText(["Off", "Allow"]);
-    await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio", { name: "Off" })).toBeDisabled();
+    // A member makes a tool stricter for themselves, never looser (Cust-MCP-Roles #2, U9); the
+    // control plane keeps their own rules. One without them shows locked modes (unit tests).
+    await expect(shared).toContainText("Admins set the most it can do. You can make it stricter.");
+    const searchTool = shared.getByRole("list", { name: "Tools" }).getByRole("listitem").filter({ hasText: "Search" });
+    await expect(searchTool.locator("[data-mcp-tool-locked]")).toHaveCount(0);
+    await searchTool.getByRole("radio", { name: "Off", exact: true }).click();
+    await expect.poll(() => cloud.state.memberToolRules.length).toBe(1);
+    expect(cloud.state.memberToolRules[0]?.tools?.search).toBe("off");
+    await expect(searchTool.getByRole("radio", { name: "Off", exact: true })).toBeChecked();
     await expect(shared.locator("dl")).toContainText("Everyone in Acme");
     await expect(shared.locator("[data-mcp-status]")).toHaveText("Connected");
     // The tools say when they were read, and what a member's limits mean (Cust-MCP-States #1, Roles #2).
     await expect(shared.getByRole("heading", { name: "Tools" })).toContainText("Updated just now");
     await settled(shared);
     await shot(page, "org-member");
-    check("Members see the organization's servers read-only, without Add", true);
+    check("Members see the organization's servers read-only, without Add, and can make a tool stricter for themselves", true);
     await page.keyboard.press("Escape");
 
     // The last view is remembered for this organization.
@@ -428,11 +446,10 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(add.getByRole("button", { name: "Add and sign in", exact: true })).toBeVisible();
     await add.getByRole("radiogroup", { name: "Authentication" }).getByRole("radio", { name: "None", exact: true }).click();
     await add.getByRole("button", { name: "Add server", exact: true }).click();
-    await expect(add.getByRole("alert")).toContainText("Already in Acme as shared-docs.");
-    await add.getByRole("button", { name: "Cancel", exact: true }).first().click();
-    await expect(add.getByRole("alert")).toHaveCount(0);
+    // Asked once in the drawer, D37's words; one Cancel, and Add server adds anyway (Q6 A).
+    await expect(add.getByRole("alert")).toHaveText("Acme already shares this server. Add your own copy anyway?");
+    await expect(add.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(1);
     await add.getByRole("button", { name: "Add server", exact: true }).click();
-    await add.getByRole("button", { name: "Add anyway", exact: true }).click();
     // The drawer stays and turns into the new server's (Cust-MCP-Add-flows #3).
     await expect(page.getByRole("dialog", { name: "shared", exact: true })).toBeVisible();
     await expect(row(page, "shared")).toBeVisible();
@@ -454,8 +471,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     });
     await chooseView(page, "Myself");
     await expect(page.getByRole("status").filter({ hasText: "Can’t reach Zeros. Servers on this computer still work." })).toBeVisible();
-    // Add stays in place, locked like every other edit (D41).
-    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeDisabled();
+    // Add stays enabled: This computer still takes a server (Cust-MCP-Page-states #2).
+    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeEnabled();
     await expect(row(page, "my-tracker")).toContainText("Offline · using saved settings");
     await shot(page, "offline");
     await row(page, "my-tracker").click();
@@ -490,14 +507,14 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     const offer = page.locator("[data-customize-import-offer]");
     await expect(offer).toContainText("4 servers found in Cursor and Claude Code");
     await expect(offer).toContainText("figma, postgres, sentry, context7");
-    await expect(page.locator("[data-customize-empty]")).toContainText("No servers yet.");
+    await expect(page.locator("[data-customize-empty]")).toHaveText("No servers yet");
     await expect(page.getByRole("region", { name: "Found in other tools" })).toHaveCount(0);
     await shot(page, "first-run");
     check("A first run offers to import what other tools have, above No servers yet", true);
     await page.goto(new URL(`${base}?gateway=down`, parent.url()).href);
     await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
     await chooseView(page, "This computer");
-    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer." })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer" })).toBeVisible();
     await expect(row(page, "gateway-error")).toContainText("Paused on this computer");
     await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
     await shot(page, "gateway-down");

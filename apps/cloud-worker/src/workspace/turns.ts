@@ -411,7 +411,7 @@ export class TurnService {
   }
 
   /** `bare`: paths relative to each repository, for one repository's own view. */
-  private async patch(pre: string, post: string, paths: string[], fullContext = false, bare = false): Promise<string> {
+  private async patch(pre: string, post: string, paths: string[], fullContext = false, bare = false, ignoreWhitespace = false): Promise<string> {
     // Both sides of a move must be in `paths` for Git to pair them.
     if (!paths.length) return "";
     let patch = "";
@@ -421,7 +421,7 @@ export class TurnService {
       // Its paths in the project folder: a/<folder>/… and b/<folder>/….
       const prefixes = repository.folder && !bare ? [`--src-prefix=a/${repository.folder}/`, `--dst-prefix=b/${repository.folder}/`] : [];
       patch += await this.git(repository, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", ...prefixes,
-        fullContext ? "-U2147483647" : "-U3", from, to, "--", ...inside.map(path => `:(literal)${path}`)], { maxBuffer: MAX_PATCH_BYTES });
+        fullContext ? "-U2147483647" : "-U3", ...(ignoreWhitespace ? ["--ignore-all-space"] : []), from, to, "--", ...inside.map(path => `:(literal)${path}`)], { maxBuffer: MAX_PATCH_BYTES });
     }
     return patch;
   }
@@ -510,7 +510,7 @@ export class TurnService {
     let patch = "", bytes = 0;
     try {
       for (const group of groups.values()) {
-        const part = await this.patch(group.pre, group.post, group.paths, params.fullContext === true, within !== undefined);
+        const part = await this.patch(group.pre, group.post, group.paths, params.fullContext === true, within !== undefined, params.ignoreWhitespace === true);
         bytes += Buffer.byteLength(part);
         if (bytes > MAX_PATCH_BYTES) throw new WorkspaceError("GIT_OUTPUT_TOO_LARGE", "This result is too large. Select a file to view its changes.");
         patch += part;

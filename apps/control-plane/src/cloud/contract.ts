@@ -6,13 +6,46 @@ import { CloudWorkspaceEnvironmentSchema } from "./environment-contract.js";
 import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./prompt-contract.js";
 import { RepositorySetupPathSchema } from "./repository-setup-contract.js";
 
+/** One run action as the Run actions editor saves it (a `[[scripts.run_actions]]` table). */
+export const RepositoryRunActionSchema = z.object({
+  id: z.string().min(1).max(128),
+  name: z.string().trim().min(1).max(200),
+  command: z.string().trim().min(1).max(16 * 1024),
+  icon: z.string().max(64).optional(),
+  run_on_create: z.boolean().optional(),
+  default: z.boolean().optional(),
+}).strict();
 export const RepositoryBehaviorSchema = z.object({
   archive_on_merge: z.boolean().optional(),
   delete_branch_on_archive: z.boolean().optional(),
   auto_run_after_setup: z.boolean().optional(),
   review: z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/).optional(),
+  /** review-effort-v1: effort and Fast for reviews with the review model; absent, the chat's. */
+  review_effort: z.string().regex(/^[a-z]{1,16}$/).optional(),
+  review_fast: z.boolean().optional(),
+  /** repository-run-actions-v1: the person's run actions for this repository, under the checkout's own files. */
+  run_actions: z.array(RepositoryRunActionSchema).max(64).optional(),
 }).strict();
 export type RepositoryBehavior = z.infer<typeof RepositoryBehaviorSchema>;
+/** Workers and desktops without it parse behavior strictly, so they never receive review_effort or review_fast. */
+export const REVIEW_EFFORT_FEATURE = "review-effort-v1";
+export function withoutReviewEffort<T extends RepositoryBehavior>(behavior: T): T {
+  const { review_effort: _effort, review_fast: _fast, ...rest } = behavior;
+  return rest as T;
+}
+/** A worker that layers behavior.run_actions under its checkout's run actions; older workers and desktops never receive them. */
+export const REPOSITORY_RUN_ACTIONS_FEATURE = "repository-run-actions-v1";
+export function withoutRunActions<T extends RepositoryBehavior>(behavior: T): T {
+  const { run_actions: _runActions, ...rest } = behavior;
+  return rest as T;
+}
+/** The behavior a worker may parse (its config schema is strict): none before repository-behavior-v1, and each newer
+ * field only with its own feature. */
+export function workerBehavior(behavior: RepositoryBehavior | undefined, supports: { behavior: boolean; reviewEffort: boolean; runActions: boolean }) {
+  if (!behavior || !supports.behavior) return undefined;
+  const effort = supports.reviewEffort ? behavior : withoutReviewEffort(behavior);
+  return supports.runActions ? effort : withoutRunActions(effort);
+}
 
 export const CLOUD_V2_RELAY_PROTOCOL = 2;
 export const CLOUD_V2_WORKER_PORT = 41783;
@@ -200,7 +233,11 @@ export const McpToolPermissionsSchema = z.object({
     .refine(value => Object.keys(value).length <= 1024, TOO_MANY_MCP_TOOLS).optional(),
 }).strict();
 export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
-const mcpIdentity = { id: McpUuidSchema, name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional() };
+/** `member_tool_permissions` (U9): the delivering person's own stricter rules for an organization server, sent beside the
+ * admin's `tool_permissions` only to a consumer that applies both (mcp-member-tool-rules-v1, or member-tool-rules-v1 on a
+ * desktop's resolve): each tool takes the stricter of its two modes, Off over Ask over Allow. */
+const mcpIdentity = { id: McpUuidSchema, name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional(),
+  member_tool_permissions: McpToolPermissionsSchema.optional() };
 export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
   z.object({ ...mcpIdentity, transport: z.literal("stdio"), command: z.string().min(1).max(4096),
     args: z.array(z.string().max(8192)).max(128).optional(), cwd: z.string().max(4096).optional(),
@@ -280,6 +317,9 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
      * in). A turn already running may keep calling one it started with until it ends; a turn that starts later never gets
      * it. Any other server the configuration leaves out (admin off, delete, scope) goes at once. */
     mcpKeepRunning: z.array(McpUuidSchema).max(128).optional(),
+    /** mcp-off-here-v1 (U6): servers the person's Used in leaves out of the workspace's repositories, by name, for the
+     * chat's Tools list ("Off for this repository"). Names only: the worker never starts them. */
+    mcpOffHere: z.array(z.string().min(1).max(256)).max(128).optional(),
     workspace: z.object({
       id: z.string().uuid(),
       organizationId: z.string().uuid(),
@@ -364,6 +404,16 @@ export const TURN_EVENTS_FEATURE = "turn-events-v1";
 export const LIVE_WAITING_FEATURE = "live-waiting-v1";
 /** mcp-keep-running-v1: the worker parses config.mcpKeepRunning and keeps those servers only for turns already running. */
 export const MCP_KEEP_RUNNING_FEATURE = "mcp-keep-running-v1";
+/** mcp-off-here-v1: the worker parses config.mcpOffHere and lists those servers as off for this repository. */
+export const MCP_OFF_HERE_FEATURE = "mcp-off-here-v1";
+/** mcp-tool-permissions-v1: the worker enforces each server's `tool_permissions` (Off, Ask through the chat, Allow, with
+ * Read-only and Can make changes defaults) for every transport. Without it a worker gets no `tool_permissions`, Ask as Off in
+ * `disabled_tools`, and no server whose rules `disabled_tools` cannot carry (non-Allow defaults, stdio tool rules). */
+export const MCP_TOOL_PERMISSIONS_WORKER_FEATURE = "mcp-tool-permissions-v1";
+/** mcp-member-tool-rules-v1 (U9): the worker applies each server's `member_tool_permissions` beside its `tool_permissions`,
+ * the stricter mode winning for each tool. Without it the control plane folds them into `tool_permissions` and
+ * `disabled_tools`, never looser. */
+export const MCP_MEMBER_TOOL_RULES_WORKER_FEATURE = "mcp-member-tool-rules-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),

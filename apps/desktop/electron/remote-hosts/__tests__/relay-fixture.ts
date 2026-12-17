@@ -1,0 +1,99 @@
+import { randomBytes } from "node:crypto";
+import { rmSync } from "node:fs";
+import { expect, onTestFinished } from "vitest";
+import { signRemoteAdmission, type RemoteChallenge, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
+import { answerChallenge, introduce } from "@zeros/protocol/relay/admission";
+import { randomToken } from "@zeros/protocol/relay/credentials";
+import type { Pass } from "@zeros/protocol/relay/passes";
+import { respondToOffer, verifyReply } from "@zeros/protocol/relay/replies";
+import { generateDeviceKey, nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
+import { RelayIngress } from "../../../src/engine/transport/relay-ingress";
+import { decodeRelayFrame } from "../../../src/engine/transport/relay-wire";
+import {
+  Client, HOST, PROFILE, startHarness, tempDir,
+} from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { mf, ticket } from "../../../../../apps/relay/test/harness";
+import { signed } from "../../../../../apps/relay/test/client";
+import { registerDevRoom, RelayConnector } from "../relay-connector";
+import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
+
+export async function relayFixture(rotateSoon = false) {
+  const dir = tempDir("zrw-");
+  const { headers, slot, pair, roomId } = await ticket();
+  const room = { roomId, environment: "dev" as const };
+  const token = randomToken(32);
+  const host = generateDeviceKey().signer;
+  const device = generateDeviceKey().signer;
+  const roomKey = signed(pair);
+  const clock = { now: Date.now() - (rotateSoon ? 1000 : 0) };
+  const pin = { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey };
+  let ingress!: RelayIngress;
+  const h = await startHarness(dir, { clock, device: { signer: host, relay(db, controllers) {
+    return ingress = new RelayIngress({
+      enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, invitationKey: randomBytes(32),
+    });
+  } } });
+  const stop = new AbortController();
+  const port = Number((await mf.ready).port);
+  const options = { enabled: true, port, roomId, roomKey, slot, token, runtimeDir: h.runtimeDir, signal: stop.signal };
+  onTestFinished(async () => {
+    stop.abort();
+    await h.transport.stop();
+    h.pairings?.close();
+    h.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await registerDevRoom(options, headers.Authorization.slice(7));
+  const connector = await RelayConnector.connect(options);
+  const initial = clock.now;
+  if (rotateSoon) clock.now -= 90 * 86400_000 - 500;
+  const cert = await ingress.publish();
+  clock.now = initial;
+  const opts = (pass: Pass) => ({
+    enabled: true, port, roomId, certificate: cert, pin, pass, signal: stop.signal, mayAct: () => true,
+  });
+
+  async function open(pass: Pass) {
+    const messages: Array<{ frame: unknown; lane: string }> = [];
+    const input = opts(pass);
+    input.certificate = await latestRelayCertificate(input);
+    const link = await openDevRelay(input, (bytes, lane) => messages.push({ frame: decodeRelayFrame(bytes), lane }));
+    const take = async (lane = "control") => {
+      await expect.poll(() => messages.length, { interval: 5, timeout: 3000 }).toBeGreaterThan(0);
+      const entry = messages.shift()!;
+      expect(entry.lane).toBe(lane);
+      return entry.frame;
+    };
+    const send = (frame: unknown) => relaySend(link, frame);
+    const authenticate = async (identity: Parameters<typeof introduce>[2]) => {
+      const intro = introduce(link.channel, device, identity);
+      send(intro);
+      const request = answerChallenge(link.channel, room, cert.generation, pin, device, identity, intro, await take());
+      send(request.frame);
+      return {
+        verify: (reply: unknown) => verifyReply(pin, request.transcript, reply, Date.now()),
+        confirm: (offer: unknown) => respondToOffer(pin, device, request.transcript, offer, "confirm", Date.now()),
+      };
+    };
+    return { take, send, link, messages, authenticate };
+  }
+  async function direct(controllerId: string) {
+    const client = await Client.connect(h.socketPath);
+    const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode: "admit", nonce: randomToken(32), versions: [3] };
+    client.send(intro);
+    const challenge = await client.waitFor(f => f.type === "challenge") as unknown as RemoteChallenge;
+    const answer = signRemoteAdmission(nodeRemoteCrypto, device, intro, challenge, pin, controllerId);
+    if (!answer.ok) throw new Error(answer.reason);
+    client.send(answer.hello);
+    await client.waitFor(f => f.type === "welcome");
+    return client;
+  }
+  async function restartConnector() {
+    await connector.ended;
+    await expect.poll(() => ingress.connected).toBe(false);
+    const replacement = await RelayConnector.connect(options);
+    await ingress.publish();
+    return replacement;
+  }
+  return { h, port, connector, restartConnector, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct };
+}

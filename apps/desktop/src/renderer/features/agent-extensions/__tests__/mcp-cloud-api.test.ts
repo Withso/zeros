@@ -24,20 +24,30 @@ vi.mock("../../../platform/cloud-github-connection", () => ({
   readSelectedCloudRepositories: mocks.cloudRepositories,
 }));
 
+import { pngLogo } from "./mcp-custom-logo-fixture";
 import {
+  addCloudMcpAccount,
   cloudMcpAuthStatus,
   cloudMcpCache,
   cloudMcpKey,
   probeCloudMcp,
   readCloudMcp,
+  readCloudMcpRemoval,
   readCloudMcpRepositories,
   removeCloudMcp,
+  removeCloudMcpAccount,
   restoreCloudMcp,
+  saveCloudMcp,
   setCloudMcpAccountRepository,
+  setCloudMcpLogo,
+  setCloudMcpMemberToolRules,
   setCloudMcpRequired,
   setCloudMcpUse,
+  signOutCloudMcp,
   setCloudMcpUsedIn,
+  signOutCloudMcpAccount,
   startCloudMcpAuth,
+  updateCloudMcpAccount,
   type CloudMcpExtension,
 } from "../mcp-cloud-api";
 
@@ -55,6 +65,10 @@ describe("explicit cloud MCP repository selection", () => {
     expect(mocks.cloudRepositories).toHaveBeenCalledWith("account-a", organization, "selected", 1);
     expect(mocks.catalog).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
+  });
+  it("keeps each selected repository's GitHub ID, so Share's Used in names the repository, not its name", async () => {
+    mocks.cloudRepositories.mockResolvedValue({ generation: "selected", repositories: [{ id: "7", owner: "cloud", name: "project" }], nextPage: null, complete: true });
+    await expect(readCloudMcpRepositories(cloudMcpKey(organization, "cloud"))).resolves.toEqual([{ value: "cloud/project", label: "cloud/project", id: "7" }]);
   });
   it("does not fall back to Local when cloud sign-in is unavailable", async () => {
     mocks.cloudConnection.mockResolvedValue({ selectedMethod: null });
@@ -133,6 +147,13 @@ describe("MCP organization project admission", () => {
     await expect(readCloudMcpRepositories(cloudMcpKey(organization))).resolves.toEqual([{ value: "team/project", label: "team/project" }]);
     expect(events).toEqual(["catalog", "page:1", "page:2", "admitted"]);
     expect(mocks.repositories.mock.calls).toEqual([[organization, "connected", 1], [organization, "connected", 2]]);
+  });
+
+  it("keeps the GitHub ID the control plane admitted, where it knows one", async () => {
+    mocks.request.mockImplementation(async (_path, schema) => schema.parse({ repositories: [
+      { repository: "team/project", repositoryId: "42" }, { repository: "team/other", repositoryId: null }, { repository: "team/old" }] }));
+    await expect(readCloudMcpRepositories(cloudMcpKey(organization))).resolves.toEqual([
+      { value: "team/old", label: "team/old" }, { value: "team/other", label: "team/other" }, { value: "team/project", label: "team/project", id: "42" }]);
   });
 
   it("refreshes expired admission on a later load rather than trusting cached repository names", async () => {
@@ -221,6 +242,12 @@ describe("MCP member choices", () => {
       [`${base}/account-repositories`, "PUT", { repository: "acme/app", accountId: account }],
     ]);
   });
+  it("signs out of the caller's own sign-in on its route (Cust-MCP-Accounts #2)", async () => {
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ ok: true }));
+    await signOutCloudMcp(cloudMcpKey(organization), server);
+    const [path, , input] = mocks.request.mock.calls[0]!;
+    expect([path, (input as { method: string }).method]).toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/authorization`, "DELETE"]);
+  });
   it("gives the listed server the saved choices without another read", async () => {
     const key = cloudMcpKey(organization);
     cloudMcpCache.setData(key, [listed({ use: true, usedIn: { excluded: [] }, accountRepositories: [] })]);
@@ -238,6 +265,51 @@ describe("MCP member choices", () => {
       .toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/required`, "PUT", { required: true }]);
     expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ use: true, required: true, usedIn: { excluded: [] }, accountRepositories: [] })]);
   });
+  it("keeps a member's own stricter tool rules on their route and lists them without another read (U9)", async () => {
+    const key = cloudMcpKey(organization), rules = { v: 1 as const, defaults: { changes: "off" as const }, tools: { search: "ask" as const } };
+    cloudMcpCache.setData(key, [listed({ memberToolPermissions: null })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ memberToolPermissions: rules }));
+    await expect(setCloudMcpMemberToolRules(cloudMcpKey(organization, "cloud"), server, rules)).resolves.toEqual(rules);
+    const [path, , input] = mocks.request.mock.calls[0]!;
+    expect([path, (input as { method: string }).method, (input as { body: unknown }).body])
+      .toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/tool-rules`, "PUT", { toolPermissions: rules }]);
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ memberToolPermissions: rules })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ memberToolPermissions: null }));
+    await expect(setCloudMcpMemberToolRules(cloudMcpKey(organization), server, null)).resolves.toBeNull();
+    expect(mocks.request.mock.calls[1]![2]).toMatchObject({ body: { toolPermissions: null } });
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ memberToolPermissions: null })]);
+  });
+  it("lists a member's rules from a control plane that keeps them, and none from one that doesn't (U9)", async () => {
+    const rules = { v: 1, tools: { search: "off" } };
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) =>
+      schema.parse({ extensions: [listed({ memberToolPermissions: rules as never }), listed({ id: account }), listed({ id: organization, memberToolPermissions: { v: 3 } as never })] }));
+    const read = await readCloudMcp(cloudMcpKey(organization));
+    expect(read.map((extension) => extension.memberToolPermissions)).toEqual([rules, undefined, undefined]);
+  });
+  it("changes a server's logo on its own route and lists it without another read (Cust-MCP-Add-flows #2)", async () => {
+    const key = cloudMcpKey(organization), logo = pngLogo();
+    cloudMcpCache.setData(key, [listed({ logo: null })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ logo }));
+    await expect(setCloudMcpLogo(cloudMcpKey(organization, "cloud"), server, logo)).resolves.toBe(logo);
+    const [path, , input] = mocks.request.mock.calls[0]!;
+    expect([path, (input as { method: string }).method, (input as { body: unknown }).body])
+      .toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/logo`, "PUT", { logo }]);
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ logo })]);
+    // Reset: the logo Zeros finds again.
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ logo: null }));
+    await expect(setCloudMcpLogo(cloudMcpKey(organization), server, null)).resolves.toBeNull();
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ logo: null })]);
+  });
+  it("never sends an SVG or large logo, and reads one it can't show as none", async () => {
+    const svg = `data:image/svg+xml;base64,${btoa("<svg xmlns='http://www.w3.org/2000/svg'/>")}`;
+    await expect(setCloudMcpLogo(cloudMcpKey(organization), server, svg)).rejects.toThrow("PNG");
+    await expect(setCloudMcpLogo(cloudMcpKey(organization), server, pngLogo(512, 512))).rejects.toThrow("PNG");
+    expect(mocks.request).not.toHaveBeenCalled();
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) =>
+      schema.parse({ extensions: [listed({ logo: svg }), listed({ id: account, logo: pngLogo() }), listed({ id: organization })] }));
+    const read = await readCloudMcp(cloudMcpKey(organization));
+    expect(read.map((extension) => extension.logo)).toEqual([null, pngLogo(), undefined]);
+  });
   it("drops a reply for another account", async () => {
     mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => { mocks.generation += 2; return schema.parse(saved); });
     await expect(setCloudMcpUse(cloudMcpKey(organization), server, false)).rejects.toThrow("account changed");
@@ -245,6 +317,59 @@ describe("MCP member choices", () => {
   it("refuses a malformed reply", async () => {
     mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ use: "off" }));
     await expect(setCloudMcpUse(cloudMcpKey(organization), server, false)).rejects.toThrow();
+  });
+});
+
+describe("several accounts per server", () => {
+  const server = "33333333-3333-4333-8333-333333333333";
+  const first = "22222222-2222-4222-8222-222222222222", second = "44444444-4444-4444-8444-444444444444";
+  const account = (id: string, isDefault: boolean, status: "connected" | "needs-auth" = "connected") => ({ id, label: null, identity: null, isDefault, status });
+  const listed = (extra: Partial<CloudMcpExtension> = {}): CloudMcpExtension => ({ id: server, kind: "mcp", owner: "user", repository: null, revision: 1,
+    config: { name: "service", auth: "oauth" }, secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-12-10T00:00:00.000Z",
+    oauth: { status: "connected" }, accounts: [account(first, true)], accountRepositories: [], ...extra });
+  const calls = () => mocks.request.mock.calls.map(([path, , input]) => [path, (input as { method: string }).method, (input as { body: unknown }).body]);
+  const base = `/v1/organizations/${organization}/extensions/${server}/mcp`;
+  beforeEach(() => {
+    vi.clearAllMocks(); mocks.account = "account-a"; mocks.generation = 1;
+    cloudMcpCache.clear();
+  });
+  it("adds an account and lists it on the cached server without another read", async () => {
+    const key = cloudMcpKey(organization);
+    cloudMcpCache.setData(key, [listed()]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) =>
+      schema.parse({ account: { ...account(second, false, "needs-auth"), label: "Personal" } }));
+    await expect(addCloudMcpAccount(key, server, "Personal")).resolves.toMatchObject({ id: second, label: "Personal" });
+    expect(calls()).toEqual([[`${base}/accounts`, "POST", { label: "Personal" }]]);
+    expect(cloudMcpCache.getSnapshot(key).data?.[0]?.accounts).toEqual([account(first, true), { ...account(second, false, "needs-auth"), label: "Personal" }]);
+  });
+  it("makes another account the Default and takes the server's status from it", async () => {
+    const key = cloudMcpKey(organization);
+    cloudMcpCache.setData(key, [listed({ accounts: [account(first, true), account(second, false, "needs-auth")] })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) =>
+      schema.parse({ accounts: [account(second, true, "needs-auth"), account(first, false)] }));
+    await updateCloudMcpAccount(key, server, second, { isDefault: true });
+    expect(calls()).toEqual([[`${base}/accounts/${second}`, "PATCH", { isDefault: true }]]);
+    expect(cloudMcpCache.getSnapshot(key).data?.[0]).toMatchObject({ oauth: { status: "needs-auth" }, accounts: [{ id: second, isDefault: true }, { id: first }] });
+  });
+  it("removes an account, returning its repositories to the Default, and signs one out on its own route", async () => {
+    const key = cloudMcpKey(organization);
+    cloudMcpCache.setData(key, [listed({ accounts: [account(first, true), account(second, false)], accountRepositories: [{ repository: "acme/app", accountId: second }] })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ accounts: [account(first, true)] }));
+    await removeCloudMcpAccount(key, server, second);
+    expect(cloudMcpCache.getSnapshot(key).data?.[0]).toMatchObject({ accounts: [{ id: first }], accountRepositories: [] });
+    await signOutCloudMcpAccount(key, server, first);
+    expect(calls()).toEqual([[`${base}/accounts/${second}`, "DELETE", {}], [`${base}/accounts/${first}/sign-in`, "DELETE", {}]]);
+  });
+  it("signs a chosen account in, and the Default without naming one", async () => {
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) =>
+      schema.parse({ attemptId: first, authorizationUrl: "https://auth.example.test/authorize", expiresAt: 1 }));
+    await startCloudMcpAuth(cloudMcpKey(organization), listed(), new AbortController().signal, second);
+    await startCloudMcpAuth(cloudMcpKey(organization), listed(), new AbortController().signal);
+    expect(calls().map(([, , body]) => (body as { accountId?: string }).accountId)).toEqual([second, undefined]);
+  });
+  it("drops a reply for another account", async () => {
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => { mocks.generation += 2; return schema.parse({ accounts: [] }); });
+    await expect(removeCloudMcpAccount(cloudMcpKey(organization), server, second)).rejects.toThrow("account changed");
   });
 });
 
@@ -275,6 +400,47 @@ describe("removing a Zeros server with Undo", () => {
     expect(mocks.request).toHaveBeenCalledWith(`/v1/organizations/${organization}/extensions/${server}/mcp/restore`, expect.anything(),
       expect.objectContaining({ method: "POST", body: {} }));
     expect([version(local), version(cloud)]).toEqual(before.map((value) => value + 1));
+  });
+
+  it("creates a server with Share's Used in in the same request, and reads both lists again", async () => {
+    reply({ extension: { ...listed, owner: "organization", revision: 1, usedIn: { excluded: ["acme/app"] } } });
+    const local = cloudMcpKey(organization), cloud = cloudMcpKey(organization, "cloud");
+    cloudMcpCache.setData(local, []); cloudMcpCache.setData(cloud, []);
+    const version = (key: string) => cloudMcpCache.getSnapshot(key).invalidationVersion;
+    const before = [version(local), version(cloud)];
+    const usedIn = { excluded: [{ repository: "acme/app", repositoryId: "42" }] };
+    await saveCloudMcp(cloud, { id: server, owner: "organization", repository: null, expectedRevision: null, config: { name: "service" }, usedIn });
+    expect(mocks.request).toHaveBeenCalledWith(`/v1/organizations/${organization}/extensions/${server}?githubPlacement=cloud`, expect.anything(),
+      expect.objectContaining({ method: "PUT", body: expect.objectContaining({ kind: "mcp", owner: "organization", repository: null, usedIn }) }));
+    expect([version(local), version(cloud)]).toEqual(before.map((value) => value + 1));
+  });
+
+  it("reads who removed a server on its own route, and lists who added one (migration 0322)", async () => {
+    reply({ removedAt: "2026-12-16T10:00:00.000Z", removedBy: { you: false, name: "Ravi" } });
+    await expect(readCloudMcpRemoval(cloudMcpKey(organization), server)).resolves.toEqual({ removedAt: "2026-12-16T10:00:00.000Z", removedBy: { you: false, name: "Ravi" } });
+    expect(mocks.request.mock.calls[0]![0]).toBe(`/v1/organizations/${organization}/extensions/${server}/mcp/removal`);
+    reply({ removedAt: "2026-12-16T10:00:00.000Z", removedBy: { name: "Ravi" } });
+    await expect(readCloudMcpRemoval(cloudMcpKey(organization), server)).rejects.toThrow();
+    // Older control planes send no author; newer ones send it with the date, or null when unknown.
+    reply({ extensions: [listed, { ...listed, createdAt: "2026-12-02T09:00:00.000Z", createdBy: { you: true, name: null } }, { ...listed, createdBy: null }] });
+    await expect(readCloudMcp(cloudMcpKey(organization))).resolves.toEqual([listed,
+      { ...listed, createdAt: "2026-12-02T09:00:00.000Z", createdBy: { you: true, name: null } }, { ...listed, createdBy: null }]);
+  });
+
+  it("lists the last check of each server (migration 0323), and ignores one it can't read", async () => {
+    const checkedAt = "2026-12-02T09:00:00.000Z";
+    reply({ extensions: [
+      { ...listed, lastCheck: { status: "connected", toolCount: 4, checkedAt } },
+      { ...listed, lastCheck: { status: "failed", failedStage: "transport", checkedAt } },
+      { ...listed, lastCheck: null },
+      { ...listed, lastCheck: { status: "asleep", checkedAt } },
+    ] });
+    await expect(readCloudMcp(cloudMcpKey(organization))).resolves.toEqual([
+      { ...listed, lastCheck: { status: "connected", toolCount: 4, checkedAt } },
+      { ...listed, lastCheck: { status: "failed", failedStage: "transport", checkedAt } },
+      { ...listed, lastCheck: null },
+      { ...listed, lastCheck: null },
+    ]);
   });
 
   it("refuses a reply for another server or account", async () => {

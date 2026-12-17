@@ -5006,6 +5006,7 @@ describe("WorkspaceService", () => {
     expect(svc.isWriteOp("gh.prMerge")).toBe(true);
     expect(svc.isWriteOp("gh.prComment")).toBe(true);
     expect(svc.isWriteOp("gh.prRerunFailed")).toBe(true);
+    expect(svc.isWriteOp("gh.prAutoMerge")).toBe(true);
     expect(svc.isWriteOp("gh.prGet")).toBe(false);
     expect(svc.isWriteOp("gh.authStatus")).toBe(false);
   });
@@ -5951,6 +5952,33 @@ describe("WorkspaceService", () => {
     },
   );
 
+  it("sends MCP labels only to the labeled inventory (D21)", async () => {
+    const entry = { id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 3, label: "Linear · Acme" };
+    svc.setSessionToolAccess({ list: vi.fn(), authenticate: vi.fn(),
+      inventory: vi.fn().mockResolvedValue({ state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [entry] }] }) });
+    vi.spyOn(svc, "resolveReadCwd").mockReturnValue("/fixture/a");
+    const query = { workspaceId: "a", sessionId: "session-a", agentId: "codex" };
+    expect(svc.isRemoteAllowed("tools.session.labeledInventory")).toBe(true);
+    expect(await svc.handle("tools.session.labeledInventory", query)).toMatchObject({ groups: [{ entries: [entry] }] });
+    const counted = await svc.handle("tools.session.countedInventory", query) as { groups: { entries: object[] }[] };
+    expect(counted.groups[0]!.entries[0]).toEqual({ id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 3 });
+  });
+
+  it("sends servers off for this repository only to the repository inventory (U6)", async () => {
+    const running = { id: "linear", name: "Linear", status: "connected", toolCount: 3, label: "Linear · Acme" };
+    const off = { id: "excluded:notion", name: "Notion", status: "excluded" };
+    svc.setSessionToolAccess({ list: vi.fn(), authenticate: vi.fn(),
+      inventory: vi.fn().mockResolvedValue({ state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [running, off] }] }) });
+    vi.spyOn(svc, "resolveReadCwd").mockReturnValue("/fixture/a");
+    const query = { workspaceId: "a", sessionId: "session-a", agentId: "codex" };
+    expect(svc.isRemoteAllowed("tools.session.repositoryInventory")).toBe(true);
+    expect(await svc.handle("tools.session.repositoryInventory", query)).toMatchObject({ groups: [{ entries: [running, off] }] });
+    for (const op of ["tools.session.labeledInventory", "tools.session.countedInventory", "tools.session.scopedInventory", "tools.session.inventory"]) {
+      const older = await svc.handle(op, query) as { groups: { entries: { id: string }[] }[] };
+      expect(older.groups[0]!.entries.map((entry) => entry.id)).toEqual(["linear"]);
+    }
+  });
+
   it("opts into grouped inventory while retaining the legacy list and removing remote authentication actions", async () => {
     const list = vi.fn().mockResolvedValue({ state: "ready", entries: [] });
     const inventory = vi.fn().mockResolvedValue({
@@ -6111,6 +6139,27 @@ describe("WorkspaceService", () => {
         value: "Bearer secret",
       },
     ]);
+  });
+
+  it("reads This computer's MCP start failures and logs on this Mac only", async () => {
+    const entries = [{ name: "playwright", failure: { at: "2026-12-16T10:00:00.000Z", detail: "The command exited with code 1.", lines: ["npm ERR! code ENOTFOUND"] } }];
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: true })).resolves.toEqual({ servers: [] });
+    svc.setMcpServerLogs(() => entries);
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: true })).resolves.toEqual({ servers: entries });
+    // A paired or cloud client never reads them: a server's output can name local paths.
+    await expect(svc.handle("mcp.serverLogs", {}, { remote: true, hostLocalResources: true })).rejects.toThrow();
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: false })).rejects.toThrow();
+  });
+
+  it("reads how organization and Myself servers run on this Mac only (U1)", async () => {
+    const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0";
+    const entries = [{ organizationId: one, id: one, state: "connected" as const, toolCount: 12 }];
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: true })).resolves.toEqual({ servers: [] });
+    svc.setMcpOrganizationStatus(() => entries);
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: true })).resolves.toEqual({ servers: entries });
+    // Only this Mac's runtime runs them; a paired or cloud client never reads it.
+    await expect(svc.handle("mcp.organizationStatus", {}, { remote: true, hostLocalResources: true })).rejects.toThrow();
+    await expect(svc.handle("mcp.organizationStatus", {}, { hostLocalResources: false })).rejects.toThrow();
   });
 
   it("validates MCP directories on the engine and defers user-wide relative folders", async () => {

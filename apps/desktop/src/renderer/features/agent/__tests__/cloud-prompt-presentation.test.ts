@@ -1,12 +1,13 @@
 import { expect, it } from "vitest";
 import { BLANK, useSessionsStore } from "../sessions-store";
-import { CLOUD_COMPUTER_WAIT_MS, cloudComputerWaitDue, cloudPromptView, cloudPromptSessionPatch, projectCloudPromptSession,
+import { CLOUD_COMPUTER_WAIT_MS, cloudComputerWaitDue, cloudPromptAccepted, cloudPromptView, cloudPromptSessionPatch, projectCloudPromptSession,
   cloudPromptTurnActivity } from "../cloud-prompt-presentation";
 import { withCloudTurnPresentation } from "../cloud-turn-presentation";
 import { emptyPromptJournal, type PromptJournalRecord } from "../cloud-prompt-channel";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { settledTurnFailurePresentation, turnFooterStatusLabel } from "../turn-footer";
 import { turnFailureForCard } from "../turn-failure";
+import { settledFirstPromptForTitle } from "../chat-title";
 const cwd = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 function journal(): PromptJournalRecord {
   const record = emptyPromptJournal({ backend: "https://api.example.test", accountId: "account", organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", chatId: "chat" });
@@ -232,4 +233,24 @@ it("waits on the cloud computer only while the running workspace has not begun i
   expect(at("queued", "waking").waitingSince).toBeUndefined();
   expect(cloudComputerWaitDue(1, 1 + CLOUD_COMPUTER_WAIT_MS - 1)).toBe(false);
   expect(cloudComputerWaitDue(1, 1 + CLOUD_COMPUTER_WAIT_MS)).toBe(true);
+});
+
+it("names a new cloud chat once the control plane accepts its first prompt, while the workspace still starts", () => {
+  const slot = { ...BLANK, cwd, agentId: "codex", status: "reconnecting" as const }, record = journal();
+  const candidate = () => {
+    const view = cloudPromptView(record, "provisioning");
+    const visible = projectCloudPromptSession({ ...slot, ...cloudPromptSessionPatch(slot, view) });
+    expect(visible.messages[0]).toMatchObject({ id: "one", queued: true });
+    return settledFirstPromptForTitle({ status: visible.status, messages: visible.messages,
+      accepted: id => cloudPromptAccepted(visible.cloudOutbox, id) });
+  };
+  // Saved on this Mac only: no receipt, no title yet.
+  expect(candidate()).toBeNull();
+  record.entries[0]!.receipt = { workspaceId: "22222222-2222-4222-8222-222222222222", chatId: "chat", userMessageId: "one",
+    sequence: "1", epoch: "1", acceptedAt: "2026-12-16T00:00:00.000Z", workspaceState: "creating" };
+  expect(candidate()).toEqual({ messageId: "one", prompt: "one" });
+  for (const state of ["failed", "cancelled", "interrupted"] as const) {
+    record.entries[0]!.state = state;
+    expect(cloudPromptAccepted(cloudPromptView(record, "provisioning"), "one")).toBe(false);
+  }
 });

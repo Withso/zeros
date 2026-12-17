@@ -9,7 +9,7 @@ import { mapCodexApprovalToPermission, mapCodexPermissionResponse,
   defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths } from "@zeros/protocol/agent-events";
 import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
 import { mapCodexUserInputToQuestion as mapUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "@zeros/protocol/agent-events";
-import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import { normalizeProviderError, providerErrorFailure } from "../shared/provider-error";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
@@ -145,6 +145,7 @@ import {
   scopeNativeMcpSurface,
 } from "./native-mcp";
 import { mcpWorkingDirectory } from "../../mcp-working-directory";
+import { configuredMcpServerUrl } from "../../mcp-registration";
 import { CodexAppServerTranslator } from "./app-server-translator";
 import { CodexThreadNotifications } from "./thread-notifications";
 import { listCodexSessions } from "./history";
@@ -175,6 +176,7 @@ import type { ThreadClosedNotification } from "./generated/v2/ThreadClosedNotifi
 import type { ThreadDeletedNotification } from "./generated/v2/ThreadDeletedNotification";
 import type { ThreadForkResponse } from "./generated/v2/ThreadForkResponse";
 import type { ThreadBackgroundTerminalsTerminateResponse } from "./generated/v2/ThreadBackgroundTerminalsTerminateResponse";
+import type { CommandExecutionOutputDeltaNotification } from "./generated/v2/CommandExecutionOutputDeltaNotification";
 import type { ThreadGoal } from "./generated/v2/ThreadGoal";
 import type { ThreadGoalGetResponse } from "./generated/v2/ThreadGoalGetResponse";
 import type { ThreadGoalSetResponse } from "./generated/v2/ThreadGoalSetResponse";
@@ -188,6 +190,7 @@ import {
   MAX_CODEX_BACKGROUND_THREADS,
   reconcileBackgroundTerminals,
 } from "./background-terminals";
+import { CodexCommandOutputTails } from "./background-output";
 import {
   mergeCodexRateLimitSnapshot,
   normalizeCodexQuota,
@@ -518,6 +521,8 @@ export interface CodexSession {
   backgroundTaskTargets: Map<string, { threadId: string; processId: string }>;
   /** Coalesces rapid repeated Stop gestures for one exact task. */
   backgroundStopOperations: Map<string, Promise<void>>;
+  /** Bounded newest output per command item, read by the output view. */
+  commandOutputTails: CodexCommandOutputTails;
   backgroundWaiting: boolean;
   /** Latest-wins invalidation for overlapping list/terminate refreshes. */
   backgroundRefreshEpoch: number;
@@ -1640,11 +1645,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const runReview = async () => {
         const chatModel = model ?? session.threadModel ?? null;
         const configured = session.env?.ZEROS_REVIEW_MODEL?.trim();
-        const reviewModel = configured && !configured.startsWith("claude-") ? configured : chatModel;
+        const own = !!configured && !configured.startsWith("claude-");
+        const reviewModel = own ? configured : chatModel;
         const settings = { threadId: session.threadId, model: chatModel, effort: effort ?? null, serviceTier: fastTier };
-        await session.runtime.requestTyped("thread/settings/update", {
-          ...settings, model: reviewModel, serviceTier: reviewModel === chatModel ? fastTier : null,
-        });
+        // The repository's review effort and Fast ride with its review model; unset, the chat's apply.
+        const reviewEffort = own ? mapCodexEffortFromEnv(session.env?.ZEROS_REVIEW_EFFORT) : undefined;
+        const reviewFast = own && session.env?.ZEROS_REVIEW_FAST === "1"
+          ? serviceTierForSpeed(codexSpeedFromEnv("1", undefined),
+            session.modelState.models?.find(entry => entry.value === reviewModel)?.speedTiers)
+          : null;
+        const reviewSettings = {
+          ...settings, model: reviewModel, effort: reviewEffort ?? settings.effort,
+          serviceTier: reviewFast ?? (reviewModel === chatModel ? fastTier : null),
+        };
+        await session.runtime.requestTyped("thread/settings/update", reviewSettings);
         if (model) session.threadModel = model;
         try {
           return await session.runtime.runReview(
@@ -1652,7 +1666,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
             turnOptions,
           );
         } finally {
-          if (reviewModel !== chatModel) await session.runtime.requestTyped("thread/settings/update", settings);
+          if (reviewModel !== chatModel || reviewSettings.effort !== settings.effort || reviewSettings.serviceTier !== settings.serviceTier)
+            await session.runtime.requestTyped("thread/settings/update", settings);
         }
       };
       let result = await (nativeWorkingTreeReview ? runReview() : runTurn());
@@ -2011,6 +2026,55 @@ export class CodexAppServerAdapter implements AgentAdapter {
         session.backgroundStopOperations.delete(opts.taskId);
       }
     }
+  }
+
+  /** Read the newest output of one Codex background terminal. The app-server
+   * has no output read, so this is the bounded tail the adapter kept from the
+   * command's output deltas. Ended tasks stay readable for one last read. */
+  async readBackgroundTaskOutput(opts: {
+    sessionId: string;
+    taskId: string;
+  }): Promise<BackgroundTaskOutput> {
+    const tail = this.sessions
+      .get(opts.sessionId)
+      ?.commandOutputTails.read(opts.taskId);
+    if (!tail) {
+      throw new AgentFailureError({
+        kind: "protocol-error",
+        message: "This task's output is no longer available.",
+        stage: "readBackgroundTaskOutput",
+        agentId: AGENT_ID,
+      });
+    }
+    return { taskId: opts.taskId, ...tail };
+  }
+
+  /** Keep the tail of a command item owned by this session's threads. The
+   * translator drops deltas once the item completes; a detached terminal keeps
+   * writing after that, so this reads the raw notification. */
+  private recordCommandOutput(
+    runtime: CodexAppServerHandle,
+    notifications: CodexThreadNotifications,
+    zerosSessionId: string,
+    params: unknown,
+  ): void {
+    const p = params as Partial<CommandExecutionOutputDeltaNotification> | null;
+    if (
+      typeof p?.threadId !== "string" ||
+      typeof p.itemId !== "string" ||
+      typeof p.delta !== "string"
+    ) {
+      return;
+    }
+    const session = this.sessions.get(zerosSessionId);
+    if (!session || session.runtime !== runtime) return;
+    if (
+      !notifications.hasThread(p.threadId) &&
+      !session.backgroundThreadIds.has(p.threadId)
+    ) {
+      return;
+    }
+    session.commandOutputTails.append(p.threadId, p.itemId, p.delta);
   }
 
   /** Change a live session's model without rebuilding it. runTurn reads
@@ -2941,6 +3005,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       backgroundTasks: new Map(),
       backgroundTaskTargets: new Map(),
       backgroundStopOperations: new Map(),
+      commandOutputTails: new CodexCommandOutputTails(),
       backgroundWaiting: false,
       backgroundRefreshEpoch: 0,
       backgroundPollTimer: null,
@@ -3569,6 +3634,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
               threadId,
               processId: terminal.processId,
             });
+            session.commandOutputTails.route(taskId, threadId, terminal.itemId);
           }
           if (nextTasks.size >= MAX_CODEX_BACKGROUND_TERMINALS) break;
         }
@@ -3933,6 +3999,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const canonical = mapCodexQuestionToCanonical(
       session.zerosSessionId,
       request,
+      session.boot.mcpServers ?? this.ctx.mcpServers,
     );
     const translator = session.notifications.forThread(
       typeof request.params.threadId === "string" ? request.params.threadId : session.threadId,
@@ -4100,6 +4167,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       runtime.onNotification(m, (params) => {
         if (FIRST_OUTPUT_METHODS.has(m) && (params as { threadId?: string }).threadId === owner.threadId) {
           this.reportFirstOutput(owner.zerosSessionId);
+        }
+        if (m === "item/commandExecution/outputDelta") {
+          this.recordCommandOutput(runtime, notifications, owner.zerosSessionId, params);
         }
         notifications.handle(m, params);
       });
@@ -4610,6 +4680,8 @@ function mimeToExt(mime: string | undefined): string {
 export function mapCodexQuestionToCanonical(
   sessionId: string,
   request: CodexUserInputRequest,
+  /** This chat's registered servers: the asking server's site comes from here. */
+  mcpServers?: readonly McpServerRegistration[],
 ): QuestionRequest {
   if (request.method === "mcpServer/elicitation/request") {
     const params = request.params as McpElicitationRequestLike;
@@ -4624,6 +4696,12 @@ export function mapCodexQuestionToCanonical(
       request: params,
       expiresAt:
         request.expiresAt ?? Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
+      // Look the name up among the servers Codex was given, under the
+      // names it gave them (codexMcpServers), as Codex reports them.
+      serverUrl: configuredMcpServerUrl(
+        mcpServers ? codexMcpServers(mcpServers).servers : undefined,
+        typeof params.serverName === "string" ? params.serverName : undefined,
+      ),
     });
   }
   return mapUserInputToQuestion(

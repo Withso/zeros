@@ -111,10 +111,12 @@ import { PrPill } from "../../shell/pr/pr-pill";
 import { usePrIslandKind } from "../../shell/pr/pr-island-state-store";
 import { usePrMergeDenied } from "../../platform/pr-merge-access";
 import { mergeFailureToast } from "../../shell/pr/merge-failure-toast";
+import { noticeBranchDeletion } from "../../shell/pr/branch-deletion-notice";
 import { mergeButtonTooltip, usePrMergeMethods } from "../../platform/pr-merge-method";
 import { allChecksHoldReason, getWaitForAllChecks } from "../settings/wait-for-all-checks";
 import { workspacePrTone } from "../../shell/workspace-glyph";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
+import { DashboardOrganizationLine } from "./dashboard-organization-line";
 import {
   DashboardList,
   DashboardListRow,
@@ -498,6 +500,7 @@ export function DashboardPage() {
           </span>
         )}
         <DashboardViewToggle view={preferences.view} />
+        <DashboardOrganizationLine organization={activeOrganization} active={active} />
       </div>
       <DashboardToolbar
         key={owner}
@@ -1102,12 +1105,13 @@ function DashboardCard({
         const hold = allChecksHoldReason(await ghPrChecks({ workspaceId: prTarget, prNumber: w.prNumber }));
         if (hold) throw new Error(hold);
       }
-      await ghPrMergeDefault({
+      const merged = await ghPrMergeDefault({
         workspaceId: prTarget,
         prNumber: w.prNumber,
       });
       notifyWorkspacesChanged(w.repoSlug);
       toast.success(`Merged "${row.title}"`);
+      noticeBranchDeletion(merged);
     } catch (err) {
       mergeFailureToast("Couldn't merge PR", err, w.prUrl, (error) => error instanceof Error ? error.message : String(error));
     } finally {

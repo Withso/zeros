@@ -21,6 +21,14 @@ describe("private MCP host control", () => {
     await expect(auth).rejects.toThrow("MCP request could not complete.");
     control.close();
   });
+  it("passes on the servers the person's choices left out (U6)", async () => {
+    const { control, reply } = setup();
+    const omitted = [{ id: admission.runtimeId, name: "Notion", reason: "excluded" }];
+    const resolved = control.resolve(admission);
+    reply(0, { accountId: "one", servers: [], omitted });
+    await expect(resolved).resolves.toEqual({ accountId: "one", servers: [], omitted });
+    control.close();
+  });
   it("cancels all requests on account change and ignores late responses", async () => {
     const { control, reply } = setup();
     const old = control.resolve(admission);

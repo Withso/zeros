@@ -23,7 +23,6 @@ import {
   Play,
   Plus,
   Settings,
-  SlidersHorizontal,
   Sparkles,
   SquareArrowOutUpRight,
   Sun,
@@ -44,6 +43,7 @@ import {
 } from "../shared/ui/primitives/command";
 import { cn } from "../shared/ui/cn";
 import { ArchiveIcon } from "../shared/ui/archive-icon";
+import { CustomizeIcon } from "../shared/ui/customize-icon";
 import { MatchedText } from "../shared/ui/matched-text";
 import { labelMatchIndexes } from "../shared/lib/name-match";
 import { OpenAppIcon } from "../features/agent/open-app-icon";
@@ -68,7 +68,7 @@ import {
 } from "./command-palette-model";
 import { resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
 
-const ICONS: Record<PaletteIcon, LucideIcon> = {
+const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon> = {
   workspace: Folder,
   cloud: Cloud,
   chat: MessageCircle,
@@ -86,7 +86,7 @@ const ICONS: Record<PaletteIcon, LucideIcon> = {
   changes: GitCompareArrows,
   review: GitPullRequest,
   copy: Copy,
-  customize: SlidersHorizontal,
+  customize: CustomizeIcon,
   sun: Sun,
   moon: Moon,
   system: Monitor,

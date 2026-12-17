@@ -481,6 +481,16 @@ export function mcpGatewayStatusKey(bridge: object, execution = "local:sidecar",
 }
 
 /** The composed (every layer) MCP server list, per exact engine connection. */
+/** This computer's MCP start failures and logs, for one engine connection. */
+export const mcpServerLogsCache = new KeyedAsyncCache<import("../platform/bridge/workspace-bridge").McpServerLogWire[]>(4);
+export function mcpServerLogsKey(bridge: object, execution = "local:sidecar"): string {
+  return `${mcpGatewayStatusKey(bridge, execution)}:logs`;
+}
+/** This Mac's runtime state of Myself and organization servers (U1, `mcp.organizationStatus`). */
+export const mcpOrganizationStatusCache = new KeyedAsyncCache<import("../platform/bridge/workspace-bridge").McpOrganizationStatusWire[]>(4);
+export function mcpOrganizationStatusKey(bridge: object, execution = "local:sidecar"): string {
+  return `${mcpGatewayStatusKey(bridge, execution)}:organization`;
+}
 export const mcpComposedCache = new KeyedAsyncCache<import("../platform/bridge/workspace-bridge").ComposedMcpServerWire[]>(16);
 export function mcpComposedKey(bridge: object, execution = "local:sidecar"): string {
   return `${mcpGatewayStatusKey(bridge, execution)}:composed`;

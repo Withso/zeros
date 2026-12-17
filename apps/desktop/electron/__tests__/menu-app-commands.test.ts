@@ -1,11 +1,18 @@
 import type { MenuItemConstructorOptions } from "electron";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readPersistedAppZoom } from "../app-zoom";
 
 const mocks = vi.hoisted(() => ({
   buildFromTemplate: vi.fn((items: MenuItemConstructorOptions[]) => items),
   emitEvent: vi.fn(),
+  contents: { zoom: 1, getZoomFactor: () => mocks.contents.zoom, setZoomFactor: vi.fn() },
+  userData: "",
 }));
 vi.mock("electron", () => ({
+  app: { getPath: () => mocks.userData },
   BrowserWindow: class {},
   dialog: {},
   Menu: { buildFromTemplate: mocks.buildFromTemplate, setApplicationMenu: vi.fn() },
@@ -14,7 +21,7 @@ vi.mock("../../src/engine/runtime", () => ({ channel: () => "stable" }));
 vi.mock("../runtime-mode", () => ({ IS_DEV: false, IS_LOCAL_DEVELOPMENT: false }));
 vi.mock("../devtools", () => ({ devToolsAccelerator: () => "Alt+CmdOrCtrl+I", toggleDevTools: vi.fn() }));
 vi.mock("../edit-history", () => ({ editHistoryItem: () => ({}) }));
-vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent, getMainWindow: vi.fn() }));
+vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent, getMainWindow: () => ({ webContents: mocks.contents }) }));
 vi.mock("../updater", () => ({
   getUpdaterStatus: () => ({ kind: "idle" }),
   installStagedUpdate: vi.fn(),
@@ -63,5 +70,23 @@ describe("app menu commands", () => {
     // macOS ignores registerAccelerator; the renderer applies its own text-field rule there.
     expect(items[0].registerAccelerator).toBe(false);
     expect(items[1].registerAccelerator).toBe(false);
+  });
+
+  it("zooms the app window from the View menu and keeps the zoom for the next launch", async () => {
+    mocks.userData = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-menu-zoom-"));
+    try {
+      const items = await submenu("View");
+      const item = (label: string) => items.find((entry) => entry.label === label);
+      expect(["Actual Size", "Zoom In", "Zoom Out"].map((label) => item(label)?.accelerator))
+        .toEqual(["CmdOrCtrl+0", "CmdOrCtrl+=", "CmdOrCtrl+-"]);
+      click(item("Zoom In"), true);
+      expect(mocks.contents.setZoomFactor).toHaveBeenLastCalledWith(1.1);
+      expect(readPersistedAppZoom(mocks.userData)).toBe(1.1);
+      mocks.contents.zoom = 0.8;
+      click(item("Zoom Out"), false);
+      expect(mocks.contents.setZoomFactor).toHaveBeenLastCalledWith(0.8);
+    } finally {
+      fs.rmSync(mocks.userData, { recursive: true, force: true });
+    }
   });
 });

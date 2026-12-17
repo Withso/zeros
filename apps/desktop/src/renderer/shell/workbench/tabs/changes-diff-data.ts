@@ -15,6 +15,7 @@ import {
   type WorkspaceFileDiffQuery,
 } from "../../workspace-file-data-cache";
 import type { ChangedFile } from "./changes-parse";
+import { isChangesImage, loadChangesImages, type ChangesImages } from "./changes-image-diff";
 import { hashString } from "./use-viewed-files";
 
 export interface ChangesDiffData {
@@ -30,6 +31,13 @@ export interface ChangesDiffData {
   conflictFile?: FileContents;
   /** People cannot write it here (a cloud Design path), so no accept rows. */
   conflictReadOnly?: boolean;
+  /** A changed image's pictures, shown instead of a diff. */
+  images?: ChangesImages;
+}
+
+/** An image card shows its pictures rather than "Binary file changed". */
+export function showsChangesImages(file: ChangedFile): boolean {
+  return isChangesImage(file.path) && file.status !== "conflicted" && (file.binary || !file.patch);
 }
 
 const MAX_PLACEHOLDER_FILES = 4096;
@@ -142,6 +150,7 @@ export function completeChangesDiff(
 }
 
 export function initialChangesDiff(file: ChangedFile): ChangesDiffData {
+  if (showsChangesImages(file)) return { loading: true };
   if (file.binary) return { message: "Binary file changed" };
   if (!file.patch) return { loading: true };
   try {
@@ -161,6 +170,17 @@ export function initialChangesDiff(file: ChangedFile): ChangesDiffData {
   } catch {
     return { message: "Unable to parse this diff" };
   }
+}
+
+/** With Hide whitespace on, each card reads its own whitespace-blind patch
+ * instead of drawing the list's. The hash stays the list patch's, so Viewed
+ * marks and retained cards still follow the file's real content. */
+export function withoutListPatches(files: readonly ChangedFile[]): ChangedFile[] {
+  return files.map((file) =>
+    file.patch && !file.binary && file.status !== "conflicted"
+      ? { ...file, hash: file.hash ?? hashString(file.patch), patch: "" }
+      : file,
+  );
 }
 
 /** A card that arrived without a list patch draws from its own -U3 patch, as
@@ -305,6 +325,10 @@ export function loadChangesDiffData(
     key,
     () =>
       bounded(async () => {
+        if (showsChangesImages(file)) {
+          const patch = file.patch || (file.status === "untracked" ? "" : await loadWorkspaceFileDiff(query, { maxAgeMs: 15_000 }));
+          return { images: await loadChangesImages(cwd, file, query, patch) };
+        }
         if (file.binary) return { message: "Binary file changed" };
         if (file.status === "conflicted") {
           const result = await loadWorkspaceFileRead(
@@ -380,7 +404,7 @@ export function loadChangesDiffData(
             return { message: "This file is too large to display." };
           return { message: "Binary file changed" };
         }
-        return { message: "No textual changes" };
+        return { message: query.ignoreWhitespace ? "Only whitespace changed" : "No textual changes" };
       }),
     { maxAgeMs: 15_000 },
   );

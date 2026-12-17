@@ -488,6 +488,13 @@ jobs:
           VITEST_PART: ${{ matrix.part }}
         run: bash scripts/ci/with-userns.sh pnpm test:git --shard="${VITEST_PART}/4"
 
+      - name: Verify Noise sources and independent peer
+        if: matrix.part == 1
+        run: |
+          if ! git diff --quiet origin/main HEAD -- packages/protocol/src/crypto packages/protocol/src/relay scripts/noise scripts/ci/relay-noise.sh pnpm-lock.yaml; then
+            bash scripts/ci/relay-noise.sh
+          fi
+
       - name: Real OpenSSH loopback carrier (remote hosts)
         # Provisions a disposable loopback sshd and runs the SSH carrier's real
         # OpenSSH scenarios, failing (never skipping) when they can't run.

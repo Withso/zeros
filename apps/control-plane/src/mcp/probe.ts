@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { HttpError } from "../authz.js";
-import { materializeMcp } from "./model.js";
+import { materializeMcp, McpDraftSchema } from "./model.js";
 import { safeMcpFetch, withMcpSignal } from "./safe-fetch.js";
 import type { McpStore } from "./store.js";
 import type { McpOAuth } from "./oauth.js";
@@ -14,12 +14,24 @@ export interface ProbeResult {
   toolCount?: number;
   /** Complete upstream names, including disabled tools; absent until discovery succeeds. */
   tools?: string[];
+  /** The names in `tools` the server marks read-only (`readOnlyHint`), for Customize's groups. */
+  readOnlyTools?: string[];
   message?: string;
 }
 /** Only the native runtime may execute an unsaved command. The control plane
- * validates and verifies remote MCP with real protocol requests, then closes. */
+ * validates and verifies remote MCP with real protocol requests, then closes.
+ * A check of a saved server's definition is kept as its last check, which the
+ * list shows (McpStore.recordCheck); recording never changes the answer. */
 export async function probeMcp(store: McpStore, oauth: McpOAuth, org: string, user: string, raw: unknown,
   signal?: AbortSignal, fetchImpl: FetchLike = safeMcpFetch): Promise<ProbeResult> {
+  const result = await checkMcp(store, oauth, org, user, raw, signal, fetchImpl);
+  const input = McpDraftSchema.safeParse(raw);
+  if (input.success) await store.recordCheck(org, user, input.data, result).catch(() => console.warn("[mcp] connection check not recorded"));
+  return result;
+}
+
+async function checkMcp(store: McpStore, oauth: McpOAuth, org: string, user: string, raw: unknown,
+  signal: AbortSignal | undefined, fetchImpl: FetchLike): Promise<ProbeResult> {
   const stages: ProbeResult["stages"] = [];
   const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20_000); timeout.unref();
   const abort = () => controller.abort();
@@ -56,14 +68,17 @@ export async function probeMcp(store: McpStore, oauth: McpOAuth, org: string, us
     await client.connect(transport as Transport, { signal: controller.signal, timeout: 20_000 });
     initialized = true; stages.push({ stage: "initialize", status: "passed" });
     let toolCount = 0;
-    const tools = new Set<string>();
+    const tools = new Set<string>(), readOnly = new Set<string>();
     if (client.getServerCapabilities()?.tools) {
       let cursor: string | undefined;
       for (let page = 0; page < 10; page++) {
         const result = await client.listTools(cursor ? { cursor } : {}, { signal: controller.signal, timeout: 20_000 });
         toolCount += result.tools.length;
         if (toolCount > 1024) throw new Error("MCP tools limit exceeded");
-        for (const tool of result.tools) tools.add(tool.name);
+        for (const tool of result.tools) {
+          tools.add(tool.name);
+          if (tool.annotations?.readOnlyHint === true) readOnly.add(tool.name);
+        }
         cursor = result.nextCursor;
         if (!cursor) break;
         if (page === 9) throw new Error("MCP tools page limit exceeded");
@@ -71,7 +86,7 @@ export async function probeMcp(store: McpStore, oauth: McpOAuth, org: string, us
     }
     stages.push({ stage: "tools", status: "passed" });
     await withMcpSignal(store.requireMember(org, user), controller.signal);
-    return { status: "connected", stages, toolCount, tools: [...tools] };
+    return { status: "connected", stages, toolCount, tools: [...tools], ...(readOnly.size ? { readOnlyTools: [...readOnly] } : {}) };
   } catch (error) {
     if (error instanceof HttpError && ([401,403,404].includes(error.status) || !stages.length)) throw error;
     const needsAuth = unauthorized || (error instanceof HttpError && error.code === "mcp_auth_required");

@@ -1,7 +1,10 @@
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
+import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
+import { McpServerRoutes } from "./agents/gateway/server-routes";
+import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
@@ -12,6 +15,8 @@ import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
+import { allowStoredMcpTool, purgeExpiredMcpServers, recordStoredMcpCheck } from "./settings/mcp-local-saves";
+import { McpGatewayCallers } from "./agents/gateway/callers";
 import { probeMcpServer } from "./agents/gateway/probe";
 import { claudeOrganizationStartupCode } from "@zeros/protocol/claude-startup-notice";
 import { conversationModePort } from "./design/conversation-mode";
@@ -56,6 +61,7 @@ import {
   repoLocalSettingsPath,
   repoSettingsPath,
   seedUserSettingsFromLegacyRoot,
+  userSettingsPath,
 } from "./settings/files";
 import { startSettingsWatcher, type SettingsWatcher } from "./settings/watch";
 import {
@@ -64,7 +70,7 @@ import {
   type SettingsLayerRef,
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
-import { onSettingsNoticesChanged, recordMcpKeysMoved } from "./settings/notices";
+import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
 import { onWorktreeContentChange, startGitWatcher, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
@@ -137,7 +143,7 @@ import {
   LocalOrchestrationServer,
 } from "./local-orchestration/server";
 import { LocalOrchestrationService } from "./local-orchestration/service";
-import { localCliSkillFile } from "./local-orchestration/skill";
+import { deliveredLocalCliSkillFile } from "./agents/zeros-skills";
 import {
   acquireZerosBrowserToolSession,
   browserRouteForWorkspace,
@@ -245,6 +251,7 @@ import { buildPtyEnv } from "./pty/shell-setup";
 import { setWorkspaceLinkResolver } from "./env/workspace-identity";
 import { resolveMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./agents/mcp-registry";
 import { McpServerStartError } from "./agents/mcp-registration";
+import { noteMcpToolFailure } from "./agents/mcp-chat-notices";
 import {
   CONFIG_ROOT_ENV_VARS,
   stripEngineAuthorityEnv,
@@ -823,7 +830,17 @@ export class ZerosEngine {
   /** The local MCP gateway (auth:"oauth" backends fronted on localhost). Lazily
    *  started when the user-level settings declare a gateway-managed server. */
   private mcpGateway: McpGateway | null = null;
-  private readonly scopedMcpGateways = new ScopedMcpGateways(() => this.ensureMcpVault(), () => this.mcpClientOrigin(), () => this.ensureMcpCallback());
+  /** Per-chat gateway capabilities and the Ask approver, shared by every gateway. */
+  private readonly mcpCallers = new McpGatewayCallers();
+  private readonly mcpGatewayOptions = () => ({
+    callers: this.mcpCallers,
+    saveAlwaysAllow: async (backend: GatewayBackend, tool: string) => {
+      if (!backend.storeId || !allowStoredMcpTool(backend.storeId, tool)) return;
+      this.loadMcpRegistry();
+      this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"] }));
+    },
+  });
+  private readonly scopedMcpGateways = new ScopedMcpGateways(() => this.ensureMcpVault(), () => this.mcpClientOrigin(), () => this.ensureMcpCallback(), this.mcpGatewayOptions);
   private mcpCallback?: McpOAuthCallback;
   private ensureMcpCallback(): McpOAuthCallback { return this.mcpCallback ??= new McpOAuthCallback(this.port + ENGINE_PORT_SPAN + 1); }
   private readonly mcpHost = new McpHostControl(line => {
@@ -847,6 +864,7 @@ export class ZerosEngine {
       return { url: gateway.url, authorization: gateway.authorization };
     },
     removeGateway: key => this.scopedMcpGateways.remove(key),
+    statuses: key => this.scopedMcpGateways.statuses(key),
   });
   private readonly vaultConfirmation = new McpVaultConfirmation(line => {
     const fd = Number(process.env.ZEROS_CONTROL_FD);
@@ -855,6 +873,11 @@ export class ZerosEngine {
   });
   private vaultTransactionCount = 0;
   private readonly launchedMcp: LaunchedMcpServers;
+  /** Start failures and masked output of This computer's MCP servers, for Customize. */
+  private readonly mcpServerLogs = new McpServerLogs(path.join(zerosDataDir(), "logs", "mcp"));
+  /** Task 9 per-server gateway routes; listens only once a chat is routed.
+   *  Command servers start inside the same execution boundary as listen_url ones. */
+  private readonly mcpServerRoutes: McpServerRoutes;
   private readonly mcpProbes = new Map<string, AbortController>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
@@ -1112,7 +1135,9 @@ export class ZerosEngine {
     const repoTaskBoundaryFactory = createRepoTaskBoundaryFactory(
       this.executionBoundary,
     );
-    this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory);
+    this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory, this.mcpServerLogs);
+    // Command servers' output and start failures reach Customize like launched ones'.
+    this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory), logs: this.mcpServerLogs });
     configureSettingsOwnerLookup(getLocalWorkspaceOwnerForPath);
     // Workspace overrides are keyed by workspace id, so archive, restore and moves keep them.
     configureWorkspaceSettingsKeyLookup((checkout) => {
@@ -1249,6 +1274,11 @@ export class ZerosEngine {
       await this.gatewayReloadChain;
       return this.mcpGateway;
     });
+    // A Local chat's Retry reaches the server on whichever gateway fronts it (C5).
+    this.workspace.setMcpGateways(async () => {
+      await this.gatewayReloadChain;
+      return [...(this.mcpGateway ? [this.mcpGateway] : []), ...await this.scopedMcpGateways.gateways()];
+    });
     this.workspace.setMcpCommit(async (server, changes, root, write, previous, settingsLocked) => {
       this.vaultTransactionCount++;
       if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
@@ -1274,8 +1304,14 @@ export class ZerosEngine {
       if (this.mcpProbes.size >= 4) throw new Error("Wait for the current connection checks to finish.");
       const secrets = mcpSaveInputSchema.shape.secrets.parse(changes) ?? {};
       const abort = new AbortController(); this.mcpProbes.set(id, abort);
-      try { return await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal); }
-      finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
+      try {
+        const result = await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal);
+        // A saved server's check outlives a restart (zeros.db); a cancelled one is no answer.
+        if (!abort.signal.aborted) {
+          try { recordStoredMcpCheck(server, secrets, root, result); } catch (error) { console.warn("[mcp] could not keep a connection check", error); }
+        }
+        return result;
+      } finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
     });
     this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({
@@ -1297,6 +1333,8 @@ export class ZerosEngine {
       return Promise.resolve(null);
     });
     this.workspace.setGatewayErrorAccessor(() => this.gatewayError);
+    this.workspace.setMcpServerLogs(() => this.mcpServerLogs.list());
+    this.workspace.setMcpOrganizationStatus(() => this.organizationMcp.statuses());
     this.workspace.setGatewayHeaderSecretSetter((url, name, value) =>
       this.setMcpHeaderSecret(url, name, value),
     );
@@ -2276,11 +2314,17 @@ export class ZerosEngine {
     };
 
     this.agents = new AgentGateway(backendOpts);
+    this.agents.setMcpCallers(this.mcpCallers);
     this.agents.setMcpLauncher((servers, cwd, env, workspaceId, signal) => {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
     });
-    this.agents.setOrganizationMcpResolver((id, env, signal, local) => this.organizationMcp.resolve(id, env, signal, local));
+    this.agents.setMcpStartReporter(({ started, unavailable }) => {
+      this.mcpServerLogs.started(started);
+      for (const server of unavailable) this.mcpServerLogs.recordFailure(server.name, server.detail);
+    });
+    this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
+    this.agents.setMcpServerRoutes(this.mcpServerRoutes);
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
@@ -2353,6 +2397,7 @@ export class ZerosEngine {
         callback: this.ensureMcpCallback(),
         vault: this.ensureMcpVault(),
         clientMetadataOrigin: this.mcpClientOrigin(),
+        ...this.mcpGatewayOptions(),
       });
       this.startingMcpGateway = gw;
       try {
@@ -2484,15 +2529,28 @@ export class ZerosEngine {
       // Told once: the import commits once, and only that run reports these. Names only, never folders or values.
       for (const notice of report.repositoryNotices)
         console.log(`[Zeros] MCP servers a worktree set for itself now apply to its whole repository: ${notice.servers.join(", ")}`);
-      // D68: the keys stay typed in the person's file, which Zeros never edits; tell them once that they may delete them.
-      const movedFrom = report.movedKeyFiles[0];
-      if (movedFrom) {
-        try { recordMcpKeysMoved(movedFrom); }
-        catch (error) { console.warn("[Zeros] could not record the MCP keys notice:", error instanceof Error ? error.message : String(error)); }
-      }
+      // D11, D68, D60: one notice each, shown once in a window (servers moved, keys moved, worktree choices).
+      recordMcpImportNotices(report, userSettingsPath());
       if (report.vaultRecopyFailed) console.warn("[Zeros] MCP import: a sign-in refreshed during the import could not be saved to its account; sign in again if asked.");
     } catch (error) {
       console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** D50: delete This computer servers removed more than MCP_RESTORE_WINDOW_MS
+   *  ago, with their saved keys and sign-ins, once the host's vault has arrived
+   *  (deleting earlier would persist over it). A failure is retried next start. */
+  private async purgeRemovedMcpServers(): Promise<void> {
+    try {
+      await this.mcpVaultSeeded;
+      const purged = await purgeExpiredMcpServers({
+        vault: () => this.ensureMcpVault(),
+        persist: (snapshot) => this.vaultConfirmation.persist(snapshot),
+        holdVaultPersist: () => this.holdMcpVaultPersist(),
+      });
+      if (purged.length) console.log(`[Zeros] Deleted ${purged.length} removed MCP server(s) past the 30-day restore window, with their saved keys.`);
+    } catch (error) {
+      console.warn("[Zeros] Could not delete removed MCP servers past the restore window; will retry next start:", error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -2951,7 +3009,7 @@ export class ZerosEngine {
     this.mcpGatewayRetired = false;
     this.gatewayReloadChain = this.gatewayReloadChain.then(() => this.startGateway());
     // Off the reload chain: the import may wait for the host's vault seed.
-    void this.importMcpServersOnce();
+    void this.importMcpServersOnce().then(() => this.purgeRemovedMcpServers());
 
     // 4. Start the retired selector-index watcher only with that subsystem.
     if (LEGACY_DESIGN_SELECTOR_INDEX_ENABLED) {
@@ -3223,6 +3281,7 @@ export class ZerosEngine {
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
     this.vaultConfirmation.close();
+    await settle(() => this.mcpServerRoutes.stop());
     await settle(() => this.launchedMcp.stop());
     await settle(() => this.organizationMcp.reset());
     for (const abort of this.mcpProbes.values()) abort.abort();
@@ -5764,6 +5823,27 @@ export class ZerosEngine {
           );
           return;
         }
+        case "AGENT_BACKGROUND_TASK_OUTPUT": {
+          if (this.remoteMayNotActOnSession(msg.sessionId, client, false)) {
+            this.refuseSessionAccess(msg.id, msg.agentId, client);
+            return;
+          }
+          const result = await this.agents.readBackgroundTaskOutput(
+            msg.agentId,
+            msg.sessionId,
+            msg.taskId,
+          );
+          client.send(
+            createMessage({
+              type: "WORKSPACE_RESPONSE",
+              source: "engine",
+              requestId: msg.id,
+              op: "AGENT_BACKGROUND_TASK_OUTPUT",
+              result,
+            }),
+          );
+          return;
+        }
         case "AGENT_STEER": {
           if (this.remoteMayNotActOnSession(msg.sessionId, client, true)) {
             this.refuseSessionAccess(msg.id, msg.agentId, client);
@@ -7745,6 +7825,9 @@ export class ZerosEngine {
       this.sessionMessages.set(sessionId, next);
       const changed = next.filter((m) => !prevSet.has(m));
       if (changed.length === 0) return;
+      // Recorded before the renderer can ask: it lists the chat's notices
+      // when it sees this failed row.
+      for (const m of changed) if (m.kind === "tool" && m.status === "failed") noteMcpToolFailure(chatId, m);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,
@@ -9031,7 +9114,7 @@ export class ZerosEngine {
     });
     const registry = new LocalCapabilityRegistry();
     const service = new LocalOrchestrationService(ports, {
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
       isKnownAgent: (agentId) =>
         agentId in LOCAL_AGENT_NAMES || this.localAgentNames().has(agentId),
     });
@@ -9057,7 +9140,7 @@ export class ZerosEngine {
       server,
       dropbox,
       binDir: () => this.localCliBinDir,
-      skillFile: () => localCliSkillFile(),
+      skillFile: () => deliveredLocalCliSkillFile(),
     });
     return { ports, registry, service, server, dropbox, admissions };
   }

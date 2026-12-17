@@ -46,7 +46,7 @@ import {
 } from "./suggestion";
 import { ComposerSuggestionPopup } from "./suggestion-popup";
 import { ComposerEditorProvider } from "./composer-editor-context";
-import { serializeComposer, type ComposerSerialized } from "./serialize";
+import { serializeComposer, serializeComposerDocument, type ComposerSerialized } from "./serialize";
 import { filesToAttachments, textFileAttachment } from "./attachment-io";
 import { registerAttachmentSourceOwner } from "../attachment-source-retention";
 import { classifyComposerPaste, longPasteToAttachment } from "./long-paste";
@@ -207,6 +207,9 @@ export interface ComposerEditorApi {
   isEmpty: boolean;
   /** Snapshot the editor for submit / draft. Null before the editor mounts. */
   serialize: () => ComposerSerialized | null;
+  /** The same snapshot for a document held outside the editor (a parked turn),
+   *  using this editor's schema. Null before mount or for an unreadable document. */
+  serializeContent: (content: ComposerInitialContent) => ComposerSerialized | null;
   /** Stage files (paste/drop/pick) as inline attachment pills at the caret.
    *  Background deliveries append with atEnd and focus: false, preserving the
    *  current selection. Multiple files form one attachment group. */
@@ -1383,6 +1386,17 @@ export function useComposerEditor(
     return serializeComposer(ed, (id) => attachmentMapRef.current.get(id));
   }, []);
 
+  const serializeContent = useCallback((content: ComposerInitialContent): ComposerSerialized | null => {
+    const ed = editorRef.current;
+    if (!ed || !content.json) return null;
+    const attachments = new Map(content.attachments.map((attachment) => [attachment.id, attachment]));
+    try {
+      return serializeComposerDocument(ed.schema.nodeFromJSON(content.json), content.json, (id) => attachments.get(id));
+    } catch {
+      return null;
+    }
+  }, []);
+
   const clear = useCallback(() => {
     const ed = editorRef.current;
     abandonVideoReads();
@@ -1581,6 +1595,7 @@ export function useComposerEditor(
     editor,
     isEmpty,
     serialize,
+    serializeContent,
     insertFiles,
     hasPendingAttachmentReads,
     waitForAttachmentReads,

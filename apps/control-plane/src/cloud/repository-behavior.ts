@@ -5,8 +5,9 @@ import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { rateLimit } from "../ratelimit.js";
-import { RepositoryBehaviorSchema, type RepositoryBehavior } from "./contract.js";
+import { RepositoryBehaviorSchema, withoutReviewEffort, withoutRunActions, type RepositoryBehavior } from "./contract.js";
 import { requireCloudRepositoryMember, type CloudEnvironmentAdmission } from "./environment-store.js";
+import { repositoryIconRoutes } from "./repository-icons.js";
 
 /** Text the desktop appends to its Create PR, review, fix-errors and resolve-conflicts briefs. */
 export const RepositoryPromptsSchema = z.object({
@@ -39,13 +40,19 @@ export async function readRepositoryBehavior(tx: Tx, organization: string, user:
 export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironmentAdmission) {
   const app = new Hono();
   const path = "/v1/cloud-v2/organizations/:org/repository-behavior";
-  app.use(path, bodyLimit({ maxSize: 32_768 }), rateLimit("repository-behavior", 90, 60_000));
+  app.use(path, bodyLimit({ maxSize: 262_144 }), rateLimit("repository-behavior", 90, 60_000));
   app.on(["GET", "PATCH"], path, async c => {
     c.header("Cache-Control", "no-store");
     const target = z.object({ organization: z.string().uuid(), repository: z.string().max(201).regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/) })
       .safeParse({ organization: c.req.param("org"), repository: c.req.query("repository") });
     if (!target.success) throw new HttpError(422, "invalid_repository", "Choose a GitHub repository.");
     const { organization, repository } = target.data;
+    // Older desktops parse this document strictly; only one that names them (fields=review-effort,run-actions) sees newer fields.
+    const fields = new Set((c.req.query("fields") ?? "").split(","));
+    const shown = (settings: RepositoryBehavior) => {
+      const effort = fields.has("review-effort") ? settings : withoutReviewEffort(settings);
+      return fields.has("run-actions") ? effort : withoutRunActions(effort);
+    };
     const user = c.get("user").id;
     const scope = { organizationId: organization, userId: user };
     await withSystemTx(pool, tx => requireCloudRepositoryMember(tx, scope));
@@ -55,10 +62,13 @@ export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironm
         await readRepositoryPrompts(tx, organization, user, proof.repositoryId)] as const);
       await proof.assertReadable();
       await withSystemTx(pool, tx => requireCloudRepositoryMember(tx, scope));
-      return c.json({ repositoryId: proof.repositoryId, settings: settings ?? {}, ...withPrompts(prompts) });
+      return c.json({ repositoryId: proof.repositoryId, settings: shown(settings ?? {}), ...withPrompts(prompts) });
     }
     const patch = z.object({ repositoryId: z.literal(proof.repositoryId), changes: RepositoryBehaviorSchema.extend({
       review: RepositoryBehaviorSchema.shape.review.nullable(),
+      review_effort: RepositoryBehaviorSchema.shape.review_effort.nullable(),
+      review_fast: RepositoryBehaviorSchema.shape.review_fast.nullable(),
+      run_actions: RepositoryBehaviorSchema.shape.run_actions.nullable(),
     }).strict().optional(), prompts: PromptChangesSchema.optional() }).strict()
       .refine(body => body.changes !== undefined || body.prompts !== undefined).safeParse(await c.req.json().catch(() => null));
     if (!patch.success) throw new HttpError(422, "invalid_settings", "Choose a valid repository setting.");
@@ -85,7 +95,8 @@ export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironm
         [JSON.stringify({ organizationId: organization, ownerUserId: user })]);
       return result;
     });
-    return c.json({ repositoryId: proof.repositoryId, settings, ...withPrompts(prompts) });
+    return c.json({ repositoryId: proof.repositoryId, settings: shown(settings), ...withPrompts(prompts) });
   });
+  app.route("/", repositoryIconRoutes(pool, authorize));
   return app;
 }

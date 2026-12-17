@@ -233,9 +233,13 @@ nonisolated struct TranscriptPage: Sendable {
             if let key = entry.tool?.mergeKey { latest[.init(parent: entry.parent, key: key)] = entry.id }
         }
         var previousTool: Int?
+        // Every row outside a subagent, in order, before repeated edits fold into one card: a turn's footer counts
+        // each edit it made, even when a later edit to the same file shows as the card.
+        var unfolded: [TranscriptEntry] = []
         for (index, entry) in entries {
             guard entry.content != .hidden else { continue }
             presented.append(entry)
+            if entry.parent == nil { unfolded.append(entry) }
             if let key = entry.tool?.mergeKey, let winner = latest[.init(parent: entry.parent, key: key)], winner != entry.id {
                 predecessors[winner, default: []].append(entry)
             } else if let parent = entry.parent {
@@ -249,7 +253,7 @@ nonisolated struct TranscriptPage: Sendable {
                 previousTool = entry.tool != nil ? index : nil
             }
         }
-        footers = Self.footers(groups.flatMap(\.entries))
+        footers = Self.footers(unfolded)
         parkedPlan = Self.parkedPlan(groups.flatMap(\.entries))
         asksQuestion = Self.asksQuestion(groups.flatMap(\.entries))
     }
@@ -290,23 +294,40 @@ nonisolated struct TranscriptPage: Sendable {
     /// Turns start at each message from you; a turn's footer sits under its last answer, with the time from your
     /// message to that answer and the tools the agent used on the way.
     nonisolated static func footers(_ entries: [TranscriptEntry]) -> [String: TurnFooter] {
-        var turns: [(answer: TranscriptEntry, start: Int?, tools: Int, last: Bool)] = []
+        var turns: [(answer: TranscriptEntry, start: Int?, tools: Int, last: Bool, changes: [TurnChange])] = []
         var start: Int?
         var tools = 0
+        var changes: [TurnChange] = []
         var answer: TranscriptEntry?
         for entry in entries {
             switch entry.content {
             case .user:
-                if let answer { turns.append((answer, start, tools, false)) }
+                if let answer { turns.append((answer, start, tools, false, changes)) }
                 start = entry.createdAt
                 tools = 0
+                changes = []
                 answer = nil
-            case .tool: tools += 1
+            case .tool(let tool):
+                tools += 1
+                let face = tool.face
+                if face.activity == .edited, !face.failed, face.targetIsFile, let file = face.target {
+                    let deleted = tool.kind == "delete"
+                    // Files are told apart by their full path; the name is only what the row shows.
+                    let path = face.path ?? file
+                    if let index = changes.firstIndex(where: { $0.path == path }) {
+                        changes[index].added += face.added ?? 0
+                        changes[index].removed += face.removed ?? 0
+                        changes[index].deleted = deleted
+                    } else {
+                        changes.append(TurnChange(path: path, file: file, added: face.added ?? 0, removed: face.removed ?? 0,
+                                                  deleted: deleted))
+                    }
+                }
             case .assistant: answer = entry
             default: break
             }
         }
-        if let answer { turns.append((answer, start, tools, true)) }
+        if let answer { turns.append((answer, start, tools, true, changes)) }
         var result: [String: TurnFooter] = [:]
         for turn in turns {
             guard case .assistant(let text, _) = turn.answer.content else { continue }
@@ -318,7 +339,7 @@ nonisolated struct TranscriptPage: Sendable {
                 parts.append(turn.tools == 1 ? String(localized: "1 tool") : String(localized: "\(turn.tools) tools"))
             }
             result[turn.answer.id] = TurnFooter(markdown: text.full, summary: parts.isEmpty ? nil : parts.joined(separator: " · "),
-                                                isLast: turn.last)
+                                                isLast: turn.last, changes: turn.changes)
         }
         return result
     }
@@ -330,6 +351,19 @@ nonisolated struct TurnFooter: Equatable, Sendable {
     let summary: String?
     /// The newest turn on the page, with no message from you after it: it may still be running.
     let isLast: Bool
+    /// The files the turn edited, in the order it first touched them.
+    var changes: [TurnChange] = []
+}
+
+/// One file a turn changed, with its lines added and removed over every edit.
+nonisolated struct TurnChange: Equatable, Sendable {
+    /// The full path, which tells two files with one name apart.
+    let path: String
+    /// The file's name, as the row shows it.
+    let file: String
+    var added: Int
+    var removed: Int
+    var deleted: Bool
 }
 
 /// Markdown as the reader sees it: emphasis, links and code marks dropped, line breaks kept.
@@ -338,4 +372,33 @@ nonisolated func plainText(markdown: String) -> String {
                                                           failurePolicy: .returnPartiallyParsedIfPossible)
     guard let parsed = try? AttributedString(markdown: markdown, options: options) else { return markdown }
     return String(parsed.characters)
+}
+
+/// The words of a chat's start marker, from its summary: the Mac writes `createdAt` in milliseconds, with the agent and
+/// model the session started with.
+nonisolated enum SessionStartText {
+    static func started(_ fields: [String: CloudJSONValue]) -> Date? {
+        let milliseconds: Double? = switch fields["createdAt"] {
+        case .integer(let value): Double(value)
+        case .number(let value): value
+        default: nil
+        }
+        if let milliseconds, milliseconds > 0 { return Date(timeIntervalSince1970: milliseconds / 1000) }
+        guard case .string(let text) = fields["createdAt"] else { return nil }
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text))
+            ?? (try? Date.ISO8601FormatStyle().parse(text))
+    }
+
+    /// "In the cloud · Claude Code · Opus 5.5": the phone only opens cloud workspaces. The agent and model use the
+    /// workspace's own names when it lists them.
+    static func place(_ fields: [String: CloudJSONValue], options: CloudAgentOptions?) -> String {
+        func text(_ key: String) -> String? {
+            guard case .string(let value) = fields[key], !value.isEmpty else { return nil }
+            return value
+        }
+        let agent = text("agentId").flatMap { options?.agent($0) }
+        let name = agent?.name ?? text("agentName")
+        let model = text("model").map { id in agent?.models.first { $0.id == id }?.label ?? id }
+        return ([String(localized: "In the cloud")] + [name, model].compactMap { $0 }).joined(separator: " · ")
+    }
 }

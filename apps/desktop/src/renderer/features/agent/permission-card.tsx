@@ -56,6 +56,9 @@ import { isInFocusedPane } from "./pane-focus";
 import { newPolicyId, type PolicyRule } from "./policies";
 import { isStopTurnShortcut } from "./stop-turn-shortcut";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
+import { Button } from "../../shared/ui/primitives/button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
+import { McpChatLogo } from "./mcp-chat-logo";
 
 /** Ignore card shortcuts for a beat after mount / request swap — long enough
  *  to absorb a keystroke already in flight when the card lands above the
@@ -115,6 +118,11 @@ export function describePermission(
   const str = (v: unknown): string | null =>
     typeof v === "string" && v.trim().length > 0 ? v : null;
   const titleOverride = str(request.title);
+  // A tool set to Ask: the title and meta line name the server and tool, and the
+  // arguments get their own well, so the generic tool row would repeat them.
+  if (request.mcpTool) {
+    return { title: titleOverride ?? `${request.mcpTool.server} wants to use ${request.mcpTool.tool}`, Icon: Wrench, label: null, detail: null, command: null };
+  }
   const writeAccessPath = tc.kind === "execute" ? str(raw.codexWriteAccessPath) : null;
   if (writeAccessPath) {
     return {
@@ -206,6 +214,50 @@ export function describePermission(
   };
 }
 
+const MAX_ARGUMENT_LINES = 8;
+const MAX_ARGUMENT_CHARS = 200;
+
+const SHORT_ARGUMENT_CHARS = 24;
+/** A value short enough to share a line: a number, true/false, null, or one word. */
+const shortArgument = (value: unknown): value is string | number | boolean | null =>
+  value === null || typeof value === "number" || typeof value === "boolean"
+  || (typeof value === "string" && value.length > 0 && value.length <= SHORT_ARGUMENT_CHARS && !/\s/.test(value));
+
+/** An Ask call's arguments as the frame shows them (Cust-MCP-Chat #1): text,
+ * lists and objects each on a line as `name: value`; short values side by
+ * side, `team: ZER · priority: 2`. At most eight lines of at most 200
+ * characters, then a count of the arguments left. */
+export function mcpArgumentLines(args: unknown): string[] {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return [];
+  const entries = Object.entries(args as Record<string, unknown>);
+  const clip = (line: string) => line.length > MAX_ARGUMENT_CHARS ? `${line.slice(0, MAX_ARGUMENT_CHARS - 1)}…` : line;
+  const lines: string[] = [];
+  let group: string[] = [];
+  let shown = 0;
+  const flush = () => { if (group.length) { lines.push(clip(group.join(" · "))); group = []; } };
+  for (const [name, value] of entries) {
+    const short = shortArgument(value);
+    let text = `${name}: ${String(value)}`;
+    if (!short) {
+      try { text = `${name}: ${JSON.stringify(value) ?? String(value)}`; } catch { /* keep String(value) */ }
+    }
+    // A short value joins the open line while the whole line still fits.
+    if (short && group.length && [...group, text].join(" · ").length <= MAX_ARGUMENT_CHARS) {
+      group.push(text);
+      shown++;
+      continue;
+    }
+    flush();
+    if (lines.length >= MAX_ARGUMENT_LINES) break;
+    if (short) group.push(text);
+    else lines.push(clip(text));
+    shown++;
+  }
+  flush();
+  if (entries.length > shown) lines.push(`… ${entries.length - shown} more`);
+  return lines;
+}
+
 export const PermissionCard = memo(function PermissionCard({
   request,
   onRespond,
@@ -242,6 +294,7 @@ export const PermissionCard = memo(function PermissionCard({
   const contextItems = writeAccessPath ? [`Write · ${writeAccessPath}`] : (request.contextItems ?? []).filter(
     (item) => typeof item === "string" && item.trim().length > 0,
   );
+  const argumentLines = request.mcpTool ? mcpArgumentLines(request.toolCall.rawInput) : [];
 
   const respondWith = (opt: PermissionOption | undefined) => {
     if (!opt) return;
@@ -366,6 +419,65 @@ export const PermissionCard = memo(function PermissionCard({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
+
+  if (request.mcpTool) {
+    // A tool set to Ask (Cust-MCP-Chat #1): the server's logo, the action,
+    // one meta line, the call's arguments, then Deny … Always allow / Allow
+    // once. The keys stay: ↵ allows once, ⌘↵ always allows, ⌫ denies.
+    const { server, tool, readOnly, origin, account } = request.mcpTool;
+    return (
+      <div
+        ref={rootRef}
+        data-permission-card=""
+        data-permission-mcp=""
+        className={cn(DOCK_CARD_CLS, "flex w-full min-w-0 flex-col")}
+      >
+        <div className="flex min-w-0 items-start gap-2.5 px-3.5 pt-3">
+          <span className="mt-px flex shrink-0">
+            <McpChatLogo name={server} url={origin} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-fg1 text-xs leading-4.5 font-medium">{title}</div>
+            <div data-permission-meta="" className="text-fg3 truncate text-xs leading-4.5">
+              {`${tool} · ${readOnly ? "read-only" : "can make changes"}${account ? ` · as ${account}` : ""}`}
+            </div>
+          </div>
+        </div>
+        {argumentLines.length > 0 ? (
+          <pre
+            data-permission-arguments=""
+            className="text-fg2 max-h-32 min-w-0 overflow-auto px-3.5 pt-2.5 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+          >
+            {argumentLines.join("\n")}
+          </pre>
+        ) : null}
+        <div className="border-border1 mt-3 flex items-center gap-1.5 border-t px-2.5 py-2">
+          {reject ? (
+            <Tooltip label="Deny" shortcut="⌫">
+              <Button type="button" variant="ghost" onClick={() => respondWith(reject)}>
+                {reject.name}
+              </Button>
+            </Tooltip>
+          ) : null}
+          <span className="flex-1" />
+          {allowAlways ? (
+            <Tooltip label="Always allow" shortcut="⌘↵">
+              <Button type="button" variant="secondary" onClick={() => respondWith(allowAlways)}>
+                {allowAlways.name}
+              </Button>
+            </Tooltip>
+          ) : null}
+          {allowOnce ? (
+            <Tooltip label="Allow once" shortcut="↵">
+              <Button type="button" variant="primary" onClick={() => respondWith(allowOnce)}>
+                {allowOnce.name}
+              </Button>
+            </Tooltip>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

@@ -766,7 +766,8 @@ function pristineSessionSnapshot(
     chatTitle: chat && hasUntitledChatName(chat) ? "Untitled" : chat?.title,
     composerHasText:
       liveChatDraftHasText(draft) || (draft?.attachments.length ?? 0) > 0,
-    pendingAutoSend: workspace.pendingAutoSend[chatId] !== undefined,
+    // A parked turn that didn't send is still the user's message.
+    pendingAutoSend: workspace.pendingAutoSend[chatId] !== undefined || workspace.parkedTurns[chatId] !== undefined,
     running: activity.running || slot?.activeTurnStartedAt != null,
     queuedCount: activity.queuedCount,
     pendingInteraction:

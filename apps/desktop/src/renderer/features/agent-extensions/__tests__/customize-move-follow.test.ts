@@ -12,7 +12,7 @@ const MOVED = "33333333-3333-4333-8333-333333333333";
 const LOCAL_ID = "44444444-4444-4444-8444-444444444444";
 
 const fixture = vi.hoisted(() => ({
-  bridge: { executionIdentity: { kind: "local" }, onExecutionIdentityChange: () => () => {} },
+  bridge: { executionIdentity: { kind: "local" }, onExecutionIdentityChange: () => () => {}, on: () => () => {} },
   doc: { mcp: { servers: [] as Record<string, unknown>[] } } as Record<string, unknown>,
   rows: [] as Record<string, unknown>[],
   readCloudMcp: null as null | (() => Promise<unknown[]>),
@@ -109,12 +109,13 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   removeSetting(`customize:view:${ORG}`);
+  removeSetting("customize:moved-to-myself");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("moving a server between This computer and Myself", () => {
-  it("follows the server to Myself, keeping its drawer open on the new copy (D80)", async () => {
+  it("follows the server to Myself and closes its drawer on the list (D80, Cust-MCP-RunsIn #4)", async () => {
     setSetting(`customize:view:${ORG}`, "local");
     fixture.doc = { mcp: { servers: [{ credential_id: LOCAL_ID, name: "docs", transport: "http", url: "https://docs.example/mcp" }] } };
     fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => {
@@ -139,11 +140,86 @@ describe("moving a server between This computer and Myself", () => {
     await flush();
 
     expect(fixture.toast.success).toHaveBeenCalledWith("docs moved to Myself");
+    // The view follows the server and the drawer closes on the list (D80, Cust-MCP-RunsIn #4).
     expect(viewName()).toBe("Install MCPs for Myself");
     expect(getSetting(`customize:view:${ORG}`, null)).toBe("user");
-    expect(dialog()!.textContent).toContain("docs");
-    expect(storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(false);
-    expect(rowButton("docs")!.getAttribute("aria-expanded")).toBe("true");
+    expect(dialog()).toBeNull();
+    expect(rowButton("docs")!.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("asks for one sign-in for cloud chats after a sign-in server moves to Myself (Cust-MCP-RunsIn #4)", async () => {
+    setSetting(`customize:view:${ORG}`, "local");
+    const config = { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" };
+    fixture.doc = { mcp: { servers: [{ credential_id: LOCAL_ID, ...config }] } };
+    // Another Myself server that was never moved keeps the plain words.
+    fixture.rows = [{ ...myself(MINE, { ...config, name: "linear", url: "https://linear.example/mcp" }), oauth: { status: "needs-auth" } }];
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => {
+      if (op !== "mcp.moveToCloud") return {};
+      fixture.rows = [...fixture.rows, { ...myself(MOVED, config), oauth: { status: "needs-auth" } }];
+      return { path: "/zeros.db", doc: { mcp: { servers: [] } }, removedId: LOCAL_ID, extension: { id: MOVED, revision: 1 }, mcpServersInLocalStore: true };
+    });
+    await render();
+    await act(async () => rowButton("sentry")!.click());
+    await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await act(async () => button("Move to Myself")!.click());
+    await flush();
+    expect(viewName()).toBe("Install MCPs for Myself");
+    const attention = host.querySelector("[aria-label='Needs attention']")!;
+    expect(attention.contains(rowButton("sentry")!)).toBe(true);
+    expect(rowButton("sentry")!.textContent).toContain("Sign in once for cloud chats");
+    expect(rowButton("linear")!.textContent).toContain("Sign-in needed");
+
+    // It keeps asking after the page closes and opens again, until a sign-in lands.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    cloudMcpCache.clear();
+    await render();
+    expect(rowButton("sentry")!.textContent).toContain("Sign in once for cloud chats");
+    expect(rowButton("linear")!.textContent).toContain("Sign-in needed");
+  });
+
+  it("asks once for cloud chats on the page open when a move lands after the page opened again", async () => {
+    setSetting(`customize:view:${ORG}`, "local");
+    const config = { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" };
+    fixture.doc = { mcp: { servers: [{ credential_id: LOCAL_ID, ...config }] } };
+    let land!: () => void;
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => {
+      if (op !== "mcp.moveToCloud") return {};
+      fixture.rows = [{ ...myself(MOVED, config), oauth: { status: "needs-auth" } }];
+      await new Promise<void>((resolve) => { land = resolve; });
+      return { path: "/zeros.db", doc: { mcp: { servers: [] } }, removedId: LOCAL_ID, extension: { id: MOVED, revision: 1 }, mcpServersInLocalStore: true };
+    });
+    await render();
+    await act(async () => rowButton("sentry")!.click());
+    await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await act(async () => button("Move to Myself")!.click());
+    await flush();
+    // The page closes and opens again on Myself before the move replies.
+    await act(async () => root.unmount());
+    setSetting(`customize:view:${ORG}`, "user");
+    root = createRoot(host);
+    cloudMcpCache.clear();
+    await render();
+    expect(rowButton("sentry")!.textContent).toContain("Sign-in needed");
+    await act(async () => land());
+    await flush();
+    expect(rowButton("sentry")!.textContent).toContain("Sign in once for cloud chats");
+  });
+
+  it("forgets a moved server once it signs in for cloud chats", async () => {
+    setSetting(`customize:view:${ORG}`, "user");
+    setSetting("customize:moved-to-myself", [`cloud:${MOVED}`]);
+    const config = { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" };
+    fixture.rows = [{ ...myself(MOVED, config), oauth: { status: "connected" } }];
+    await render();
+    expect(getSetting("customize:moved-to-myself", null)).toEqual([]);
+    // Signed out later, it reads as any other server.
+    fixture.rows = [{ ...myself(MOVED, config), oauth: { status: "needs-auth" } }];
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    cloudMcpCache.clear();
+    await render();
+    expect(rowButton("sentry")!.textContent).toContain("Sign-in needed");
   });
 
   it("asks for the keys again and follows the server to This computer (D76, D80)", async () => {
@@ -175,8 +251,8 @@ describe("moving a server between This computer and Myself", () => {
     expect(fixture.cloudCalls).not.toContain("save");
     expect(fixture.toast.success).toHaveBeenCalledWith("crm moved to This computer");
     expect(viewName()).toBe("Install MCPs for This computer");
-    expect(dialog()!.textContent).toContain("crm");
-    expect(storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
+    expect(dialog()).toBeNull();
+    expect(rowButton("crm")).toBeDefined();
   });
 
   it("stays and closes the drawer when Myself can't list the moved server yet", async () => {
@@ -196,6 +272,37 @@ describe("moving a server between This computer and Myself", () => {
     expect(dialog()).toBeNull();
   });
 
+  it("asks for a new name when Myself already has one by that name, then moves it as that name (D29)", async () => {
+    setSetting(`customize:view:${ORG}`, "local");
+    fixture.rows = [myself(MINE, { name: "GitHub", transport: "http", url: "https://api.githubcopilot.com/mcp/" })];
+    fixture.doc = { mcp: { servers: [{ credential_id: LOCAL_ID, name: "github", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] }] } };
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string, params: { name?: string }) => {
+      if (op !== "mcp.moveToCloud") return {};
+      fixture.rows = [...fixture.rows, myself(MOVED, { name: params.name ?? "github", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] })];
+      return { path: "/zeros.db", doc: { mcp: { servers: [] } }, removedId: LOCAL_ID, extension: { id: MOVED, revision: 1 }, mcpServersInLocalStore: true };
+    });
+    await render();
+    await act(async () => rowButton("GitHub")!.click());
+    await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+
+    // Not moved as it is: Myself would then have two GitHubs.
+    expect(button("Move to Myself")).toBeUndefined();
+    expect(storage().textContent).toContain("Myself already has a server named GitHub. Give this one a new name to move it.");
+    const field = storage().querySelector<HTMLInputElement>("input[aria-label='New name']")!;
+    expect(field.value).toBe("github-local");
+    // A name Myself has is refused until it changes.
+    await type(field, "github");
+    expect(button("Rename and move")!.disabled).toBe(true);
+    await type(field, "github-mac");
+    await act(async () => button("Rename and move")!.click());
+    await flush();
+
+    const moves = fixture.workspaceOp.mock.calls.filter(([, op]) => op === "mcp.moveToCloud");
+    expect(moves).toHaveLength(1);
+    expect(moves[0]![2]).toMatchObject({ name: "github-mac", previous: { name: "github" } });
+    expect(fixture.toast.success).toHaveBeenCalledWith("github-mac moved to Myself");
+  });
+
   it("keeps a command server that runs a file on this Mac here, ticked, with the reason (D77)", async () => {
     setSetting(`customize:view:${ORG}`, "local");
     fixture.doc = { mcp: { servers: [
@@ -206,11 +313,13 @@ describe("moving a server between This computer and Myself", () => {
     await render();
     const choice = async (name: string) => {
       await act(async () => rowButton(name)!.click());
-      const box = storage().querySelector<HTMLInputElement>("input[type=checkbox]")!;
-      return { checked: box.checked, disabled: box.disabled, text: storage().textContent };
+      const box = storage().querySelector<HTMLInputElement>("input[type=checkbox]");
+      // A server that can never move shows a lock in place of the checkbox (Cust-MCP-Repos #2).
+      const locked = !!storage().querySelector("[data-mcp-placement-locked]");
+      return { checked: box?.checked ?? locked, disabled: box?.disabled ?? locked, locked, text: storage().textContent };
     };
-    expect(await choice("fs")).toMatchObject({ checked: true, disabled: true, text: expect.stringContaining("Its command is a file on this Mac.") });
-    expect(await choice("files")).toMatchObject({ checked: true, disabled: true, text: expect.stringContaining("Its working folder is on this Mac.") });
-    expect(await choice("remote")).toMatchObject({ checked: true, disabled: false });
+    expect(await choice("fs")).toMatchObject({ locked: true, text: expect.stringContaining("Its command is a file on this Mac.") });
+    expect(await choice("files")).toMatchObject({ locked: true, text: expect.stringContaining("Its working folder is on this Mac.") });
+    expect(await choice("remote")).toMatchObject({ checked: true, disabled: false, locked: false });
   });
 });

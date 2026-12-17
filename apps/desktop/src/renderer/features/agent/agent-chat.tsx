@@ -12,6 +12,8 @@ import {
 } from "./transcript-benchmark-metadata";
 import { layoutScrollHeight } from "@/renderer/shared/ui/motion/soft-motion";
 import { editChat } from "../../state/cloud-chat-edits";
+import { composerDraftHasPayload } from "../../state/composer-draft-payload";
+import { MAX_PARKED_TURNS, newParkedTurnId } from "../../state/parked-turns";
 import { LocalCommandChatApprovals } from "./local-command-approvals";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { AGENT_NOTICE_ACTION, AgentNotice } from "./agent-notice";
@@ -76,13 +78,16 @@ import {
   usePendingChatSubmission,
   usePendingAutoSend,
   usePendingAutoSendAt,
+  useParkedTurns,
   usePendingComposerAppend,
   type ChatThread,
+  type ComposerDraft,
+  type ParkedTurn,
   type ChatEffort,
 } from "../../state/store";
 import { newChatId } from "../../state/chat-id";
 import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
-import { cloudPromptTurnActivity } from "./cloud-prompt-presentation";
+import { cloudPromptAccepted, cloudPromptTurnActivity } from "./cloud-prompt-presentation";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { useCloudFailureRecovery } from "./use-cloud-failure-recovery";
@@ -95,8 +100,10 @@ import {
   messageToEditorContent,
   type ComposerInitialContent,
   type ComposerSegment,
+  type ComposerSerialized,
 } from "./composer-editor";
 import { QueuedMessagesCard } from "./queued-messages-card";
+import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
 import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
@@ -233,6 +240,8 @@ import {
 } from "./composer-pills";
 import { ContextGauge } from "./context-gauge";
 import { ComposerTools } from "./composer-tools";
+import { McpChatToasts } from "./mcp-chat-toasts";
+import { sessionToolQuerySchema } from "@zeros/protocol/agent-extensions";
 import {
   sessionToolsResource,
   warmPreparedSessionTools,
@@ -392,6 +401,18 @@ const PLAN_MODE_RX = /plan|read.?only/i;
 /** Read-only transcripts never pend on a question. Shared and never mutated. */
 const NO_PENDING_QUESTION_TOOL_CALL_IDS = new Set<string>();
 
+/** The queue card's rows for a chat's parked messages: `parked:<turn id>`. */
+const PARKED_ROW_PREFIX = "parked:";
+
+/** The parked turn a queue row shows, or null for a row the session queued. */
+function parkedRowTurnId(rowId: string): string | null {
+  return rowId.startsWith(PARKED_ROW_PREFIX) ? rowId.slice(PARKED_ROW_PREFIX.length) : null;
+}
+
+function parkedTurnContent(draft: ComposerDraft): ComposerInitialContent {
+  return { json: draft.json ?? (draft.text.trim() ? textToDoc(draft.text) : null), attachments: draft.attachments };
+}
+
 interface AgentChatProps {
   /** The session hook keeps append-only Local prose in its live message. */
   liveTextUpdates?: boolean;
@@ -518,6 +539,16 @@ function AgentChatBody({
   // The stamp, not just the flag: the park's release site bounds its own wait
   // (see queuedFirstTurnAction).
   const pendingAutoSendAt = usePendingAutoSendAt(chatId);
+  // The parked messages: queue rows in send order, sent from here rather than
+  // the composer.
+  const parkedTurns = useParkedTurns(chatId);
+  /** Why the parked rows didn't send, shown on them until they are re-armed. */
+  const [parkedNotSentReason, setParkedNotSentReason] = useState<string | null>(null);
+  // The row going out now. The arm is consumed when the rows start to send;
+  // they are not "not sent" meanwhile.
+  const [parkedSendingId, setParkedSendingId] = useState<string | null>(null);
+  /** True while the parked rows go out one by one (drainParkedTurns). */
+  const parkedDrainingRef = useRef(false);
   const pendingComposerAppend = usePendingComposerAppend();
   const chatThread = useChatById(chatId);
   // A cached window (cloud restore cache or the Local boot cache) paints while
@@ -579,6 +610,7 @@ function AgentChatBody({
   const navigateFailureRecovery = useCallback((page: "settings" | "customize") => {
     dispatch({ type: "SET_ACTIVE_PAGE", page });
   }, [dispatch]);
+  const manageMcpInCustomize = useCallback(() => dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" }), [dispatch]);
   const chooseModel = useCallback(() => {
     const composer = composerCardRef.current;
     if (!composer || composer.closest("[inert], [hidden]") || getComputedStyle(composer).display === "none") return;
@@ -606,6 +638,12 @@ function AgentChatBody({
     active: interactive && !transcriptReadOnly, navigate: navigateFailureRecovery, chooseModel,
     startNewSession: chatThread ? startFreshSession : undefined, retryPreparation: retrySessionPreparation,
   });
+  const openCustomizeForMcp = useCallback(() => navigateFailureRecovery("customize"), [navigateFailureRecovery]);
+  const mcpToastSessionQuery = useMemo(() => {
+    const parsed = sessionToolQuerySchema.safeParse({ agentId: session.agentId ?? chatThread?.agentId, sessionId: session.executionId,
+      workspaceId: session.cwd ?? chatThread?.folder });
+    return parsed.success ? parsed.data : null;
+  }, [session.agentId, session.executionId, session.cwd, chatThread?.agentId, chatThread?.folder]);
   // activeTurnStartedAt is the last user message's createdAt; turn-scoped
   // chrome compares against it.
   const activeTurnStartedAt = useMemo(() => {
@@ -674,6 +712,26 @@ function AgentChatBody({
         queuedMessages,
       };
     }, [session.messages, session.cwd, session.cloudPromptPending, session.foregroundTurnId]);
+  // Messages parked before their chat could run them dock as the first queue
+  // rows, one per Send and in send order, ahead of anything the session itself
+  // queued.
+  const parkedTurnRows = useMemo((): AgentTextMessage[] => (parkedTurns ?? []).filter(composerDraftHasPayload).map((turn) => {
+    const attachments = turn.attachments.map((attachment) => ({
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      kind: attachment.kind === "image" || attachment.kind === "text" ? attachment.kind : "file" as const,
+    }));
+    return {
+      id: `${PARKED_ROW_PREFIX}${turn.id}`, kind: "text", role: "user", text: turn.text, createdAt: 0, queued: true,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      ...(parkedSendingId === turn.id ? { queuedDelivery: "sending" as const, queuedEditable: false } : {}),
+    };
+  }), [parkedTurns, parkedSendingId]);
+  const dockQueue = useMemo(
+    () => parkedTurnRows.length > 0 ? [...parkedTurnRows, ...queuedMessages] : queuedMessages,
+    [parkedTurnRows, queuedMessages],
+  );
+  const parkedTurnNotSent = !readOnly && parkedTurnRows.length > 0 && !pendingAutoSend && parkedSendingId === null;
   // Rebuilt per streamed chunk; the context sees a new list only when a
   // task's subject or state, or the latest task row, changes.
   const taskChecklistKey = useMemo(() => {
@@ -693,8 +751,9 @@ function AgentChatBody({
   // Recomputed per streamed chunk, but the request below re-arms only when
   // the chosen prompt itself changes.
   const titleCandidate = useMemo(
-    () => (untitled ? settledFirstPromptForTitle({ status: session.status, messages: session.messages }) : null),
-    [untitled, session.status, session.messages],
+    () => (untitled ? settledFirstPromptForTitle({ status: session.status, messages: session.messages,
+      ...(isCloudWorkspace(session.cwd) ? { accepted: (id: string) => cloudPromptAccepted(session.cloudOutbox, id) } : {}) }) : null),
+    [untitled, session.status, session.messages, session.cwd, session.cloudOutbox],
   );
   const titleMessageId = titleCandidate?.messageId ?? null;
   const titlePrompt = titleCandidate?.prompt ?? null;
@@ -2192,6 +2251,7 @@ function AgentChatBody({
     editor: composerEditor,
     isEmpty: composerEmpty,
     serialize: serializeComposerState,
+    serializeContent: serializeComposerContent,
     insertFiles: addFiles,
     hasPendingAttachmentReads: composerAttachmentsReading,
     waitForAttachmentReads: waitForComposerAttachmentReads,
@@ -3919,9 +3979,29 @@ function AgentChatBody({
    *  retry, then no park-drain cycling. Cleared when the transcript reads. */
   const transcriptParkedChatRef = useRef<string | null>(null);
 
+  /** Move the composer's message into its own parked row, after any rows
+   *  already waiting there, and free the composer. True when this armed a new
+   *  park. */
+  const parkComposerTurn = (parkChatId: string, snapshot: ComposerSerialized): boolean => {
+    const state = useWorkspaceStore.getState();
+    if ((state.parkedTurns[parkChatId]?.length ?? 0) >= MAX_PARKED_TURNS) {
+      toast.warning("Too many queued messages", {
+        description: `Up to ${MAX_PARKED_TURNS} messages can wait for this chat. Yours is still in the composer.`,
+        id: `workspace-message-queue-full-${parkChatId}`,
+      });
+      return false;
+    }
+    dispatch({ type: "PARK_TURN", chatId: parkChatId, turn: {
+      id: newParkedTurnId(), text: snapshot.displayText, attachments: snapshot.attachments, json: snapshot.json,
+    } });
+    clearComposerEditor();
+    updateLiveDraftRef.current();
+    return state.pendingAutoSend[parkChatId] === undefined;
+  };
+
   /** Park a send whose transcript cannot be read: keep the exact document as the
-   *  draft and arm its one-shot auto-send for the readiness drain. Always tell the
-   *  user. */
+   *  parked turn and arm its one-shot auto-send for the readiness drain. Always
+   *  tell the user. */
   const parkUnreadableTranscriptSend = (
     parkChatId: string,
     override?: string,
@@ -3949,15 +4029,7 @@ function AgentChatBody({
       return;
     }
     transcriptParkedChatRef.current = parkChatId;
-    const draft = {
-      text: snapshot.displayText,
-      attachments: snapshot.attachments,
-      json: snapshot.json,
-    };
-    composerLiveRef.current = draft;
-    dispatch({ type: "SET_CHAT_DRAFT", chatId: parkChatId, draft });
-    if (alreadyArmed) return;
-    dispatch({ type: "REQUEST_AUTO_SEND", chatId: parkChatId });
+    if (!parkComposerTurn(parkChatId, snapshot) || alreadyArmed) return;
     toast.info("Message queued", {
       description: "It will send as soon as this chat reconnects.",
       id: `workspace-message-queued-${parkChatId}`,
@@ -3994,10 +4066,19 @@ function AgentChatBody({
       /** Ordered bubble segments (text + inline pills) for the EmptyComposer
        *  hand-off path; the direct-send path derives them from the editor. */
       bubbleSegments?: MessageContentSegment[];
+      /** Send this parked row instead of the composer, which keeps the next
+       *  message. */
+      parked?: { turn: ParkedTurn; snapshot: ComposerSerialized };
     },
     recordActivity = true,
     submittedDesignFrame: DesignFrameAttachmentSelection | null = null,
   ) => {
+    const parked = extras?.parked;
+    const fromComposer = override === undefined && !parked;
+    // The parked row leaves the queue card once its message is accepted.
+    const releaseParked = () => {
+      if (parked && chatId) dispatch({ type: "CLEAR_PARKED_TURN", chatId, id: parked.turn.id });
+    };
     // A transcript click returns before its read lands, so a fast Enter after a
     // cold click would send without the chip and then stage it into the next
     // message. Send is the commit, so it waits for explicitly staged reads; the
@@ -4011,7 +4092,7 @@ function AgentChatBody({
       : false;
     // Same for a dropped video whose key frames are still being read: they
     // go with the video rather than into the next message.
-    const attachmentReadsPending = override === undefined && composerAttachmentsReading();
+    const attachmentReadsPending = fromComposer && composerAttachmentsReading();
     if (
       hydrateNeeded ||
       transcriptAttachesRef.current.size > 0 ||
@@ -4042,13 +4123,18 @@ function AgentChatBody({
         !acceptsProvisionalLocalSend(chatId, storeSlot, chatThread?.folder) &&
         !(storeTranscriptState === undefined && workspaceProvisioning)
       ) {
-        parkUnreadableTranscriptSend(chatId, override);
+        if (!parked) parkUnreadableTranscriptSend(chatId, override);
+        else if (transcriptParkedChatRef.current !== chatId) {
+          // The same single automatic retry; after it, the row offers Retry.
+          transcriptParkedChatRef.current = chatId;
+          dispatch({ type: "REQUEST_AUTO_SEND", chatId });
+        }
         return;
       }
       // Readable again — re-arm the single automatic retry above.
       transcriptParkedChatRef.current = null;
     }
-    const snapshot = override === undefined ? serializeComposerState() : null;
+    const snapshot = parked?.snapshot ?? (override === undefined ? serializeComposerState() : null);
     const localAttachments: ComposerAttachment[] = snapshot?.attachments ?? [];
     const attachmentsToEncode = [
       ...localAttachments,
@@ -4081,7 +4167,8 @@ function AgentChatBody({
       commandHasAttachments,
     );
     if (inlineCommand && runInlineSlashCommand(inlineCommand)) {
-      if (override === undefined) {
+      if (parked) releaseParked();
+      else if (override === undefined) {
         clearComposer();
         if (chatId) dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       }
@@ -4098,7 +4185,11 @@ function AgentChatBody({
     const cloudTarget = cloudComputerV2 && chatId ? parseCloudWorkspaceKey(chatThread?.folder) : null;
     const waitForCloudWorkspace = cloudTarget && workspaceProvisioning &&
       override === undefined && !canReadCloudWorkspace(cloudWorkspaceDocument(cloudTarget));
-    if (cloudSubmission && chatId && !waitForCloudWorkspace) {
+    // A Send while parked rows still wait to go out (armed, or going out now)
+    // becomes the last row, so nothing arrives out of order.
+    const joinParkedTurn = fromComposer && !!chatId && !!useWorkspaceStore.getState().parkedTurns[chatId]?.length &&
+      (parkedDrainingRef.current || useWorkspaceStore.getState().pendingAutoSend[chatId] !== undefined);
+    if (cloudSubmission && chatId && !waitForCloudWorkspace && !joinParkedTurn) {
       if (!cloudTarget) throw new Error("The cloud workspace identity is unavailable. Reopen this workspace to send.");
       if (recordActivity && chatThread?.folder) recordWorkspaceActivity(chatThread.folder);
       const wakeIntent = bareCommand && !commandHasAttachments ? { id: crypto.randomUUID() } : undefined;
@@ -4106,7 +4197,8 @@ function AgentChatBody({
         await agentSessions.prepareForSend(chatId, wakeIntent);
         if (agentSessions.getSendGeneration(chatId) !== sendGeneration) return;
         if (openTerminalCommand(bareCommand[1])) {
-          if (override === undefined) {
+          if (parked) releaseParked();
+          else if (override === undefined) {
             clearComposer(); dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
           }
           return;
@@ -4125,11 +4217,12 @@ function AgentChatBody({
         if (parkedPlanReview) setDismissedPlanReview(parkedPlanReview.id);
         extras?.onDurable?.();
         extras?.onCommitted?.();
-        const unchanged = override === undefined && snapshot && isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
+        const unchanged = fromComposer && snapshot && isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
         if (unchanged) {
           clearComposerEditor();
         }
-        if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!unchanged }))
+        if (parked) releaseParked();
+        else if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!unchanged }))
           dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       };
       await session.sendPrompt(queued.text, queued.displayText, queued.attachments, queued.bubbleAttachments, queued.segments, releaseSubmittedComposer, queued.cloudQueue, wakeIntent,
@@ -4137,30 +4230,20 @@ function AgentChatBody({
       pendingSendScrollCountRef.current += 1;
       return true;
     }
-    // A prepared worktree has an identity but no usable cwd yet. Persist the exact
-    // rich document and queue only this chat, so rapid creates keep independent
-    // first messages and none spawns into a missing path.
-    if ((cloudSubmission ? waitForCloudWorkspace : workspaceProvisioning) && chatId && override === undefined && snapshot) {
+    // A prepared worktree has an identity but no usable cwd yet. Park the exact
+    // rich document for only this chat, so rapid creates keep independent first
+    // messages and none spawns into a missing path. Each Send waits as its own
+    // queue row ("Waiting for workspace") and the composer is free for the next.
+    if ((joinParkedTurn || (cloudSubmission ? waitForCloudWorkspace : workspaceProvisioning)) && chatId && override === undefined && snapshot) {
+      if (parked) {
+        // Still setting up: the row stays and waits again.
+        dispatch({ type: "REQUEST_AUTO_SEND", chatId });
+        return;
+      }
       if (recordActivity && chatThread?.folder) {
         recordWorkspaceActivity(chatThread.folder);
       }
-      const draft = {
-        text: snapshot.displayText,
-        attachments: snapshot.attachments,
-        json: snapshot.json,
-      };
-      composerLiveRef.current = draft;
-      dispatch({ type: "SET_CHAT_DRAFT", chatId, draft });
-      const alreadyQueued =
-        useWorkspaceStore.getState().pendingAutoSend[chatId] !== undefined;
-      if (!alreadyQueued) {
-        dispatch({ type: "REQUEST_AUTO_SEND", chatId });
-        toast.info("Message queued", {
-          description:
-            "It will send as soon as this workspace finishes setting up.",
-          id: `workspace-message-queued-${chatId}`,
-        });
-      }
+      parkComposerTurn(chatId, snapshot);
       return;
     }
     // Terminal-backed slash commands need the same real-cwd guarantee as an
@@ -4171,7 +4254,8 @@ function AgentChatBody({
       !commandHasAttachments &&
       openTerminalCommand(bareCommand[1])
     ) {
-      if (override === undefined) {
+      if (parked) releaseParked();
+      else if (override === undefined) {
         clearComposer();
         if (chatId) dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       }
@@ -4323,20 +4407,21 @@ function AgentChatBody({
       wireText, displayText, extraBlocks,
       bubbleAttachments.length > 0 ? bubbleAttachments : undefined,
       messageSegments && messageSegments.length > 0 ? messageSegments : undefined,
-      () => { if (override === undefined) resetFrameDismissal(); onAccepted?.(); },
+      () => { if (fromComposer) resetFrameDismissal(); releaseParked(); onAccepted?.(); },
       undefined,
       undefined,
       extras?.followUpBehavior ?? getFollowUpBehavior(),
     );
-    const submittedDraftUnchanged = override === undefined && snapshot &&
+    const submittedDraftUnchanged = fromComposer && snapshot &&
       isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
     if (submittedDraftUnchanged) {
       clearComposerEditor();
     }
     // Drop any stashed draft for this chat —
     // the user just sent it. Defensive against the cleanup-on-unmount
-    // path racing the post-send empty state.
-    if (chatId && sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!submittedDraftUnchanged })) {
+    // path racing the post-send empty state. A parked row leaves once the
+    // session accepts it (submit), so a refused one keeps its row and Retry.
+    if (!parked && chatId && sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!submittedDraftUnchanged })) {
       dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
     }
     // Arm the send-jump after every early return, so slash commands and refused
@@ -4371,7 +4456,15 @@ function AgentChatBody({
     extras?: Parameters<typeof runSend>[1],
     recordActivity = true,
   ): Promise<boolean> => {
-    if (readOnly || sendInFlightRef.current) return false;
+    if (readOnly) return false;
+    if (sendInFlightRef.current) {
+      // A Send while a parked row is going out becomes the last row rather
+      // than being dropped.
+      const snapshot = chatId && parkedDrainingRef.current && override === undefined && !extras?.parked
+        ? serializeComposerState() : null;
+      if (chatId && snapshot && !snapshot.isEmpty) parkComposerTurn(chatId, snapshot);
+      return false;
+    }
     const configAtSend = chatId ? useSessionsStore.getState().sessions[chatId] : session;
     if (configAtSend?.pendingConfigOption || configAtSend?.rejectedConfigOption) return false;
     const folder = chatThread?.folder ?? session.cwd;
@@ -4381,7 +4474,7 @@ function AgentChatBody({
     try {
       // True once the message is handed to the session; every refusal returns
       // early, after saying why.
-      const selection = override === undefined && !isCloudWorkspace(folder) ? designFrameContext.capture() : null;
+      const selection = override === undefined && !extras?.parked && !isCloudWorkspace(folder) ? designFrameContext.capture() : null;
       const sideChatContext = await sideChatHandoffFor(chatId, folder);
       const sent = (await runSend(
         override,
@@ -4402,12 +4495,14 @@ function AgentChatBody({
       // A composer send that failed before it cleared the editor still holds
       // the message, so Retry is the same Send.
       let draftReady = false;
-      if (override === undefined) {
+      if (override === undefined && !extras?.parked) {
         try {
           const draft = serializeComposerState();
           draftReady = !!draft && (!!draft.displayText.trim() || draft.attachments.length > 0);
         } catch { /* the editor itself failed; nothing to resend */ }
       }
+      // A parked turn keeps its row, which offers the same Retry.
+      if (extras?.parked) setParkedNotSentReason(error instanceof Error ? error.message : String(error));
       toast.error("Message wasn't sent", {
         description: error instanceof Error ? error.message : String(error),
         ...(draftReady ? { action: { label: "Retry", onClick: () => submitRef.current() } } : {}),
@@ -4532,9 +4627,66 @@ function AgentChatBody({
     if (interactive) queueMicrotask(() => focusComposer());
   };
 
+  /** Send the parked rows now, in order (the drain, Send now or Retry). The
+   *  first starts the session; each next one goes only once the previous one
+   *  is accepted, and queues behind it, so none can reorder or send twice. The
+   *  arm is consumed first, so a re-render can't start a second drain. A row
+   *  that doesn't send stops the drain: it and the rows after it stay, unarmed,
+   *  with Retry. */
+  const drainParkedTurns = async (recordActivity = true): Promise<void> => {
+    if (!chatId || readOnly || parkedDrainingRef.current || sendInFlightRef.current) return;
+    parkedDrainingRef.current = true;
+    try {
+      for (let index = 0; ; index++) {
+        const state = useWorkspaceStore.getState();
+        const turn = state.parkedTurns[chatId]?.[0];
+        // Null until the editor mounts; the drain re-runs then.
+        const snapshot = turn ? serializeComposerContent(parkedTurnContent(turn)) : null;
+        if (!turn || !snapshot) return;
+        if (state.pendingAutoSend[chatId] !== undefined) dispatch({ type: "CONSUME_AUTO_SEND", chatId });
+        if (snapshot.isEmpty) {
+          dispatch({ type: "CLEAR_PARKED_TURN", chatId, id: turn.id });
+          continue;
+        }
+        setParkedNotSentReason(null);
+        setParkedSendingId(turn.id);
+        const sent = await handleSend(undefined, {
+          parked: { turn, snapshot },
+          // Resolve once the message is accepted, so the next can follow it.
+          onCommitted: () => {},
+          ...(index > 0 ? { followUpBehavior: "queue" as const } : {}),
+        }, recordActivity && index === 0);
+        if (!sent || useWorkspaceStore.getState().parkedTurns[chatId]?.some(row => row.id === turn.id)) return;
+      }
+    } finally {
+      parkedDrainingRef.current = false;
+      setParkedSendingId(null);
+    }
+  };
+
+  /** Edit returns this parked row to the composer, ahead of anything typed
+   *  since, and cancels only its send. */
+  const editParkedTurn = (turnId: string) => {
+    const turn = parkedTurns?.find(row => row.id === turnId);
+    if (!chatId || readOnly || !turn || parkedSendingId === turnId || editingQueuedRef.current) return;
+    const current = serializeComposerState();
+    setComposerContent(appendComposerContent(parkedTurnContent(turn),
+      current && !current.isEmpty ? [{ json: current.json, attachments: current.attachments }] : []));
+    dispatch({ type: "CLEAR_PARKED_TURN", chatId, id: turnId });
+    // setContent emits no editor change, so persist the combined draft explicitly.
+    updateLiveDraftRef.current();
+    setQueueSelectedId(null);
+    if (interactive) queueMicrotask(() => focusComposer());
+  };
+
   /** Load a queued message into the composer for editing. Stash the current
    *  draft and hold the queue so a settling turn cannot flush the target. */
   const startQueuedEdit = (id: string) => {
+    const parkedId = parkedRowTurnId(id);
+    if (parkedId !== null) {
+      editParkedTurn(parkedId);
+      return;
+    }
     const target = queuedMessages.find((m) => m.id === id);
     if (!target || target.queuedEditable === false || target.queuedDelivery) return;
     if (editingQueuedRef.current === id) return;
@@ -4644,6 +4796,16 @@ function AgentChatBody({
   };
 
   const deleteQueued = (id: string) => {
+    const parkedId = parkedRowTurnId(id);
+    if (parkedId !== null) {
+      if (parkedSendingId === parkedId) return;
+      if (chatId) dispatch({ type: "CLEAR_PARKED_TURN", chatId, id: parkedId });
+      if (queueSelectedRef.current === id) {
+        const idx = dockQueue.findIndex((m) => m.id === id);
+        setQueueSelectedId(dockQueue[idx + 1]?.id ?? dockQueue[idx - 1]?.id ?? null);
+      }
+      return;
+    }
     const idx = queuedMessages.findIndex((m) => m.id === id);
     if (queuedMessages[idx]?.queuedDelivery) return;
     // Remove while the edit hold still owns the queue. Releasing first can
@@ -4662,7 +4824,7 @@ function AgentChatBody({
 
   /** Copies a queued row's full text, not its one-line preview. */
   const copyQueued = (id: string) => {
-    const text = queuedMessages.find((m) => m.id === id)?.text;
+    const text = dockQueue.find((m) => m.id === id)?.text;
     if (text === undefined) return;
     void navigator.clipboard.writeText(text.trimEnd()).then(
       () => setCopiedQueuedId(id),
@@ -4696,6 +4858,11 @@ function AgentChatBody({
   /** "Send now": steer the running turn, or flush when idle. An edited row is
    *  saved first, so what is sent is what the composer shows. */
   const sendNowQueued = async (id: string) => {
+    // Any parked row sends the rows in order, from the first.
+    if (parkedRowTurnId(id) !== null) {
+      await drainParkedTurns();
+      return;
+    }
     if (optionsBlockSend || (composerStreaming && followUpPolicy === "queue")) return;
     if (queuedMessages.find((message) => message.id === id)?.queuedDelivery === "sending") return;
     const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
@@ -4739,7 +4906,7 @@ function AgentChatBody({
   queueKeysRef.current = {
     arrowUp: () => {
       if (editingQueuedRef.current) return false;
-      if (queuedMessages.length === 0) return false;
+      if (dockQueue.length === 0) return false;
       const selected = queueSelectedRef.current;
       if (selected == null) {
         // Capture ↑ only when the caret has nowhere further up to go —
@@ -4749,22 +4916,22 @@ function AgentChatBody({
         const sel = ed.state.selection;
         if (!sel.empty || sel.from > 1) return false;
         setQueueCollapsed(false);
-        setQueueSelectedId(queuedMessages[queuedMessages.length - 1].id);
+        setQueueSelectedId(dockQueue[dockQueue.length - 1].id);
         return true;
       }
-      const idx = queuedMessages.findIndex((m) => m.id === selected);
-      if (idx > 0) setQueueSelectedId(queuedMessages[idx - 1].id);
+      const idx = dockQueue.findIndex((m) => m.id === selected);
+      if (idx > 0) setQueueSelectedId(dockQueue[idx - 1].id);
       return true;
     },
     arrowDown: () => {
       if (editingQueuedRef.current) return false;
       const selected = queueSelectedRef.current;
       if (selected == null) return false;
-      const idx = queuedMessages.findIndex((m) => m.id === selected);
-      if (idx === -1 || idx === queuedMessages.length - 1) {
+      const idx = dockQueue.findIndex((m) => m.id === selected);
+      if (idx === -1 || idx === dockQueue.length - 1) {
         setQueueSelectedId(null);
       } else {
-        setQueueSelectedId(queuedMessages[idx + 1].id);
+        setQueueSelectedId(dockQueue[idx + 1].id);
       }
       return true;
     },
@@ -4828,14 +4995,14 @@ function AgentChatBody({
       exitQueuedEdit();
     } else if (
       queueSelectedId &&
-      !queuedMessages.some((m) => m.id === queueSelectedId)
+      !dockQueue.some((m) => m.id === queueSelectedId)
     ) {
       setQueueSelectedId(null);
     }
     // exitQueuedEdit is a per-render closure by design (it reaches current
     // composer/session state); the ids + list are the real triggers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queuedMessages, editingQueuedId, queueSelectedId]);
+  }, [queuedMessages, dockQueue, editingQueuedId, queueSelectedId]);
 
   // A retained chat no longer unmounts on every switch. Leaving its surface
   // must still exit queued-edit mode and release the provider hold; otherwise
@@ -4938,37 +5105,25 @@ function AgentChatBody({
     sendPreparing,
   ]);
 
-  // If a user queues a first turn and then deliberately clears the composer
-  // before setup finishes, cancel that exact intent. The "seen content" latch
-  // avoids mistaking the editor's initial seed tick for a user clear.
-  const queuedContentSeenRef = useRef(false);
-  useEffect(() => {
-    if (readOnly || !chatId || !pendingAutoSend) {
-      queuedContentSeenRef.current = false;
-      return;
-    }
-    if (!composerEmpty) {
-      queuedContentSeenRef.current = true;
-      return;
-    }
-    if (queuedContentSeenRef.current) {
-      dispatch({ type: "CONSUME_AUTO_SEND", chatId });
-      queuedContentSeenRef.current = false;
-    }
-  }, [chatId, composerEmpty, dispatch, pendingAutoSend, readOnly]);
-
-  // A dispatcher-seeded or typed first message waits for checkout. Once the exact
-  // lifecycle publishes, send through the Cloud outbox or the ready Local session.
-  // A terminal spawn or an overlong wait returns the draft to the composer.
+  // A dispatcher-seeded or typed first message waits for checkout as a queue
+  // row. Once the exact lifecycle publishes, send it through the Cloud outbox or
+  // the ready Local session. A terminal spawn or an overlong wait keeps the row,
+  // unarmed, with Retry.
   useEffect(() => {
     if (readOnly || !chatId || pendingAutoSendAt === null) return;
+    if (!parkedTurns?.some(composerDraftHasPayload)) {
+      // Nothing parked to send: retire the arm silently.
+      dispatch({ type: "CONSUME_AUTO_SEND", chatId });
+      return;
+    }
+    setParkedNotSentReason(null);
     const decide = (): "wait" | "send" | "release" =>
       queuedFirstTurnAction({
         status: session.status,
         provisioning: workspaceProvisioning,
         cloudWorkspaceExists,
         hasPermissionGate: !!session.pendingPermission,
-        composerEmpty,
+        payloadEmpty: false,
         // Don't retire the intent into a send that handleSend would drop
         // because another one is mid-preparation; this effect re-runs when
         // that clears.
@@ -4977,14 +5132,11 @@ function AgentChatBody({
       });
     const apply = (action: "wait" | "send" | "release"): void => {
       if (action === "wait") return;
-      // Consume first so React Strict effects and unrelated store
-      // notifications cannot dispatch the same first turn twice while
-      // handleSend is awaiting.
-      dispatch({ type: "CONSUME_AUTO_SEND", chatId });
       if (action === "release") {
+        dispatch({ type: "CONSUME_AUTO_SEND", chatId });
+        setParkedNotSentReason("This chat couldn’t start.");
         toast.warning("A queued message wasn’t sent", {
-          description:
-            "This chat couldn’t start, so your message is still in the composer — send it again once the chat is ready.",
+          description: "This chat couldn’t start. Your message is still queued — choose Retry once the chat is ready.",
           id: `workspace-message-queued-released-${chatId}`,
         });
         return;
@@ -4992,7 +5144,7 @@ function AgentChatBody({
       // The original click was already recorded when this exact send was
       // queued during provisioning. Its later automatic drain is not a new
       // action.
-      submitRef.current(false);
+      void drainParkedTurns(false);
     };
     const action = decide();
     if (action !== "wait") {
@@ -5023,12 +5175,14 @@ function AgentChatBody({
   }, [
     readOnly,
     pendingAutoSendAt,
+    parkedTurns,
+    // The parked rows are serialized with the composer's schema.
+    composerEditor,
     workspaceProvisioning,
     cloudWorkspaceExists,
     session.status,
     session.pendingPermission,
     chatId,
-    composerEmpty,
     sendPreparing,
   ]);
 
@@ -5111,6 +5265,10 @@ function AgentChatBody({
     (taskId: string) => void stopBackgroundTask(taskId).catch(() => {}),
     [stopBackgroundTask],
   );
+  const openCommandOutput = useCallback((taskId: string) => {
+    const folder = chatThread?.folder ?? session.cwd;
+    if (folder && chatId) openBackgroundCommand(folder, chatId, taskId);
+  }, [chatThread?.folder, session.cwd, chatId]);
   const transcriptActions = useMemo<TranscriptTurnActions>(
     () => ({
       editAndResubmit: editAndResubmitThroughRef,
@@ -5566,6 +5724,20 @@ function AgentChatBody({
               sits on the composer alone or on the highest docked card.
               Portaled pickers carry their own. */}
           <div aria-hidden="true" data-composer-dock-fade="" className={COMPOSER_DOCK_FADE} />
+          {/* MCP toasts float above the dock, centred in the chat column
+              (B17); clear of Jump to latest while it shows. */}
+          <McpChatToasts
+            chatId={chatId ?? null}
+            active={surfaceActive && interactive && !transcriptReadOnly && !childActive}
+            cloud={isCloudWorkspace(chatThread?.folder ?? session.cwd)}
+            running={isStreaming}
+            folder={chatThread?.folder ?? session.cwd ?? null}
+            messages={session.messages}
+            sessionQuery={mcpToastSessionQuery}
+            openMcpConnection={openMcpConnection}
+            openCustomize={openCustomizeForMcp}
+            className={cn("absolute inset-x-7 bottom-full z-2", isAtBottom ? "mb-2" : "mb-12")}
+          />
           {/* Docked cards and the composer stand 8px apart; queued messages
               are a card of their own rather than tucked under the composer. */}
           {/* Embedded-terminal command (Claude /mcp, /login, …): a banner →
@@ -5598,11 +5770,12 @@ function AgentChatBody({
             cloud={isCloudWorkspace(session.cwd)}
             active={surfaceActive}
             onStop={stopBackgroundTask}
+            onOpen={openCommandOutput}
           />
           {/* Sends typed mid-turn dock here as a card above the permission or
               question card. ↑ from the composer walks the list. */}
           <QueuedMessagesCard
-            messages={queuedMessages}
+            messages={dockQueue}
             selectedId={queueSelectedId}
             editingId={editingQueuedId}
             collapsed={queueCollapsed}
@@ -5615,7 +5788,7 @@ function AgentChatBody({
             onSendNow={(id) => void sendNowQueued(id)}
             onCopy={copyQueued}
             copiedId={copiedQueuedId}
-            onMove={session.reorderQueued ? (id, beforeId) => { session.reorderQueued?.(id, beforeId); } : undefined}
+            onMove={session.reorderQueued && parkedTurnRows.length === 0 ? (id, beforeId) => session.reorderQueued?.(id, beforeId) : undefined}
             steeringSupported={steeringSupported}
             streaming={composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null)}
             mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" &&
@@ -5624,8 +5797,9 @@ function AgentChatBody({
             pauseReason={session.queuePauseReason}
             waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
             waitingForWorkspace={!readOnly && pendingAutoSend && workspaceProvisioning}
-            notSent={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}
-            statusMessage={isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
+            notSent={parkedTurnNotSent || isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}
+            statusMessage={parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
+              : isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
               ? session.cloudSendWait.message
               : session.cloudSendWait?.phase === "starting-workspace" ? "Starting workspace…" : undefined : undefined}
             statusStartedAt={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace"
@@ -5839,6 +6013,7 @@ function AgentChatBody({
                       <ComposerTools
                         ownerId={chatId}
                         cloudWorkspace={isCloudWorkspace(chatThread?.folder)}
+                        onManageMcp={manageMcpInCustomize}
                         agentId={session.agentId ?? chatThread?.agentId ?? null}
                         sessionId={session.executionId}
                         workspaceId={session.cwd ?? chatThread?.folder ?? null}

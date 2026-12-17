@@ -98,6 +98,7 @@ export interface HostEnginePort {
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
   startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean }): Promise<boolean>;
+  stopTurns?(): Promise<void>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
   /**

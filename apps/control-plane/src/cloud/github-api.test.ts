@@ -301,6 +301,75 @@ describe("cloud GitHub API", () => {
     });
   });
 
+  describe("deleting the head branch after merge", () => {
+    function merging(options: {
+      repo?: Record<string, unknown>;
+      branch?: { protected: boolean; sha: string } | null;
+      open?: { head?: unknown[]; base?: unknown[] };
+      remove?: () => Response;
+    } = {}) {
+      return fixture((path, init) => {
+        if (path === "/repositories/42") return Response.json({ ...repository, ...options.repo });
+        if (init.method === "PUT") return Response.json({ merged: true, sha: "d".repeat(40) });
+        if (init.method === "DELETE") return options.remove?.() ?? new Response(null, { status: 204 });
+        if (path.startsWith("/repositories/42/branches/")) {
+          const branch = options.branch === undefined ? { protected: false, sha: head } : options.branch;
+          return branch ? Response.json({ protected: branch.protected, commit: { sha: branch.sha } }) : new Response(null, { status: 404 });
+        }
+        if (path.startsWith("/repositories/42/pulls?"))
+          return Response.json(path.includes("&head=") ? options.open?.head ?? [] : options.open?.base ?? []);
+        return Response.json({ ...pull, draft: false });
+      });
+    }
+    const deletes = (fetch: ReturnType<typeof fixture>["fetch"]) =>
+      fetch.mock.calls.filter(([, init]) => init?.method === "DELETE").map(([url]) => new URL(String(url)).pathname);
+
+    it("deletes the merged head branch", async () => {
+      const { api, fetch } = merging();
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toEqual({ sha: "d".repeat(40), branchDeletion: { status: "deleted", branch: "work/topic" } });
+      expect(deletes(fetch)).toEqual(["/repositories/42/git/refs/heads/work/topic"]);
+    });
+
+    it.each([
+      ["repository", { repo: { delete_branch_on_merge: true } }],
+      ["protected", { branch: { protected: true, sha: head } }],
+      ["moved", { branch: { protected: false, sha: "c".repeat(40) } }],
+      ["gone", { branch: null }],
+      ["open-pull-requests", { open: { base: [{ number: 8 }] } }],
+    ] as const)("leaves the branch: %s", async (reason, options) => {
+      const { api, fetch } = merging(options);
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toMatchObject({ branchDeletion: { status: "skipped", reason } });
+      expect(deletes(fetch)).toEqual([]);
+    });
+
+    it("leaves the default branch", async () => {
+      const { api, fetch } = merging({ repo: { default_branch: "work/topic" } });
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toMatchObject({ branchDeletion: { status: "skipped", reason: "default" } });
+      expect(deletes(fetch)).toEqual([]);
+    });
+
+    it("reports a refused deletion beside a completed merge", async () => {
+      const { api } = merging({ remove: () => new Response("private", { status: 403 }) });
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toMatchObject({ sha: "d".repeat(40), branchDeletion: { status: "failed", branch: "work/topic" } });
+    });
+
+    it("treats a branch GitHub already deleted as deleted", async () => {
+      const { api } = merging({ remove: () => new Response("{}", { status: 422 }) });
+      await expect(api.merge(target, 7, { method: "squash", headSha: head, deleteBranch: true }))
+        .resolves.toMatchObject({ branchDeletion: { status: "deleted" } });
+    });
+
+    it("does nothing more for a merge that does not ask", async () => {
+      const { api, fetch } = merging();
+      await expect(api.merge(target, 7, { method: "squash", headSha: head })).resolves.toEqual({ sha: "d".repeat(40) });
+      expect(fetch.mock.calls.some(([url]) => String(url).includes("/branches/"))).toBe(false);
+    });
+  });
+
   it("approves exactly the reviewed head", async () => {
     const { api, fetch } = fixture((path, init) => {
       if (path === "/repositories/42") return Response.json(repository);
@@ -453,6 +522,70 @@ describe("cloud GitHub API", () => {
       expect(await api.get(target, 7)).not.toHaveProperty("mergeQueue");
     }
     expect(queries).toHaveLength(asked);
+  });
+
+  it("reads the auto-merge GitHub has armed and whether this connection may turn it on or off", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/graphql") return Response.json({ data: { node: {
+        id: pull.node_id, reviewDecision: null, mergeQueueEntry: null,
+        autoMergeRequest: { mergeMethod: "SQUASH", enabledAt: "2026-01-03T00:00:00Z" },
+        viewerCanEnableAutoMerge: false, viewerCanDisableAutoMerge: true,
+      } } });
+      return Response.json({ ...pull, draft: false });
+    });
+    expect(await api.get(target, 7)).toMatchObject({
+      autoMerge: { method: "squash", enabledAt: Date.parse("2026-01-03T00:00:00Z") },
+      canEnableAutoMerge: false, canDisableAutoMerge: true,
+    });
+  });
+
+  describe("auto-merge", () => {
+    function arming(reply: () => Response) {
+      const bodies: Array<{ query: string; variables: Record<string, unknown> }> = [];
+      const f = fixture((path, init) => {
+        if (path === "/repositories/42") return Response.json(repository);
+        if (path === "/graphql") {
+          bodies.push(JSON.parse(String(init.body)));
+          return reply();
+        }
+        return Response.json({ ...pull, draft: false });
+      });
+      return { ...f, bodies };
+    }
+
+    it("turns auto-merge on with the chosen method for exactly the reviewed head", async () => {
+      const { api, bodies } = arming(() => Response.json({ data: { enablePullRequestAutoMerge: { pullRequest: {
+        id: pull.node_id, autoMergeRequest: { mergeMethod: "REBASE", enabledAt: "2026-01-03T00:00:00Z" } } } } }));
+      await expect(api.autoMerge(target, 7, { enable: true, method: "rebase", headSha: head }))
+        .resolves.toEqual({ autoMerge: { method: "rebase", enabledAt: Date.parse("2026-01-03T00:00:00Z") } });
+      expect(bodies[0]?.query).toContain("enablePullRequestAutoMerge");
+      expect(bodies[0]?.variables).toEqual({ id: pull.node_id, method: "REBASE", head });
+    });
+
+    it("turns it off", async () => {
+      const { api, bodies } = arming(() => Response.json({ data: { disablePullRequestAutoMerge: { pullRequest: {
+        id: pull.node_id, autoMergeRequest: null } } } }));
+      await expect(api.autoMerge(target, 7, { enable: false, headSha: head })).resolves.toEqual({ autoMerge: null });
+      expect(bodies[0]?.query).toContain("disablePullRequestAutoMerge");
+    });
+
+    it.each([
+      ["Pull request Auto merge is not allowed for this repository", "Auto-merge is turned off for this repository."],
+      ["Pull request is in clean status", "This pull request can be merged now."],
+      ["Viewer does not have permission to enable auto-merge", "Your GitHub connection can't turn on auto-merge here."],
+    ])("says plainly why GitHub refused: %s", async (message, plain) => {
+      const { api } = arming(() => Response.json({ data: { enablePullRequestAutoMerge: null }, errors: [{ message }] }));
+      await expect(api.autoMerge(target, 7, { enable: true, method: "squash", headSha: head }))
+        .rejects.toMatchObject({ code: "github_auto_merge_refused", message: plain });
+    });
+
+    it("refuses a PR that moved past the reviewed head before asking GitHub", async () => {
+      const { api, bodies } = arming(() => Response.json({}));
+      await expect(api.autoMerge(target, 7, { enable: true, method: "squash", headSha: "c".repeat(40) }))
+        .rejects.toMatchObject({ code: "github_pr_changed" });
+      expect(bodies).toHaveLength(0);
+    });
   });
 
   it("marks required checks, lists unreported ones and names Actions runs", async () => {

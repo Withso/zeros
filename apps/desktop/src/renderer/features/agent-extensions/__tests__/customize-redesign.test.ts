@@ -17,6 +17,7 @@ const fixture = vi.hoisted(() => {
     bridge: {
       executionIdentity: { kind: "local" } as Identity,
       onExecutionIdentityChange: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      on: () => () => {},
     },
     doc: { mcp: { servers: [] as Record<string, unknown>[] } } as Record<string, unknown>,
     composed: new Map<string, ComposedMcpServerWire[] | Error>(),
@@ -24,10 +25,15 @@ const fixture = vi.hoisted(() => {
     workspaceOp: vi.fn(),
     auth: { status: "unauthenticated", startBrowserSignIn: vi.fn(async () => ({ ok: true })) },
     inLocalStore: false,
+    lastCheck: null as Record<string, unknown> | null,
+    logos: null as Record<string, string> | null,
+    refreshLayer: vi.fn(),
     toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
     settingsRead: vi.fn(async () => ({ layer: "user", path: "/settings.toml", doc: {}, exists: true })),
     gatewayStatus: vi.fn(async (): Promise<unknown> => ({ running: true, error: null, servers: [] })),
     loadArtwork: vi.fn(async (_source: unknown): Promise<string | null> => null),
+    authorize: vi.fn(async (): Promise<unknown> => ({ name: "", url: "", state: "connected", toolCount: 0 })),
+    beginAuth: vi.fn(async (): Promise<string> => ""),
   };
 });
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge, useBridgeStatus: () => "connected" }));
@@ -37,6 +43,8 @@ vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   bridgeMcpResolveComposed: fixture.resolveComposed,
   workspaceOp: fixture.workspaceOp,
   bridgeSettingsRead: fixture.settingsRead,
+  bridgeMcpGatewayAuthorize: fixture.authorize,
+  bridgeMcpGatewayBeginAuth: fixture.beginAuth,
 }));
 vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
   ...await original<object>(),
@@ -44,7 +52,9 @@ vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
 }));
 vi.mock("../../settings/use-settings", async (original) => ({
   ...await original<typeof import("../../settings/use-settings")>(),
-  useSettingsLayer: () => ({ layer: { doc: fixture.doc, ...(fixture.inLocalStore ? { mcpServersInLocalStore: true } : {}) }, loading: false, error: null }),
+  useSettingsLayer: () => ({ layer: { doc: fixture.doc, ...(fixture.inLocalStore ? { mcpServersInLocalStore: true } : {}),
+    ...(fixture.lastCheck ? { mcpServersLastCheck: fixture.lastCheck } : {}),
+    ...(fixture.logos ? { mcpServersLogo: fixture.logos } : {}) }, loading: false, error: null, refresh: fixture.refreshLayer }),
 }));
 vi.mock("../../../platform/native-app-artwork", async (original) => ({
   ...await original<object>(),
@@ -58,6 +68,8 @@ const { mcpConnectionCache } = await import("../mcp-connection-status");
 const { removeSetting, setSetting } = await import("../../../platform/settings");
 const { mcpLogoStore, MCP_LOGO_STORAGE_KEY } = await import("../customize/mcp-logo-cache");
 const { mcpLogoIdentity } = await import("../customize/mcp-logo-catalog");
+const { mcpCustomLogos, MCP_CUSTOM_LOGOS_KEY } = await import("../customize/mcp-custom-logos");
+const { pngLogo } = await import("./mcp-custom-logo-fixture");
 
 const CLOUD_B: Identity = {
   kind: "cloud", organizationId: "org-b", workspaceId: "ws-b", generation: 1, authorityEpoch: 1, engineInstanceId: "engine-b",
@@ -93,6 +105,10 @@ beforeEach(() => {
   fixture.resolveComposed.mockReset();
   fixture.workspaceOp.mockReset();
   fixture.inLocalStore = false;
+  fixture.lastCheck = null;
+  fixture.logos = null;
+  fixture.refreshLayer.mockReset();
+  fixture.authorize.mockClear();
   fixture.toast.mockReset(); fixture.toast.success.mockReset(); fixture.toast.error.mockReset();
   fixture.settingsRead.mockClear();
   fixture.gatewayStatus.mockReset();
@@ -107,6 +123,8 @@ beforeEach(() => {
   });
   removeSetting(MCP_LOGO_STORAGE_KEY);
   mcpLogoStore.reload();
+  removeSetting(MCP_CUSTOM_LOGOS_KEY);
+  mcpCustomLogos.reload();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -168,6 +186,34 @@ describe("the Customize redesign", () => {
     expect(image("docs")).toBe(logo);
   });
 
+  it("shows a This computer server's chosen logo, keeps it for chats, and resets it on its own (Cust-MCP-Add-flows #2)", async () => {
+    fixture.inLocalStore = true;
+    fixture.logos = { docs: pngLogo() };
+    fixture.workspaceOp.mockImplementation(async () => ({ path: "/settings.toml", doc: fixture.doc, mcpServersInLocalStore: true }));
+    await render();
+    expect(rowButton("docs")!.querySelector("img")?.getAttribute("src")).toBe(pngLogo());
+    // Chats and approval cards find it by name.
+    expect(mcpCustomLogos.forName("docs")).toBe(pngLogo());
+
+    await act(async () => rowButton("docs")!.click());
+    expect(dialog()!.querySelector("header img")?.getAttribute("src")).toBe(pngLogo());
+    await drawerMenu(dialog()!, "Edit");
+    const button = (label: string) => [...dialog()!.querySelectorAll("button")].find((node) => node.textContent?.trim() === label);
+    await act(async () => button("Reset")!.click());
+    await act(async () => button("Save")!.click());
+    await flush();
+    // Only the logo is written: the server itself is left as it was.
+    expect(fixture.workspaceOp.mock.calls.map((call) => call[1])).toEqual(["mcp.setLogo"]);
+    expect(fixture.workspaceOp).toHaveBeenCalledWith(fixture.bridge, "mcp.setLogo", { layer: "user", name: "docs", logo: null });
+  });
+
+  it("offers no logo change while This computer's servers are in the settings file", async () => {
+    await render();
+    await act(async () => rowButton("docs")!.click());
+    await drawerMenu(dialog()!, "Edit");
+    expect(dialog()!.querySelector("input[type='file']")).toBeNull();
+  });
+
   it("waits for the gateway's reported icons, then tries the host favicon when that read fails", async () => {
     const logo = "data:image/png;base64,AAAA";
     vi.stubGlobal("Image", class { src = ""; naturalWidth = 16; naturalHeight = 16; decode = async () => {}; });
@@ -225,6 +271,32 @@ describe("the Customize redesign", () => {
     expect(storage.textContent).toContain("Sign in to Zeros to store it there.");
   });
 
+  it("lists a managed server inside Servers, with who sets it and a Managed pill (Cust-MCP-Repos #3)", async () => {
+    await render();
+    const servers = host.querySelector("[aria-label='Servers']")!;
+    expect(servers.contains(rowButton("shared")!)).toBe(true);
+    expect(host.querySelector("[aria-label='Managed']")).toBeNull();
+    expect(rowButton("shared")!.textContent).toContain("Set by this computer’s admin profile");
+    const pill = rowButton("shared")!.parentElement!.querySelector("[data-mcp-managed]")!;
+    expect(pill.textContent).toBe("Managed");
+    expect(pill.querySelector("svg")).not.toBeNull();
+    expect(rowButton("shared")!.parentElement!.querySelector('[role="switch"]')).toBeNull();
+  });
+
+  it("signs in without a browser in a dialog that says the engine can't open one (Cust-MCP-Signin #2)", async () => {
+    fixture.doc = { mcp: { servers: [{ name: "figma", transport: "http", url: "https://figma.example/mcp", auth: "oauth" }] } };
+    fixture.authorize.mockRejectedValueOnce(Object.assign(new Error("Not allowed"), { code: "REMOTE_OP_NOT_ALLOWED" }));
+    fixture.beginAuth.mockResolvedValueOnce("https://figma.example/authorize?x=1");
+    await render();
+    await act(async () => rowButton("figma")!.click());
+    await act(async () => [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!.click());
+    await flush();
+    const modal = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((node) => node.textContent?.includes("Sign in to figma"))!;
+    expect(modal.textContent).toContain("This engine can’t open a browser. Open this link on any device, then paste the code or the page’s address.");
+    expect(dialog()!.textContent).toContain("Waiting for the code…");
+    expect(dialog()!.querySelector("[data-mcp-no-browser]")).toBeNull();
+  });
+
   it("shows a failed inherited read instead of swallowing it", async () => {
     fixture.composed.set("local:sidecar", new Error("offline"));
     await render();
@@ -275,6 +347,8 @@ describe("the Customize redesign", () => {
     try {
       await render();
       expect(host.querySelector("[data-customize-signed-out]")).not.toBeNull();
+      // The lock sits in a tile (Cust-MCP-Scope-2 #2).
+      expect(host.querySelector("[data-customize-signed-out] [data-empty-state-tile]")).not.toBeNull();
       expect(rowButton("docs")).toBeUndefined();
       const signIn = [...host.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!;
       await act(async () => signIn.click());
@@ -287,6 +361,25 @@ describe("the Customize redesign", () => {
     await render();
     expect(host.querySelector("[data-customize-signed-out]")).toBeNull();
     expect(rowButton("docs")).toBeDefined();
+  });
+
+  it("lists why This computer's sign-ins can't be used, and Fix opens the client identity with the loopback callback (D33)", async () => {
+    fixture.doc = { mcp: { servers: [
+      { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" },
+      { name: "sentry", transport: "http", url: "https://sentry.example/mcp", auth: "oauth" },
+    ] } };
+    fixture.gatewayStatus.mockImplementation(async () => ({ running: true, error: null, callbackUrl: "http://127.0.0.1:4100/callback", servers: [
+      { name: "notion", url: "https://notion.example/mcp", state: "needs-auth", toolCount: 0, reason: "client" },
+      { name: "sentry", url: "https://sentry.example/mcp", state: "needs-auth", toolCount: 0, reason: "expired" },
+    ] }));
+    await render();
+    expect(rowButton("notion")!.textContent).toContain("Needs a client identity");
+    expect(rowButton("sentry")!.textContent).toContain("Sign-in expired");
+    const sentryRow = rowButton("sentry")!.closest("li") ?? rowButton("sentry")!.parentElement!;
+    expect([...sentryRow.querySelectorAll("button")].map((button) => button.textContent)).toContain("Sign in");
+    await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Fix notion']")!.click());
+    const fix = drawerSection(dialog()!, "Advanced client identity")!;
+    expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("http://127.0.0.1:4100/callback");
   });
 
   it("moves between server rows with the arrow keys, Home and End", async () => {
@@ -310,8 +403,17 @@ describe("the Customize redesign", () => {
     expect(moveRowFocus(host, docs, "a")).toBeNull();
   });
 
-  it("checks a This computer server through the Mac engine and lists its tools", async () => {
+  it("offers no check for a command server: the engine's check never runs a command (Cust-MCP-Repos #2)", async () => {
     fixture.doc = { mcp: { servers: [{ name: "files", transport: "stdio", command: "npx", args: ["files-mcp"] }] } };
+    await render();
+    await act(async () => rowButton("files")!.click());
+    expect([...dialog()!.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Check connection");
+    expect(drawerSection(dialog()!, "Tools")).toBeUndefined();
+    expect(drawerSection(dialog()!, "Command")!.textContent).toContain("npx files-mcp");
+  });
+
+  it("checks a This computer server through the Mac engine and lists its tools", async () => {
+    fixture.doc = { mcp: { servers: [{ name: "files", transport: "http", url: "https://files.example/mcp" }] } };
     fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => op === "mcp.probe"
       ? { status: "connected", toolCount: 2, tools: ["read_file", "write_file"], stages: [] } : {});
     await render();
@@ -327,8 +429,61 @@ describe("the Customize redesign", () => {
     expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["Read file", "Write fil"]);
   });
 
+  // Arun, 17 Dec: FLORA said "Sign-in needed" after Check connection, with no way to sign in.
+  const FLORA = { credential_id: "flora-id", name: "FLORA", transport: "http", url: "https://agents.flora.ai/mcp" };
+  const saveSwitchesToSignIn = () => fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string, params: { server?: Record<string, unknown> }) => {
+    if (op === "mcp.probe") return { status: "needs-auth", stages: [{ stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "needs-auth" }] };
+    if (op === "mcp.saveServer") {
+      fixture.doc = { mcp: { servers: [params.server] } };
+      fixture.lastCheck = null;
+      return { path: "/settings.toml", doc: fixture.doc };
+    }
+    return {};
+  });
+
+  it("signs in a This computer server whose check says it needs sign-in, switching it to sign-in first", async () => {
+    fixture.inLocalStore = true;
+    fixture.doc = { mcp: { servers: [FLORA] } };
+    saveSwitchesToSignIn();
+    await render();
+    await act(async () => rowButton("FLORA")!.click());
+    await act(async () => [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Check connection")!.click());
+    await flush();
+    // The check is kept by the engine: the list reads it again.
+    expect(fixture.refreshLayer).toHaveBeenCalled();
+    const status = drawerSection(dialog()!, "Status")!;
+    expect(status.textContent).toContain("Sign-in needed");
+    await act(async () => [...status.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!.click());
+    await flush();
+    const save = fixture.workspaceOp.mock.calls.find(([, op]) => op === "mcp.saveServer")!;
+    expect(save[2]).toMatchObject({ layer: "user", previous: FLORA, server: { ...FLORA, auth: "oauth" } });
+    expect(fixture.toast.success).not.toHaveBeenCalledWith("MCP server saved");
+    await render();
+    expect(fixture.authorize).toHaveBeenCalledWith(fixture.bridge, "FLORA", undefined, undefined);
+  });
+
+  it("shows a This computer server's last check after a restart, with Sign in on its row", async () => {
+    fixture.inLocalStore = true;
+    fixture.doc = { mcp: { servers: [FLORA] } };
+    fixture.lastCheck = { flora: { status: "needs-auth", checkedAt: "2026-12-17T05:00:00Z" } };
+    saveSwitchesToSignIn();
+    await render();
+    expect(rowButton("FLORA")!.textContent).toContain("Sign-in needed");
+    expect(fixture.workspaceOp.mock.calls.some(([, op]) => op === "mcp.probe")).toBe(false);
+    await act(async () => rowButton("FLORA")!.click());
+    expect(dialog()!.querySelector("[data-mcp-status]")!.textContent).toBe("Not signed in");
+    const rowEnd = rowButton("FLORA")!.parentElement!;
+    await act(async () => [...rowEnd.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!.click());
+    await flush();
+    expect(fixture.workspaceOp.mock.calls.find(([, op]) => op === "mcp.saveServer")![2]).toMatchObject({ server: { ...FLORA, auth: "oauth" } });
+    await render();
+    expect(fixture.authorize).toHaveBeenCalledWith(fixture.bridge, "FLORA", undefined, undefined);
+    // Signed in, the old answer is gone: the gateway reports it from now on.
+    expect(rowButton("FLORA")!.textContent).not.toContain("Sign-in needed");
+  });
+
   it("drops a check reply that arrives after the engine connection changed", async () => {
-    fixture.doc = { mcp: { servers: [{ name: "files", transport: "stdio", command: "npx" }] } };
+    fixture.doc = { mcp: { servers: [{ name: "files", transport: "http", url: "https://files.example/mcp" }] } };
     let reply!: (value: unknown) => void;
     fixture.workspaceOp.mockImplementation((_bridge: unknown, op: string) => op === "mcp.probe" ? new Promise((resolve) => { reply = resolve; }) : Promise.resolve({}));
     await render();
@@ -340,6 +495,33 @@ describe("the Customize redesign", () => {
     expect(fixture.workspaceOp.mock.calls.some(([, op]) => op === "mcp.cancelProbe")).toBe(true);
     await act(async () => rowButton("files")!.click());
     expect(dialog()!.textContent).not.toContain("stale");
+  });
+
+  it("says once, as an error, that the tool gateway can't start, with a dot on each paused row (Cust-MCP-Page-states #3)", async () => {
+    fixture.doc = { mcp: { servers: [
+      { name: "postgres", transport: "http", url: "https://pg.example/mcp", auth: "oauth" },
+      { name: "playwright", command: "npx", enabled: false },
+    ] } };
+    fixture.gatewayStatus.mockImplementation(async () => ({ running: false, error: "spawn failed", servers: [] }));
+    await render();
+    await flush();
+    const alert = host.querySelector<HTMLElement>("[role='alert'][data-slot='message-row']")!;
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Zeros couldn’t start the tool gateway on this computer");
+    expect(alert.textContent).not.toContain("computer.");
+    const dot = (name: string) => rowButton(name)!.querySelector("span[aria-hidden='true'].rounded-full");
+    expect(rowButton("postgres")!.textContent).toContain("Paused on this computer");
+    expect(dot("postgres")!.className).toContain("bg-yellow-text");
+    // An off row has the grey dot (G1).
+    expect(dot("playwright")!.className).toContain("bg-fg3");
+  });
+
+  it("names a gateway that couldn't start even with only command servers (Cust-MCP-Page-states #3)", async () => {
+    fixture.doc = { mcp: { servers: [{ name: "postgres", command: "npx" }, { name: "playwright", command: "npx", enabled: false }] } };
+    fixture.gatewayStatus.mockImplementation(async () => ({ running: false, error: "spawn failed", servers: [] }));
+    await render();
+    await flush();
+    expect(host.querySelector("[role='alert'][data-slot='message-row']")!.textContent).toContain("Zeros couldn’t start the tool gateway on this computer");
   });
 
   it("lists only repositories with a checkout on this computer", () => {

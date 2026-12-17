@@ -53,11 +53,13 @@ describe("app shell navigation", () => {
     );
   });
 
-  it("replaces the top bar and Home rail with one always-mounted sidebar", () => {
+  it("replaces the top bar with one always-mounted sidebar, absent on Home and Customize", () => {
     expect(SHELL).toContain(
-      "sidebar={<AppSidebar hidden={settingsActive || sidebarCollapsed} />}",
+      "sidebar={<AppSidebar hidden={settingsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />}",
     );
     expect(SHELL).toContain("sidebarNavActive={settingsActive}");
+    expect(SHELL).toContain('const sidebarAvailable = activeHomePageId !== "dashboard" && activeHomePageId !== "customize";');
+    expect(SHELL).toContain("sidebarAvailable={sidebarAvailable}");
     expect(SHELL).not.toContain("<TopBar");
     expect(SHELL).not.toContain("<HomeSidebar");
   });
@@ -71,7 +73,7 @@ describe("app shell navigation", () => {
       /data-tauri-drag-region\s*data-title-bar=""\s*className="flex h-\[var\(--title-bar-height,38px\)\] shrink-0/,
     );
     expect(SIDEBAR).toMatch(
-      /<div className=\{TRAFFIC_LIGHT_RESERVE_CLS\} aria-hidden="true" \/>\s*<SidebarToggleButton collapsed=\{collapsed\} \/>/,
+      /<div className=\{TRAFFIC_LIGHT_RESERVE_CLS\} aria-hidden="true" \/>\s*<SidebarToggleButton collapsed=\{!docked\} unavailable=\{!sidebarAvailable\} \/>/,
     );
     expect(SIDEBAR).toContain("createPortal(");
     expect(SIDEBAR).not.toContain("useCustomWindowDrag");
@@ -83,25 +85,26 @@ describe("app shell navigation", () => {
     expect(settings).toMatch(/\{sidebarNav && createPortal\(/);
   });
 
-  it("offers Home and Customize as destinations and Create as an action", () => {
-    const nav = between(
-      SIDEBAR,
-      "<OrganizationSwitcher",
-      "ref={listRef}",
-    );
-    const home = nav.indexOf("<House strokeWidth={1.5} />");
-    const customize = nav.indexOf("Customize</span>");
-    const create = nav.indexOf('aria-label="Create workspace"');
+  it("offers Home and Customize as rail destinations and Create as an action", () => {
+    const RAIL = source("apps/desktop/src/renderer/shell/shell-rail.tsx");
+    const home = RAIL.indexOf('label="Home"');
+    const customize = RAIL.indexOf('label="Customize"');
+    const create = RAIL.indexOf('label="Create workspace"');
+    const workspaces = RAIL.indexOf('label="Workspaces"');
+    const search = RAIL.indexOf('label="Search"');
     expect(home).toBeGreaterThan(0);
-    expect(nav).toContain('<span className="truncate">Home</span>');
-    expect(nav).not.toContain("Dashboard</span>");
     expect(customize).toBeGreaterThan(home);
     expect(create).toBeGreaterThan(customize);
-    const createButton = nav.slice(nav.lastIndexOf("<Button", create), create);
-    expect(createButton).not.toContain("data-state");
-    expect(createButton).not.toContain("aria-current");
-    expect(nav).toContain("onClick={handleCreateWorkspace}");
+    expect(workspaces).toBeGreaterThan(create);
+    expect(search).toBeGreaterThan(workspaces);
+    // Create is an action: it never reads as selected.
+    const createItem = RAIL.slice(create, RAIL.indexOf("</RailItem>", create));
+    expect(createItem).not.toContain("selected=");
+    expect(SIDEBAR).toContain("onCreate={handleCreateWorkspace}");
     expect(SIDEBAR).toContain("() => openDispatcher(contextProject?.id)");
+    // The sidebar keeps only the workspace list.
+    expect(SIDEBAR).not.toContain("<House");
+    expect(SIDEBAR).not.toContain('label="Open settings"');
     // Adding a repository lives on Create, the welcome view and the menu bar.
     expect(SIDEBAR).not.toContain("Add repository");
   });
@@ -135,9 +138,10 @@ describe("app shell navigation", () => {
     );
     expect(resources).toBeGreaterThan(0);
     expect(band.indexOf("<SidebarHistoryButtons")).toBeGreaterThan(resources);
-    // Back and Forward stay while the sidebar is collapsed; Settings has its own Back.
+    // Back and Forward stay while the sidebar is collapsed; on Settings they
+    // step through its pages (Shell decision 8).
     expect(band).not.toMatch(/\{!hidden && \(\s*<SidebarHistoryButtons/);
-    expect(band).toMatch(/\{activePage !== "settings" && \(\s*<SidebarHistoryButtons/);
+    expect(band).toMatch(/\{activePage === "settings" \? \(\s*<SettingsHistoryButtons \/>\s*\) : \(\s*<SidebarHistoryButtons/);
     const buttons = source(
       "apps/desktop/src/renderer/shell/sidebar-history-buttons.tsx",
     );
@@ -329,7 +333,7 @@ describe("sidebar collapse and geometry", () => {
     expect(TOGGLE).toMatch(/const TOGGLE_CLS =\s*"[^"]*-translate-y-px/);
     // One segment for both states, so the button never moves when pressed;
     // open, it spans the sidebar so Back and Forward end at its edge.
-    expect(SIDEBAR).toContain("style={{ minWidth: collapsed ? 0 : sidebarWidthCss }}");
+    expect(SIDEBAR).toContain("style={{ minWidth: docked ? `calc(${SHELL_RAIL_PX}px + ${sidebarWidthCss})` : 0 }}");
     expect(TOGGLE).not.toContain("CollapsedSidebarControls");
     expect(TOGGLE).toContain("aria-controls={APP_SIDEBAR_ID}");
     expect(SIDEBAR).toContain("id={APP_SIDEBAR_ID}");
@@ -369,12 +373,13 @@ describe("sidebar collapse and geometry", () => {
     expect(WORKSPACE_HEADER).not.toContain("data-window-controls-reserve");
   });
 
-  it("slides the sidebar column and insets the island panel", () => {
-    expect(FRAME).toContain("marginLeft: collapsed ? `calc(-1 * ${widthCss})` : 0,");
+  it("slides the sidebar column and seats the island at the rail's edge", () => {
+    expect(FRAME).toContain("marginLeft: collapsed && !peeking ? `calc(-1 * ${widthCss})` : 0,");
     expect(FRAME).toContain("transition-[margin-left,visibility] duration-slow ease-move motion-reduce:transition-none");
     expect(FRAME).toContain("beginContinuousLayoutResize()");
     expect(FRAME).toMatch(/border-border1 bg-bg1 relative mr-1\.5 mb-1\.5 [^"]*rounded-panel border/);
-    expect(FRAME).toContain('collapsed && "ml-1.5"');
+    expect(FRAME).toContain('<div ref={setRail} className="bg-nav-bg relative z-chrome flex w-12 shrink-0" data-rail-slot="" />');
+    expect(FRAME).not.toContain('"ml-1.5"');
     expect(FRAME).toContain("setHomeSidebarWidth(HOME_SIDEBAR_DEFAULT_PX);");
     expect(source("styles/zeros-tokens.css")).toContain("--radius-panel: 10px;");
   });
@@ -435,7 +440,9 @@ describe("sidebar typography and colour", () => {
     expect(switcher).toContain(
       'export const LOCAL_ORGANIZATION_LABEL = "Local";',
     );
-    expect(switcher).toContain("<LaptopMinimal strokeWidth={1.5} />");
+    expect(
+      source("apps/desktop/src/renderer/features/team/organization-icon.tsx"),
+    ).toContain("<LaptopMinimal strokeWidth={1.5} />");
     // Step 2: 32px tall, only as wide as the name and its arrow.
     expect(switcher).toMatch(/\bh-8 w-fit max-w-full min-w-0\b/);
     expect(switcher).toContain(

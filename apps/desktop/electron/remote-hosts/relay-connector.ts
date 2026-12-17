@@ -1,0 +1,271 @@
+// Source-only development connector. No Electron startup path imports it.
+// The host engine owns the device and Noise keys. This process knows only
+// the room signing key, connector token and opaque routing metadata.
+import { relayEndpoint, relayHeaders, type TestRelayTarget } from "./relay-target";
+import { WebSocket } from "ws";
+import type { Socket } from "node:net";
+import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
+import { PassPublisher, type Pass } from "@zeros/protocol/relay/passes";
+import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
+import {
+  engineCommand, keyOf, localFrames, MAX_PACKET, MAX_QUEUED, openPrivateLink, packetRoute, records,
+  roomNotice, sendLocal, sendPacket, type StreamInfo,
+} from "../../src/engine/transport/relay-link";
+
+export interface DevConnectorOptions extends TestRelayTarget {
+  enabled: boolean;
+  runtimeDir: string;
+  token: string;
+  roomId: string;
+  slot: string;
+  roomKey: RemoteDeviceSigner;
+  signal: AbortSignal;
+}
+const unavailable = () => new Error("relay-unavailable");
+
+function endpoint(options: DevConnectorOptions) {
+  if (options.enabled !== true || options.signal.aborted ||
+      !encoded(32).safeParse(options.token).success ||
+      !encoded(16).safeParse(options.roomId).success || !encoded(16).safeParse(options.slot).success)
+    throw unavailable();
+  return relayEndpoint(options);
+}
+
+/** Only a ticket minted for this room and its public key can register it. */
+export async function registerDevRoom(options: DevConnectorOptions, ticket: string) {
+  const target = endpoint(options);
+  const [version, environment, , id, key, slot] = ticket.split(".");
+  if (version !== "v1" || environment !== target.environment || id !== options.roomId || key !== options.roomKey.publicKey ||
+    slot !== options.slot || ticket.length > 1024 || !/^[A-Za-z0-9._-]+$/.test(ticket)) throw unavailable();
+  const proof = options.roomKey.sign(Buffer.from("zeros.relay.v1/host-register\0" + ticket));
+  const response = await fetch(target.origin + "/register", {
+    method: "POST", redirect: "error", signal: AbortSignal.any([options.signal, AbortSignal.timeout(5000)]),
+    headers: relayHeaders(options, "/register", { Authorization: "Bearer " + ticket, "X-Zeros-Room-Proof": proof }),
+  });
+  await response.body?.cancel();
+  if (response.status !== 201 && response.status !== 204) throw unavailable();
+}
+
+type Reply = { id: string; pass?: Pass };
+function completion() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+type Link = { socket: Socket; first?: Buffer; attached: boolean };
+const maxBuffered = 9 * MAX_QUEUED;
+
+/** One connector run. Closing either side ends every associated stream.
+ * The supervisor must explicitly authorize a fresh run after any failure. */
+export class RelayConnector {
+  private readonly links = new Map<string, Link>();
+  private readonly replies = new Map<string, { command: string; waiting: Reply[] }>();
+  private control?: Socket;
+  private session?: string;
+  private publisher?: PassPublisher;
+  private heartbeat?: NodeJS.Timeout;
+  private missed = 0;
+  private stopped = false;
+  private readonly ws: WebSocket;
+  private readonly ready = completion();
+  private readonly finished = completion();
+  readonly ended = this.finished.promise;
+
+  private constructor(private readonly options: DevConnectorOptions) {
+    const address = endpoint(options);
+    const { roomId, slot, roomKey, signal } = options;
+    const at = Date.now();
+    const nonce = randomToken(16);
+    const signature = roomKey.sign(Buffer.from(["zeros.relay.v1/host", address.environment, roomId, slot, nonce, at].join("\0")));
+    const proof = Buffer.from(JSON.stringify({ roomId, slot, nonce, at, signature })).toString("base64url");
+    const ws = new WebSocket(address.origin.replace(/^http/, "ws") + "/host", {
+      headers: relayHeaders(options, "/host", { Authorization: "Bearer " + proof }), perMessageDeflate: false, followRedirects: false,
+      maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
+    });
+    this.ws = ws;
+    const deadline = setTimeout(this.stop, 6_000);
+    ws.on("error", this.stop);
+    ws.once("close", () => {
+      clearTimeout(deadline);
+      this.stop();
+      this.finished.resolve();
+    });
+    ws.on("message", (data, binary) => {
+      if (this.stopped) return;
+      try {
+        if (!Buffer.isBuffer(data)) throw unavailable();
+        if (binary) {
+          const route = packetRoute(data);
+          const link = this.links.get(keyOf(route));
+          if (link) {
+            if (!link.attached) {
+              // Only NK message one may precede connection to the engine.
+              if (link.first || data.length !== 72 || data[1] !== 0) link.socket.destroy();
+              else link.first = data;
+            } else {
+              try { sendPacket(link.socket, route, data); } catch { link.socket.destroy(); }
+            }
+          }
+        } else {
+          if (data.length > 1024) throw unavailable();
+          this.notice(new TextDecoder("utf-8", { fatal: true }).decode(data), deadline);
+        }
+      } catch {
+        this.stop();
+      }
+    });
+    signal.addEventListener("abort", this.stop, { once: true });
+    if (signal.aborted) this.stop();
+  }
+
+  static async connect(options: DevConnectorOptions) {
+    const connector = new RelayConnector({ ...options });
+    await connector.ready.promise;
+    return connector;
+  }
+
+  readonly stop = () => {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.options.signal.removeEventListener("abort", this.stop);
+    clearInterval(this.heartbeat);
+    this.ready.reject(unavailable());
+    this.control?.destroy();
+    for (const { socket } of this.links.values()) socket.destroy();
+    this.links.clear();
+    this.replies.clear();
+    this.ws.terminate();
+  };
+
+  private send(value: string | Buffer) {
+    if (this.stopped || this.ws.readyState !== WebSocket.OPEN || this.ws.bufferedAmount > maxBuffered) {
+      this.stop();
+      return;
+    }
+    this.ws.send(value);
+  }
+
+  private notice(text: string, deadline: NodeJS.Timeout) {
+    if (text === "pong" && this.missed > 0) {
+      this.missed = 0;
+      return;
+    }
+    const notice = roomNotice.parse(JSON.parse(text));
+    if (!this.publisher) {
+      if (notice.kind !== "ready") throw unavailable();
+      const { roomKey, roomId, runtimeDir, token } = this.options;
+      this.publisher = new PassPublisher(roomKey, roomId, notice.epoch, notice.challenge);
+      const control = openPrivateLink(runtimeDir, "relay-control.sock", s =>
+        sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch }));
+      this.control = control;
+      control.once("close", this.stop);
+      localFrames(control, frame => {
+        const command = engineCommand.parse(frame);
+        if (!this.session) {
+          if (command.kind !== "connected" || this.stopped) throw unavailable();
+          this.session = command.token;
+          clearTimeout(deadline);
+          this.heartbeat = setInterval(() => {
+            if (this.missed >= 2) return this.stop();
+            this.missed++;
+            this.send("ping");
+          }, 30_000);
+          this.ready.resolve();
+          return;
+        }
+        if (command.kind === "connected" || this.stopped) throw unavailable();
+        const { id, ...body } = command;
+        if (body.kind === "issue") {
+          const now = Date.now();
+          if (body.until !== undefined && body.until <= now) return sendLocal(control, { kind: "refused", id });
+          const publication = this.publisher!.issue(body.scope, now, body.until);
+          const { pass } = publication;
+          this.request("published:" + pass.passId, { id, pass }, publication);
+        } else if (body.kind === "revoke") {
+          this.request("revoked:" + body.passId, { id }, body);
+        } else if (body.kind === "certificate") {
+          this.request("stored:" + body.certificate.generation, { id }, body);
+        } else if (this.links.has(keyOf(body))) {
+          this.request(body.kind + ":" + keyOf(body), { id }, body);
+        } else {
+          sendLocal(control, { kind: "refused", id });
+        }
+      });
+      return;
+    }
+    if (notice.kind === "ready") throw unavailable();
+    if (notice.kind === "stream") {
+      const { kind: _kind, ...info } = notice;
+      if (!this.session) {
+        // The room may already have live passes when a connector restarts.
+        this.send(JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation }));
+        return;
+      }
+      this.attach(info, this.session);
+      return;
+    }
+    if (notice.kind === "ended") {
+      const key = keyOf(notice);
+      const link = this.links.get(key);
+      this.links.delete(key);
+      link?.socket.destroy();
+      for (const stage of ["admitted", "pairing-verified"]) {
+        const pending = stage + ":" + key;
+        const reply = this.replies.get(pending);
+        if (!reply) continue;
+        this.replies.delete(pending);
+        for (const item of reply.waiting) sendLocal(this.control!, { kind: "refused", id: item.id });
+      }
+      return;
+    }
+    const suffix = "passId" in notice ? notice.passId : notice.kind === "stored" ? notice.generation : keyOf(notice);
+    const key = notice.kind + ":" + suffix;
+    const reply = this.replies.get(key);
+    if (!reply) throw unavailable();
+    this.replies.delete(key);
+    for (const item of reply.waiting) sendLocal(this.control!, { kind: "ack", ...item });
+  }
+
+  private request(key: string, reply: Reply, command: object) {
+    const wire = JSON.stringify(command);
+    const prior = this.replies.get(key);
+    if (prior) {
+      // Reply keys can coincide even for conflicting certificates. Only
+      // identical commands can share a room acknowledgement.
+      if (prior.command === wire && prior.waiting.length < 32) prior.waiting.push(reply);
+      else sendLocal(this.control!, { kind: "refused", id: reply.id });
+      return;
+    }
+    if (this.replies.size >= 32) return sendLocal(this.control!, { kind: "refused", id: reply.id });
+    this.replies.set(key, { command: wire, waiting: [reply] });
+    this.send(wire);
+  }
+
+  private attach(info: StreamInfo, token: string) {
+    const key = keyOf(info);
+    if (this.links.has(key)) throw unavailable();
+    if (this.links.size >= 9) {
+      this.send(JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation }));
+      return;
+    }
+    const socket = openPrivateLink(this.options.runtimeDir, "relay.sock", s => {
+      if (this.stopped || !s.writable) return s.destroy();
+      sendLocal(s, { kind: "attach", token, ...info });
+      link.attached = true;
+      if (link.first) sendPacket(s, info, link.first);
+      link.first = undefined;
+    });
+    const link: Link = { socket, attached: false };
+    this.links.set(key, link);
+    socket.on("data", records(socket, packet => {
+      if (keyOf(packetRoute(packet)) !== key) throw unavailable();
+      this.send(packet);
+    }));
+    socket.once("close", () => {
+      if (this.links.get(key) !== link) return;
+      this.links.delete(key);
+      if (!this.stopped) this.send(JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation }));
+    });
+  }
+}

@@ -21,8 +21,12 @@ import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOption
 import { distinctProviderLog, isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { preparePromptFiles } from "./prompt-files";
-import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome } from "./mcp/gateway";
+import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome, type McpFailureDuring } from "./mcp/gateway";
+import { mcpFailureNotice } from "./mcp/failure";
+import { mcpCallServerId, mcpKeyName } from "./mcp/removed-calls";
 import { withCloudMcp } from "./mcp/session-inventory";
+import { withMcpFormSource } from "./mcp/elicitation-source";
+import { mcpToolDecision, mcpToolPermissionRequest, type McpToolApprovalRequest, type McpToolDecision } from "./mcp/tool-permissions";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
@@ -88,6 +92,8 @@ interface Runtime {
   /** Organization servers this execution's driver received, by provider name, and the latest connection outcome of each. */
   mcpServers?: Map<string, { id: string; name: string }>;
   mcpConnections?: Map<string, McpConnectionOutcome>;
+  /** This execution's calls to Zeros servers, by tool call: the server's id and a name from its native key. */
+  mcpCalls?: Map<string, { serverId: string; keyName?: string }>;
   workspaceTools?: WorkspaceToolGrant;
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
   context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
@@ -181,6 +187,7 @@ export class Agents {
     return true;
   }
   configure(config: WorkerConfig): void {
+    this.rememberMcpNames(config.mcpServers);
     this.fenceReviewConfiguration(config.codeReview);
     if (this.config.loginRevision !== config.loginRevision || this.config.actingUser !== config.actingUser || !config.agents.codex) this.codexCatalog = undefined;
     this.config = config; this.models.configure(config);
@@ -211,26 +218,57 @@ export class Agents {
     const route = this.routes.get(executionId);
     return route && !route.closed ? route.chatId : undefined;
   }
-  mcpFailure(executionId: string, cloud: CloudMcpFailure): void {
+  mcpFailure(executionId: string, cloud: CloudMcpFailure, during?: McpFailureDuring): void {
     const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
     if (!route || route.closed || this.chats.get(route.chatId) !== route) return;
     const ownsFailure = () => !route.closed && route.mcpExecutionId === executionId && this.chats.get(route.chatId) === route;
-    const key = `${cloud.serverId}:${cloud.reason}`;
+    const { key, notification } = mcpFailureNotice(route.id, cloud, this.mcpServerName(route, cloud.serverId), during);
     route.mcpFailures ??= new Set();
     if (route.mcpFailures.has(key)) return;
     route.mcpFailures.add(key);
-    const notification: SessionNotification = { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `mcp:${randomUUID()}`,
-      severity: "warning", recoverable: true, message: cloudFailureMessage(cloud, this.mcpServerName(route, cloud.serverId)), cloud, at: Date.now() } };
     route.events = route.events.then(async () => {
       if (!ownsFailure()) return;
       await this.store.fold(route.chatId, notification, ownsFailure);
       if (ownsFailure()) await this.update(route, notification);
     }).catch(() => { if (ownsFailure()) this.cancelForInput(route, INPUT_CANCELLED); });
   }
+  /** Asks the chat whose execution called a tool set to Ask (B16). Without a
+   * live chat that takes answers, the tool does not run. */
+  async mcpApproval(executionId: string, request: McpToolApprovalRequest, signal: AbortSignal): Promise<McpToolDecision> {
+    const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
+    if (!route || route.closed || this.chats.get(route.chatId) !== route || !route.interactions) return "deny";
+    return mcpToolDecision(await route.interactions.permission(mcpToolPermissionRequest(request, route.id), signal));
+  }
   /** The name the server was configured with, for the chat's note. */
   private mcpServerName(route: Runtime, serverId: string): string | undefined {
     for (const server of route.mcpServers?.values() ?? []) if (server.id === serverId) return server.name;
-    return (route.context?.lease.mcpServers ?? this.config.mcpServers ?? []).find(server => server.id === serverId)?.name;
+    return (route.context?.lease.mcpServers ?? this.config.mcpServers ?? []).find(server => server.id === serverId)?.name
+      ?? this.mcpNames.get(serverId);
+  }
+  /** Names of servers this worker delivered, so a chat can still name one removed since (D39). */
+  private readonly mcpNames = new Map<string, string>();
+  private rememberMcpNames(servers: readonly { id: string; name: string }[] | undefined): void {
+    for (const server of servers ?? []) { this.mcpNames.delete(server.id); this.mcpNames.set(server.id, server.name); }
+    for (const id of [...this.mcpNames.keys()].slice(0, Math.max(0, this.mcpNames.size - 512))) this.mcpNames.delete(id);
+  }
+  /** D39: the agent called a Zeros server this execution doesn't have, as it
+   * may after the server was removed in Customize. Its failed call earns the
+   * chat's Add back toast, once per server. */
+  private noteRemovedMcpCall(route: Runtime, update: { toolCallId: string; status?: string | null; title?: unknown; rawInput?: unknown }): void {
+    const calls = route.mcpCalls ??= new Map();
+    let call = calls.get(update.toolCallId);
+    if (!call) {
+      const serverId = mcpCallServerId(update);
+      if (!serverId) return;
+      call = { serverId, ...(mcpKeyName(update, serverId) ? { keyName: mcpKeyName(update, serverId) } : {}) };
+      if (calls.size >= 1024) calls.delete(calls.keys().next().value!);
+      calls.set(update.toolCallId, call);
+    }
+    if (update.status !== "failed" || !route.mcpExecutionId) return;
+    calls.delete(update.toolCallId);
+    if ([...route.mcpServers?.values() ?? []].some(server => server.id === call.serverId)) return;
+    if (!this.mcpServerName(route, call.serverId) && call.keyName) this.rememberMcpNames([{ id: call.serverId, name: call.keyName }]);
+    this.mcpFailure(route.mcpExecutionId, { source: "mcp", serverId: call.serverId, reason: "removed" }, "tool-call");
   }
   mcpConnection(executionId: string, serverId: string, outcome: McpConnectionOutcome): void {
     const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
@@ -696,6 +734,15 @@ export class Agents {
             op: "AGENT_STOP_BACKGROUND_TASK", result: { taskId: message.taskId, accepted: true } }));
           return;
         }
+        case "AGENT_BACKGROUND_TASK_OUTPUT": {
+          const driver = this.route(message).driver;
+          if (!driver) throw new WorkspaceError("VALIDATION_FAILED", "This task's output is no longer available.");
+          if (!driver.readBackgroundTaskOutput) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot show background task output in cloud workspaces.");
+          const result = await driver.readBackgroundTaskOutput(message.taskId);
+          await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
+            op: "AGENT_BACKGROUND_TASK_OUTPUT", result }));
+          return;
+        }
         case "AGENT_CLOSE_SESSION": {
           const id = message.executionId ?? message.sessionId;
           const route = id ? this.routes.get(id) : message.chatId ? this.chats.get(message.chatId) : undefined;
@@ -980,7 +1027,7 @@ export class Agents {
         publish: frame => this.broadcast(frame), update: event => this.update(route, event), activity: () => this.activity(),
         timeout: reason => this.cancelForInput(route, reason),
       }) : undefined;
-      route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map();
+      route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map(); route.mcpCalls = new Map();
       route.unsubscribe = driver.onEvent((event) => {
         if (route.closed || route.driver !== driver) return;
         if (event.update.sessionUpdate === "current_mode_update" && this.provisionalPlanModes.has(route)) return;
@@ -1023,6 +1070,7 @@ export class Agents {
           const tool = notification.update, prior = route.tools?.get(tool.toolCallId);
           route.tools?.set(tool.toolCallId, { nativeId: tool.nativeToolCallId ?? prior?.nativeId, parentId: ("parentToolId" in tool ? tool.parentToolId : undefined) ?? prior?.parentId,
             active: tool.status ? tool.status === "pending" || tool.status === "in_progress" : prior?.active ?? true });
+          this.noteRemovedMcpCall(route, tool);
           this.activity();
         }
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
@@ -1100,6 +1148,7 @@ export class Agents {
         const executionId = route.mcpExecutionId;
         route.mcpServers = new Map(((context ? context.lease.mcpServers : this.config.mcpServers) ?? [])
           .map(server => [driverMcpKey(server), { id: server.id, name: server.name }] as const).filter(([key]) => mcpServers?.[key]));
+        if (context) this.rememberMcpNames(context.lease.mcpServers);
         const assertExecutionCurrent = () => {
           this.assertCurrent(route);
           if (route.driver !== driver || route.mcpExecutionId !== executionId) throw new WorkspaceError("session-expired", "This execution's tools have been retired.");
@@ -1119,7 +1168,8 @@ export class Agents {
         const catalogRevision = this.config.loginRevision;
         const instructions = await this.instructions?.().catch(() => undefined);
         this.assertCurrent(route);
-        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
+        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
+          ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
@@ -1136,7 +1186,8 @@ export class Agents {
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
           ...(mcpServers || route.workspaceTools ? { mcpServers: { ...mcpServers, ...route.workspaceTools?.servers } } : {}),
           ...(this.config.agentInteractions === 1 ? { modeId: cloudModeId(route.agentId, route.permissionMode ?? "bypass"),
-            onQuestion: (request, signal) => interactions!.question(request, signal),
+            onQuestion: (request, signal) => interactions!.question(withMcpFormSource(request, route.mcpServers,
+              (context ? context.lease.mcpServers : this.config.mcpServers) ?? []), signal),
             onPermission: (request, signal) => interactions!.permission(request, signal) } : {}),
           onTiming: stage => {
             if (!route.closed && this.chats.get(route.chatId) === route && route.driver === driver)
@@ -1890,4 +1941,10 @@ function claudeOutputStyle(env: Readonly<Record<string, string>> | undefined): C
 function modelContext(env: Readonly<Record<string, string>> | undefined): string | undefined {
   const value = env?.ZEROS_MODEL_CONTEXT?.trim();
   return value && value.length <= 64 && !/\s/.test(value) ? value : undefined;
+}
+
+/** The review effort and Fast travel only with a review model. */
+function reviewOptions(behavior: { review?: string; review_effort?: string; review_fast?: boolean } | undefined) {
+  if (!behavior?.review) return {};
+  return { ...(behavior.review_effort ? { reviewEffort: behavior.review_effort } : {}), ...(behavior.review_fast ? { reviewFast: true } : {}) };
 }

@@ -113,6 +113,15 @@ describe("resolveSpawnEnv", () => {
     );
   });
 
+  it("emits the review effort and Fast only with a review model", () => {
+    writeUserToml(`[models]\nreview_effort = "high"\nreview_fast = true\n`);
+    expect(resolveSpawnEnv(dir).env).not.toHaveProperty("ZEROS_REVIEW_EFFORT");
+    writeUserToml(`[models]\nreview = "gpt-5.6-terra"\nreview_effort = "high"\nreview_fast = true\n`);
+    expect(resolveSpawnEnv(dir).env).toMatchObject({
+      ZEROS_REVIEW_MODEL: "gpt-5.6-terra", ZEROS_REVIEW_EFFORT: "high", ZEROS_REVIEW_FAST: "1",
+    });
+  });
+
   it("emits ZEROS_PROMPTS_GENERAL from the user layer too", () => {
     writeUserToml(`[prompts]\ngeneral = "Prefer small diffs."\n`);
     expect(resolveSpawnEnv(dir).env.ZEROS_PROMPTS_GENERAL).toBe(

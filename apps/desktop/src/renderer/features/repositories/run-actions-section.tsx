@@ -189,6 +189,50 @@ export function RunActionsSection({
     return parseRunActions({ run: effective?.run }).map(toDraft);
   }, [savedRaw, resolved.resolved]);
 
+  return (
+    <RunActionsEditor
+      projectId={project.id}
+      seed={seed}
+      loading={repo.loading}
+      write={(runActions) =>
+        repo.write({
+          scripts: {
+            // ALWAYS an array — an explicit [] means "none configured", which
+            // keeps the legacy `run` string (any layer) from resurrecting a
+            // deleted action at read time.
+            run_actions: runActions,
+            // This section supersedes the legacy single `run` string; clear it
+            // from the edited layer so the two can't drift apart.
+            run: null,
+          },
+        })
+      }
+    >
+      {children}
+    </RunActionsEditor>
+  );
+}
+
+/** The card list over one saved run-action array; `write` replaces the whole array. */
+export function RunActionsEditor({
+  projectId,
+  seed,
+  loading,
+  write,
+  description = "Shortcuts for quick actions",
+  extraAction,
+  children,
+}: {
+  projectId: string;
+  /** The saved actions as drafts (or the legacy migration seed). */
+  seed: ActionDraft[];
+  loading: boolean;
+  write: (runActions: Record<string, unknown>[]) => Promise<unknown>;
+  description?: ReactNode;
+  /** Shown beside Add, such as Copy from this Mac. */
+  extraAction?: ReactNode;
+  children?: ReactNode;
+}) {
   const [drafts, setDrafts] = useState<ActionDraft[]>(seed);
   // Re-sync clean cards when the saved doc changes under us, without dropping
   // an edit in another card while one action is being saved.
@@ -227,17 +271,7 @@ export function RunActionsSection({
     ]);
 
   const writeActions = async (next: ActionDraft[]) => {
-    await repo.write({
-      scripts: {
-        // ALWAYS an array — an explicit [] means "none configured", which
-        // keeps the legacy `run` string (any layer) from resurrecting a
-        // deleted action at read time.
-        run_actions: next.map(toTomlTable),
-        // This section supersedes the legacy single `run` string; clear it
-        // from the edited layer so the two can't drift apart.
-        run: null,
-      },
-    });
+    await write(next.map(toTomlTable));
   };
 
   const handleSave = async (id: string) => {
@@ -311,21 +345,26 @@ export function RunActionsSection({
   return (
     <SettingsSection
       title="Run actions"
-      description="Shortcuts for quick actions"
+      description={description}
       action={
-        drafts.length > 0 ? (
-          <Button
-            variant="primary"
-            onClick={add}
-            disabled={repo.loading || mutatingId !== null}
-          >
-            <Plus className="size-3.5" strokeWidth={1} aria-hidden="true" />
-            Add action
-          </Button>
+        drafts.length > 0 || extraAction ? (
+          <Inline gap={2} align="center">
+            {extraAction}
+            {drafts.length > 0 && (
+              <Button
+                variant="primary"
+                onClick={add}
+                disabled={loading || mutatingId !== null}
+              >
+                <Plus className="size-3.5" strokeWidth={1} aria-hidden="true" />
+                Add action
+              </Button>
+            )}
+          </Inline>
         ) : undefined
       }
     >
-      {drafts.length === 0 && !repo.loading && (
+      {drafts.length === 0 && !loading && (
         <SettingsEmptyCard
           title="No run actions yet"
           action={
@@ -345,10 +384,10 @@ export function RunActionsSection({
           {drafts.map((draft) => (
             <ActionCard
               key={draft.id}
-              projectId={project.id}
+              projectId={projectId}
               draft={draft}
               savedDraft={savedById.get(draft.id)}
-              busy={repo.loading || mutatingId !== null}
+              busy={loading || mutatingId !== null}
               onChange={(patch) => update(draft.id, patch)}
               onMakeDefault={() => setDefault(draft.id)}
               onDelete={() => void handleDelete(draft.id)}

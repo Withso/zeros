@@ -175,6 +175,7 @@ export async function historyDiff(
     | "summaryLimit"
     | "base"
     | "fullContext"
+    | "ignoreWhitespace"
   >,
   selection: ChangesHistory,
 ): Promise<DiffResult> {

@@ -6,8 +6,8 @@ export async function runCodexRuntimeUiSmoke({ page, check, harnessBase }) {
     for (const theme of ["dark", "light"]) {
       await page.goto(`${harnessBase}/harness-codex-runtime-ui.html?placement=${placement}&owner=${owner}&theme=${theme}`);
       const scoped = page.locator("#scoped-codex-tools");
-      await scoped.getByRole("button", { name: "MCPs, 3" }).click();
-      await expect(scoped.getByText("Starts on first use")).toBeVisible();
+      await expect(scoped.getByRole("list", { name: "MCP servers in this chat" }).locator("li")).toHaveCount(3);
+      await expect(scoped.getByText("Starts with this chat")).toBeVisible();
       await expect(scoped.getByRole("status", { name: "Connecting" })).toHaveCount(0);
       await expect(scoped.getByText("(Development)", { exact: true })).toBeVisible();
       await expect(scoped.getByText("(Staging)", { exact: true })).toBeVisible();
@@ -37,27 +37,28 @@ export async function runCodexRuntimeUiSmoke({ page, check, harnessBase }) {
       check(`Moderated answers, terminal failures, plan choices and human approvals in ${owner}/${theme}`, true);
       await checkTranscript({ page, check, owner, theme });
       const row = state => page.locator(`#codex-mcp-${state} [data-tool-id=linear]`);
-      await expect(row("authenticate").getByRole("button", { name: "Authenticate linear", exact: true })).toHaveText("Authenticate");
+      const status = state => row(state).locator("[data-tool-status]");
+      await expect(row("authenticate").getByRole("button", { name: "Sign in to linear", exact: true })).toHaveText("Sign in");
       for (const state of ["opening", "stale-completion"]) {
-        await expect(row(state).getByRole("button", { name: "Authenticate linear", exact: true })).toHaveText("Opening…");
+        await expect(row(state).getByRole("button", { name: "Sign in to linear", exact: true })).toHaveText("Opening…");
         await expect(row(state).getByRole("button")).toBeDisabled();
-        await expect(row(state).getByRole("img", { name: /Connected|Sign-in failed/ })).toHaveCount(0);
+        await expect(status(state)).not.toHaveText(/Connected|Sign-in failed/);
       }
-      await expect(row("connected").getByRole("img", { name: "Connected", exact: true })).toBeVisible();
-      await expect(row("failed").getByRole("img", { name: "Sign-in failed", exact: true })).toBeVisible();
-      await row("failed").getByRole("button", { name: "Authenticate linear", exact: true }).click();
+      await expect(status("connected")).toHaveText("Connected");
+      await expect(status("failed")).toHaveText("Sign-in failed");
+      await row("failed").getByRole("button", { name: "Sign in to linear", exact: true }).click();
       await expect(row("failed").getByRole("button")).toHaveText("Opening…");
       await expect(row("failed").getByRole("button")).toBeDisabled();
       await page.evaluate(() => window.setCodexMcpFixture("failed", "connected"));
-      await expect(row("failed").getByRole("img", { name: "Connected", exact: true })).toBeVisible();
-      await row("authenticate").getByRole("button", { name: "Authenticate linear", exact: true }).click();
+      await expect(status("failed")).toHaveText("Connected");
+      await row("authenticate").getByRole("button", { name: "Sign in to linear", exact: true }).click();
       await expect(row("authenticate").getByRole("button")).toHaveText("Opening…");
       for (const id of ["authenticate", "opening", "stale-completion", "connected", "failed"]) {
-        await expect(page.locator(`#codex-mcp-${id} [data-tool-group-count]`)).toHaveText("3");
-        await expect(page.locator(`#codex-mcp-${id} [data-tool-id=github] [role=img]`)).toHaveAttribute("aria-label", "Connected");
-        await expect(page.locator(`#codex-mcp-${id} [data-tool-id=sentry] [role=img]`)).toHaveAttribute("aria-label", "Connected");
+        await expect(page.locator(`#codex-mcp-${id} [data-tool-group=mcp] li`)).toHaveCount(3);
+        await expect(page.locator(`#codex-mcp-${id} [data-tool-id=github] [data-tool-status]`)).toHaveText("Connected");
+        await expect(page.locator(`#codex-mcp-${id} [data-tool-id=sentry] [data-tool-status]`)).toHaveText("Connected");
       }
-      check(`MCP Authenticate, Opening, ignored stale completion, success, failure and retry render in ${owner}/${theme}`, true);
+      check(`MCP Sign in, Opening, ignored stale completion, success, failure and retry render in ${owner}/${theme}`, true);
 
       const write = page.locator("#codex-write-access [data-permission-card]");
       await expect(write.getByText("Do you want to allow write access outside the workspace?", { exact: true })).toBeVisible();

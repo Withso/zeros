@@ -16,7 +16,7 @@ import type {
 } from "@zeros/protocol/agent-extensions";
 import { zerosSkillSchema } from "@zeros/protocol/agent-extensions";
 import { userSettingsDir } from "../settings/files";
-import { designSkillFile } from "../design/design-skill";
+import { designSkillFile, designSkillPackage } from "../design/design-skill";
 import { localCliSkillFile } from "../local-orchestration/skill";
 import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 import {
@@ -66,10 +66,13 @@ function inspectSkillFile(
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
   const fields: Record<string, string> = {};
   const lines = match?.[1].split(/\r?\n/) ?? [];
+  // The file line of each field's key: front matter starts on line 2.
+  const keyLines: Record<string, number> = {};
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
     const entry = /^(name|description):\s*(.*)$/.exec(line);
     if (!entry) continue;
+    keyLines[entry[1]!] = index + 2;
     if (/^[|>][-+]?$/.test(entry[2]!)) {
       const block: string[] = [];
       while (index + 1 < lines.length && /^(\s+|$)/.test(lines[index + 1]!))
@@ -98,10 +101,35 @@ function inspectSkillFile(
       body: raw.slice(match?.[0].length ?? 0).trim(),
       revision: createHash("sha256").update(raw).digest("hex"),
     },
-    ...(!match && /^---\r?\n/.test(raw)
-      ? { warning: "Front matter isn’t closed." }
-      : {}),
+    ...(skillFileWarning(raw, match !== null, lines, keyLines, fields)),
   };
+}
+
+/** What a SKILL.md needs fixed, with the line to look at (Cust-Skills-More #3).
+ * Agents still receive it as they always have; Customize says what's wrong. */
+function skillFileWarning(raw: string, closed: boolean, lines: readonly string[], keyLines: Readonly<Record<string, number>>,
+  fields: Readonly<Record<string, string>>): { warning?: string } {
+  if (!closed && /^---\r?\n/.test(raw)) return { warning: "Line 1: Front matter isn’t closed." };
+  if (fields.description) return {};
+  if (keyLines.description) return { warning: `Line ${keyLines.description}: “description” is empty.` };
+  if (!closed) return { warning: "Line 1: “description” is missing." };
+  // A misspelt key is where it went missing; otherwise it belongs before the closing line.
+  const typo = lines.findIndex((line) => {
+    const key = /^([A-Za-z][\w-]*):/.exec(line)?.[1]?.toLowerCase();
+    return !!key && key !== "name" && editDistance(key, "description") <= 2;
+  });
+  return { warning: `Line ${typo >= 0 ? typo + 2 : lines.length + 2}: “description” is missing.` };
+}
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++)
+      current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    previous = current;
+  }
+  return previous[b.length]!;
 }
 
 export function readSkillFile(file: string): SkillFile | null {
@@ -170,30 +198,44 @@ export function listSkillDirectory(
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Which skills of a library are off (Customize's Use switch). It sits
- * beside the skills as `.state.json`, which the library listing skips. A
- * missing or damaged file means every skill is on. */
+/** Per-library state beside the skills as `.state.json`, which the library
+ * listing skips: which skills are off (Customize's Use switch), and in the
+ * user library which repositories a skill is used in and which built-in
+ * skills are off. A missing or damaged file (or entry) means every skill is
+ * on, everywhere. */
 const STATE_FILE = ".state.json";
-function offSkills(root: string): Set<string> {
-  try {
-    const value: unknown = JSON.parse(
-      readBoundedUtf8FileSync(path.join(root, STATE_FILE), 64 * 1024),
-    );
-    const off = (value as { off?: unknown } | null)?.off;
-    return new Set(
-      Array.isArray(off)
-        ? off.filter(
-            (name): name is string =>
-              typeof name === "string" &&
-              zerosSkillSchema.shape.name.safeParse(name).success,
-          )
-        : [],
-    );
-  } catch {
-    return new Set();
-  }
+const MAX_USED_IN = 64;
+interface SkillState {
+  off: Set<string>;
+  /** Skill name → main checkouts it applies to; absent: every repository. */
+  usedIn: Map<string, string[]>;
+  builtinOff: Set<string>;
 }
-function writeOffSkills(root: string, off: ReadonlySet<string>): void {
+const skillName = (name: unknown): name is string =>
+  typeof name === "string" && zerosSkillSchema.shape.name.safeParse(name).success;
+function readState(root: string): SkillState {
+  const state: SkillState = { off: new Set(), usedIn: new Map(), builtinOff: new Set() };
+  let value: unknown;
+  try {
+    value = JSON.parse(readBoundedUtf8FileSync(path.join(root, STATE_FILE), 256 * 1024));
+  } catch {
+    return state;
+  }
+  const doc = (value ?? {}) as { off?: unknown; usedIn?: unknown; builtinOff?: unknown };
+  if (Array.isArray(doc.off)) for (const name of doc.off) if (skillName(name)) state.off.add(name);
+  if (Array.isArray(doc.builtinOff)) for (const name of doc.builtinOff) if (skillName(name)) state.builtinOff.add(name);
+  if (doc.usedIn && typeof doc.usedIn === "object" && !Array.isArray(doc.usedIn))
+    for (const [name, roots] of Object.entries(doc.usedIn as Record<string, unknown>)) {
+      if (!skillName(name) || !Array.isArray(roots)) continue;
+      const kept = roots.filter((root): root is string => typeof root === "string" && path.isAbsolute(root));
+      if (kept.length) state.usedIn.set(name, kept.slice(0, MAX_USED_IN));
+    }
+  return state;
+}
+function offSkills(root: string): Set<string> {
+  return readState(root).off;
+}
+function writeState(root: string, state: SkillState): void {
   const file = path.join(root, STATE_FILE);
   for (const part of [path.dirname(root), root, file]) {
     try {
@@ -206,30 +248,103 @@ function writeOffSkills(root: string, off: ReadonlySet<string>): void {
     }
   }
   mkdirSync(root, { recursive: true });
+  const doc: Record<string, unknown> = { off: [...state.off].sort() };
+  if (state.usedIn.size)
+    doc.usedIn = Object.fromEntries([...state.usedIn].sort(([a], [b]) => a.localeCompare(b)));
+  if (state.builtinOff.size) doc.builtinOff = [...state.builtinOff].sort();
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(
-      temporary,
-      `${JSON.stringify({ off: [...off].sort() })}\n`,
-      { mode: 0o600 },
-    );
+    writeFileSync(temporary, `${JSON.stringify(doc)}\n`, { mode: 0o600 });
     renameSync(temporary, file);
   } finally {
     rmSync(temporary, { force: true });
   }
+}
+function writeOffSkills(root: string, off: ReadonlySet<string>): void {
+  writeState(root, { ...readState(root), off: new Set(off) });
 }
 
 export function listZerosSkills(repoRoot?: string): ExtensionEntry[] {
   if (repoRoot && existsSync(zerosSkillsRoot(repoRoot)))
     ensureLocalSettingsIgnored(personalRepoRoot(repoRoot), ".zeros/skills/");
   const root = zerosSkillsRoot(repoRoot);
-  const off = offSkills(root);
+  const { off, usedIn } = readState(root);
   return listSkillDirectory(root, undefined, { includeInvalid: true }).map(
-    (skill) =>
-      off.has(skill.id) && skill.status === "available"
-        ? { ...skill, status: "disabled" as const }
-        : skill,
+    (skill) => {
+      const roots = repoRoot ? undefined : usedIn.get(skill.id);
+      const listed = roots ? { ...skill, usedIn: roots } : skill;
+      return off.has(skill.id) && skill.status === "available"
+        ? { ...listed, status: "disabled" as const }
+        : listed;
+    },
   );
+}
+
+/** Used in for a skill of the user library: the repositories (any folder
+ * inside each; stored as its main checkout) whose chats receive it, or null
+ * for every repository. A chat outside those repositories, or outside any
+ * repository, doesn't receive it. */
+export function setZerosSkillUsedIn(
+  name: string,
+  repoRoots: readonly string[] | null,
+): void {
+  const file = writableSkillPath(name);
+  if (!existsSync(file))
+    throw new Error("This skill isn’t in this library. Refresh and try again.");
+  if (repoRoots && !repoRoots.length)
+    throw new Error("Pick at least one repository, or use it in every repository.");
+  if (repoRoots?.some((folder) => !path.isAbsolute(folder)))
+    throw new Error("Pick repositories on this computer.");
+  if (repoRoots && repoRoots.length > MAX_USED_IN)
+    throw new Error(`Pick at most ${MAX_USED_IN} repositories.`);
+  const root = zerosSkillsRoot();
+  const state = readState(root);
+  if (repoRoots)
+    state.usedIn.set(name, [...new Set(repoRoots.map((folder) => personalRepoRoot(folder)))]);
+  else if (!state.usedIn.delete(name)) return;
+  writeState(root, state);
+}
+
+/** Whether a user skill applies to a chat in `repoRoot` (any folder). */
+function usedHere(skill: ExtensionEntry, repoKey: string | null): boolean {
+  return !skill.usedIn || (repoKey !== null && skill.usedIn.includes(repoKey));
+}
+
+const BUILTIN_SKILL_FILES = () => [designSkillFile(), localCliSkillFile()];
+
+/** The Use switch of a skill Zeros ships (zeros-design, zeros-local-cli): off,
+ * Zeros stops handing it to agents. */
+export function builtinZerosSkillEnabled(name: string): boolean {
+  return !readState(zerosSkillsRoot()).builtinOff.has(name);
+}
+
+export function setBuiltinZerosSkillEnabled(
+  name: string,
+  enabled: boolean,
+  files: readonly (string | null)[] = BUILTIN_SKILL_FILES(),
+): void {
+  if (!builtinZerosSkills(files, { ignoreSwitch: true }).some((skill) => skill.name === name))
+    throw new Error("This skill isn’t built into Zeros.");
+  const root = zerosSkillsRoot();
+  const state = readState(root);
+  if (enabled ? !state.builtinOff.delete(name) : state.builtinOff.has(name)) return;
+  if (!enabled) state.builtinOff.add(name);
+  writeState(root, state);
+}
+
+/** The Zeros Design skill package for a new chat, unless it's switched off. */
+export function deliveredDesignSkillPackage(): string | null {
+  return builtinZerosSkillEnabled("zeros-design") ? designSkillPackage() : null;
+}
+
+/** The Zeros Design SKILL.md to point agents at, unless it's switched off. */
+export function deliveredDesignSkillFile(): string | null {
+  return builtinZerosSkillEnabled("zeros-design") ? designSkillFile() : null;
+}
+
+/** The Zeros Local CLI SKILL.md to point agents at, unless it's switched off. */
+export function deliveredLocalCliSkillFile(): string | null {
+  return builtinZerosSkillEnabled("zeros-local-cli") ? localCliSkillFile() : null;
 }
 
 /** Turns a skill of one library on or off. Off, agents don't receive it;
@@ -259,8 +374,11 @@ export function effectiveZerosSkills(repoRoot?: string): ExtensionEntry[] {
     skills.flatMap(({ warning: _warning, ...skill }) =>
       skill.status === "invalid" || skill.status === "disabled" ? [] : [skill],
     );
+  const repoKey = repoRoot ? personalRepoRoot(repoRoot) : null;
   const byId = new Map(
-    usable(listZerosSkills()).map((skill) => [skill.id, skill]),
+    usable(listZerosSkills())
+      .filter((skill) => usedHere(skill, repoKey))
+      .map(({ usedIn: _usedIn, ...skill }) => [skill.id, skill]),
   );
   if (repoRoot) {
     const local = listZerosSkills(repoRoot);
@@ -274,8 +392,10 @@ export function effectiveZerosSkills(repoRoot?: string): ExtensionEntry[] {
 /** The skills Zeros ships (zeros-design, zeros-local-cli), listed read-only.
  * Agents receive them through their own delivery, unchanged by this list. */
 export function builtinZerosSkills(
-  files: readonly (string | null)[] = [designSkillFile(), localCliSkillFile()],
+  files: readonly (string | null)[] = BUILTIN_SKILL_FILES(),
+  options: { ignoreSwitch?: boolean } = {},
 ): ExtensionEntry[] {
+  const off = options.ignoreSwitch ? new Set<string>() : readState(zerosSkillsRoot()).builtinOff;
   return files.flatMap((file) => {
     if (!file) return [];
     const read = inspectSkillFile(file);
@@ -290,7 +410,7 @@ export function builtinZerosSkills(
         sourcePath: file,
         sourceId: "builtin",
         readOnly: true,
-        status: "available" as const,
+        status: off.has(read.skill.name) ? ("disabled" as const) : ("available" as const),
       },
     ];
   });
@@ -362,13 +482,114 @@ export function removeZerosSkill(
   rmSync(file);
   // A skill added again under this name starts on.
   const root = zerosSkillsRoot(repoRoot);
-  const off = offSkills(root);
-  if (off.delete(name)) writeOffSkills(root, off);
+  const state = readState(root);
+  if (state.off.delete(name) || state.usedIn.delete(name)) {
+    state.usedIn.delete(name);
+    writeState(root, state);
+  }
   // Preserve supporting files the user may have added to the skill directory.
   try {
     rmdirSync(path.dirname(file));
   } catch {
     /* nonempty directories stay */
+  }
+}
+
+/** Renames a skill of one library (Cust-Skills-Drawer #1): its folder moves
+ * in one step, supporting files with it, then SKILL.md's `name` follows. The
+ * skill's state (off, Used in) moves with it. A taken name, a file that
+ * changed since it was read, or a link anywhere on the way changes nothing. */
+export function renameZerosSkill(
+  name: string,
+  newName: string,
+  repoRoot: string | undefined,
+  expectedRevision: string,
+): ExtensionEntry {
+  const file = writableSkillPath(name, repoRoot);
+  const target = writableSkillPath(newName, repoRoot);
+  const root = zerosSkillsRoot(repoRoot);
+  const current = inspectSkillFile(file);
+  if (!current.ok || current.skill.revision !== expectedRevision)
+    throw new Error("This skill changed. Refresh it before renaming it.");
+  if (newName === name) return { id: name, ...current.skill, sourcePath: file, status: "available" };
+  const taken = (candidate: string) => {
+    try {
+      lstatSync(candidate);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return false;
+    }
+  };
+  if (taken(path.dirname(target)) || taken(path.join(root, `${newName}.md`)))
+    throw new Error(`A skill named ${newName} already exists.`);
+  const from = path.dirname(file);
+  const to = path.dirname(target);
+  renameSync(from, to);
+  try {
+    const raw = readBoundedUtf8FileSync(target, MAX_SKILL_BYTES);
+    const match = /^(\uFEFF?---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/.exec(raw);
+    const named = `name: ${JSON.stringify(newName)}`;
+    const next = !match
+      ? raw
+      : /^name:.*$/m.test(match[2]!)
+        ? raw.slice(0, match[1]!.length) + match[2]!.replace(/^name:.*$/m, named) + raw.slice(match[1]!.length + match[2]!.length)
+        : raw.slice(0, match[1]!.length) + `${named}\n` + raw.slice(match[1]!.length);
+    if (next !== raw) {
+      const temporary = `${target}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temporary, next, { mode: 0o600 });
+        renameSync(temporary, target);
+      } finally {
+        rmSync(temporary, { force: true });
+      }
+    }
+  } catch (error) {
+    // Put the folder back so the skill keeps its old name.
+    try {
+      renameSync(to, from);
+    } catch {
+      /* the original error is the one to report */
+    }
+    throw error;
+  }
+  moveSkillState(root, name, newName);
+  const listed = listZerosSkills(repoRoot).find((skill) => skill.id === newName);
+  return listed ?? { id: newName, ...readSkillFile(target)!, sourcePath: target, status: "available" };
+}
+
+/** Moves a skill's entries in `.state.json` (the off list and, when present,
+ * Used in) to its new name; other entries stay as they are. */
+function moveSkillState(root: string, from: string, to: string): void {
+  let doc: Record<string, unknown>;
+  try {
+    const value: unknown = JSON.parse(readBoundedUtf8FileSync(path.join(root, STATE_FILE), 256 * 1024));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    doc = value as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  let changed = false;
+  if (Array.isArray(doc.off) && doc.off.includes(from)) {
+    doc.off = [...new Set(doc.off.map((entry) => (entry === from ? to : entry)))].sort();
+    changed = true;
+  }
+  const usedIn = doc.usedIn;
+  if (usedIn && typeof usedIn === "object" && !Array.isArray(usedIn) && Object.hasOwn(usedIn, from)) {
+    const { [from]: moved, ...rest } = usedIn as Record<string, unknown>;
+    doc.usedIn = { ...rest, [to]: moved };
+    changed = true;
+  }
+  if (!changed) return;
+  const file = path.join(root, STATE_FILE);
+  if (lstatSync(file).isSymbolicLink())
+    throw new Error("Zeros skill settings cannot be saved through a symbolic link.");
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(doc)}\n`, { mode: 0o600 });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
   }
 }
 

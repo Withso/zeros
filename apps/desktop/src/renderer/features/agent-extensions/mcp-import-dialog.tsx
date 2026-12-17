@@ -31,6 +31,7 @@ import {
 import { runtimeExecutionKey } from "../../platform/bridge/ws-client";
 import { primeSettingsLayer, useSettingsLayer } from "../settings/use-settings";
 import { mcpDraftError, secretChangesFromDraft, type McpSecretChanges } from "./mcp-form-save";
+import { foundToolName } from "./customize/mcp-drawer-model";
 import {
   asString,
   endpointSummary,
@@ -71,7 +72,7 @@ export function importToSettings(srv: DiscoveredMcpServerWire, credentialId: str
 function selectedImports(sources: DiscoveredMcpSourceWire[], selected: Set<string>, names: Record<string, string>) {
   return sources.flatMap(src => src.servers.flatMap(srv => {
     const key = keyOf(src.source, srv.name);
-    return selected.has(key) ? [{ key, server: { ...srv, name: (names[key] ?? srv.name).trim() } }] : [];
+    return selected.has(key) ? [{ key, tool: foundToolName(src.label), server: { ...srv, name: (names[key] ?? srv.name).trim() } }] : [];
   }));
 }
 
@@ -257,12 +258,12 @@ export function useMcpImport({ open, onClose }: { open: boolean; onClose: () => 
         toast.error("Choose a different import name for each selected server.");
         return;
       }
-      const results = picked.map(({ key, server }) => {
+      const results = picked.map(({ key, server, tool }) => {
         const id = credentialIds.current.get(key) ?? crypto.randomUUID();
         credentialIds.current.set(key, id);
-        return { key, ...importToSettings(server, id) };
+        return { key, tool, ...importToSettings(server, id) };
       });
-      for (const { key, entry, secrets } of results) {
+      for (const { key, tool, entry, secrets } of results) {
         // Settings publish only after the vault acknowledgement. A confirmed
         // matching entry completes a lost reply without repeating the mutation.
         const previous = savedServers.find(row => row.credential_id === entry.credential_id) ?? null;
@@ -270,7 +271,7 @@ export function useMcpImport({ open, onClose }: { open: boolean; onClose: () => 
           if (!sameImportEntry(previous, entry)) throw new Error("An imported server changed. Review it before importing again.");
         } else {
           const saved = await workspaceOp(bridge, "mcp.saveServer", {
-            layer: "user", previous: null, server: entry, secrets,
+            layer: "user", previous: null, server: entry, secrets, importedFrom: tool,
           }) as Pick<SettingsReadWire, "path" | "doc">;
           if (!current()) return;
           savedServers = readRawServers(saved.doc);
@@ -298,7 +299,7 @@ export function useMcpImport({ open, onClose }: { open: boolean; onClose: () => 
     && !savedServersUnreadable(layer) && selectedCount > 0 && nameErrors.size === 0;
   return {
     sources, hasAny, importError, recovery, retry, refreshSettings, selected, toggle, imported, existingNames,
-    nameErrors, names, setNames, busy, loading, selectedCount, canImport, handleImport,
+    existingServers: existing, nameErrors, names, setNames, busy, loading, selectedCount, canImport, handleImport,
   };
 }
 

@@ -75,8 +75,8 @@ describe("a destination changed after connect's early check (review 29)", () => 
     const hostsFile = controllerProfile(profile).hosts;
     const stored = fs.readFileSync(hostsFile, "utf8");
     move = () => {
-      const moved = JSON.parse(stored) as { hosts: Array<{ ssh: { host: string } }> };
-      moved.hosts[0]!.ssh.host = "192.0.2.10";
+      const moved = JSON.parse(stored) as { hosts: Array<{ carriers: { ssh: { host: string } } }> };
+      moved.hosts[0]!.carriers.ssh.host = "192.0.2.10";
       fs.writeFileSync(hostsFile, JSON.stringify(moved));
     };
     const launches = lossy.launches;

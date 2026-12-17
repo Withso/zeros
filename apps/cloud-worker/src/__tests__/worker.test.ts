@@ -18,7 +18,7 @@ import { CLIENT_A, CLIENT_B, WORKSPACE_ID, WORKSPACE_KEY, FakeDriver, FakeRelay,
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex" | "claude" | "cursor" = "codex") {
+async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex" | "claude" | "cursor" = "codex", extraConfig: Record<string, unknown> = {}) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-worker-routing-"));
   const relay = new FakeRelay();
   const drivers: FakeDriver[] = [];
@@ -27,7 +27,7 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
   } } });
   cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
   worker.start();
-  await relay.receive({ ...config, agents: { ...config.agents, claude: { oauthToken: "offline-claude-placeholder" }, cursor: { apiKey: "fixture-cursor" } } });
+  await relay.receive({ ...config, ...extraConfig, agents: { ...config.agents, claude: { oauthToken: "offline-claude-placeholder" }, cursor: { apiKey: "fixture-cursor" } } });
   await relay.receive({ t: "open", clientId: CLIENT_A });
   await relay.receive({ t: "open", clientId: CLIENT_B });
   async function op(op: string, params: Record<string, unknown> = {}, clientId = CLIENT_A) {
@@ -64,8 +64,22 @@ describe("worker bridge routing through a fake relay", () => {
     expect(scoped).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { groups: [{ entries: [{ id: "slow", environmentId: "staging" }, { id: "linear" }] }] } });
     expect(JSON.stringify(scoped)).not.toContain("toolCount");
     expect(await op("tools.session.countedInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
+    expect(await op("tools.session.labeledInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
     expect(await op("tools.session.inventory", { ...query, sessionId: "other" })).toMatchObject({ type: "WORKSPACE_ERROR" });
     expect(await op("tools.session.authenticate", { ...query, toolId: "slow" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  });
+
+  it("lists servers Used in leaves out of this repository only on the repository inventory op (U6)", async () => {
+    const snapshot = { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [{ id: "linear", name: "Linear", status: "connected", toolCount: 12 }] }] };
+    const { op, chat } = await setup(driver => Object.assign(driver, { toolsInventory: async () => snapshot }), "codex", { mcpOffHere: ["Notion", "linear"] });
+    const sessionId = await chat();
+    const query = { workspaceId: WORKSPACE_ID, agentId: "codex", sessionId };
+    const repository = await op("tools.session.repositoryInventory", query) as Extract<BridgeMessage, { type: "WORKSPACE_RESPONSE" }>;
+    const entries = (repository.result as typeof snapshot).groups[0]!.entries;
+    expect(entries.map(entry => [entry.name, entry.status])).toEqual([["Linear", "connected"], ["Notion", "excluded"]]);
+    for (const older of ["tools.session.labeledInventory", "tools.session.countedInventory", "tools.session.scopedInventory", "tools.session.inventory"]) {
+      expect(JSON.stringify(await op(older, query))).not.toContain("excluded");
+    }
   });
 
   it.each(["pull", "terminal", "rebase", "wake", "first push"] as const)("runs deferred repository setup once when the first commit is available via %s", async arrival => {

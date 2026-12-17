@@ -21,6 +21,7 @@ import { providerSubscription } from "./provider-subscription";
 import { openCodeProviderKeys } from "./opencode-provider-keys";
 import { antigravitySettings } from "./antigravity";
 import { cloudProviderAuth, cloudProviderImportMacKey } from "./cloud-provider-auth";
+import { cloudEnvironmentLocal } from "./cloud-environment-local";
 import {
   nativeAppIcons,
   nativeAppNames,
@@ -124,6 +125,8 @@ import {
 // was the last DB-touching path in main). Engine impl stays for a future re-wire.
 import {
   appearanceSetMode,
+  appZoomGet,
+  appZoomSet,
   windowDragEnd,
   windowDragStart,
   windowSetBackground,
@@ -162,6 +165,7 @@ export function registerAllCommands(): void {
   setCommand("antigravity_settings", antigravitySettings);
   setCommand("cloud_provider_auth", cloudProviderAuth);
   setCommand("cloud_provider_import_mac_key", cloudProviderImportMacKey);
+  setCommand("cloud_environment_local", cloudEnvironmentLocal);
 
   // App settings (plain-JSON, main-process readable) + in-place engine
   // restart. These settings persist to <userData>/app-settings.json so
@@ -383,4 +387,7 @@ export function registerAllCommands(): void {
   // renderer reports the theme MODE after each apply; main persists it
   // to userData (purge-proof) and points native chrome at the app theme.
   setCommand("appearance_set_mode", appearanceSetMode);
+  // Settings › Appearance › Zoom, kept in userData for the next launch.
+  setCommand("app_zoom_get", appZoomGet);
+  setCommand("app_zoom_set", appZoomSet);
 }

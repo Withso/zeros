@@ -47,8 +47,12 @@ const restoredPlan = new URLSearchParams(location.search).get("restored-plan");
 const scheduledWakeup = new URLSearchParams(location.search).has("scheduled-wakeup");
 // Create has just returned a cloud workspace whose machine is still starting.
 const createFirstTurn = new URLSearchParams(location.search).has("create-first-turn");
+// The Local chat's new workspace is still setting up until finishSetup().
+const parkedFirstTurn = new URLSearchParams(location.search).has("parked-first-turn");
+let finishSetup = () => {};
 const durableCloud = cloudFeedback || createFirstTurn;
 const followUps: Array<{ chatId: string; behavior: string | undefined }> = [];
+const sentTexts: string[] = [];
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, async invoke<T>(command: string): Promise<T> {
   if (command === "auth_get_access_token") return { access_token: "fixture-session" } as T;
@@ -150,6 +154,7 @@ const actions = {
   resolveCloudPlanReview: (chatId, reviewId, choice) => { planDecisions.push({ chatId, reviewId, choice }); },
   sendPrompt: async (chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction, onAccepted, _cloudQueue, _wakeIntent, followUpBehavior, onCommitted) => {
     sends++;
+    sentTexts.push(displayText ?? text);
     followUps.push({ chatId, behavior: followUpBehavior });
     if (cloudRuntime && isCloudWorkspace(chats.find(chat => chat.id === chatId)?.folder) && (createFirstTurn || chatId === chats[0].id)) {
       await cloudRuntime.send(chatId, { text, displayText, attachments, bubbleAttachments, segments }, { autoAction, accepted: onAccepted, committed: onCommitted });
@@ -166,6 +171,7 @@ const actions = {
 } satisfies Partial<SessionsActions>;
 Object.assign(window, { composerSendFailureFixture: {
   get sends() { return sends; },
+  get sentTexts() { return sentTexts; },
   get controls() { return controls; },
   setClaudeBusy(chatId: string) {
     useSessionsStore.getState().patchSession(chatId, { status: "streaming" });
@@ -185,6 +191,9 @@ Object.assign(window, { composerSendFailureFixture: {
   get cloudSession() { return useSessionsStore.getState().sessions[chats[0].id]; },
   planDecisions,
   stopRuntime,
+  finishSetup: () => finishSetup(),
+  parked: (index: number) => useWorkspaceStore.getState().parkedTurns[chats[index].id]?.map(row => row.text) ?? [],
+  armed: (index: number) => useWorkspaceStore.getState().pendingAutoSend[chats[index].id] !== undefined,
   // Docks a queued message card above the composer mid-turn, as a send typed
   // while the agent runs does.
   queue(index: number, text: string) {
@@ -249,12 +258,14 @@ if (createFirstTurn) {
   });
 }
 
-function Chat({ id, active }: { id: string; active: boolean }) {
+function Chat({ id, active, provisioning }: { id: string; active: boolean; provisioning: boolean }) {
   const session = useChatSession(id);
-  return <AgentChat chatId={id} session={session} surfaceActive={active} onBack={() => {}} />;
+  return <AgentChat chatId={id} session={session} surfaceActive={active} onBack={() => {}} workspaceProvisioning={provisioning} />;
 }
 function Harness() {
-  const [selected, setSelected] = useState(createFirstTurn ? 1 : 0);
+  const [selected, setSelected] = useState(createFirstTurn || parkedFirstTurn ? 1 : 0);
+  const [settingUp, setSettingUp] = useState(parkedFirstTurn);
+  finishSetup = () => setSettingUp(false);
   const [mount, setMount] = useState(0);
   return <ActionsCtx.Provider value={actions as unknown as SessionsActions}>
     <TooltipProvider delayDuration={100}>
@@ -277,7 +288,7 @@ function Harness() {
         <div className="flex min-h-0 w-full max-w-3xl flex-1 flex-col">
           {chats.map((chat, index) => <div key={chat.id} className={selected === index ? "flex min-h-0 flex-1 flex-col" : "hidden"}
             {...(selected === index ? {} : { inert: "" })}>
-            <Chat key={mount} id={chat.id} active={selected === index} />
+            <Chat key={mount} id={chat.id} active={selected === index} provisioning={settingUp && index === 1} />
           </div>)}
         </div>
       </main>

@@ -20,6 +20,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../../../shared/ui/primitives/dropdown-menu";
+import { defaultFilter } from "cmdk";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../../../shared/ui/primitives/command";
 import { KbdKeys } from "../../../shared/ui/primitives/kbd";
 import type { Project } from "../../../state/projects-store";
@@ -35,6 +36,11 @@ export function AttentionDot({ className }: { className?: string }) {
     </span>
   );
 }
+
+/** The search matches a row's names (its keywords), never its view id, so
+ * "ac" keeps acme/app and not "Repo A" (Cust-Keyboard #1). */
+export const repositoryFilter = (value: string, search: string, keywords?: string[]) =>
+  defaultFilter(keywords?.length ? keywords.join(" ") : value, search);
 
 /** GitHub repositories grouped by account, first; a checkout here that is one
  * of them joins its row; other checkouts are "Only on this computer" (Cust-MCP-Repo-view #1). */
@@ -77,9 +83,12 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  // The key hints show once the person uses keys in the submenu, not for a
+  // pointer (Cust-Keyboard #1, Cust-MCP-Repo-view #1).
+  const [usingKeys, setUsingKeys] = useState(false);
   const repoAttention = [...attention].some((id) => id.startsWith("gh:") || id.startsWith("repo:"));
   const otherAttention = [...attention].some((id) => id !== view);
-  const choose = (next: CustomizeViewId) => { onChange(next); setOpen(false); setQuery(""); };
+  const choose = (next: CustomizeViewId) => { onChange(next); setOpen(false); setQuery(""); setUsingKeys(false); };
   // Each view says who gets its servers (Cust-MCP-Scope).
   const top: { id: CustomizeViewId; label: string; where?: string; hint: string }[] = [
     { id: "local", label: "This computer", hint: "Sessions on this computer only" },
@@ -90,7 +99,7 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
   // No GitHub connected, or read without an error and empty: the organization has no GitHub yet.
   const noGithub = !!organizationName && (githubDisconnected || (githubRepos !== undefined && githubRepos.length === 0 && !githubError));
   return (
-    <DropdownMenu open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}>
+    <DropdownMenu open={open} onOpenChange={(next) => { setOpen(next); if (!next) { setQuery(""); setUsingKeys(false); } }}>
       <DropdownMenuTrigger asChild>
         <Button variant="accent" size="title" aria-label={`Install MCPs for ${label}${otherAttention ? ", another view needs attention" : ""}`} className="max-w-60 gap-1">
           <span className="min-w-0 truncate">{label}</span>
@@ -128,11 +137,12 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
           >
             <Command
               loop
+              filter={repositoryFilter}
               // The menu would take letters for typeahead and arrows for its
               // own rows; the search owns them here.
-              onKeyDown={(event) => { if (event.key !== "Escape" && event.key !== "Tab") event.stopPropagation(); }}
+              onKeyDown={(event) => { if (event.key !== "Escape" && event.key !== "Tab") { event.stopPropagation(); setUsingKeys(true); } }}
             >
-              <CommandInput value={query} onValueChange={setQuery} placeholder="Search repositories…" aria-label="Search repositories" />
+              <CommandInput value={query} onValueChange={(next) => { setQuery(next); setUsingKeys(true); }} placeholder="Search repositories…" aria-label="Search repositories" />
               <CommandList>
                 <CommandEmpty>{githubError && !githubDisconnected && !localRepos.length ? githubError : "No repositories match."}</CommandEmpty>
                 {groups.map((group) => (
@@ -145,7 +155,7 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
                       // saved gh: view and its cloud servers' attention land here.
                       const github: CustomizeViewId = `gh:${repo.value}`;
                       return (
-                        <CommandItem key={id} value={`${repo.label} ${id}`} current={view === id || view === github} onSelect={() => choose(id)}
+                        <CommandItem key={id} value={id} keywords={[repo.label]} current={view === id || view === github} onSelect={() => choose(id)}
                           {...(checkout ? { onPointerEnter: () => prefetchSettingsForRepo(checkout.repoRoot) } : {})} className="gap-2">
                           <span className="min-w-0 truncate">{repo.label}</span>
                           {attention.has(id) || attention.has(github) ? <AttentionDot /> : null}
@@ -159,7 +169,7 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
                     {localOnly.map((project) => {
                       const id = `repo:${project.id}` as const;
                       return (
-                        <CommandItem key={id} value={`${project.name} ${project.repoSlug} ${id}`} current={view === id} onSelect={() => choose(id)}
+                        <CommandItem key={id} value={id} keywords={[project.name, project.repoSlug]} current={view === id} onSelect={() => choose(id)}
                           onPointerEnter={() => prefetchSettingsForRepo(project.repoRoot)} className="gap-2">
                           <span className="min-w-0 truncate">{project.name}</span>
                           {attention.has(id) ? <AttentionDot /> : null}
@@ -170,19 +180,20 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
                   </CommandGroup>
                 ) : null}
               </CommandList>
-              {/* Keys the search owns (Cust-Keyboard #1). */}
-              <div data-customize-picker-keys="" className="border-border1 text-fg3 text-3xxs flex items-center gap-3 border-t px-3 py-2 leading-4">
+              {/* Keys the search owns, once keys are in use (Cust-Keyboard #1). */}
+              {usingKeys ? <div data-customize-picker-keys="" className="border-border1 text-fg3 text-3xxs flex items-center gap-3 border-t px-3 py-2 leading-4">
                 <span className="inline-flex items-center gap-1"><KbdKeys keys="↑↓" />to move</span>
                 <span className="inline-flex items-center gap-1"><KbdKeys keys="↵" />to pick</span>
                 <span className="inline-flex items-center gap-1"><KbdKeys keys="←" />back</span>
-              </div>
+              </div> : null}
               {noGithub ? (
                 // No GitHub connected to the organization (Cust-MCP-Repo-view #4).
                 <div className="border-border1 flex flex-col items-start gap-2 border-t px-3 py-2.5" data-customize-no-github="">
                   <p className="text-fg2 m-0 text-3xxs leading-4">Connect GitHub to see the repositories {organizationName} can use in cloud chats.</p>
                   <Button variant="secondary" size="compact" onClick={() => { setOpen(false); onOpenGithubSettings(); }}>Connect GitHub</Button>
                 </div>
-              ) : (
+              ) : query ? null : (
+                // Where the list comes from; while filtering, only the keys stay (Cust-Keyboard #1).
                 <p className="border-border1 text-fg3 m-0 border-t px-3 py-2.5 text-3xxs leading-5">
                   {organizationName ? `From the GitHub accounts connected to ${organizationName} and the repositories on this computer. ` : "The repositories on this computer."}
                   {organizationName ? (

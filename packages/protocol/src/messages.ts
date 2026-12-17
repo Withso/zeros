@@ -526,6 +526,27 @@ export interface AgentStopBackgroundTaskMessage extends BaseMessage {
   taskId: string;
 }
 
+/** Read the end of one background shell task's output (read-only, no turn).
+ * Answered by WORKSPACE_RESPONSE with a BackgroundTaskOutput result. */
+export interface AgentBackgroundTaskOutputMessage extends BaseMessage {
+  type: "AGENT_BACKGROUND_TASK_OUTPUT";
+  agentId: string;
+  sessionId: string;
+  executionId?: ExecutionId;
+  taskId: string;
+}
+
+/** The newest part of a background task's output, as plain text. */
+export interface BackgroundTaskOutput {
+  taskId: string;
+  /** The end of the output (the provider keeps the last few KiB); escape sequences included. */
+  output: string;
+  /** Bytes the whole output holds. */
+  totalBytes: number;
+  /** True when `output` is only the end of a longer output. */
+  truncated: boolean;
+}
+
 /** Inject a user message into the RUNNING turn (mid-turn "steering") without
  *  cancelling it. Only valid while an AGENT_PROMPT for the same session is
  *  still in flight, and only for adapters that advertise
@@ -1126,6 +1147,7 @@ export interface BridgeAgentFailure {
     | "prompt"
     | "cancel"
     | "stopBackgroundTask"
+    | "readBackgroundTaskOutput"
     | "setMode";
   agentId?: string;
   /** A user-actionable next step written for the end user. Toasts suppress
@@ -1401,6 +1423,7 @@ export type BridgeMessage =
   | AgentPromptMessage
   | AgentCancelMessage
   | AgentStopBackgroundTaskMessage
+  | AgentBackgroundTaskOutputMessage
   | AgentSteerMessage
   | AgentCloseSessionMessage
   | AgentPermissionResponseMessage

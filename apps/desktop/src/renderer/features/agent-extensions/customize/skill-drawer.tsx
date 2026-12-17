@@ -1,22 +1,26 @@
 // The skill drawers (Cust-Skills-Drawer, Cust-Skills-More). A Zeros skill:
 // the book and name with ⋯ (Reload from disk, Show in Finder, Remove), When to
 // use it and Instructions saved as you leave a field against the revision they
-// were edited from, and where it is stored. A change on disk keeps your edit
-// and says so. New skill: Name too, fixed once created, then Create skill. A
+// were edited from, and where it is stored. Your skill's Name renames it as
+// you leave the field. A change on disk keeps your edit and offers Reload
+// (Cust-Skills-States #3). New skill: Name too, then Create skill. A
 // SKILL.md with a problem opens on a card (Cust-Skills-More #3): an Error pill
 // and why for one agents skip, or the front matter to fix, with Open file and
-// Edit here, whose whole text saves well-formed. Built-in and other tools'
-// skills open read-only with a lock pill naming the source; other tools'
-// skills can be copied into this library.
+// Edit here, whose whole text saves well-formed. Used in picks every
+// repository or some. Built-in, repository and other tools' skills open
+// read-only with a lock pill naming the source; other tools' skills can be
+// copied into this library.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Book, CircleAlert, Ellipsis, ExternalLink, Lock, RefreshCw, TriangleAlert } from "lucide-react";
-import type { ExtensionEntry, ZerosSkillInput } from "@zeros/protocol/agent-extensions";
+import { Book, ChevronDown, CircleAlert, Ellipsis, ExternalLink, Lock, RefreshCw, TriangleAlert } from "lucide-react";
+import { zerosSkillSchema, type ExtensionEntry, type ZerosSkillInput } from "@zeros/protocol/agent-extensions";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input, Textarea } from "../../../shared/ui";
 import { Badge } from "../../../shared/ui/primitives/badge";
 import { Button } from "../../../shared/ui/primitives/button";
+import { Checkbox } from "../../../shared/ui/primitives/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
 import { Field } from "../../../shared/ui/primitives/field";
 import { IconButton } from "../../../shared/ui/primitives/icon-button";
@@ -24,7 +28,11 @@ import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { Switch } from "../../../shared/ui/primitives/switch";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { SettingsList, SettingsRow } from "../../settings/settings-ui";
-import { frontMatter, homeRelative, skillDraftError, skillMetadata, type SkillFact, type SkillField, type SkillRow } from "./skills-view-model";
+import { NoticeCard } from "./notice-card";
+import {
+  frontMatter, homeRelative, skillDraftError, skillMetadata, toggleUsedIn, usedInChoices, usedInLabel,
+  type SkillFact, type SkillField, type SkillRepository, type SkillRow,
+} from "./skills-view-model";
 
 function Section({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
   const id = useId();
@@ -98,10 +106,51 @@ function SkillTitle({ name }: { name: string }) {
   );
 }
 
-/** "Stored": where the SKILL.md lives, or that it's saved on create. */
-function Stored({ path }: { path: string | null }) {
+/** Used in (Cust-Skills-Drawer #1, #2): every repository, or the ones
+ * ticked. Unticking the last one uses it everywhere again. */
+function UsedIn({ name, value, repositories, disabled, onChange }: {
+  name: string;
+  value: readonly string[] | undefined;
+  repositories: readonly SkillRepository[];
+  disabled: boolean;
+  onChange: (next: string[] | null) => void;
+}) {
+  const label = usedInLabel(value, repositories);
+  const choices = usedInChoices(value, repositories);
+  return (
+    <SettingsRow label="Used in">
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="secondary" size="compact" aria-label={`Used in: ${label}`} className="max-w-56" disabled={disabled}>
+            <span className="min-w-0 truncate">{label}</span>
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" size="md" className="flex max-h-96 flex-col gap-2" data-skill-used-in="">
+          <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{`Use ${name || "this skill"} in`}</p>
+          <ul aria-label={`Use ${name || "this skill"} in`} className="m-0 flex list-none flex-col overflow-y-auto p-0">
+            <li className="flex min-h-8 items-center">
+              <Checkbox checked={!value?.length} disabled={disabled || !value?.length} onChange={() => onChange(null)} label="All repositories" />
+            </li>
+            {choices.map((choice) => (
+              <li key={choice.repoRoot} className="flex min-h-8 items-center">
+                <Checkbox checked={choice.used} disabled={disabled} onChange={() => onChange(toggleUsedIn(value, choice.repoRoot, !choice.used))} label={choice.label} />
+              </li>
+            ))}
+            {choices.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories on this computer yet.</li> : null}
+          </ul>
+        </PopoverContent>
+      </Popover>
+    </SettingsRow>
+  );
+}
+
+/** "Stored": where the SKILL.md lives, or that it's saved on create; Used in
+ * first when the skill has one. */
+function Stored({ path, usedIn }: { path: string | null; usedIn?: ReactNode }) {
   return (
     <SettingsList>
+      {usedIn}
       <SettingsRow label="Stored">
         <span className={cn("text-fg3 min-w-0 truncate text-3xxs leading-4", path && "font-mono")} title={path ?? undefined}>
           {path ? homeRelative(path) : "Saved when you create it"}
@@ -126,15 +175,22 @@ export interface SkillDrawerActions {
   /** Saves the draft against the revision it was edited from; resolves the
    * saved skill, or null when the save failed (the caller reports why). A new
    * skill also says whether agents use it (`enabled`). */
-  onSave: (input: ZerosSkillInput, expectedRevision: string | null, enabled?: boolean) => Promise<ExtensionEntry | null>;
+  onSave: (input: ZerosSkillInput, expectedRevision: string | null, enabled?: boolean, usedIn?: string[] | null) => Promise<ExtensionEntry | null>;
   /** Re-reads the library; resolves the skill as it is on disk now (null when gone). */
   onReload: () => Promise<ExtensionEntry | null | undefined>;
   onRemove: (entry: ExtensionEntry) => Promise<boolean>;
   onCancel: () => void;
   /** Shows the SKILL.md in Finder (native app only). */
   onShowFile?: (entry: ExtensionEntry) => void;
+  /** Opens the SKILL.md in its default app (native app only). */
+  onOpenFile?: (entry: ExtensionEntry) => void;
+  /** Renames your skill; resolves why it couldn't (a taken name), or null
+   * when it was renamed or nothing happened. */
+  onRename?: (entry: ExtensionEntry, newName: string) => Promise<{ error: string } | null>;
   /** The Use switch: agents load the skill in new chats only while it's on. */
   use?: { on: boolean; onChange: (on: boolean) => void };
+  /** Used in: this computer's repositories, and a change to an existing skill's. */
+  usedIn?: { repositories: readonly SkillRepository[]; onChange?: (next: string[] | null) => void };
 }
 
 /** One Zeros skill (`row`), or a new one when `row` is null. `row` is the
@@ -156,9 +212,12 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [notice, setNotice] = useState<"changed" | "current" | null>(null);
   // New skill's Use switch (Cust-Skills-Drawer #2): on unless switched off.
   const [useOn, setUseOn] = useState(true);
+  // New skill's Used in: every repository unless some are ticked.
+  const [draftUsedIn, setDraftUsedIn] = useState<string[] | null>(null);
   // A SKILL.md with a problem shows its card until Edit here (Cust-Skills-More #3).
   const [editing, setEditing] = useState(false);
   const bodyField = useRef<HTMLTextAreaElement | null>(null);
@@ -168,6 +227,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
     : description !== (base?.description ?? "") || body !== (base?.body ?? "");
   const adopt = (entry: ExtensionEntry) => {
     setBase(entry);
+    setName(entry.id);
     setDescription(entry.description);
     setBody(entry.body ?? "");
     setFieldError(null);
@@ -190,30 +250,51 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   const showFields = repairable && (!issue || editing);
   const title = creating ? "New skill" : row.entry.name;
 
-  const save = async (over?: ExtensionEntry) => {
+  const save = async (over?: ExtensionEntry): Promise<ExtensionEntry | null> => {
     const draft = { name: creating ? name.trim() : base?.id ?? name, description, body };
     const problem = skillDraftError(draft);
     if (problem) {
       if (problem.field) { setFieldError({ field: problem.field, message: problem.message }); setError(null); }
       else setError(problem.message);
-      return;
+      return null;
     }
     setFieldError(null);
     setError(null);
     setSaving(true);
     try {
       const result = creating
-        ? await actions.onSave(draft, null, useOn)
+        ? await actions.onSave(draft, null, useOn, draftUsedIn)
         : await actions.onSave(draft, (over ?? base)?.revision ?? null);
       // The saved file is the form's new base, so its revision is not a move.
       if (result && !creating) { adopt(result); setNotice(null); setSaved(true); }
+      return result;
     } finally {
       setSaving(false);
     }
   };
+  // Renamed as you leave Name (Cust-Skills-Drawer #1): edits elsewhere save
+  // first; a taken name says so under the field and changes nothing.
+  const renameOnLeave = async () => {
+    if (creating || !actions.onRename || !base || renaming || saving || busy) return;
+    const next = name.trim();
+    if (next === base.id) { if (name !== next) setName(next); return; }
+    const valid = zerosSkillSchema.shape.name.safeParse(next);
+    if (!valid.success) { setFieldError({ field: "name", message: valid.error.issues[0]?.message ?? "Check the name." }); return; }
+    if (conflict) return;
+    const from = dirty ? await save() : base;
+    if (!from) return;
+    setFieldError(null);
+    setRenaming(true);
+    try {
+      const failed = await actions.onRename(from, next);
+      if (failed) { setName(next); setFieldError({ field: "name", message: failed.error }); }
+    } finally {
+      setRenaming(false);
+    }
+  };
   // Saved as you leave a field (Q4): nothing to press, and a change on disk
   // holds the save until the person picks a version.
-  const saveOnLeave = () => { if (!creating && dirty && !conflict && !saving && !busy) void save(); };
+  const saveOnLeave = () => { if (!creating && dirty && !conflict && !saving && !busy && !renaming) void save(); };
   const reload = async () => {
     const current = await actions.onReload();
     if (current === undefined) return;
@@ -226,9 +307,15 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   const fields = showFields ? (
     <>
       {creating ? (
-        <Field label="Name" hint="Fixed once created." error={errorFor("name")}>
+        <Field label="Name" error={errorFor("name")}>
           <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="review-tests"
             maxLength={64} spellCheck={false} disabled={saving} className="font-mono" />
+        </Field>
+      ) : actions.onRename && !issue ? (
+        <Field label="Name" error={errorFor("name")}>
+          <Input value={name} onChange={(event) => { setName(event.target.value); if (fieldError?.field === "name") setFieldError(null); }}
+            onBlur={() => void renameOnLeave()} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+            maxLength={64} spellCheck={false} disabled={renaming} className="font-mono" />
         </Field>
       ) : (
         <Field label="Name">
@@ -275,7 +362,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   // The engine's own "SKILL.md can’t be read." isn't said twice.
   const problemDetail = !issue ? "" : !invalid ? issue
     : issue.replace(/[.\s]+$/, "") === problemTitle ? "Agents skip this skill until it’s fixed." : `${issue} Agents skip this skill until it’s fixed.`;
-  const showFile = actions.onShowFile && live ? actions.onShowFile : undefined;
+  const openFile = actions.onOpenFile && live ? actions.onOpenFile : undefined;
 
   return (
     <>
@@ -292,23 +379,21 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
               <SkillProblem tone={invalid ? "error" : "warning"} title={problemTitle} detail={problemDetail}
                 code={invalid ? null : frontMatter(live?.body)} reload={reloadButton} />
             ) : null}
-            {notice === "changed" ? (
-              <MessageRow tone={conflict ? "warning" : "neutral"} role="status" flush
-                actions={conflict && live ? (
-                  <>
-                    <Button variant="ghost" size="compact" onClick={() => { adopt(live); setNotice("changed"); }}>Use disk version</Button>
-                    <Button variant="ghost" size="compact" disabled={busy || saving} onClick={() => void save(live)}>Save mine</Button>
-                  </>
-                ) : undefined}>
-                {!live ? "Removed on disk" : conflict ? "Changed on disk. Your edit is kept." : "Changed on disk"}
+            {notice === "changed" && conflict && live ? (
+              // Cust-Skills-States #3: your edit stays until Reload takes the file's.
+              <NoticeCard tone="warning" role="status" data-skill-changed="" title="This file changed on disk. Your edit is kept."
+                action={<Button variant="secondary" size="compact" disabled={saving} onClick={() => { adopt(live); setNotice(null); }}>Reload</Button>} />
+            ) : notice === "changed" ? (
+              <MessageRow tone={conflict ? "warning" : "neutral"} role="status" flush>
+                {!live ? "Removed on disk" : "Changed on disk"}
               </MessageRow>
             ) : notice === "current" ? (
               <p className="text-fg3 m-0 text-3xxs leading-4" role="status">Up to date</p>
             ) : null}
-            {issue && (showFile || (repairable && !editing)) ? (
+            {issue && (openFile || (repairable && !editing)) ? (
               <div className="flex items-center gap-2">
-                {showFile && live ? (
-                  <Button variant="secondary" size="compact" onClick={() => showFile(live)}><ExternalLink aria-hidden="true" />Open file</Button>
+                {openFile && live ? (
+                  <Button variant="secondary" size="compact" onClick={() => openFile(live)}><ExternalLink aria-hidden="true" />Open file</Button>
                 ) : null}
                 {repairable && !editing ? <Button variant="secondary" size="compact" onClick={() => setEditing(true)}>Edit here</Button> : null}
               </div>
@@ -331,7 +416,15 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
         ) : null}
         {showFields ? <section aria-label="Skill" className="flex flex-col gap-4">{fields}</section> : null}
 
-        {!creating && issue ? <Metadata facts={skillMetadata(row)} /> : <Stored path={creating ? null : row.entry.sourcePath} />}
+        {!creating && issue ? <Metadata facts={skillMetadata(row)} /> : (
+          <Stored path={creating ? null : row.entry.sourcePath}
+            usedIn={actions.usedIn && (creating || live) ? (
+              <UsedIn name={creating ? name.trim() : row.entry.name} repositories={actions.usedIn.repositories}
+                value={creating ? draftUsedIn ?? undefined : live?.usedIn}
+                disabled={creating ? saving : busy || !actions.usedIn.onChange}
+                onChange={creating ? setDraftUsedIn : (next) => actions.usedIn?.onChange?.(next)} />
+            ) : undefined} />
+        )}
       </SideDrawerBody>
       {creating ? (
         <SideDrawerFooter>
@@ -343,15 +436,20 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   );
 }
 
-/** A built-in or another tool's skill: read-only, with a lock pill naming its
- * source (Cust-Skills-More #1, #2). A built-in shows its Use switch on, as
- * Zeros ships it; another tool's skill can be copied into this library. */
-export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
+/** A built-in, repository or another tool's skill: read-only, with a lock
+ * pill naming its source (Cust-Skills-More #1, #2). Built-in and repository
+ * skills keep their Use switch (D13); a repository skill opens in its
+ * editor; another tool's skill can be copied into this library. */
+export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy, use, onOpen }: {
   row: SkillRow;
   busy: boolean;
   /** Why Copy to mine can't run, such as instructions too long to copy. */
   copyBlocked?: string | null;
   onCopy?: () => void;
+  /** The Use switch, where Zeros can honour it (built-in and repository skills). */
+  use?: { on: boolean; onChange: (on: boolean) => void };
+  /** Opens the SKILL.md in its default app (a repository skill, native app only). */
+  onOpen?: () => void;
 }) {
   return (
     <>
@@ -367,11 +465,16 @@ export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
             {copyBlocked ?? `Edit it in ${row.tool}, or copy it to yours to change it here.`}
           </MessageRow>
         ) : null}
-        {row.group === "builtin" ? (
-          // Zeros delivers its built-ins itself; the engine has no switch for them yet.
+        {row.group === "repo" ? (
+          <MessageRow tone="neutral" flush
+            actions={onOpen ? <Button variant="secondary" size="compact" onClick={onOpen}><ExternalLink aria-hidden="true" />Open</Button> : undefined}>
+            Edit it in this repository’s .zeros/skills.
+          </MessageRow>
+        ) : null}
+        {use ? (
           <SettingsList>
             <SettingsRow label="Use this skill" hint="Agents load it in new chats">
-              <Switch aria-label={`Use ${row.entry.name}`} checked disabled />
+              <Switch aria-label={`Use ${row.entry.name}`} checked={use.on} disabled={busy} onCheckedChange={use.onChange} />
             </SettingsRow>
           </SettingsList>
         ) : null}

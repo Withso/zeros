@@ -4,6 +4,7 @@ import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { mcpServerSchema } from "../../settings/schema";
 import { mcpResourceHeaders, resolveMcpUrl } from "./resource-headers";
 import { CatalogClient } from "./list-tools";
+import { isReadOnlyTool } from "./tool-permissions";
 import { safeAuthFetch } from "./safe-fetch";
 import { isLoopbackHost } from "./oauth-url";
 import { mcpCredentialKey } from "./credential-key";
@@ -17,6 +18,8 @@ export interface McpProbeResult {
   toolCount?: number;
   /** Complete discovered names, before any configured tool restrictions. */
   tools?: string[];
+  /** The names in `tools` the server marks read-only (`readOnlyHint`). */
+  readOnlyTools?: string[];
   /** Icons the server reported when it connected (`serverInfo.icons`). */
   icons?: McpServerIcon[];
 }
@@ -66,7 +69,9 @@ export async function probeMcpServer(raw: unknown, changes: McpGatewaySecretChan
     const result = client.getServerCapabilities()?.tools ? await client.listTools(undefined, { signal: combined }) : { tools: [] };
     stages.push({ stage: "tools", status: "passed" });
     const icons = reportedServerIcons(client.getServerVersion());
-    return { status: "connected", stages, toolCount: result.tools.length, tools: result.tools.map(tool => tool.name), ...(icons ? { icons } : {}) };
+    const readOnlyTools = result.tools.filter(isReadOnlyTool).map(tool => tool.name);
+    return { status: "connected", stages, toolCount: result.tools.length, tools: result.tools.map(tool => tool.name),
+      ...(readOnlyTools.length ? { readOnlyTools } : {}), ...(icons ? { icons } : {}) };
   } catch (error) {
     const status = error instanceof UnauthorizedError || ((error instanceof StreamableHTTPError || error instanceof SseError) && error.code === 401) ? "needs-auth" : "failed";
     if (!stages.some(row => row.stage === "transport")) stages.push({ stage: "transport", status: reached ? "passed" : "failed" });

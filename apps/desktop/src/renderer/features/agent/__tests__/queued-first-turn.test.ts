@@ -27,7 +27,7 @@ const base = {
   status: "warming" as const,
   provisioning: false,
   hasPermissionGate: false,
-  composerEmpty: false,
+  payloadEmpty: false,
   sendInFlight: false,
   armedForMs: 1_000,
 };
@@ -88,7 +88,7 @@ describe("queuedFirstTurnAction", () => {
     // place rather than copying it). An empty composer is the user having
     // cleared it; the cancel effect owns retiring that intent.
     expect(
-      queuedFirstTurnAction({ ...base, status: "ready", composerEmpty: true }),
+      queuedFirstTurnAction({ ...base, status: "ready", payloadEmpty: true }),
     ).toBe("wait");
   });
 
@@ -134,12 +134,12 @@ describe("queuedFirstTurnAction", () => {
   });
 
   it("never releases a park that is still holding the user's text mid-clear", () => {
-    // composerEmpty + aged out: releasing would toast about a message that is
+    // payloadEmpty + aged out: releasing would toast about a message that is
     // no longer there. The cancel effect retires it silently instead.
     expect(
       queuedFirstTurnAction({
         ...base,
-        composerEmpty: true,
+        payloadEmpty: true,
         armedForMs: QUEUED_FIRST_TURN_MAX_WAIT_MS + 1,
       }),
     ).toBe("wait");

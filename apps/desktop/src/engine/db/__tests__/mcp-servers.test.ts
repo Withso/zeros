@@ -26,6 +26,9 @@ import {
   setMcpAccountForRepo,
   setMcpAccountRepos,
   setMcpServerUsedInRepo,
+  setMcpServerNewReposUsed,
+  mcpServerIdsWithNewReposOff,
+  mcpServerIdsOffInRepo,
   softDeleteMcpServer,
   updateMcpServer,
   type McpServerInput,
@@ -288,6 +291,42 @@ describe("MCP Used in exclusions", () => {
   });
 });
 
+describe("MCP Used in: new repositories", () => {
+  it("keeps a server in the repositories named when new repositories go off, and out of ones added later", () => {
+    freshDb();
+    const linear = insertMcpServer(http("Linear"));
+    setMcpServerUsedInRepo(linear.id, "proj_bbbbbbbbbbbb", false);
+    setMcpServerNewReposUsed(linear.id, false, ["proj_aaaaaaaaaaaa", "proj_bbbbbbbbbbbb"]);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([]);
+    // An excluded repository stays out; one added later starts without it.
+    expect(mcpServerIdsOffInRepo("proj_bbbbbbbbbbbb")).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_cccccccccccc")).toEqual([linear.id]);
+    // A repeated choice keeps the first names.
+    setMcpServerNewReposUsed(linear.id, false, ["proj_dddddddddddd"]);
+    expect(mcpServerIdsOffInRepo("proj_dddddddddddd")).toEqual([linear.id]);
+    // Turning a repository on names it; off again leaves it out after new repositories go on.
+    setMcpServerUsedInRepo(linear.id, "proj_cccccccccccc", true);
+    expect(mcpServerIdsOffInRepo("proj_cccccccccccc")).toEqual([]);
+    setMcpServerUsedInRepo(linear.id, "proj_aaaaaaaaaaaa", false);
+    setMcpServerNewReposUsed(linear.id, true);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([linear.id]);
+    expect(mcpServerIdsOffInRepo("proj_eeeeeeeeeeee")).toEqual([]);
+    expect(errorCode(() => setMcpServerNewReposUsed("00000000-0000-4000-8000-000000000000", false))).toBe("NOT_FOUND");
+  });
+
+  it("survives a soft delete, so Undo brings it back", () => {
+    freshDb();
+    const server = insertMcpServer(http("Linear"));
+    setMcpServerNewReposUsed(server.id, false, ["proj_aaaaaaaaaaaa"]);
+    softDeleteMcpServer(server.id);
+    restoreMcpServer(server.id);
+    expect(mcpServerIdsWithNewReposOff()).toEqual([server.id]);
+    expect(mcpServerIdsOffInRepo("proj_aaaaaaaaaaaa")).toEqual([]);
+  });
+});
+
 describe("MCP rows of a moved repository", () => {
   it("move to the new repository id, keeping what the new id already has", () => {
     freshDb();
@@ -355,17 +394,18 @@ describe("MCP rows of a moved repository", () => {
 });
 
 describe("MCP chat notices", () => {
-  it("records each (chat, server, reason) once and keeps it after it is shown", () => {
+  it("records one notice per server per chat and keeps it after it is shown", () => {
     freshDb();
     const notice = { chatId: "chat-1", serverKey: "srv-1", reason: "sign-in-needed" as const };
     expect(recordMcpChatNotice({ ...notice, payload: { serverName: "Linear" } })).toBe(true);
     expect(recordMcpChatNotice(notice)).toBe(false);
-    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(true);
+    // At most once per server per chat, whatever the reason.
+    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(false);
+    expect(recordMcpChatNotice({ ...notice, serverKey: "srv-2", reason: "failed" })).toBe(true);
     expect(recordMcpChatNotice({ ...notice, chatId: "chat-2" })).toBe(true);
     // The two notices may straddle a second boundary, so compare without order.
-    const pending = [...listPendingMcpChatNotices("chat-1")].sort((a, b) => a.reason.localeCompare(b.reason));
+    const pending = [...listPendingMcpChatNotices("chat-1")].sort((a, b) => a.serverKey.localeCompare(b.serverKey));
     expect(pending).toEqual([
-      { chatId: "chat-1", serverKey: "srv-1", reason: "failed", payload: null, createdAt: expect.any(String) },
       {
         chatId: "chat-1",
         serverKey: "srv-1",
@@ -373,13 +413,14 @@ describe("MCP chat notices", () => {
         payload: { serverName: "Linear" },
         createdAt: expect.any(String),
       },
+      { chatId: "chat-1", serverKey: "srv-2", reason: "failed", payload: null, createdAt: expect.any(String) },
     ]);
-    expect(ackMcpChatNotices("chat-1", [{ serverKey: "srv-1", reason: "failed" }])).toBe(1);
-    expect(listPendingMcpChatNotices("chat-1").map((n) => n.reason)).toEqual(["sign-in-needed"]);
+    expect(ackMcpChatNotices("chat-1", [{ serverKey: "srv-2", reason: "failed" }])).toBe(1);
+    expect(listPendingMcpChatNotices("chat-1").map((n) => n.serverKey)).toEqual(["srv-1"]);
     expect(ackMcpChatNotices("chat-1")).toBe(1);
     expect(listPendingMcpChatNotices("chat-1")).toEqual([]);
     // Shown stays shown: the same failure later in the chat makes no second toast.
-    expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(false);
+    expect(recordMcpChatNotice({ ...notice, serverKey: "srv-2", reason: "failed" })).toBe(false);
     expect(listPendingMcpChatNotices("chat-2")).toHaveLength(1);
   });
 

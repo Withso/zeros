@@ -46,3 +46,24 @@ it("starts the repository's configured Run after setup and exposes it to the cre
     expect(native.kill).toHaveBeenCalledTimes(1);
   } finally { await worker.dispose(); }
 });
+
+it.each([["after setup", "true"], ["without a setup", undefined]])("starts the person's Run on create actions on a new workspace %s", async (_name, setup) => {
+  native.spawn.mockClear();
+  const { root, state } = await repositoryFixture();
+  await mkdir(join(root, ".zeros"));
+  await writeFile(join(root, ".zeros/settings.toml"), [
+    "[[scripts.run_actions]]", 'id = "dev"', 'name = "Dev"', 'command = "npm run dev"', "default = true",
+  ].join("\n"));
+  native.spawn.mockReturnValue({ pid: 1234, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
+    resize() {}, kill: native.kill });
+  const relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: state, homeDirectory: state, transport: relay, drivers: {}, workspaceServices: { watch: false },
+    setupRunner: vi.fn(async () => 0), prepareCheckout: async () => ({ createdBranch: true }) });
+  try {
+    worker.start();
+    await relay.receive({ ...config, agents: {}, workspace: { ...config.workspace, checkoutPath: root, ...(setup ? { setup } : {}),
+      behavior: { run_actions: [{ id: "watch", name: "Watch", command: "npm run watch", run_on_create: true }] } } });
+    await expect.poll(() => native.spawn.mock.calls.length).toBe(1);
+    expect(native.spawn.mock.calls[0]?.[1]).toContain("npm run watch");
+  } finally { await worker.dispose(); }
+});

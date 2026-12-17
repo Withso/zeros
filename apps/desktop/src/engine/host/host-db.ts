@@ -1,6 +1,7 @@
 // Host-only state (operation receipts, workspace bindings) lives in its own
 // database so the desktop's zeros.db schema and migration chain never change.
 
+import type { Room } from "@zeros/protocol/relay/credentials";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { DatabaseCloseUncertainError, MigrationBackupRequiredError, UnsupportedDatabaseSchemaError } from "../db/database";
@@ -477,7 +478,91 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
     `,
   },
+  {
+    version: 9,
+    name: "relay invitation claims and pass revocation",
+    sql: `
+      -- No invitation secret, bearer pass or signing key. The controller
+      -- registry above is the only authority on workspace grants.
+      CREATE TABLE host_relay_routes (
+        room_id       TEXT NOT NULL,
+        pass_id       TEXT NOT NULL,
+        scope         TEXT NOT NULL CHECK (scope IN ('pairing', 'session', 'reentry')),
+        expires_at    INTEGER NOT NULL CHECK (expires_at > 0),
+        revoked       INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+        controller_id TEXT REFERENCES host_controllers(controller_id),
+        invitation_id TEXT,
+        mode          TEXT CHECK (mode IN ('pair', 'reentry')),
+        claimed_key   TEXT,
+        deadline      INTEGER,
+        PRIMARY KEY (room_id, pass_id),
+        UNIQUE (room_id, invitation_id),
+        CHECK ((scope = 'pairing' AND invitation_id IS NOT NULL AND mode IS NOT NULL
+                 AND deadline IS NOT NULL AND deadline <= expires_at
+                 AND (controller_id IS NULL OR claimed_key IS NOT NULL))
+            OR (scope <> 'pairing' AND controller_id IS NOT NULL AND invitation_id IS NULL
+                 AND mode IS NULL AND deadline IS NULL AND claimed_key IS NULL))
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_relay_routes_fixed
+        BEFORE UPDATE ON host_relay_routes WHEN
+          OLD.revoked = 1 OR NEW.pass_id IS NOT OLD.pass_id OR NEW.room_id IS NOT OLD.room_id
+          OR NEW.scope IS NOT OLD.scope OR NEW.invitation_id IS NOT OLD.invitation_id
+          OR NEW.mode IS NOT OLD.mode OR NEW.expires_at IS NOT OLD.expires_at
+          OR (OLD.claimed_key IS NOT NULL AND NEW.claimed_key IS NOT OLD.claimed_key)
+          OR (OLD.controller_id IS NOT NULL AND NEW.controller_id IS NOT OLD.controller_id)
+          OR (NEW.claimed_key IS OLD.claimed_key AND NEW.controller_id IS OLD.controller_id AND NEW.deadline IS NOT OLD.deadline)
+        BEGIN SELECT RAISE(ABORT, 'A relay route cannot be assigned again'); END;
+      CREATE TRIGGER host_relay_controller_revoked
+        AFTER UPDATE OF revoked_at ON host_controllers WHEN NEW.revoked_at IS NOT NULL
+        BEGIN
+          UPDATE host_relay_routes SET revoked = 1
+          WHERE controller_id = NEW.controller_id AND revoked = 0;
+        END;
+    `,
+  },
+  {
+    version: 10,
+    name: "relay credential generations",
+    sql: `
+      -- Legacy passes share generation zero. They remain usable until the
+      -- controller proves receipt of a newer pair on a subsequent login.
+      ALTER TABLE host_relay_routes ADD COLUMN issue_set INTEGER NOT NULL DEFAULT 0
+        CHECK (issue_set >= 0 AND (scope <> 'pairing' OR issue_set = 0));
+      CREATE TRIGGER host_relay_issue_set_fixed BEFORE UPDATE OF issue_set ON host_relay_routes
+        WHEN NEW.issue_set IS NOT OLD.issue_set
+        BEGIN SELECT RAISE(ABORT, 'A relay pass cannot change generations'); END;
+    `,
+  },
+  {
+    version: 11,
+    name: "relay certificate generations",
+    sql: `
+      CREATE TABLE host_relay_generations (
+        environment TEXT NOT NULL CHECK (environment IN ('dev', 'staging')),
+        room_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 4294967295),
+        issued_at INTEGER NOT NULL CHECK (issued_at >= 0),
+        PRIMARY KEY (environment, room_id)
+      ) STRICT, WITHOUT ROWID;
+    `,
+  },
 ]);
+
+/** Commit before signing. A crash after allocation skips a number, never
+ * reusing a generation for a different key after a process restart. */
+export function reserveRelayGeneration(db: Database.Database, room: Room, now: number): number {
+  if (db.inTransaction) throw new Error("relay-generation-not-durable");
+  const row = db.prepare(`
+    INSERT INTO host_relay_generations (environment, room_id, generation, issued_at)
+    VALUES (?, ?, 1, ?)
+    ON CONFLICT (environment, room_id) DO UPDATE SET
+      generation = generation + 1, issued_at = excluded.issued_at
+    WHERE issued_at <= excluded.issued_at AND generation < 4294967295
+    RETURNING generation
+  `).get(room.environment, room.roomId, now) as { generation: number } | undefined;
+  if (!row) throw new Error("relay-generation-unavailable");
+  return row.generation;
+}
 
 /** The host's migrations, in order. A shipped migration never changes: a
  * database that already applied it would never see the change. */

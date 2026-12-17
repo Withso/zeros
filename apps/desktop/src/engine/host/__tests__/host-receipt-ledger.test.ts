@@ -343,26 +343,12 @@ describe("host database schema", () => {
 
 describe("concurrent claims", () => {
   const repo = path.resolve(__dirname, "../../../../../..");
-  const tsx = path.join(repo, "node_modules", ".bin", "tsx");
+  const fixture = path.join(__dirname, "fixtures", "host-race-child.ts");
 
   /** A process that opens the same host database, waits for the parent's go,
    * claims one operation id and reports whether it inserted. */
   function claimer(file: string, controllerId: string) {
-    const script = `
-      import { randomUUID } from "node:crypto";
-      import { openHostStateDb } from ${JSON.stringify(path.join(__dirname, "..", "host-db.ts"))};
-      import { HostReceiptLedger } from ${JSON.stringify(path.join(__dirname, "..", "receipt-ledger.ts"))};
-      const bootId = randomUUID();
-      const db = openHostStateDb(${JSON.stringify(file)}, { bootId });
-      const ledger = new HostReceiptLedger(db, bootId);
-      process.stdout.write("ready\\n");
-      process.stdin.once("data", () => {
-        const existing = ledger.claim(${JSON.stringify(receipt())});
-        process.stdout.write(JSON.stringify({ inserted: existing === undefined }) + "\\n");
-        db.close();
-        process.exit(0);
-      });`.replace(JSON.stringify(ME), JSON.stringify(controllerId));
-    const child = spawn(tsx, ["--eval", script], { cwd: repo, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--import", "tsx", fixture, "claim", file, JSON.stringify(receipt({ controllerId }))], { cwd: repo, stdio: ["pipe", "pipe", "pipe"] });
     let out = "", err = "";
     const lines: Array<(line: string) => void> = [];
     child.stdout.on("data", d => {
@@ -377,6 +363,7 @@ describe("concurrent claims", () => {
     child.stderr.on("data", d => { err += d; });
     const next = () => new Promise<string>((resolve, reject) => {
       lines.push(resolve);
+      child.once("error", reject);
       child.once("exit", () => reject(new Error(`claimer exited: ${out} ${err}`)));
     });
     const ready = next();
@@ -410,8 +397,8 @@ describe("host database migrations", () => {
 
   it("opens a new database at the latest version", () => {
     const host = open(tempFile());
-    expect(latestHostSchemaVersion()).toBe(8);
-    expect(versions(host.db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(latestHostSchemaVersion()).toBe(11);
+    expect(versions(host.db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     expect(tables(host.db)).toEqual(expect.arrayContaining(["host_controllers", "host_repositories", "remote_workspace_reservations"]));
   });
 
@@ -432,7 +419,7 @@ describe("host database migrations", () => {
     const db = openHostStateDb(file, { bootId: nextBoot, ledgerId, now: () => NOW + 5 });
     handles.push(db);
     const host = { db, bootId: nextBoot, ledger: new HostReceiptLedger(db, nextBoot), bindings: new HostWorkspaceBindings(db, () => NOW) };
-    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     expect(readHostLedgerId(db)).toBe(ledgerId);
     expect(fs.readdirSync(path.dirname(file)).filter(name => /^host\.db\.pre-migration-v1-.*\.bak$/.test(name))).toHaveLength(1);
     expect(await accept(host)).toEqual({ action: "replay", receipt: settled });

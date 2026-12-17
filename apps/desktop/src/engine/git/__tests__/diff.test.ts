@@ -281,6 +281,20 @@ describe("diff / status / log", () => {
     expect(full.patch).toContain("+changed line\n");
   });
 
+  it("leaves whitespace-only edits out of the patch only when asked", async () => {
+    upsertRepoByRoot({ repoRoot, repoSlug: "test" });
+    await writeFile(path.join(repoRoot, "README.md"), "function a() {\nreturn 1;\n}\n");
+    await execFileAsync("git", ["commit", "-am", "code", "-q"], { cwd: repoRoot });
+    await writeFile(path.join(repoRoot, "README.md"), "function a() {\n  return 2;\n}\n");
+    const query = { workspaceId: repoRoot, filePath: "README.md", mode: "worktree-vs-head" as const, rawPatch: true };
+    expect((await diff(query)).patch).toContain("-return 1;\n+  return 2;\n");
+    const hidden = await diff({ ...query, ignoreWhitespace: true });
+    expect(hidden.patch).toContain("+  return 2;\n");
+    await writeFile(path.join(repoRoot, "README.md"), "function a() {\n  return 1;\n}\n");
+    expect((await diff(query)).patch).toContain("+  return 1;\n");
+    expect((await diff({ ...query, ignoreWhitespace: true })).patch).toBe("");
+  });
+
   it("rejects an unbounded whole-tree full-context request", async () => {
     await expect(
       diff({

@@ -48,6 +48,10 @@ export const MCP_LOGO_CATALOG: readonly McpCatalogEntry[] = [
   { id: "neon", name: "Neon", domain: "neon.tech", hosts: ["neon.tech"], packages: ["@neondatabase/mcp-server-neon"] },
   { id: "notion", name: "Notion", domain: "notion.com", hosts: ["notion.com"], packages: ["@notionhq/notion-mcp-server"] },
   { id: "paypal", name: "PayPal", domain: "paypal.com", hosts: ["paypal.com"], packages: [] },
+  {
+    id: "postgres", name: "Postgres", domain: "postgresql.org", hosts: [],
+    packages: ["@modelcontextprotocol/server-postgres", "mcp-postgres", "postgres-mcp", "mcp-server-postgres", "mcp/postgres"],
+  },
   { id: "playwright", name: "Playwright", domain: "playwright.dev", hosts: [], packages: ["@playwright/mcp"] },
   { id: "sentry", name: "Sentry", domain: "sentry.io", hosts: ["sentry.dev", "sentry.io"], packages: ["@sentry/mcp-server"] },
   { id: "stripe", name: "Stripe", domain: "stripe.com", hosts: ["stripe.com"], packages: ["@stripe/mcp"] },
@@ -161,6 +165,17 @@ export function mcpDisplayName(server: RawServer): string {
   if (!catalog || !name) return name;
   const typed = name.toLowerCase();
   return typed === catalog.id || typed === catalog.name.toLowerCase() ? catalog.name : name;
+}
+
+/** Where a server's logo comes from, in a line under its name
+ * (Cust-MCP-Add-flows #2, States #3): a known product's website, the
+ * server's own website, or its package; null when nothing identifies it and
+ * it keeps its letter. The logo can't be changed by hand yet. */
+export function mcpLogoSourceText(server: RawServer): string | null {
+  if (transportOf(server) === "stdio") return stdioPackage(server) ? "Logo found from the package." : null;
+  const { catalog, host } = mcpLogoIdentity(server);
+  const domain = catalog?.domain ?? (host && faviconUrl(host) ? host : null);
+  return domain ? `Logo from ${domain}.` : null;
 }
 
 /** A short FNV-1a digest of a URL path, so cache keys never hold the path. */

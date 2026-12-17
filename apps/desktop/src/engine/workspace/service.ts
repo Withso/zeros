@@ -1,8 +1,11 @@
+import type { McpServerLogEntry } from "../agents/gateway/server-logs";
+import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
+import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
-import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetLogoInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpLogo, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -37,6 +40,7 @@ import {
   type WorkspaceDesignHistoryState,
 } from "../design/workspace-history";
 import { validateMcpWorkingDirectory } from "../agents/mcp-working-directory";
+import { ackMcpChatNoticesOp, listMcpChatNotices, mcpChatNoticesRetrySchema, retryMcpChatServer, type McpRetryGateway } from "../agents/mcp-chat-notices";
 import {
   changesHistorySchema,
   turnHistoryCursorSchema,
@@ -62,6 +66,10 @@ import {
   sessionToolQuerySchema,
   SCOPED_SESSION_INVENTORY_OP,
   COUNTED_SESSION_INVENTORY_OP,
+  LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
+  countedSessionToolInventory,
+  labeledSessionToolInventory,
   legacySessionToolInventory,
   scopedSessionToolInventory,
   sessionToolAuthSchema,
@@ -102,6 +110,8 @@ import {
   saveZerosSkillSchema,
   removeZerosSkillSchema,
   setZerosSkillEnabledSchema,
+  renameZerosSkillSchema,
+  setZerosSkillUsedInSchema,
   type ExtensionInventory,
   type ExtensionQuery,
 } from "@zeros/protocol/agent-extensions";
@@ -124,6 +134,9 @@ import {
   saveZerosSkill,
   removeZerosSkill,
   setZerosSkillEnabled,
+  renameZerosSkill,
+  setBuiltinZerosSkillEnabled,
+  setZerosSkillUsedIn,
 } from "../agents/zeros-skills";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -150,6 +163,7 @@ import {
   getCheckRunAnnotations,
   getCheckRunLog,
   rerunFailedPrChecks,
+  setPrAutoMerge,
   getPrCommits,
   getPrReviews,
   getRepositoryOwnerAvatar,
@@ -575,6 +589,8 @@ const WRITE_OPS = new Set<string>([
   "mcp.saveServer",
   "mcp.deleteServer",
   "mcp.restoreServer",
+  "mcp.setUsedIn",
+  "mcp.setLogo",
   "codeReview.create",
   "codeReview.reply",
   "codeReview.setResolved",
@@ -612,6 +628,7 @@ const WRITE_OPS = new Set<string>([
   "gh.prMerge",
   "gh.prComment",
   "gh.prRerunFailed",
+  "gh.prAutoMerge",
   // Detect + backfill a workspace's PR (prNumber/prState/prUrl) from GitHub for
   // PRs opened outside the engine (agent `gh pr create`, terminal, github.com).
   // Writes only the workspace's OWN row from real GitHub state (no client-
@@ -1272,6 +1289,8 @@ const REMOTE_READABLE = new Set<string>([
   "tools.session.inventory",
   SCOPED_SESSION_INVENTORY_OP,
   COUNTED_SESSION_INVENTORY_OP,
+  LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
 ]);
 
 /** Chat/transcript LIST mutations a remote client may issue without host
@@ -1512,6 +1531,13 @@ export class WorkspaceService {
   setMcpLocalStore(store: McpLocalStoreDeps): void { this.mcpLocalStore = store; }
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
+  /** Every live MCP gateway: This computer's, projects' and workspaces' organization ones (C5). */
+  private mcpGateways?: () => Promise<readonly McpRetryGateway[]>;
+  setMcpGateways(read: NonNullable<WorkspaceService["mcpGateways"]>): void { this.mcpGateways = read; }
+  private mcpServerLogs?: () => McpServerLogEntry[];
+  setMcpServerLogs(read: NonNullable<WorkspaceService["mcpServerLogs"]>): void { this.mcpServerLogs = read; }
+  private mcpOrganizationStatus?: () => OrganizationMcpStatus[];
+  setMcpOrganizationStatus(read: NonNullable<WorkspaceService["mcpOrganizationStatus"]>): void { this.mcpOrganizationStatus = read; }
   private nativeExtensionReader:
     | ((query: ExtensionQuery) => Promise<ExtensionInventory | null>)
     | null = null;
@@ -3449,7 +3475,9 @@ export class WorkspaceService {
       case "skills.listZeros":
       case "skills.saveZeros":
       case "skills.removeZeros":
-      case "skills.setZerosEnabled": {
+      case "skills.setZerosEnabled":
+      case "skills.renameZeros":
+      case "skills.setZerosUsedIn": {
         if (remote)
           throw new Error(
             "Local customization is available only on this device.",
@@ -3472,8 +3500,23 @@ export class WorkspaceService {
         }
         if (op === "skills.setZerosEnabled") {
           const input = setZerosSkillEnabledSchema.parse({ ...params, repoRoot });
-          setZerosSkillEnabled(input.name, repoRoot, input.enabled);
+          if (input.builtin) {
+            if (repoRoot) throw new Error("Built-in skills are switched for this computer.");
+            setBuiltinZerosSkillEnabled(input.name, input.enabled);
+          } else setZerosSkillEnabled(input.name, repoRoot, input.enabled);
           return { ok: true };
+        }
+        if (op === "skills.setZerosUsedIn") {
+          if (repoRoot) throw new Error("Used in belongs to your own skills.");
+          const input = setZerosSkillUsedInSchema.parse(params);
+          // Each repository is one of this computer's checkouts; it is kept as its main checkout.
+          for (const folder of input.repoRoots ?? []) this.assertSettingsRepoRoot(folder, false);
+          setZerosSkillUsedIn(input.name, input.repoRoots);
+          return { ok: true };
+        }
+        if (op === "skills.renameZeros") {
+          const input = renameZerosSkillSchema.parse({ ...params, repoRoot });
+          return renameZerosSkill(input.name, input.newName, repoRoot, input.expectedRevision);
         }
         const query = extensionQuerySchema.parse({ ...params, repoRoot });
         return collectExtensionInventory(
@@ -3906,7 +3949,9 @@ export class WorkspaceService {
       case "tools.session.list":
       case "tools.session.inventory":
       case SCOPED_SESSION_INVENTORY_OP:
-      case COUNTED_SESSION_INVENTORY_OP: {
+      case COUNTED_SESSION_INVENTORY_OP:
+      case LABELED_SESSION_INVENTORY_OP:
+      case REPOSITORY_SESSION_INVENTORY_OP: {
         const query = sessionToolQuerySchema.parse(params);
         const cwd = this.resolveSessionToolCwd(query.workspaceId, remote);
         if (!this.sessionToolAccess)
@@ -3922,7 +3967,9 @@ export class WorkspaceService {
           cwd,
         );
         const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot)
-          : op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot) : snapshot;
+          : op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot)
+          : op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot)
+          : op === LABELED_SESSION_INVENTORY_OP ? labeledSessionToolInventory(snapshot) : snapshot;
         return remote || !hostLocalResources
           ? {
               ...result,
@@ -3979,11 +4026,51 @@ export class WorkspaceService {
         if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
         return restoreStoredMcpServer(mcpRestoreInputSchema.parse(params), this.mcpLocalStore);
       }
+      // LOCAL-ONLY: a Local chat's MCP toasts (B17); cloud chats read theirs from the transcript.
+      case "mcp.chatNotices.list": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        return { notices: listMcpChatNotices(params) };
+      }
+      case "mcp.chatNotices.ack": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        return ackMcpChatNoticesOp(params);
+      }
+      case "mcp.chatNotices.retry": {
+        if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
+        const { serverKey } = mcpChatNoticesRetrySchema.parse(params);
+        return { retried: await retryMcpChatServer((await this.mcpGateways?.()) ?? [], serverKey) };
+      }
+      // LOCAL-ONLY: where each This computer server for every repository is off (D45, D85; local MCP store only).
+      case "mcp.usedIn": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        return listStoredMcpUsedIn(mcpUsedInInputSchema.parse(params));
+      }
+      // LOCAL-ONLY: turn a This computer server off (or on again) for single repositories.
+      case "mcp.setUsedIn": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return setStoredMcpUsedIn(mcpSetUsedInInputSchema.parse(params), this.mcpLocalStore);
+      }
+      // LOCAL-ONLY: the logo a This computer server shows (Cust-MCP-Add-flows #2; local MCP store only).
+      case "mcp.setLogo": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return setStoredMcpLogo(mcpSetLogoInputSchema.parse(params), this.mcpLocalStore);
+      }
       // LOCAL-ONLY, and not a remote write: secret values leave the vault only for the private host pipe.
       case "mcp.moveToCloud": {
         if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
         if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
         return moveStoredMcpServerToCloud(mcpMoveToCloudInputSchema.parse(params), this.mcpLocalStore);
+      }
+      // LOCAL-ONLY: a This computer sign-in server's accounts (Cust-MCP-Accounts).
+      case "mcp.accounts":
+      case "mcp.account": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return op === "mcp.accounts"
+          ? listStoredMcpAccounts(mcpAccountsInputSchema.parse(params), this.mcpLocalStore)
+          : changeStoredMcpAccount(mcpAccountInputSchema.parse(params), this.mcpLocalStore);
       }
       case "mcp.probe":
       case "mcp.cancelProbe": {
@@ -3992,12 +4079,26 @@ export class WorkspaceService {
         if (root) this.assertSettingsRepoRoot(root, false);
         return this.mcpProbe(params.server, (params.secrets ?? {}) as Record<string, unknown>, root ? personalRepoRoot(root) : undefined, reqStr(params, "requestId"), op === "mcp.cancelProbe");
       }
+      // LOCAL-ONLY: start failures and the masked output of This computer's
+      // servers. Output can name local paths, so no paired or cloud client reads it.
+      case "mcp.serverLogs": {
+        if (remote || !hostLocalResources) throw new Error("MCP logs are available only on this Mac.");
+        return { servers: this.mcpServerLogs?.() ?? [] };
+      }
+      // LOCAL-ONLY (U1): how organization and Myself servers run in this Mac's
+      // organization-owned Local workspaces, for Customize beside the cloud's last check.
+      case "mcp.organizationStatus": {
+        if (remote || !hostLocalResources) throw new Error("This computer's MCP status is available only on this Mac.");
+        return { servers: this.mcpOrganizationStatus?.() ?? [] };
+      }
       case "mcp.gateway.status": {
         const gw = await this.gatewayForScope(params, remote);
         return {
           running: gw?.running ?? false,
           error: this.gatewayErrorAccessor?.() ?? null,
           servers: gw?.getStatuses() ?? [],
+          // The loopback address a server's own OAuth app registers (D33).
+          ...(gw ? { callbackUrl: gw.callbackUrl } : {}),
         };
       }
       case "mcp.validateWorkingDirectory": {
@@ -4044,7 +4145,8 @@ export class WorkspaceService {
               "The MCP gateway isn't running — add an OAuth server first.",
           });
         }
-        return { status: await gw.authorize(reqStr(params, "server")) };
+        const accountId = optStr(params, "accountId");
+        return { status: await gw.authorize(reqStr(params, "server"), accountId ? mcpAccountSignIn(accountId) : undefined) };
       }
       case "mcp.gateway.disconnect": {
         const gw = await this.gatewayForScope(params, remote);
@@ -4061,7 +4163,9 @@ export class WorkspaceService {
             message: "The MCP gateway isn't running.",
           });
         }
-        return await gw.beginAuthorize(reqStr(params, "server"));
+        const accountId = optStr(params, "accountId");
+        if (accountId && remote) throw new Error("Signing in another account is desktop-only.");
+        return await gw.beginAuthorize(reqStr(params, "server"), accountId ? mcpAccountSignIn(accountId) : undefined);
       }
       case "mcp.gateway.completeAuth": {
         // Headless sign-in step 2 — finish with the pasted code/URL.
@@ -4546,6 +4650,7 @@ export class WorkspaceService {
               "refusing to read a secret/credential file over a remote connection",
           });
         }
+        if (params.blob !== undefined) return readBlobImage(cwd, rel, params.blob, { remote });
         // readWorkspaceFile re-checks the RESOLVED + realpath target so a
         // collapsing path ('.env/.') or an innocuously-named symlink can't leak.
         const read = readWorkspaceFile(cwd, rel, { remote, includeVideo: params.includeVideo === true, streamMedia: params.streamMedia === true });
@@ -4778,6 +4883,7 @@ export class WorkspaceService {
           head: optStr(params, "head"),
           rawPatch: params.rawPatch === true,
           fullContext: params.fullContext === true,
+          ignoreWhitespace: params.ignoreWhitespace === true,
           summaryLimit: optNum(params, "summaryLimit"),
         };
         const result = history?.success
@@ -5218,8 +5324,29 @@ export class WorkspaceService {
           ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
           commitTitle: optStr(params, "commitTitle"),
           commitMessage: optStr(params, "commitMessage"),
+          ...(optBool(params, "deleteBranch") === true ? { deleteBranch: true } : {}),
         });
-        return { sha: result.resultGitObject.hex };
+        return {
+          sha: result.resultGitObject.hex,
+          ...(result.branchDeletion ? { branchDeletion: result.branchDeletion } : {}),
+        };
+      }
+      case "gh.prAutoMerge": {
+        const method = optStr(params, "method");
+        if (method !== undefined && method !== "squash" && method !== "merge" && method !== "rebase") {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prAutoMerge: 'method' must be 'squash', 'merge', or 'rebase'" });
+        }
+        const expectedHeadSha = optStr(params, "expectedHeadSha");
+        if (expectedHeadSha !== undefined && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(expectedHeadSha)) {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prAutoMerge: 'expectedHeadSha' must be a full commit ID" });
+        }
+        return setPrAutoMerge({
+          workspaceId: reqStr(params, "workspaceId"),
+          prNumber: reqNum(params, "prNumber"),
+          enable: optBool(params, "enable") === true,
+          ...(method !== undefined ? { method } : {}),
+          ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
+        });
       }
       case "gh.prComment": {
         if (params.kind === "line") {

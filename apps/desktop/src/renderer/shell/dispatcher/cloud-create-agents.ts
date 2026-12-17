@@ -21,6 +21,13 @@ export function cloudCreateAgents(local: readonly BridgeRegistryAgent[] | null, 
   });
 }
 
+/** The selected agent when the cloud owner has no connected login for it, so Create waits for one. Null while the
+ * logins are unknown or the agent is connected; the control plane still refuses a turn without a login. */
+export function missingCloudAgent(agents: readonly BridgeRegistryAgent[] | null, agentId: string | null | undefined): BridgeRegistryAgent | null {
+  const agent = agentId ? agents?.find(candidate => candidate.id === agentId) : undefined;
+  return agent?.authenticated === false ? agent : null;
+}
+
 /** The Create page shares one agent choice between its sides. A choice the cloud cannot run (OpenCode, Antigravity)
  * stays on This Mac, so the cloud composer seeds its default from the agents it offers instead. */
 export function cloudCreateConfiguration<T extends { selection: { agentId: string } }>(configuration: T | undefined): T | undefined {
