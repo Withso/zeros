@@ -102,6 +102,7 @@ function formatLocalCommand(result: LocalCommandResult): string {
 export type { TerminalSource } from "@zeros/protocol/workspace-read-tools";
 export interface WorkspaceAgentToolOptions extends WorkspaceReadToolPorts {
   coordination?: () => WorkspaceToolAccess;
+  promptDelivery?: () => boolean;
   review?: CodeReviewAgentToolsCore;
   /** Present only while this worker and its organization allow local commands. */
   localCommands?: { run(input: LocalCommandInput, signal: AbortSignal): Promise<{ result: LocalCommandResult; acknowledge(): Promise<void> }>; checkout: string;
@@ -143,7 +144,7 @@ export class WorkspaceAgentTools implements AgentToolSet {
       const { env, writable, check } = this.options.coordination();
       const api = createApi({ env, stderr: () => {} }, false, value => value, check);
       const request = name === "ListWorkspaceTools" ? { operation: "catalog", input: raw ?? {} } : raw;
-      const result = await cloudWorkspaceTool(api, env, request, writable, signal);
+      const result = await cloudWorkspaceTool(api, env, request, writable, signal, this.options.promptDelivery?.());
       this.assertCurrent();
       return workspaceToolReply(result);
     }

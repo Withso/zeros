@@ -542,7 +542,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     if (!apiKey) throw new Error("Invalid environment: CLOUD_V2_ENABLED requires BOAT_API_KEY");
     boat = { apiKey, ...(billingOrg ? { billingOrg } : {}) };
   }
-  const promptOutbox = env.CLOUD_V2_PROMPT_OUTBOX_ENABLED?.trim().toLowerCase();
+  // A Dev preview publishes this commit's worker before serving requests.
+  // Other deployments roll out the worker and delivery independently.
+  const promptOutbox = env.CLOUD_V2_PROMPT_OUTBOX_ENABLED?.trim().toLowerCase() || (preview ? "true" : "false");
   if (promptOutbox && !["true", "false"].includes(promptOutbox)) throw new Error("Invalid environment: CLOUD_V2_PROMPT_OUTBOX_ENABLED must be true or false");
   const accountStream = env.CLOUD_V2_ACCOUNT_STREAM_ENABLED?.trim().toLowerCase();
   if (accountStream && !["true", "false"].includes(accountStream)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_ENABLED must be true or false");

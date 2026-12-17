@@ -232,3 +232,16 @@ it("uses the same stdin contract and identifies a message from another agent", a
   expect(api.seen[0].body).toMatchObject({ message: expect.stringContaining("Please review.") });
   expect(JSON.parse(t.out())).toMatchObject({ placement: "cloud", data: { delivery: "steering" } });
 });
+
+it("distinguishes disabled prompt delivery from a send whose outcome is unknown", async () => {
+  for (const [reason, code] of [["api_prompts_unavailable", "UNAVAILABLE"], ["internal", "OUTCOME_UNKNOWN"]]) {
+    const api = await fakeApi({
+      "POST /api/v0/sessions": () => ({ status: 503, body: { error: { code: reason, message: "private response" } } }),
+    });
+    const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" });
+    const input = { workspaceId: WORKSPACE, agent: "cursor", model: "default", text: "Test" };
+    expect(await run(["cloud", "tools", "session.create", "--request-id", "attempt", "--input", JSON.stringify(input)], t.io)).toBe(1);
+    expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code, retryable: false } });
+    expect(t.out()).not.toContain("private response");
+  }
+});

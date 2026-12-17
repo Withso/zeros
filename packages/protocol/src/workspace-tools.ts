@@ -89,6 +89,8 @@ export type WorkspaceMessages = z.infer<typeof messages>;
 export interface WorkspaceBackend {
   placement: "local" | "cloud";
   writable: boolean;
+  /** Known by the Cloud worker from its current control-plane configuration. */
+  promptDelivery?: boolean;
   sessionId?: string;
   workspaceId?: string;
   run(action: WorkspaceAction, signal?: AbortSignal): Promise<unknown>;
@@ -107,6 +109,10 @@ export const workspaceToolRequest = z.strictObject({
 
 const operations = Object.keys(workspaceOperations) as WorkspaceOperation[];
 const catalog = z.strictObject({ name: z.enum(operations).optional() });
+function deliveryDisabled(host: WorkspaceBackend, operation: WorkspaceOperation) {
+  return host.placement === "cloud" && host.promptDelivery === false &&
+    ["session.create", "session.cancel", "message.send", "message.forward"].includes(operation);
+}
 function describe(host: WorkspaceBackend, filter?: WorkspaceOperation) {
   return {
     workspaceId: host.workspaceId, sessionId: host.sessionId,
@@ -115,7 +121,7 @@ function describe(host: WorkspaceBackend, filter?: WorkspaceOperation) {
       const item = workspaceOperations[name];
       const writable = item.effect !== "read";
       return { name, description: item.description, presentation: item.presentation, writable,
-        available: (!item.cloudOnly || host.placement === "cloud") && (!writable || host.writable),
+        available: (!item.cloudOnly || host.placement === "cloud") && (!writable || host.writable) && !deliveryDisabled(host, name),
         requestId: item.effect === "receipt", ...(filter ? {
           inputSchema: z.toJSONSchema(item.input, { io: "input" }), outputSchema: z.toJSONSchema(item.output),
         } : {}) };
@@ -134,6 +140,7 @@ function parseAction(request: z.infer<typeof workspaceToolRequest>, host: Worksp
   if (spec.effect === "receipt" && !request.requestId) throw invalid("Supply a requestId and reuse it when retrying.");
   if (spec.cloudOnly && host.placement !== "cloud") throw new WorkspaceToolError("UNAVAILABLE", "This operation needs a Cloud workspace.");
   if (spec.effect !== "read" && !host.writable) throw new WorkspaceToolError("MODE_FORBIDS", "This execution cannot change workspace state.");
+  if (deliveryDisabled(host, operation)) throw new WorkspaceToolError("UNAVAILABLE", "Cloud prompt delivery is disabled on this deployment.");
   const input = parsed.data;
   if ("delivery" in input && input.delivery && input.delivery !== "auto" && (host.placement === "cloud") !== (input.delivery === "steer_or_queue"))
     throw invalid("Unsupported delivery mode for this placement.");

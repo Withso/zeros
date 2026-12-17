@@ -54,6 +54,14 @@ it("makes the input and result schema of every operation discoverable", async ()
   expect(host.run).not.toHaveBeenCalled();
 });
 
+it("refuses a send before reading the source when the Cloud worker lacks prompt delivery", async () => {
+  const host: WorkspaceBackend = { placement: "cloud", promptDelivery: false, writable: true, run: vi.fn() };
+  const request = { operation: "message.forward", requestId: "forward",
+    input: { sessionId: "child", sourceSessionId: "parent", messageId: "m" } };
+  expect(await executeWorkspaceTool(host, request)).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(host.run).not.toHaveBeenCalled();
+});
+
 it("never forwards a truncated or mismatched message or data after cancellation", async () => {
   const controller = new AbortController();
   const row = { messageId: "m", text: "Original", role: "user", createdAt: 1, senderSessionId: null, truncated: false };

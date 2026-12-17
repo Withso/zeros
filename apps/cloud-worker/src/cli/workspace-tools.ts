@@ -15,7 +15,7 @@ const page = ({ limit = 20, offset = 0 }: { limit?: number; offset?: number }) =
 const sid = (id: string) => "/sessions/" + encodeURIComponent(id);
 const wid = (id: string) => "/workspaces/" + encodeURIComponent(id);
 
-export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string | undefined>>, raw: unknown, writable: boolean, signal?: AbortSignal) {
+export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string | undefined>>, raw: unknown, writable: boolean, signal?: AbortSignal, promptDelivery?: boolean) {
   const workspaceId = env.ZEROS_WORKSPACE_ID, sessionId = env.ZEROS_SESSION_ID;
   const scope = hash("cloud", env.ZEROS_API_URL ?? "", workspaceId ?? "", sessionId ?? "");
   // The legacy prompt body is text. Keep the origin clear to the receiving agent as well as in API attribution.
@@ -25,6 +25,9 @@ export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string
     catch (error) {
       if (!(error instanceof CliError) || !error.status) throw error;
       const { status, code: reason } = error;
+      // The API refuses these requests before admitting any prompt.
+      if (status === 503 && reason === "api_prompts_unavailable")
+        throw new WorkspaceToolError("UNAVAILABLE", "Cloud prompt delivery is disabled on this deployment.");
       const code = status === 401 || status === 403 ? "AUTH_REQUIRED" : status === 404 ? "NOT_FOUND"
         : reason === "already_settled" ? "ALREADY_SETTLED" : ["request_conflict", "prompt_conflict", "session_conflict", "idempotency_conflict"].includes(reason ?? "") ? "REQUEST_CONFLICT"
         : reason === "record_limit" ? "UNAVAILABLE" : status === 429 || status === 409 ? "BUSY"
@@ -45,7 +48,7 @@ export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string
     return { ...response, status: { ...response.status, stream: hash(scope, response.status.stream) } };
   }
   const backend: WorkspaceBackend = {
-    placement: "cloud", workspaceId, sessionId, writable,
+    placement: "cloud", workspaceId, sessionId, writable, promptDelivery,
     async run(action) {
       const { input, operation, requestId } = action;
       const key = hash(scope, requestId);

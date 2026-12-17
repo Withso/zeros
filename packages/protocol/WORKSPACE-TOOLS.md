@@ -78,7 +78,11 @@ native tools require Workspace API access. The CLI retains its existing user
 API key or workspace credential behavior. The service verifies current
 organization, actor and target access, including after a long wait.
 
-Ship the additive Cloud migration and control plane before the worker. The
+Ship the additive Cloud migration and control plane before the worker. On a
+staged deployment, enable `CLOUD_V2_PROMPT_OUTBOX_ENABLED` after publishing the
+matching worker. Dev previews publish the matching runtime on creation and
+default to delivery enabled. An explicit `false` keeps it disabled. A worker
+without prompt delivery still exposes passive reads. The
 worker uses the existing v0 workspace, prompt and history routes plus
 `GET /api/v0/sessions/:id/activity`, `GET|POST /api/v0/sessions/:id/records`,
 `GET .../records/events` and `GET .../records/:record`. Independent control
