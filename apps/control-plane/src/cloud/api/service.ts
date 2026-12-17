@@ -45,6 +45,7 @@ export class CloudApiService {
 
   me(credential: CloudApiCredential) {
     return { userId: credential.userId, email: credential.email, ...(credential.name ? { name: credential.name } : {}),
+      promptDelivery: this.deps.routes.promptOutbox === true,
       organizationId: credential.organizationId, organizationName: credential.organizationName, credential: credential.kind,
       ...(credential.workspaceId ? { workspaceId: credential.workspaceId } : {}) };
   }

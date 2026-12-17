@@ -80,9 +80,13 @@ organization, actor and target access, including after a long wait.
 
 Ship the additive Cloud migration and control plane before the worker. On a
 staged deployment, enable `CLOUD_V2_PROMPT_OUTBOX_ENABLED` after publishing the
-matching worker. Dev previews publish the matching runtime on creation and
-default to delivery enabled. An explicit `false` keeps it disabled. A worker
-without prompt delivery still exposes passive reads. The
+matching worker. Hosted Dev previews currently set this flag to `false`
+in Zeros Internal. The organization’s Workspace API toggle grants API access
+independently of deployment-wide prompt delivery. With delivery off, workers
+still support discovery, history, artifacts and agent decisions. Both catalogs
+mark session creation, cancellation, sends and forwarding unavailable. The
+CLI reads `promptDelivery` from `GET /api/v0/me` during discovery. The native
+worker uses its current configuration. A refused send returns `UNAVAILABLE`. The
 worker uses the existing v0 workspace, prompt and history routes plus
 `GET /api/v0/sessions/:id/activity`, `GET|POST /api/v0/sessions/:id/records`,
 `GET .../records/events` and `GET .../records/:record`. Independent control

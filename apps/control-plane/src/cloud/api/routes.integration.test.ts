@@ -229,6 +229,30 @@ database("cloud API through the assembled router and PostgreSQL", () => {
     expect(observer.keys()).toEqual([]);
   });
 
+  it("keeps the Workspace API useful when the deployment does not accept prompts", async () => {
+    routes.promptOutbox = false;
+    const { credential } = await workspaceCredential();
+    const { env, command } = await cloudCli();
+    env.ZEROS_API_KEY = credential;
+    expect(await command("tools", "catalog", "--input", '{"name":"session.create"}'))
+      .toMatchObject({ data: { operations: [{ available: false }] } });
+    const target = await createWorkspace();
+    const chatId = randomUUID();
+    await store.writeHistory(target.id, { chats: [{ id: chatId, agentId: "cursor" }] });
+    const path = "/sessions/" + chatId;
+    for (const response of [
+      await request("/sessions", { workspaceId: target.id, agent: "cursor", message: "Start" }, credential),
+      await request(path + "/messages", { message: "Follow up" }, credential),
+    ]) {
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: "api_prompts_unavailable" } });
+    }
+    expect((await request(path + "/messages", undefined, credential)).status).toBe(200);
+    const record = { operation: "artifact.share", requestId: "r1", input: { name: "a.txt", mimeType: "text/plain", content: "OK" } };
+    expect((await request(path + "/records", record, credential)).status).toBe(200);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [target.id])).rowCount).toBe(0);
+  });
+
   it("replays a native cross-workspace creation through the CLI and retires access with the caller", async () => {
     const { env, command } = await cloudCli();
     const { credential } = await workspaceCredential();
@@ -264,6 +288,8 @@ database("cloud API through the assembled router and PostgreSQL", () => {
 
   it("coordinates another workspace through the shared CLI, mirror and authenticated API", async () => {
     const { command } = await cloudCli();
+    expect(await command("tools", "catalog", "--input", '{"name":"session.create"}'))
+      .toMatchObject({ data: { operations: [{ available: true }] } });
     const target = await createWorkspace();
     const run = (name: string, args: object, id?: string) =>
       command("tools", name, "--input", JSON.stringify(args), ...(id ? ["--request-id", id] : []));

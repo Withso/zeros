@@ -233,6 +233,18 @@ it("uses the same stdin contract and identifies a message from another agent", a
   expect(JSON.parse(t.out())).toMatchObject({ placement: "cloud", data: { delivery: "steering" } });
 });
 
+it.each([true, false])("reports deployment prompt delivery in CLI discovery (%s)", async enabled => {
+  const api = await fakeApi({ "GET /api/v0/me": () => ({ body: { promptDelivery: enabled, email: "fixture@example.test" } }) });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN });
+  expect(await run(["cloud", "tools", "catalog", "--json"], t.io)).toBe(0);
+  expect(JSON.parse(t.out()).data.operations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "message.send", available: enabled }),
+    expect.objectContaining({ name: "session.create", available: enabled }),
+    expect.objectContaining({ name: "message.list", available: true }),
+  ]));
+  expect(t.out()).not.toContain("fixture@example.test");
+});
+
 it("distinguishes disabled prompt delivery from a send whose outcome is unknown", async () => {
   for (const [reason, code] of [["api_prompts_unavailable", "UNAVAILABLE"], ["internal", "OUTCOME_UNKNOWN"]]) {
     const api = await fakeApi({

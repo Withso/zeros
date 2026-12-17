@@ -236,8 +236,14 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
       const { cloudWorkspaceTool } = await import("./workspace-tools");
       const input = values.input === "-" ? await io.stdin?.() : values.input;
       if (values.input === "-" && !input) throw usage("Supply one JSON object on stdin.");
-      const result = await cloudWorkspaceTool(api, io.env, { operation: positionals[0], requestId: values["request-id"],
-        input: input === undefined ? {} : JSON.parse(String(input)) }, true);
+      const request = { operation: positionals[0], requestId: values["request-id"],
+        input: input === undefined ? {} : JSON.parse(String(input)) };
+      // A standalone CLI has no worker config frame. Check delivery on discovery
+      // only, without adding a preflight request to every operation.
+      const delivery = request.operation === "catalog"
+        ? (await api.request("GET", "/me") as { promptDelivery?: boolean }).promptDelivery === true
+        : undefined;
+      const result = await cloudWorkspaceTool(api, io.env, request, true, undefined, delivery);
       io.stdout(scrub(JSON.stringify(result)) + "\n");
       return result.ok ? EXIT.ok : result.error.code === "USAGE" ? EXIT.usage : result.error.code === "AUTH_REQUIRED" ? EXIT.auth : EXIT.runtime;
     } catch (error) {
