@@ -46,7 +46,14 @@ export interface OrganizationMcpLocalServers {
 export interface OrganizationMcpDelivery {
   bothRun?: boolean;
   renamed?: ReadonlyMap<string, string>;
+  /** What the chat's Tools list shows for each server running under a
+   * generated name, by that name: "Linear · Acme" as the control plane labels
+   * the organization's copy (D21), "Linear · This computer" (D49). */
+  labels?: ReadonlyMap<string, string>;
 }
+
+/** D49: what a renamed This computer server shows as. */
+export const thisComputerLabel = (name: string) => `${name} · This computer`.slice(0, 256);
 
 /** D49: appended to a This computer server's name when a Myself or
  * organization server of the same name runs beside it ("Linear · This
@@ -207,6 +214,15 @@ export class OrganizationMcpRuntime {
     Object.assign(env, variables);
     delivery.bothRun = bothRun;
     delivery.renamed = renamed;
+    const labels = new Map<string, string>();
+    if (bothRun) {
+      for (const [name, running] of renamed) labels.set(running, thisComputerLabel(name));
+      for (const server of resolved.servers) {
+        const label = resolved.labels?.[server.id];
+        if (label) labels.set(server.name, label);
+      }
+    }
+    delivery.labels = labels;
     return servers;
   }
   /** After This computer's servers or sign-ins change, re-read them for each

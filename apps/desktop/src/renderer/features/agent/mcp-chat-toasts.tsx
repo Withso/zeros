@@ -10,23 +10,30 @@ import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { mcpGatewayServerKey } from "../../../../shared/mcp-tool-identity";
 import { useBridge } from "../../platform/bridge/use-bridge";
-import { bridgeMcpGatewayReconnect, workspaceOp } from "../../platform/bridge/workspace-bridge";
+import { workspaceOp } from "../../platform/bridge/workspace-bridge";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { shellOpenUrl } from "../../platform/app";
 import { toast } from "../../shared/ui/primitives/elements";
-import { getActiveCloudOrganizationIdSnapshot } from "../team/team-store";
-import { cloudMcpCache, cloudMcpKey } from "../agent-extensions/mcp-cloud-api";
+import { getActiveCloudOrganizationIdSnapshot, getTeamStoreState } from "../team/team-store";
+import { cloudOrganizationFor } from "../team/cloud-owner";
+import { desktopOrganizationChoices } from "../team/personal-organization";
+import { cloudMcpCache, cloudMcpKey, readCloudMcpRemoval } from "../agent-extensions/mcp-cloud-api";
 import { claimMcpSignInForChat, mcpSignInToastId } from "../agent-extensions/mcp-sign-in-alerts";
 import { forgetRemovedCloudMcp, removedCloudMcpNamed } from "../agent-extensions/mcp-removed-servers";
 import { restoreCloudServer, restoreLocalServer } from "../agent-extensions/customize/mcp-view-sources";
 import { McpChatToastList } from "./mcp-chat-toast-list";
 import {
+  cloudMcpAddBackAllowed,
   cloudMcpChatToasts,
+  cloudMcpToastMarker,
   cloudMcpToastShown,
   dismissMcpChatToast,
+  forgetCloudMcpToastsShown,
   localMcpChatToasts,
   markCloudMcpToastsShown,
   mcpChatToastsSnapshot,
+  retiredCloudMcpWaits,
+  retryLocalMcpChatServerOrCustomize,
   showMcpChatToasts,
   subscribeMcpChatToasts,
   type McpChatToast,
@@ -57,6 +64,17 @@ function claimSignIn(notice: McpChatToast, folder: string | null): void {
   }
 }
 
+/** D39: whether this person may add back a Zeros server removed from the
+ * cloud chat's organization: an admin may, a member only one they removed. */
+async function cloudAddBack(organizationId: string, serverId: string): Promise<boolean> {
+  const role = desktopOrganizationChoices(getTeamStoreState().me ?? null)
+    .find((candidate) => cloudOrganizationFor(candidate)?.id === organizationId)?.role ?? null;
+  if (cloudMcpAddBackAllowed({ role, removedBy: null })) return true;
+  // A control plane that can no longer restore it answers 404: no Add back.
+  const removal = await readCloudMcpRemoval(cloudMcpKey(organizationId), serverId).catch(() => null);
+  return cloudMcpAddBackAllowed({ role, removedBy: removal?.removedBy ?? null });
+}
+
 function removedZerosServer(toast: McpChatToast) {
   const organizationId = getActiveCloudOrganizationIdSnapshot();
   return organizationId && toast.reason === "removed" && toast.source === "local" && !toast.restoreId
@@ -69,10 +87,12 @@ function removedZerosServer(toast: McpChatToast) {
  * notices come from the engine, which records them as calls fail, so one that
  * failed while you were away waits for you here; a cloud chat's come from its
  * worker's notes. Nothing shows for a chat you aren't looking at. */
-export function McpChatToasts({ chatId, active, cloud, folder, messages, sessionQuery, openMcpConnection, openCustomize, className }: {
+export function McpChatToasts({ chatId, active, cloud, running = true, folder, messages, sessionQuery, openMcpConnection, openCustomize, className }: {
   chatId: string | null;
   active: boolean;
   cloud: boolean;
+  /** Whether the chat's turn is running: a cloud wait for sign-in lasts no longer (D36). */
+  running?: boolean;
   folder: string | null;
   messages: readonly AgentMessage[];
   sessionQuery: SessionToolQuery | null;
@@ -86,9 +106,16 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
   // A failed MCP row is when the engine may have recorded a notice.
   const failedCalls = useMemo(() => cloud ? 0 : messages.reduce((count, message) =>
     message.kind === "tool" && message.toolKind === "mcp" && message.status === "failed" ? count + 1 : count, 0), [cloud, messages]);
-  const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages) : [], [cloud, messages]);
+  const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages, { running }) : [], [cloud, messages, running]);
   const current = useRef(chatId);
   current.current = chatId;
+  // Whether this chat's toasts are still the ones shown, for actions that finish later.
+  const shownNow = useRef({ active, folder, mounted: false });
+  shownNow.current = { ...shownNow.current, active, folder };
+  useEffect(() => {
+    shownNow.current = { ...shownNow.current, mounted: true };
+    return () => { shownNow.current = { ...shownNow.current, mounted: false }; };
+  }, []);
 
   useEffect(() => {
     if (!active || !chatId || cloud || !bridge) return;
@@ -104,12 +131,28 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
     return () => { live = false; };
   }, [active, chatId, cloud, bridge, folder, failedCalls]);
 
+  // A wait for sign-in that ended goes with it (D36).
+  useEffect(() => {
+    if (!chatId || !cloud) return;
+    const retired = retiredCloudMcpWaits(mcpChatToastsSnapshot(chatId), cloudToasts);
+    for (const toast of retired) dismissMcpChatToast(chatId, toast.key);
+    // A Stop that was refused makes the wait current again: show it again then.
+    forgetCloudMcpToastsShown(chatId, retired.map(cloudMcpToastMarker));
+  }, [chatId, cloud, cloudToasts]);
+
   useEffect(() => {
     if (!active || !chatId || !cloud) return;
-    const fresh = cloudToasts.filter((candidate) => !cloudMcpToastShown(chatId, candidate.serverKey));
+    const fresh = cloudToasts.filter((candidate) => !cloudMcpToastShown(chatId, cloudMcpToastMarker(candidate)));
     if (!fresh.length) return;
-    for (const shown of showMcpChatToasts(chatId, fresh)) claimSignIn(shown, folder);
-    markCloudMcpToastsShown(chatId, fresh.map((candidate) => candidate.serverKey));
+    markCloudMcpToastsShown(chatId, fresh.map(cloudMcpToastMarker));
+    for (const shown of showMcpChatToasts(chatId, fresh.filter((candidate) => candidate.reason !== "removed"))) claimSignIn(shown, folder);
+    // A removed server's toast shows once Zeros knows whether this person may add it back.
+    const removed = fresh.filter((candidate) => candidate.reason === "removed");
+    const organizationId = parseCloudWorkspaceKey(folder)?.organizationId;
+    if (!removed.length) return;
+    void Promise.all(removed.map(async (candidate) => ({
+      ...candidate, canAddBack: organizationId ? await cloudAddBack(organizationId, candidate.serverKey) : false,
+    }))).then((toasts) => { showMcpChatToasts(chatId, toasts); });
   }, [active, chatId, cloud, cloudToasts, folder]);
 
   const signInLocally = useCallback(async (target: McpChatToast) => {
@@ -127,6 +170,17 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
   const act = useCallback((target: McpChatToast) => {
     if (!chatId) return;
     dismissMcpChatToast(chatId, target.key);
+    if (target.source === "cloud" && target.reason === "removed") {
+      const organizationId = parseCloudWorkspaceKey(folder)?.organizationId;
+      if (!organizationId || !target.canAddBack) return;
+      void (async () => {
+        await restoreCloudServer(cloudMcpKey(organizationId), target.serverKey);
+        forgetRemovedCloudMcp(target.serverKey);
+        cloudMcpCache.invalidate(cloudMcpKey(organizationId));
+        toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
+      })().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t add ${target.serverName} back.`)));
+      return;
+    }
     if (target.source === "cloud") {
       if (target.cloud) openMcpConnection?.(target.cloud);
       return;
@@ -135,7 +189,12 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
       if (target.reason === "sign-in-needed" || target.reason === "sign-in-expired") return signInLocally(target);
       if (target.reason === "failed") {
         if (!bridge) throw new Error("Connect to the local engine to retry.");
-        await bridgeMcpGatewayReconnect(bridge);
+        // Nothing runs it now (a server the agent starts itself): check it in
+        // Customize, unless you have left this chat meanwhile.
+        const origin = { chatId, folder, organization: getActiveCloudOrganizationIdSnapshot() };
+        await retryLocalMcpChatServerOrCustomize((name, params) => workspaceOp(bridge, name, params, 120_000), target.serverKey, openCustomize,
+          () => shownNow.current.mounted && shownNow.current.active && current.current === origin.chatId && shownNow.current.folder === origin.folder
+            && getActiveCloudOrganizationIdSnapshot() === origin.organization);
         return;
       }
       if (target.restoreId) {
@@ -151,9 +210,10 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
       toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
     };
     void run().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t finish that for ${target.serverName}.`)));
-  }, [chatId, bridge, openMcpConnection, signInLocally]);
+  }, [chatId, bridge, folder, openMcpConnection, openCustomize, signInLocally]);
 
   const canAct = useCallback((target: McpChatToast) => {
+    if (target.source === "cloud" && target.reason === "removed") return target.canAddBack === true;
     if (target.source === "cloud") return !!openMcpConnection && !!target.cloud;
     if (target.reason === "removed") return !!target.restoreId || !!removedZerosServer(target);
     return true;

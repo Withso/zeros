@@ -144,6 +144,22 @@ d("organization MCP both run", () => {
     expect(await names(member, "both-run-v1")).toEqual([[copy, "linear"], [sharedId, "linear-acme-inc"]]);
   });
 
+  it("labels the organization's copy by its organization only for a desktop that asks (mcp-labels-v1, D21)", async () => {
+    await pool.query("UPDATE organizations SET name='Acme, Inc.' WHERE id=$1", [org]);
+    store.bothRun = true;
+    const sharedId = await put(admin, "organization", { ...shared, name: "Linear" }), ownId = await put(member, "user", { ...own, name: "Linear" });
+    expect((await resolve(member, "both-run-v1")).body).not.toHaveProperty("labels");
+    const labeled = await resolve(member, "both-run-v1,mcp-labels-v1");
+    expect(labeled.body.labels).toEqual({ [sharedId]: "Linear · Acme, Inc." });
+    expect((labeled.body.servers as { id: string; name: string }[]).map(server => [server.id, server.name]))
+      .toEqual([[ownId, "Linear"], [sharedId, "Linear-acme-inc"]]);
+    // Someone without an own copy gets the plain name and no label.
+    expect((await resolve(other, "both-run-v1,mcp-labels-v1")).body).not.toHaveProperty("labels");
+    // Flag off: nothing is renamed, so nothing is labeled.
+    store.bothRun = false;
+    expect((await resolve(member, "both-run-v1,mcp-labels-v1")).body).not.toHaveProperty("labels");
+  });
+
   it("lists a required server as on for a member whose own copy is off (D81)", async () => {
     store.bothRun = true;
     const sharedId = await put(admin, "organization", shared);

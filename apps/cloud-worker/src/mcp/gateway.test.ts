@@ -493,6 +493,46 @@ describe("worker MCP gateway connection outcomes", () => {
   });
 });
 
+describe("worker MCP gateway sign-in that expires in a chat (D36)", () => {
+  async function expiring(signInWaitMs = 60_000) {
+    const remote = await upstream(), id = randomUUID(), executionId = randomUUID(), onFailure = vi.fn();
+    let signedIn = true;
+    const authorization = vi.fn(async (_id: string, force?: boolean) => {
+      if (!signedIn) throw Object.assign(new Error("PRIVATE"), { code: "mcp_auth_required" });
+      return { headers: { Authorization: force ? "Bearer fixture-second" : "Bearer fixture-first" }, expiresAt: Date.now() + 300_000 };
+    });
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), authorization, onFailure, signInWaitMs, signInPollMs: 10 });
+    cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "Linear", transport: "http", url: remote.url, auth: "oauth" }]);
+    const [entry] = Object.values(await gateway.providers(executionId)), client = new Client({ name: "native", version: "1" });
+    cleanups.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    await client.listTools();
+    // The sign-in expires: the server refuses the token and Zeros can't renew it.
+    remote.require("Bearer fixture-second"); signedIn = false;
+    return { gateway, client, onFailure, id, executionId, signIn: () => { signedIn = true; } };
+  }
+
+  it("holds the agent's call, tells the chat it waits, and runs the call once the person signs in again", async () => {
+    const f = await expiring();
+    let settled = false;
+    const call = f.client.callTool({ name: "allowed" }).then(result => { settled = true; return result; });
+    await vi.waitFor(() => expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait"));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(settled).toBe(false); expect(f.gateway.runtimeBusy).toBe(true);
+    f.signIn();
+    expect((await call).content).toEqual([{ type: "text", text: "allowed" }]);
+    expect(f.onFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up after the wait, so the turn goes on without the server", async () => {
+    const f = await expiring(80);
+    await expect(f.client.callTool({ name: "allowed" }, undefined, { timeout: 2_000 })).rejects.toThrow();
+    expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait");
+    await vi.waitFor(() => expect(f.gateway.runtimeBusy).toBe(false));
+  });
+});
+
 describe("worker MCP gateway tool permissions (B16)", () => {
   async function annotated() {
     const calls: string[] = [], transports = new Set<StreamableHTTPServerTransport>();

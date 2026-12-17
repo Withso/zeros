@@ -321,6 +321,35 @@ it("waits for a cloud answer and returns native question labels through the dial
   query.push(result(sent.uuid)); await turn;
 });
 
+it("asks an MCP server's form in the chat's question card and sends the answer back (D47)", async () => {
+  const { driver, queries } = setup(), events: SessionNotification[] = [];
+  driver.onEvent(event => events.push(event));
+  let answer!: (response: QuestionResponse) => void;
+  const onQuestion = vi.fn((_request: QuestionRequest) => new Promise<QuestionResponse>(resolve => { answer = resolve; }));
+  await driver.open({ ...input, onQuestion });
+  const turn = driver.prompt(text("hello")), query = queries[0], sent = await query.read();
+  const form = { serverName: "Figma", message: "Figma needs a file to open", mode: "form", elicitationId: "figma-1",
+    requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } }, required: ["file"] } };
+  const pending = query.args.options.onElicitation!(form as never, { signal: new AbortController().signal } as never);
+  await tick();
+  expect(onQuestion).toHaveBeenCalledOnce();
+  const request = onQuestion.mock.calls[0]![0];
+  expect(request).toMatchObject({ toolCallId: "mcp-elicitation:figma-1", nativeRequestId: "figma-1", blocking: true, allowDecline: true,
+    questions: [{ id: "file", header: "Figma" }] });
+  // The question's row in the transcript is the same tool call the card answers.
+  expect(events.some(event => event.update.sessionUpdate === "tool_call" && event.update.toolCallId === "mcp-elicitation:figma-1")).toBe(true);
+  answer({ outcome: { outcome: "answered", answers: [{ questionId: "file", selectedOptionIds: [], freeText: "Design system v2" }] } });
+  expect(await pending).toEqual({ action: "accept", content: { file: "Design system v2" } });
+  // Decline goes back as decline; a sign-in link stays unsupported in the cloud.
+  const declined = query.args.options.onElicitation!({ ...form, elicitationId: "figma-2" } as never, { signal: new AbortController().signal } as never);
+  await tick(); answer({ outcome: { outcome: "declined" } });
+  expect(await declined).toMatchObject({ action: "decline" });
+  expect(await query.args.options.onElicitation!({ serverName: "Figma", mode: "url", url: "https://figma.com/oauth", elicitationId: "u" } as never,
+    { signal: new AbortController().signal } as never)).toEqual({ action: "cancel" });
+  expect(onQuestion).toHaveBeenCalledTimes(2);
+  query.push(result(sent.uuid)); await turn;
+});
+
 it("starts a Plan query with its native approval hook and without bypass permission", async () => {
   const { driver, queries } = setup();
   const selected = { ...input, modeId: "plan", onQuestion: vi.fn(async () => ({ outcome: { outcome: "dismissed" as const } })),
