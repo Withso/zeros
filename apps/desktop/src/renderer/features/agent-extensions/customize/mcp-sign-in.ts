@@ -25,13 +25,28 @@ import { rememberMcpConnection } from "../mcp-connection-status";
 import type { RawServer } from "../mcp-server-model";
 import type { McpNoBrowserState } from "./mcp-no-browser-sign-in";
 
+/** The account a sign-in is for, as the drawer lists it: its label or address
+ * (null before its first sign-in), whether it is the Default, and whether it
+ * was just added. */
+export interface McpSignInAccount { name: string | null; isDefault: boolean; added?: boolean }
+
 export type McpSignInTarget =
   | { kind: "local"; key: string; name: string; server: RawServer; bridge: RuntimeClient; execution: string; repoRoot?: string; statusKey: string | null;
     /** One of this server's accounts in the local store; none signs in the one it runs with. */
-    accountId?: string; onSignedIn?: () => void }
+    accountId?: string; account?: McpSignInAccount; onSignedIn?: () => void }
   | { kind: "cloud"; key: string; name: string; ownerKey: string; extension: CloudMcpExtension;
     /** One of the person's accounts on this server; none signs in the Default. */
-    accountId?: string };
+    accountId?: string; account?: McpSignInAccount };
+
+/** An account other than the Default: what the server answers afterwards is
+ * the Default's status, not this sign-in's (Cust-MCP-Accounts #1). */
+const otherAccount = (target: McpSignInTarget) => !!target.accountId && target.account?.isDefault !== true;
+/** The toast for a sign-in that finished, naming the account when it isn't the Default. */
+export function signedInText(target: McpSignInTarget): string {
+  if (!otherAccount(target)) return `Signed in to ${target.name}`;
+  if (target.account?.name) return `Signed in to ${target.name} as ${target.account.name}`;
+  return target.account?.added ? `Account added to ${target.name}` : `Signed in to ${target.name}`;
+}
 
 interface Flight {
   target: McpSignInTarget;
@@ -87,16 +102,18 @@ export function useMcpSignIn(active: boolean) {
   useEffect(() => { if (!active) cancel(); return cancel; }, [active, cancel]);
 
   const localConnected = (target: Extract<McpSignInTarget, { kind: "local" }>, result: GatewayBackendStatusWire) => {
+    // Another account's sign-in finished: the answer is the running account's
+    // status, so the server's status is read again rather than taken from it.
+    const other = otherAccount(target);
     if (target.statusKey) {
-      rememberMcpConnection(target.statusKey, target.server, {
+      if (!other) rememberMcpConnection(target.statusKey, target.server, {
         status: result.state === "error" ? "failed" : result.state, stages: [],
         ...(result.state === "connected" ? { toolCount: result.tools?.length ?? result.toolCount, tools: result.tools } : {}),
       });
       mcpGatewayStatusCache.invalidate(target.statusKey);
     }
     target.onSignedIn?.();
-    // Another account's sign-in finished; the status is the running account's.
-    if (result.state === "connected" || target.accountId) toast.success(`Signed in to ${target.name}`);
+    if (result.state === "connected" || other) toast.success(signedInText(target));
     else toast.error(`${target.name}: ${result.detail ?? result.state}`);
   };
 
@@ -153,9 +170,10 @@ export function useMcpSignIn(active: boolean) {
           throw new Error(result.message || (result.reason ? REASON_MESSAGE[result.reason] : "Sign-in could not complete. Try again."));
         }
         if (result.status === "connected") {
-          rememberMcpConnection(target.ownerKey, target.extension.config, { status: "connected", stages: [] }, target.extension);
+          // Another account signing in leaves the server running with the Default.
+          if (!otherAccount(target)) rememberMcpConnection(target.ownerKey, target.extension.config, { status: "connected", stages: [] }, target.extension);
           cloudMcpCache.invalidate(target.ownerKey);
-          toast.success(`Signed in to ${target.name}`);
+          toast.success(signedInText(target));
           return;
         }
         await new Promise<void>((resolve, reject) => {

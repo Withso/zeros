@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin, type McpWorkspaceIdentity } from "../organization-runtime";
+import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin, type McpWorkspaceIdentity, type OrganizationMcpDelivery } from "../organization-runtime";
 import { githubRepositoryOfRemote } from "../../../../renderer/features/agent-extensions/customize/customize-view-model";
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend } from "../../mcp-registry";
 import { aggregateTools } from "../aggregate";
 
 const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0", two = "bdf387ea-d119-40f4-bcf3-34ef29879038";
-function setup(servers: RuntimeMcpServer[], bothRun = false) {
+function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<string, string>) {
   let workspace: McpWorkspaceIdentity = { organizationId: one, placement: "local", repoRoot: "/repo", path: "/worktree" };
   let generation = 0;
   let backends: GatewayBackend[] = [];
@@ -14,7 +14,7 @@ function setup(servers: RuntimeMcpServer[], bothRun = false) {
   const host = {
     get generation() { return generation; },
     isCurrent: (epoch: number, account: string) => epoch === generation && account === "account",
-    resolve: vi.fn(async () => ({ accountId: "account", servers, ...(bothRun ? { bothRun: true as const } : {}) })),
+    resolve: vi.fn(async () => ({ accountId: "account", servers, ...(bothRun ? { bothRun: true as const } : {}), ...(labels ? { labels } : {}) })),
     authorize: vi.fn(async () => ({ accountId: "account", headers: { Authorization: "only-this-user" } })),
   };
   const removeGateway = vi.fn(async () => {});
@@ -153,20 +153,31 @@ describe("organisation MCP admission on Local", () => {
     ], true);
     const local = organizationLocalServers({ servers: [{ name: "notes", transport: "stdio", command: "notes" }, { name: "notes-this-computer", transport: "stdio", command: "x" }],
       gatewayBackends: [{ name: "linear", url: "https://linear.test/mine", auth: "oauth", source: "user" }], unavailable: [], disabled: [] });
-    const delivery: { bothRun?: boolean; renamed?: ReadonlyMap<string, string> } = {};
+    const delivery: OrganizationMcpDelivery = {};
     const servers = await fixture.runtime.resolve("workspace", {}, undefined, local, delivery);
     expect(servers.map(server => server.name)).toEqual(["zeros-gateway", "notes"]);
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear-this-computer", "Linear"]);
-    expect(delivery).toEqual({ bothRun: true, renamed: new Map([["linear", "linear-this-computer"], ["notes", "notes-this-computer-2"]]) });
+    expect(delivery).toEqual({ bothRun: true, renamed: new Map([["linear", "linear-this-computer"], ["notes", "notes-this-computer-2"]]),
+      labels: new Map([["linear-this-computer", "linear · This computer"], ["notes-this-computer-2", "notes · This computer"]]) });
+    await fixture.runtime.reset();
+  });
+  it("labels the organization's copy as the control plane names it, by the name it runs under (D21)", async () => {
+    const fixture = setup([
+      { id: one, name: "Linear", transport: "http", url: "https://example.test/mine", auth: "oauth" },
+      { id: two, name: "Linear-acme", transport: "stdio", command: "org-linear" },
+    ], true, { [two]: "Linear · Acme", [one.replace("0", "1")]: "Not delivered" });
+    const delivery: OrganizationMcpDelivery = {};
+    await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [], gatewayBackends: [], unavailable: [], disabled: [] }), delivery);
+    expect(delivery.labels).toEqual(new Map([["Linear-acme", "Linear · Acme"]]));
     await fixture.runtime.reset();
   });
   it("says nothing was renamed without both run", async () => {
     const fixture = setup([{ id: one, name: "linear", transport: "http", url: "https://example.test/org-linear", auth: "oauth" }]);
-    const delivery: { bothRun?: boolean; renamed?: ReadonlyMap<string, string> } = {};
+    const delivery: OrganizationMcpDelivery = {};
     await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [],
       gatewayBackends: [{ name: "linear", url: "https://linear.test/mine", auth: "oauth", source: "user" }], unavailable: [], disabled: [] }), delivery);
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear"]);
-    expect(delivery).toEqual({ bothRun: false, renamed: new Map() });
+    expect(delivery).toEqual({ bothRun: false, renamed: new Map(), labels: new Map() });
     await fixture.runtime.reset();
   });
 });

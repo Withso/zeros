@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  countedSessionToolInventory,
   legacySessionToolInventory,
   scopedSessionToolInventory,
   sessionToolsInventorySnapshotSchema,
@@ -18,6 +19,15 @@ describe("MCP tool counts", () => {
     expect(sessionToolsInventorySnapshotSchema.parse(counted)).toEqual(counted);
     expect(scopedSessionToolInventory(counted).groups![0]!.entries).toEqual([{ id: "linear", name: "Linear", status: "connected", environmentId: "env" }]);
     expect(legacySessionToolInventory(counted).groups![0]!.entries).toEqual([{ id: "linear", name: "Linear", status: "connected" }]);
+  });
+
+  it("send display labels only to the labeled inventory", () => {
+    const labeled: SessionToolsInventorySnapshot = { ...counted, groups: [{ kind: "mcp", state: "ready",
+      entries: [{ id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 12, label: "Linear · Acme" }] }] };
+    expect(sessionToolsInventorySnapshotSchema.parse(labeled)).toEqual(labeled);
+    expect(countedSessionToolInventory(labeled).groups![0]!.entries).toEqual([{ id: "linear-acme", name: "linear-acme", status: "connected", toolCount: 12 }]);
+    for (const older of [scopedSessionToolInventory(labeled), legacySessionToolInventory(labeled)])
+      expect(older.groups![0]!.entries.some((entry) => "label" in entry)).toBe(false);
   });
 
   it("count Codex tools only for a connected server with a catalog", async () => {

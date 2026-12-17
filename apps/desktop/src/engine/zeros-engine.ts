@@ -1273,6 +1273,11 @@ export class ZerosEngine {
       await this.gatewayReloadChain;
       return this.mcpGateway;
     });
+    // A Local chat's Retry reaches the server on whichever gateway fronts it (C5).
+    this.workspace.setMcpGateways(async () => {
+      await this.gatewayReloadChain;
+      return [...(this.mcpGateway ? [this.mcpGateway] : []), ...await this.scopedMcpGateways.gateways()];
+    });
     this.workspace.setMcpCommit(async (server, changes, root, write, previous, settingsLocked) => {
       this.vaultTransactionCount++;
       if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
