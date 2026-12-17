@@ -721,6 +721,48 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_member_tool_rules")).rows[0].n).toBe(0);
   });
 
+  it("adds chosen MCP server logos beside existing servers without rewriting them, ending a turn or reloading a computer", async () => {
+    await reset();
+    const boundary = LADDER.indexOf("0329_mcp_server_logos.sql");
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const owner = await seedCredentialOwner(pool), id = randomUUID(), workspace = randomUUID(), kept = randomUUID();
+    await pool.query(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding)
+      VALUES($1,$2,NULL,'mcp',NULL,1,$3,$4,'{}',$5)`, [id, owner.organizationId,
+      { name: "service", transport: "http", url: "https://mcp.example.test/mcp" }, { env: [], headers: [], oauthClientSecret: false }, "ab".repeat(32)]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Fixture','org/project','work','main','stopped')`, [workspace, owner.organizationId, owner.userId]);
+    await pool.query("INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server) VALUES($1,$2,NULL,'{}')", [kept, owner.organizationId]);
+    const logo = "data:image/png;base64,iVBORw0KGgo=";
+    const observed = async () => (await pool.query(`SELECT (SELECT to_jsonb(e) FROM organization_extensions e WHERE id=$1) AS server,
+      (SELECT xmin::text FROM organization_extensions WHERE id=$1) AS version,
+      (SELECT login_revision::int FROM cloud_v2_workspaces WHERE id=$2) AS login_revision`, [id, workspace])).rows[0];
+    const before = await observed(), listener = await pool.connect(), notices: string[] = [];
+    try {
+      listener.on("notification", message => notices.push(message.channel));
+      await listener.query("LISTEN zeros_cloud_v2_logins");
+      await applyAndRecord(LADDER[boundary]!);
+      // A logo writes only its own table.
+      await pool.query("INSERT INTO organization_mcp_logos(extension_id,org_id,logo,updated_by) VALUES($1,$2,$3,$4)", [id, owner.organizationId, logo, owner.userId]);
+      await pool.query("UPDATE organization_mcp_logos SET logo=$2 WHERE extension_id=$1", [id, logo]);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual([]);
+      expect(await observed()).toEqual(before);
+    } finally { listener.release(); }
+    // A server removed before this migration kept no logo.
+    expect((await pool.query("SELECT logo FROM organization_mcp_removed WHERE id=$1", [kept])).rows).toEqual([{ logo: null }]);
+    expect((await pool.query("SELECT relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class WHERE relname='organization_mcp_logos'")).rows[0])
+      .toEqual({ rls: true, forced: true });
+    expect(await withUserTx(pool, owner.userId, tx => tx.query("SELECT 1 FROM organization_mcp_logos"))).toMatchObject({ rowCount: 0 });
+    // Only a PNG data URL within the size limit; never SVG or an address.
+    for (const bad of [`data:image/svg+xml;base64,${Buffer.from("<svg/>").toString("base64")}`, "https://example.test/logo.png",
+      `data:image/png;base64,${"A".repeat(32_768)}`])
+      await expect(pool.query("UPDATE organization_mcp_logos SET logo=$1", [bad])).rejects.toMatchObject({ code: "23514" });
+    // Removing the server forgets its logo.
+    await pool.query("DELETE FROM organization_extensions WHERE id=$1", [id]);
+    expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_logos")).rows[0].n).toBe(0);
+  });
+
   it("reads every existing Cloud Computer row unchanged once projects exist, and guards the new receipts", async () => {
     await reset();
     const boundary = LADDER.indexOf("0257_cloud_projects.sql");
