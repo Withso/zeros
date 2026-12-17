@@ -4,7 +4,7 @@
 // vault, and "Advanced client identity" (D33, today's OAuth client options).
 
 import { useId, type ReactNode } from "react";
-import { ChevronRight, Trash2 } from "lucide-react";
+import { ChevronRight, Copy, Trash2 } from "lucide-react";
 
 import { cn, Input } from "../../../shared/ui";
 import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
@@ -105,11 +105,12 @@ function logoServer(draft: Draft, args: readonly ArgRow[]): RawServer {
     : { name: draft.name, transport: draft.transport, url: draft.url.trim() };
 }
 
-/** Name, with the server's logo inside the field and where the logo comes
- * from under it (Cust-MCP-Add-flows #2, States #3, Edit-flows #1). */
-function NameField({ id, value, server, autoFocus, onChange }: { id: string; value: string; server: RawServer; autoFocus: boolean; onChange: (name: string) => void }) {
+/** Name, with the server's logo inside the field and, for a new server,
+ * where the logo comes from under it (Cust-MCP-Add-flows #2, States #3);
+ * Edit shows the name and logo only (Cust-MCP-Edit-flows #1). */
+function NameField({ id, value, server, autoFocus, source, onChange }: { id: string; value: string; server: RawServer; autoFocus: boolean; source: boolean; onChange: (name: string) => void }) {
   return (
-    <SettingsField label="Name" htmlFor={id} hint={mcpLogoSourceText(server) ?? undefined}>
+    <SettingsField label="Name" htmlFor={id} hint={source ? mcpLogoSourceText(server) ?? undefined : undefined}>
       <InputGroup>
         <InputGroupAddon><McpLogo server={server} size="header" /></InputGroupAddon>
         <InputGroupInput id={id} autoFocus={autoFocus} value={value} onChange={(event) => onChange(event.target.value)}
@@ -156,13 +157,13 @@ export function McpCallbackUrlField({ url }: { url: string }) {
       <div className="flex items-center gap-2">
         <Input id={`${id}-callback`} readOnly value={url} onFocus={(event) => event.currentTarget.select()}
           className="text-fg1 min-w-0 flex-1 font-mono text-xs" spellCheck={false} />
-        <Button variant="secondary" onClick={() => void copy()}>Copy</Button>
+        <Button variant="secondary" onClick={() => void copy()}><Copy aria-hidden="true" />Copy</Button>
       </div>
     </SettingsField>
   );
 }
 
-export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, secretsHere = false, callbackUrl = null, children }: {
+export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, secretsHere = false, callbackUrl = null, clientIdentity = true, children }: {
   value: ConnectionDraft;
   onChange: (next: ConnectionDraft) => void;
   /** An existing server's saved transport: its type stays as saved, with no
@@ -178,6 +179,8 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
   authOptions?: readonly AuthOption[];
   /** Where this server signs in, shown with your own client (D33). */
   callbackUrl?: string | null;
+  /** "Advanced client identity" for a sign-in server; the Share form has none (Cust-MCP-Edit-flows #2). */
+  clientIdentity?: boolean;
   /** Its keys and values stay in this computer's vault (This computer), not
    * in Zeros (Myself, organizations) (Cust-MCP-States #3). */
   secretsHere?: boolean;
@@ -213,7 +216,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
             <Input id={`${id}-url`} value={draft.url} onChange={(event) => set("url", event.target.value)}
               placeholder="https://mcp.example.com/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} onChange={(name) => set("name", name)} /> : null}
+          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} source={!existing} onChange={(name) => set("name", name)} /> : null}
           <SettingsField label="Sign-in" className="items-start"
             hint={existing ? "Changing the URL or sign-in asks every account to sign in again." : undefined}>
             <SegmentedControl aria-label="Authentication" value={draft.auth} options={authOptions} disabled={disabled}
@@ -236,7 +239,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
               }}
               placeholder="npx -y @acme/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} onChange={(name) => set("name", name)} /> : null}
+          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} source={!existing} onChange={(name) => set("name", name)} /> : null}
         </>
       )}
       {variablesApply(draft) ? remote ? (
@@ -255,7 +258,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
             <Button variant="ghost" className="text-fg2 group px-0">
               <ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
               Advanced
-              <span className="text-fg3 font-normal">Working directory, local endpoint</span>
+              {existing ? null : <span className="text-fg3 font-normal">Working directory, also listens on</span>}
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent>
@@ -270,13 +273,13 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
           </CollapsibleContent>
         </Collapsible>
       ) : null}
-      {remote && draft.auth === "oauth" ? (
+      {remote && draft.auth === "oauth" && clientIdentity ? (
         <Collapsible defaultOpen={draft.oauthMode === "custom"}>
           <CollapsibleTrigger asChild>
             <Button variant="ghost" className="text-fg2 group px-0">
               <ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
               Advanced client identity
-              <span className="text-fg3 font-normal">Client ID and secret, scopes</span>
+              {existing ? null : <span className="text-fg3 font-normal">Client ID and secret, scopes</span>}
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent>

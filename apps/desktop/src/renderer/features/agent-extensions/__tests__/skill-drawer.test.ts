@@ -147,8 +147,12 @@ describe("the skill drawer", () => {
     await type(field("Instructions"), "My edit");
     await render(mine(entry({ revision: "r10", body: "Newer on disk." })));
     expect((field("Instructions") as HTMLTextAreaElement).value).toBe("My edit");
-    // Cust-Skills-States #3: the frame's words and one action, Reload.
-    expect(host.querySelector("[role=status]")?.textContent).toContain("This file changed on disk. Your edit is kept.");
+    // Cust-Skills-States #3: the frame's words in a boxed notice, and one secondary action, Reload.
+    const changed = host.querySelector("[data-skill-changed]")!;
+    expect(changed.getAttribute("role")).toBe("status");
+    expect(changed.textContent).toContain("This file changed on disk. Your edit is kept.");
+    expect(changed.className).toContain("border");
+    expect([...changed.querySelectorAll("button")].map((node) => [node.textContent, node.className.includes("border-border3")])).toEqual([["Reload", true]]);
     expect(button("Save mine")).toBeUndefined();
     expect(button("Use disk version")).toBeUndefined();
     await leave(field("Instructions"));
