@@ -306,6 +306,8 @@ describe("the Customize redesign", () => {
     try {
       await render();
       expect(host.querySelector("[data-customize-signed-out]")).not.toBeNull();
+      // The lock sits in a tile (Cust-MCP-Scope-2 #2).
+      expect(host.querySelector("[data-customize-signed-out] [data-empty-state-tile]")).not.toBeNull();
       expect(rowButton("docs")).toBeUndefined();
       const signIn = [...host.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!;
       await act(async () => signIn.click());
@@ -336,7 +338,7 @@ describe("the Customize redesign", () => {
     expect([...sentryRow.querySelectorAll("button")].map((button) => button.textContent)).toContain("Sign in");
     await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Fix notion']")!.click());
     const fix = drawerSection(dialog()!, "Advanced client identity")!;
-    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("http://127.0.0.1:4100/callback");
+    expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("http://127.0.0.1:4100/callback");
   });
 
   it("moves between server rows with the arrow keys, Home and End", async () => {
@@ -416,7 +418,16 @@ describe("the Customize redesign", () => {
     const dot = (name: string) => rowButton(name)!.querySelector("span[aria-hidden='true'].rounded-full");
     expect(rowButton("postgres")!.textContent).toContain("Paused on this computer");
     expect(dot("postgres")!.className).toContain("bg-yellow-text");
-    expect(dot("playwright")).toBeNull();
+    // An off row has the grey dot (G1).
+    expect(dot("playwright")!.className).toContain("bg-fg3");
+  });
+
+  it("names a gateway that couldn't start even with only command servers (Cust-MCP-Page-states #3)", async () => {
+    fixture.doc = { mcp: { servers: [{ name: "postgres", command: "npx" }, { name: "playwright", command: "npx", enabled: false }] } };
+    fixture.gatewayStatus.mockImplementation(async () => ({ running: false, error: "spawn failed", servers: [] }));
+    await render();
+    await flush();
+    expect(host.querySelector("[role='alert'][data-slot='message-row']")!.textContent).toContain("Zeros couldn’t start the tool gateway on this computer");
   });
 
   it("lists only repositories with a checkout on this computer", () => {

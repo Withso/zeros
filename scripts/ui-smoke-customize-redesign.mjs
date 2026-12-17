@@ -326,10 +326,12 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(page.getByRole("option", { name: /acme\/app/ })).toBeVisible();
     await expect(page.getByRole("option", { name: /Repo A/ })).toHaveCount(0);
     await expect(page.getByText("From the GitHub accounts connected to Acme and the repositories on this computer.")).toBeVisible();
-    // The keys the search owns (Cust-Keyboard #1).
-    await expect(page.locator("[data-customize-picker-keys]")).toHaveText(/to move.*to pick.*back/);
+    // The keys the search owns show once keys are used, not for the pointer (Cust-Keyboard #1, Cust-MCP-Repo-view #1).
+    await expect(page.locator("[data-customize-picker-keys]")).toHaveCount(0);
     await search.fill("site");
     await expect(page.getByRole("option")).toHaveText(["acme/site"]);
+    await expect(page.locator("[data-customize-picker-keys]")).toHaveText(/to move.*to pick.*back/);
+    await expect(page.getByText("From the GitHub accounts connected to Acme and the repositories on this computer.")).toHaveCount(0);
     await search.fill("app");
     await shot(page, "dropdown-repositories");
     await page.getByRole("option", { name: /acme\/app/ }).click();
@@ -429,11 +431,10 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(add.getByRole("button", { name: "Add and sign in", exact: true })).toBeVisible();
     await add.getByRole("radiogroup", { name: "Authentication" }).getByRole("radio", { name: "None", exact: true }).click();
     await add.getByRole("button", { name: "Add server", exact: true }).click();
-    await expect(add.getByRole("alert")).toContainText("Already in Acme as shared-docs.");
-    await add.getByRole("button", { name: "Cancel", exact: true }).first().click();
-    await expect(add.getByRole("alert")).toHaveCount(0);
+    // Asked once in the drawer, D37's words; one Cancel, and Add server adds anyway (Q6 A).
+    await expect(add.getByRole("alert")).toHaveText("Acme already shares this server. Add your own copy anyway?");
+    await expect(add.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(1);
     await add.getByRole("button", { name: "Add server", exact: true }).click();
-    await add.getByRole("button", { name: "Add anyway", exact: true }).click();
     // The drawer stays and turns into the new server's (Cust-MCP-Add-flows #3).
     await expect(page.getByRole("dialog", { name: "shared", exact: true })).toBeVisible();
     await expect(row(page, "shared")).toBeVisible();
@@ -455,8 +456,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     });
     await chooseView(page, "Myself");
     await expect(page.getByRole("status").filter({ hasText: "Can’t reach Zeros. Servers on this computer still work." })).toBeVisible();
-    // Add stays in place, locked like every other edit (D41).
-    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeDisabled();
+    // Add stays enabled: This computer still takes a server (Cust-MCP-Page-states #2).
+    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeEnabled();
     await expect(row(page, "my-tracker")).toContainText("Offline · using saved settings");
     await shot(page, "offline");
     await row(page, "my-tracker").click();
@@ -491,7 +492,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     const offer = page.locator("[data-customize-import-offer]");
     await expect(offer).toContainText("4 servers found in Cursor and Claude Code");
     await expect(offer).toContainText("figma, postgres, sentry, context7");
-    await expect(page.locator("[data-customize-empty]")).toContainText("No servers yet.");
+    await expect(page.locator("[data-customize-empty]")).toHaveText("No servers yet");
     await expect(page.getByRole("region", { name: "Found in other tools" })).toHaveCount(0);
     await shot(page, "first-run");
     check("A first run offers to import what other tools have, above No servers yet", true);

@@ -80,6 +80,7 @@ import { McpServerDrawerContent, statusLine, type McpServerDrawerActions } from 
 import { McpNoBrowserSignInDialog } from "./mcp-no-browser-sign-in";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
 import { ListSection } from "./list-section";
+import { NoticeCard } from "./notice-card";
 import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
@@ -126,13 +127,46 @@ const SELECTION_SETTING_KEY = "customize:selection";
 const UNDO_TOAST_MS = 6000;
 const USER_SKILLS_QUERY = { category: "skills", provider: "zeros" } as const;
 
-/** The status dot before a row's status (Set-Prop-customize-mcp); none for a quiet row. */
-const STATUS_DOT: Record<McpRow["tone"], string | null> = {
-  neutral: null,
+/** The status dot before a row's status (Set-Prop-customize-mcp): grey for a quiet row (G1). */
+const STATUS_DOT: Record<McpRow["tone"], string> = {
+  neutral: "bg-fg3",
   success: "bg-green-text",
   warning: "bg-yellow-text",
   error: "bg-red-text",
 };
+
+/** Every row's dot, found and inherited ones included (Cust-MCP-Scope #2):
+ * amber while its sign-in waits or the gateway pauses it (Cust-MCP-Page-states #3),
+ * grey on saved settings offline (#2), else its tone. */
+export function rowDot(row: Pick<McpRow, "status" | "tone">, state: { waiting?: boolean; saved?: boolean } = {}): string {
+  if (state.waiting || row.status === GATEWAY_PAUSED) return STATUS_DOT.warning;
+  return state.saved ? STATUS_DOT.neutral : STATUS_DOT[row.tone];
+}
+
+/** This computer names a tool gateway that couldn't start whenever the engine
+ * reports one, whatever its servers are (Cust-MCP-Page-states #3). */
+export function showGatewayError(view: CustomizeViewId, gatewayError: string | null): boolean {
+  return view === "local" && !!gatewayError;
+}
+
+/** A shared server waiting only for your own sign-in (not its own client or
+ * callback) still works for everyone else. */
+function waitsForOwnSignIn(row: McpRow): boolean {
+  return row.storage === "cloud" && row.owner === "organization" && row.needsAttention
+    && row.status.action === "connect" && (!row.status.signIn || row.status.signIn === "expired");
+}
+
+/** Such a server listed again under Servers, as everyone has it: its last
+ * check's tools, else that each member signs in (Cust-MCP-Scope #3). */
+export function sharedListing(row: McpRow): McpRow {
+  const check = row.cloud?.lastCheck;
+  const toolCount = check?.status === "connected" ? check.toolCount : undefined;
+  const status: McpRow["status"] = toolCount !== undefined
+    ? { label: "Connected", hint: "", tone: "success" }
+    : { label: "Each member signs in", hint: "", tone: "neutral" };
+  const { toolCount: _own, ...rest } = row;
+  return { ...rest, status, tone: status.tone, needsAttention: false, ...(toolCount !== undefined ? { toolCount } : {}) };
+}
 
 /** The first-run offer: how many servers other tools have, and where. */
 export function importOfferText(found: readonly Pick<McpRow, "server" | "source">[]): { title: string; names: string } {
@@ -169,6 +203,10 @@ export function memberUseLocked(row: Pick<McpRow, "server" | "offByCopy"> & { cl
   return !isEnabled(row.server) || row.cloud?.required === true || row.offByCopy === true;
 }
 
+/** A repository view lists what agents get there (D42): a server off
+ * everywhere isn't, so it stays in its own view (Cust-MCP-Repo-view #2). */
+const getsHere = (row: McpRow) => isEnabled(row.server);
+
 /** A row's one-line status: what it has when connected ("2 accounts · 24
  * tools"), else its state. */
 export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning" | "cloud">
@@ -186,7 +224,8 @@ export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" 
   const accounts = row.cloud?.accounts?.length ?? 0;
   const parts = [
     accounts > 1 ? `${accounts} accounts` : null,
-    row.toolCount ? toolText(row.toolCount) : null,
+    // A last check that found none says so: "0 tools".
+    row.toolCount !== undefined ? toolText(row.toolCount) : null,
   ].filter((part): part is string => !!part);
   return parts.length ? parts.join(" · ") : row.status.label;
 }
@@ -412,7 +451,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (view === "user" || view === "org") return { own: cloudRows.filter((row) => row.views.includes(view)), groups: [] };
     if (githubRepo) {
       const rows = repositoryViewRows(githubRepo, cloudRows, localHere, placedRows, lostAccess);
-      return { own: rows.own, groups: [{ title: "From your views", rows: rows.also, note: "Switches here only change this repository." }] };
+      // Lost access: nothing else runs there in cloud chats, so only its own are listed (Cust-MCP-Repo-view #5).
+      if (lostAccess) return { own: rows.own, groups: [] };
+      return { own: rows.own, groups: [{ title: "From your views", rows: rows.also.filter(getsHere), note: "Switches here only change this repository." }] };
     }
     // This computer first: its rows are on the Mac at once, so the
     // organization's, read later, never move them (D84).
@@ -423,10 +464,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     // Off here goes after the rest, as for the organization's (D45); a row
     // switched during this visit keeps its place (D83).
     const listedUsed = (row: McpRow) => placedRows?.get(row.key) ?? !row.notUsedHere;
-    const localUsed = localHere.filter(listedUsed), localOff = localHere.filter((row) => !listedUsed(row));
+    const localUsed = localHere.filter((row) => getsHere(row) && listedUsed(row)), localOff = localHere.filter((row) => getsHere(row) && !listedUsed(row));
     const note = localRoots.length ? { note: "Switches here only change this repository." } : {};
     if (!cloudHere) return { own, groups: [{ title: "From your views", rows: [...localUsed, ...localOff], ...note }] };
-    return { own: [...own, ...cloudHere.own], groups: [{ title: "From your views", rows: [...localUsed, ...cloudHere.also, ...localOff], note: "Switches here only change this repository." }] };
+    return { own: [...own, ...cloudHere.own], groups: [{ title: "From your views", rows: [...localUsed, ...cloudHere.also.filter(getsHere), ...localOff], note: "Switches here only change this repository." }] };
   }, [view, local.rows, extras.inherited, extras.found, cloudRows, githubRepo, repoProject, repoLocal.rows, checkoutRepo, placedRows, lostAccess, localHere, localRoots]);
   // The rows under "Only in this repository" in a repository view.
   const ownKeys = useMemo(() => new Set(lists.own.map((row) => row.key)), [lists.own]);
@@ -445,9 +486,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // Offline, a cloud view lists every row under Servers, switches greyed:
   // nothing can be fixed until Zeros is back (Cust-MCP-Page-states #2).
   const attentionRows = locked ? [] : lists.own.filter((row) => row.needsAttention);
-  const restRows = locked ? lists.own : lists.own.filter((row) => !row.needsAttention);
+  // The organization view lists a server waiting for your own sign-in under
+  // Servers too, as everyone has it (Cust-MCP-Scope #3).
+  const restRows = locked ? lists.own : lists.own.flatMap((row) => !row.needsAttention ? [row]
+    : view === "org" && waitsForOwnSignIn(row) ? [sharedListing(row)] : []);
   // This computer's gateway couldn't start: its sign-in servers are paused.
-  const gatewayDown = view === "local" && !!local.gatewayError && local.rows.some((row) => row.status === GATEWAY_PAUSED);
+  const gatewayDown = showGatewayError(view, local.gatewayError);
   // Offline keeps Add in place, locked like every other edit (D9, D41), and
   // so does the first read (Cust-MCP-Page-states #1); a read that failed hides it.
   const canAdd = cloudView
@@ -862,6 +906,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     // "This computer only": Myself writes where the This computer view does;
     // a checkout keeps it in the checkout.
     const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
+    // Offline keeps Add for This computer only: saved settings take no new Zeros server (Cust-MCP-Page-states #2).
+    if (toCloud && cloudLocked) {
+      throw new Error(view === "user" || checkoutAdd ? `${cloudLocked}. Tick This computer only to add it here.` : `${cloudLocked}. Try again once you’re back online.`);
+    }
     const targetView: CustomizeViewId = where.thisComputer && view === "user" ? "local" : view;
     const localRows = targetView === "local" ? local.rows : repoLocal.rows;
     // Add shows while the first read runs (Cust-MCP-Page-states #1); saving waits for the names it must not repeat.
@@ -1165,7 +1213,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     // Offline, a Zeros server runs on what was saved (Cust-MCP-Page-states #2).
     const saved = row.storage === "cloud" && !!cloudLocked;
     // A server paused with the gateway keeps its place in Servers, with an amber dot (Cust-MCP-Page-states #3).
-    const dot = waiting || row.status === GATEWAY_PAUSED ? STATUS_DOT.warning : saved ? "bg-fg3" : STATUS_DOT[row.tone];
+    const dot = rowDot(row, { waiting, saved });
     // A repository's server, listed in Myself or the organization (Cust-MCP-Repos #2).
     const usedInRepo = !viewRepository && row.repository ? ` · used in ${row.repository.split("/").pop()}` : "";
     // With no origin before it, "off in this repository" starts the line (a checkout's view).
@@ -1187,11 +1235,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             if (moveRowFocus(listRef.current, event.currentTarget, event.key)) event.preventDefault();
           }}
         >
-          <McpLogo server={row.server} size="tile" />
+          {/* Saved settings offline: the row greyed, as its switch (Cust-MCP-Page-states #2). */}
+          <span className={cn("shrink-0", saved && "opacity-50")}><McpLogo server={row.server} size="tile" /></span>
           <span className="flex min-w-0 flex-1 flex-col gap-px">
-            <span className="text-fg1 truncate text-xs leading-4.5">{name}</span>
+            <span data-customize-row-name="" className={cn("truncate text-xs leading-4.5", saved ? "text-fg3" : "text-fg1")}>{name}</span>
             <span className="text-fg3 flex min-w-0 items-center gap-1.5 text-3xxs leading-4">
-              {dot && row.storage !== "found" ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} /> : null}
+              <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} />
               <span className="truncate">
                 {waiting ? "Waiting for the browser…" : row.storage === "found" ? row.source
                   : saved ? "Offline · using saved settings" : `${origin}${status}${usedInRepo}`}
@@ -1218,7 +1267,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   );
   const ownLoading = cloudView ? !cloud.data && !cloud.error : view === "local" ? local.loading : repoLocal.loading;
   const ownError = cloudView ? (cloud.error && !cloud.data ? "Couldn’t load MCP servers." : null) : view === "local" ? local.error : repoLocal.error;
-  const emptyText = view === "org" ? `${organizationName ?? "Your organization"} hasn’t shared any servers yet.` : "No servers yet.";
+  const emptyText = view === "org" ? `${organizationName ?? "Your organization"} hasn’t shared any servers yet` : "No servers yet";
   const openGithubSettings = () => {
     requestUserSettingsSection("org-github");
     useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
@@ -1292,7 +1341,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 <p className="text-fg3 m-0 text-xs leading-4.5">{viewDescription(view, organizationName)}</p>
                 </div>
                 {canAdd && !orgEmpty ? (
-                  <Button ref={addButton} variant="primary" className="shrink-0" disabled={busy || !!locked}
+                  // Offline keeps Add: This computer still takes a server (Cust-MCP-Page-states #2).
+                  <Button ref={addButton} variant="primary" className="shrink-0" disabled={busy}
                     onClick={() => openAdd()}>
                     <Plus aria-hidden="true" />{view === "org" ? "Share a server" : "Add server"}
                   </Button>
@@ -1310,6 +1360,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 <SettingsList className="py-12" data-customize-signed-out="">
                   <EmptyState
                     icon={Lock}
+                    tile
                     title={view === "org" ? `Sign in to see ${organizationName ?? "your organization"}’s servers` : "Sign in to see your servers"}
                     action={(
                       <Button variant="primary" onClick={() => {
@@ -1341,10 +1392,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                   {lostAccess
                     ? (
                       // Lost access (Cust-MCP-Repo-view #5): the servers stay, cloud chats stop using them.
-                      <MessageRow tone="warning" flush
-                        actions={<Button variant="secondary" size="compact" onClick={openGithubSettings}>GitHub settings</Button>}>
-                        You no longer have access to {viewRepository} on GitHub. Its servers are kept but don’t run in cloud chats until access comes back.
-                      </MessageRow>
+                      <NoticeCard tone="warning" role="status" data-customize-lost-access=""
+                        title={`You no longer have access to ${viewRepository} on GitHub`}
+                        detail="Its servers are kept but don’t run in cloud chats until access comes back."
+                        action={<Button variant="secondary" size="compact" onClick={openGithubSettings}>GitHub settings</Button>} />
                     ) : null}
                   {attentionRows.length > 0 ? (
                     <ListSection title="Needs attention" meta={String(attentionRows.length)}>{attentionRows.map(renderRow)}</ListSection>

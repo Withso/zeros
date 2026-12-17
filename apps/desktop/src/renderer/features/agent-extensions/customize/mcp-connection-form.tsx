@@ -4,7 +4,7 @@
 // vault, and "Advanced client identity" (D33, today's OAuth client options).
 
 import { useId, type ReactNode } from "react";
-import { ChevronRight, Trash2 } from "lucide-react";
+import { ChevronRight, Copy, Trash2 } from "lucide-react";
 
 import { cn, Input } from "../../../shared/ui";
 import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
@@ -157,7 +157,7 @@ export function McpCallbackUrlField({ url }: { url: string }) {
       <div className="flex items-center gap-2">
         <Input id={`${id}-callback`} readOnly value={url} onFocus={(event) => event.currentTarget.select()}
           className="text-fg1 min-w-0 flex-1 font-mono text-xs" spellCheck={false} />
-        <Button variant="secondary" onClick={() => void copy()}>Copy</Button>
+        <Button variant="secondary" onClick={() => void copy()}><Copy aria-hidden="true" />Copy</Button>
       </div>
     </SettingsField>
   );

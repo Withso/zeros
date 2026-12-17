@@ -265,8 +265,39 @@ describe("the server drawer", () => {
       ["Details saved", "done"], ["Server reached", "done"], ["The server didn’t accept the MCP connection", "failed"], ["Load tools", "pending"],
     ]);
     expect(card.textContent).toContain("The server did not complete the MCP connection check");
+    expect(card.querySelector("[data-mcp-check-log]")!.tagName).toBe("P");
+    // Retry beside the title, then the Server card and Metadata only.
+    expect(card.querySelector("h3")!.parentElement!.querySelector("button")!.textContent).toBe("Retry");
+    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
+    const server = section("Server")!;
+    expect(server.textContent).toContain("Check the address ends in /mcp");
+    expect(server.querySelector<HTMLInputElement>("input")!.value).toBe("https://api.github.example/mcp");
     await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Retry")!.click());
     expect(actions.onRetry).toHaveBeenCalledTimes(1);
+    expect(actions.onSaveConnection).not.toHaveBeenCalled();
+  });
+
+  it("saves a fixed address before Retry checks it again (Cust-MCP-Signin #4)", async () => {
+    const extension = (url: string, revision: number) => ({
+      id: "33333333-3333-4333-8333-333333333333", kind: "mcp" as const, owner: "user" as const, repository: null, revision,
+      config: { name: "github", transport: "http", url }, secrets: { env: [], headers: [], oauthClientSecret: false },
+      canEdit: true, updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const failedRow = (url: string, revision: number) => ({ ...cloudRows([extension(url, revision)], { editable: true })[0]!,
+      status: { label: "Connection failed", hint: "", tone: "error" as const, action: "check" as const, problem: "protocol" as const }, tone: "error" as const });
+    const connection: McpProbeResult = { status: "failed", message: "404", stages: [
+      { stage: "validation", status: "passed" }, { stage: "transport", status: "passed" }, { stage: "initialize", status: "failed" },
+    ] };
+    actions.onSaveConnection.mockResolvedValue(true);
+    await render(failedRow("https://api.github.example", 1), { lastCheck: connection, without: ["onCheck"] });
+    const url = section("Server")!.querySelector<HTMLInputElement>("input")!;
+    await type(url, "https://api.github.example/mcp");
+    await act(async () => button("Retry")!.click());
+    expect((actions.onSaveConnection.mock.calls[0]![0] as Draft).url).toBe("https://api.github.example/mcp");
+    expect(actions.onRetry).not.toHaveBeenCalled();
+    // The saved server comes back: Retry checks it.
+    await render(failedRow("https://api.github.example/mcp", 2), { lastCheck: connection, without: ["onCheck"] });
+    expect(actions.onRetry).toHaveBeenCalledOnce();
   });
 
   it("shows the steps while signing in, with Cancel and Open browser again (Cust-MCP-Add-flows #3)", async () => {
@@ -275,6 +306,10 @@ describe("the server drawer", () => {
     expect([...card.querySelectorAll("li")].map((step) => step.textContent)).toEqual([
       "Details saved", "Server reached", "MCP connection", "Waiting for your browser sign-in…", "Load tools",
     ]);
+    // The pill says Connecting, and the drawer holds the steps and Metadata only.
+    expect(host.querySelector("[data-mcp-status]")!.textContent).toBe("Connecting");
+    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
+    expect(section("Server")).toBeUndefined();
     await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Open browser again")!.click());
     expect(actions.onOpenBrowserAgain).toHaveBeenCalledTimes(1);
     await act(async () => [...card.querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
@@ -515,13 +550,11 @@ describe("the server drawer", () => {
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined, "linear-personal");
   });
 
-  it("keeps a command server whose command is a file on this Mac here, ticked, with the reason (D77)", async () => {
-    await render(localRow({ name: "fs", transport: "stdio", command: "/usr/local/bin/fs-mcp" }), { placement: { checked: true, lock: "Its command is a file on this Mac." } });
-    const box = section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
-    expect(box.checked).toBe(true);
-    expect(box.disabled).toBe(true);
+  it("keeps a command server whose command is a file on this Mac here, with a lock and the reason (D77, Cust-MCP-Repos #2)", async () => {
+    await render(localRow({ name: "fs", transport: "stdio", command: "/usr/local/bin/fs-mcp" }), { placement: { checked: true, lock: "Its command is a file on this Mac.", fixed: true } });
+    expect(section("Use")!.querySelector("input[type=checkbox]")).toBeNull();
+    expect(section("Use")!.querySelector("[data-mcp-placement-locked]")!.getAttribute("aria-label")).toBe("This computer only, locked");
     expect(section("Use")!.textContent).toContain("Its command is a file on this Mac.");
-    await act(async () => box.click());
     expect(button("Move")).toBeUndefined();
   });
 
@@ -902,14 +935,17 @@ describe("the server drawer", () => {
   it("asks for a client identity in place, with the callback URL to copy, then signs in once it's saved (D33)", async () => {
     const row = signInRow("client");
     await render(row, { callbackUrl: "https://api.zeros.build/mcp/oauth/callback" });
-    expect(section("Status")!.textContent).toContain("Needs a client identity");
+    // One warning in place of the status, then the fields and Metadata only (Cust-MCP-Signin-2 #1).
+    expect(section("Status")).toBeUndefined();
+    expect(host.querySelector("[data-mcp-client-identity]")!.textContent).toBe("notion needs an OAuth app you create on its site. Add its client ID to sign in.");
     const fix = section("Advanced client identity")!;
-    expect(fix.textContent).toContain("notion needs an OAuth app you create on its site. Add its client ID to sign in.");
     expect(fix.textContent).toContain("Saved on Zeros, encrypted");
     expect(fix.textContent).toContain("Paste this into the OAuth app");
-    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("https://api.zeros.build/mcp/oauth/callback");
-    // One Sign in: the account card waits for the identity.
-    expect(section("Account")).toBeUndefined();
+    expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("https://api.zeros.build/mcp/oauth/callback");
+    expect(fix.querySelector("[data-mcp-callback-url]")!.textContent).toBe("api.zeros.build/mcp/oauth/callback");
+    expect(fix.querySelector<HTMLInputElement>("input[aria-label='Scopes']")!.placeholder).toBe("read write");
+    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
+    expect(section("Metadata")).toBeDefined();
     const signIn = [...fix.querySelectorAll("button")].find((node) => node.textContent === "Sign in")!;
     expect(signIn.disabled).toBe(true);
     await type(fix.querySelector<HTMLInputElement>("input[aria-label='Client ID']")!, " client-1 ");
@@ -932,15 +968,15 @@ describe("the server drawer", () => {
       view: "local", storage: "local", canEdit: true })[0]!;
     await render(row, { callbackUrl: "http://127.0.0.1:4100/callback" });
     const fix = section("Advanced client identity")!;
-    expect(fix.querySelector<HTMLInputElement>("input[readonly]")!.value).toBe("http://127.0.0.1:4100/callback");
+    expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("http://127.0.0.1:4100/callback");
     expect(fix.textContent).toContain("Saved on this computer, encrypted");
   });
 
   it("tells a member to ask an admin for the client identity, with no fields", async () => {
     await render(signInRow("client", "organization"));
-    const fix = section("Advanced client identity")!;
-    expect(fix.textContent).toContain("Ask an admin of Acme to add its client ID.");
-    expect(fix.querySelector("input")).toBeNull();
+    expect(host.querySelector("[data-mcp-client-identity]")!.textContent).toBe("notion needs an OAuth app. Ask an admin of Acme to add its client ID.");
+    expect(section("Advanced client identity")).toBeUndefined();
+    expect(host.querySelector("input")).toBeNull();
   });
 
   it("shows the callback URL in Edit when the server uses its own client", async () => {
@@ -953,13 +989,17 @@ describe("the server drawer", () => {
 
   it("offers Keep on this computer for a Myself server that only allows sign-in here (D34)", async () => {
     await render(signInRow("redirect"), { placement: { checked: false, lock: null } });
-    expect(section("Status")!.textContent).toContain("Sign-in not allowed from Zeros cloud");
+    // One warning with its buttons, then Metadata (Cust-MCP-Signin-2 #2).
+    expect(section("Status")).toBeUndefined();
     const notice = host.querySelector<HTMLElement>("[data-mcp-cloud-sign-in]")!;
     expect(notice.textContent).toContain("linear-dev only allows sign-in on this computer, so cloud chats can’t use it.");
+    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
     await act(async () => [...notice.querySelectorAll("button")].find((node) => node.textContent === "Keep on this computer")!.click());
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined);
     await act(async () => [...notice.querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
     expect(host.querySelector("[data-mcp-cloud-sign-in]")).toBeNull();
+    // Dismissed, the drawer's own cards come back.
+    expect(section("Use")).toBeDefined();
   });
 
   it("asks for stored keys before keeping it here, through the move confirm (D34, D76)", async () => {
