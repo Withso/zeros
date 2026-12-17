@@ -134,7 +134,13 @@ function applyLayout(tab: ShellTab | null): void {
 function followOrganization(): void {
   const next = getActiveTeamId() ?? "personal";
   if (next === organizationKey) return;
+  // The switch's own restore follows at once; if it changes nothing the
+  // store never reports it, so the sync ends with this task either way and
+  // the next ordinary navigation replaces the tab on screen.
   syncNextDestination = true;
+  setTimeout(() => {
+    syncNextDestination = false;
+  }, 0);
   lastWorkspaceTabId = null;
   lastWorkspaceDestination = null;
   organizationKey = next;

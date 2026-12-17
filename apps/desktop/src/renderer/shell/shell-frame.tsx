@@ -132,7 +132,7 @@ export function ShellFrame({
   const railRef = useRef<HTMLDivElement | null>(null);
   const [resizing, setResizing] = useState(false);
   const sidebarMinPx = useAppSidebarMinPx();
-  const onResizePointerDown = useHomeSidebarResizeDrag(railRef, setResizing, sidebarMinPx, SHELL_RAIL_PX);
+  const onResizePointerDown = useHomeSidebarResizeDrag(railRef, setResizing, sidebarMinPx, SHELL_RAIL_PX, widthCss);
   const { hintHandlers, hint } = useResizeHint("Drag to resize · Double-click to reset");
 
   // The slide resizes the island every frame: pin heavy retained views the

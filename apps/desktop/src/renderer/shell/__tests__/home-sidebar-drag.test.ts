@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { appSidebarDragBounds } from "../app-sidebar-width";
-import { getHomeSidebarWidthForTests, resetHomeSidebarWidthForTests } from "../home-sidebar-width";
+import { getHomeSidebarWidthForTests, resetHomeSidebarWidthForTests, useHomeSidebarWidth } from "../home-sidebar-width";
 import { useHomeSidebarResizeDrag } from "../use-home-sidebar-drag";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,12 +21,14 @@ it("keeps a drag inside the column's floor and window cap", () => {
 let host: HTMLDivElement;
 let root: Root;
 
+/** Renders the committed width the way ShellFrame and AppSidebar do. */
 function Column({ minPx }: { minPx: number }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const onPointerDown = useHomeSidebarResizeDrag(ref, undefined, minPx, 48);
+  const widthCss = `${useHomeSidebarWidth()}px`;
+  const onPointerDown = useHomeSidebarResizeDrag(ref, undefined, minPx, 48, widthCss);
   return createElement("div", null,
-    createElement("div", { "data-window-controls": "", style: { minWidth: "calc(48px + 256px)" } }),
-    createElement("div", { ref, "data-column": "", style: { width: "256px" } }),
+    createElement("div", { "data-window-controls": "", style: { minWidth: `calc(48px + ${widthCss})` } }),
+    createElement("div", { ref, "data-column": "", style: { width: widthCss } }),
     createElement("div", { "data-handle": "", onPointerDown }));
 }
 
@@ -68,9 +70,9 @@ it("never shows a width below the live floor, so release does not snap back", ()
   // A flushed frame on release paints the clamped width first.
   pointer(window, "pointerup", 48 + 240);
   expect(getHomeSidebarWidthForTests()).toBe(280);
-  // The inline styles go back to React's, which then renders the commit.
-  expect(column.style.width).toBe("256px");
-  expect(segment.style.minWidth).toBe("calc(48px + 256px)");
+  // React renders the commit: the column stays where the drag left it.
+  expect(column.style.width).toBe("280px");
+  expect(segment.style.minWidth).toBe("calc(48px + 280px)");
 });
 
 it("moves the title bar segment with the column while dragging", () => {
@@ -84,5 +86,31 @@ it("moves the title bar segment with the column while dragging", () => {
   expect(segment.style.minWidth).toBe("378px");
   pointer(window, "pointerup", 48 + 330);
   expect(getHomeSidebarWidthForTests()).toBe(330);
+  expect(column.style.width).toBe("330px");
+  expect(segment.style.minWidth).toBe("calc(48px + 330px)");
+});
+
+it("a click without travel leaves the width and the segment as React has them", () => {
+  const { column, handle, segment } = mount(220);
+  pointer(handle, "pointerdown", 48 + 256);
+  pointer(window, "pointerup", 48 + 257);
+  expect(getHomeSidebarWidthForTests()).toBe(256);
+  expect(column.style.width).toBe("256px");
   expect(segment.style.minWidth).toBe("calc(48px + 256px)");
+});
+
+it("an earlier drag's easing restore does not land during a later drag", () => {
+  const { handle, segment } = mount(220);
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  pointer(handle, "pointerdown", 48 + 256);
+  pointer(window, "pointermove", 48 + 300);
+  pointer(window, "pointerup", 48 + 300);
+  // A second drag starts before the first restore's two frames run.
+  pointer(handle, "pointerdown", 48 + 300);
+  while (frames.length) frames.shift()?.(0);
+  expect(segment.style.transition).toBe("none");
+  pointer(window, "pointerup", 48 + 300);
+  while (frames.length) frames.shift()?.(0);
+  expect(segment.style.transition).toBe("");
 });

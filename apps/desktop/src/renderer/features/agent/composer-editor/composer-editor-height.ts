@@ -21,7 +21,7 @@ function load(): number | null {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
     const value = raw == null ? NaN : Number(raw);
-    return Number.isFinite(value) && value > COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT ? Math.round(value) : null;
+    return Number.isFinite(value) && value >= COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT ? Math.round(value) : null;
   } catch {
     return null;
   }
@@ -36,7 +36,7 @@ export function getComposerEditorMaxHeight(): number | null {
 
 /** Commit a drag (or null to reset) and update every mounted composer. */
 export function setComposerEditorMaxHeight(value: number | null): void {
-  const next = value != null && Number.isFinite(value) && value > COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT
+  const next = value != null && Number.isFinite(value) && value >= COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT
     ? Math.round(value) : null;
   if (next === stored) return;
   stored = next;

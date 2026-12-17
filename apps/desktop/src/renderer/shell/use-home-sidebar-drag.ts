@@ -10,7 +10,7 @@
 // broadcast) fires on release. The rail's left edge is fixed (leftmost of the
 // window), so width is simply `pointerX − railLeft`, pixel-clamped.
 
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { appSidebarDragBounds } from "./app-sidebar-width";
 import { beginContinuousLayoutResize } from "./terminal/continuous-layout-resize";
@@ -20,18 +20,30 @@ import { setHomeSidebarWidth } from "./home-sidebar-width";
 // width); anything less is a click and must not persist a stale value.
 const DRAG_THRESHOLD_PX = 3;
 
+/** The newest drag owns the segment's easing: a later drag that starts before
+ *  an earlier one restored it must not have it switched back on mid-drag. */
+let easingOwner: object | null = null;
+
 /** Pointer-down handler for the rail seam. `railRef` is the rail wrapper whose
  *  left edge anchors the drag and whose inline width the live drag writes.
  *  `onResizingChange` toggles the handle's active affordance (fires once when a
  *  real drag begins, and again on release). `minPx` is the column's live floor
- *  (wider while the resource summary shows). The title bar segment above the
- *  column (`[data-window-controls]`, rail + sidebar wide) follows the drag. */
+ *  (wider while the resource summary shows) and `widthCss` its current CSS
+ *  width, which the column and the title bar segment above it
+ *  (`[data-window-controls]`, rail + sidebar wide) get back on release. The
+ *  segment follows the drag. */
 export function useHomeSidebarResizeDrag(
   railRef: React.RefObject<HTMLDivElement | null>,
   onResizingChange: ((resizing: boolean) => void) | undefined,
   minPx: number,
   railPx: number,
+  widthCss: string,
 ): (e: React.PointerEvent<HTMLDivElement>) => void {
+  // Read on release: the floor can change mid-drag (the resource summary).
+  const widthCssRef = useRef(widthCss);
+  useLayoutEffect(() => {
+    widthCssRef.current = widthCss;
+  }, [widthCss]);
   return useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const railEl = railRef.current;
@@ -50,15 +62,14 @@ export function useHomeSidebarResizeDrag(
       }
 
       const left = railEl.getBoundingClientRect().left;
-      const startInlineWidth = railEl.style.width;
       // Bounds match the column's CSS clamp: a drag past them used to show a
       // width the column then dropped on release, so it snapped back.
       const bounds = appSidebarDragBounds(minPx, window.innerWidth);
       const segment = document.querySelector<HTMLElement>("[data-window-controls]");
-      const startSegmentMinWidth = segment?.style.minWidth ?? "";
       // The segment eases its width when the sidebar folds; a drag moves it
       // with the pointer instead.
-      const startSegmentTransition = segment?.style.transition ?? "";
+      const easing = {};
+      easingOwner = easing;
       if (segment) segment.style.transition = "none";
       const startClientX = e.clientX;
       let lastClientX = e.clientX;
@@ -117,16 +128,19 @@ export function useHomeSidebarResizeDrag(
         } catch {
           /* already released */
         }
-        // Hand the styles back to React, then commit only a real drag. React
-        // writes the committed clamp before the next paint (pointerup is a
-        // discrete event), and the column keeps following window resizes.
-        railEl.style.width = startInlineWidth;
-        if (segment) segment.style.minWidth = startSegmentMinWidth;
+        // Hand the styles back as React last rendered them, then commit only
+        // a real drag. React writes the committed clamp before the next paint
+        // (pointerup is a discrete event), and the column keeps following
+        // window resizes.
+        railEl.style.width = widthCssRef.current;
+        if (segment) segment.style.minWidth = `calc(${railPx}px + ${widthCssRef.current})`;
         if (moved && lastWidth != null) setHomeSidebarWidth(lastWidth);
         // Back to easing once the committed width has painted.
         if (segment) {
           requestAnimationFrame(() => requestAnimationFrame(() => {
-            segment.style.transition = startSegmentTransition;
+            if (easingOwner !== easing) return;
+            easingOwner = null;
+            segment.style.removeProperty("transition");
           }));
         }
         onResizingChange?.(false);

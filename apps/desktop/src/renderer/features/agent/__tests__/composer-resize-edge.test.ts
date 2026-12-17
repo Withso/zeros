@@ -103,6 +103,18 @@ describe("the composer's resize edge", () => {
     expect(getComposerEditorMaxHeight()).toBe(500);
   });
 
+  it("keeps a short draft at the 200px floor when dragged there", () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const { card, editor, edge } = mount();
+    editor.getBoundingClientRect = () => ({ height: 40 }) as DOMRect;
+    pointer(edge!, "pointerdown", 600);
+    pointer(window, "pointermove", 560);
+    pointer(window, "pointerup", 560);
+    expect(getComposerEditorMaxHeight()).toBe(200);
+    expect(card.style.getPropertyValue(COMPOSER_EDITOR_MIN_HEIGHT_VAR)).toBe("200px");
+  });
+
   it("resets to the default on double-click", () => {
     setComposerEditorMaxHeight(420);
     const { card, edge } = mount();

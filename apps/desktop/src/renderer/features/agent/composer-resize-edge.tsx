@@ -2,7 +2,6 @@ import { useLayoutEffect, useRef, type PointerEvent } from "react";
 
 import { useResizeHint } from "../../shell/use-resize-hint";
 import {
-  COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT,
   COMPOSER_EDITOR_MAX_HEIGHT_VAR,
   COMPOSER_EDITOR_MIN_HEIGHT_VAR,
   clampComposerEditorMaxHeight,
@@ -118,7 +117,9 @@ export function ComposerResizeEdge({ enabled }: { enabled: boolean }) {
         /* already released */
       }
       if (moved) {
-        setComposerEditorMaxHeight(height > COMPOSER_EDITOR_DEFAULT_MAX_HEIGHT ? height : null);
+        // Every drag keeps its height, the 200px floor included; only a
+        // double-click goes back to fitting the text.
+        setComposerEditorMaxHeight(height);
         applyStoredHeight(card);
       } else {
         setHeightVars(card, "");

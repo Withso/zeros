@@ -902,7 +902,12 @@ export async function checkShellEdges({ page, check, harnessBase }) {
   await expect.poll(() => width(column)).toBe(330);
   expect(await width(segment)).toBe(48 + 330);
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  // Once the segment's easing is back and nothing runs on it, both rest
+  // where the drag left them.
+  await page.waitForFunction(() => {
+    const node = document.querySelector("[data-window-controls]");
+    return node && !node.style.transition && node.getAnimations().length === 0;
+  });
   expect(await width(column)).toBe(330);
   expect(await width(segment)).toBe(48 + 330);
   check("The sidebar drag stays within the column's floor and the window cap, so it never snaps back, and the title bar follows it", true);
@@ -926,19 +931,40 @@ export async function checkShellEdges({ page, check, harnessBase }) {
   const titleBar = () => page.locator("[data-title-bar]").evaluate((bar) =>
     [...bar.querySelectorAll("button")].filter((node) => node.getBoundingClientRect().width > 0)
       .map((node) => `${node.getAttribute("aria-label") ?? node.textContent}@${Math.round(node.getBoundingClientRect().x)}`).join(" "));
-  // Changing page swaps the title bar at once, like the island: no slide.
+  // Changing page swaps the title bar at once, like the island: nothing in
+  // it is easing, so it is already where it rests.
   const before = await titleBar();
-  await page.waitForTimeout(300);
-  expect(await titleBar()).toBe(before);
+  expect(await page.locator("[data-window-controls]").evaluate((node) => node.getAnimations().length)).toBe(0);
   await page.locator("[data-rail-workspaces]").hover();
   await expect(page.locator('[data-sidebar-peek="open"]')).toBeVisible();
   expect(await titleBar()).toBe(before);
+  // Sample the island every frame from the moment the pointer leaves until
+  // the peek is gone, and require frames from its closing slide.
+  const sampling = page.evaluate(() => new Promise((resolve) => {
+    const samples = [];
+    const island = document.querySelector("[data-island-panel]");
+    const frame = () => {
+      const phase = document.querySelector("[data-sidebar-peek]")?.getAttribute("data-sidebar-peek") ?? "closed";
+      samples.push({ phase, x: Math.round(island.getBoundingClientRect().x) });
+      if (phase === "closed" && samples.some((sample) => sample.phase === "closing")) {
+        // A few frames past the close, where the old slide played.
+        let more = 12;
+        const after = () => {
+          samples.push({ phase: "closed", x: Math.round(island.getBoundingClientRect().x) });
+          if ((more -= 1) > 0) requestAnimationFrame(after);
+          else resolve(samples);
+        };
+        requestAnimationFrame(after);
+        return;
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }));
   await page.mouse.move(900, 500);
-  const xs = [];
-  for (let frame = 0; frame < 24; frame += 1) {
-    xs.push(Math.round((await island.boundingBox()).x));
-    await page.waitForTimeout(25);
-  }
+  const samples = await sampling;
+  expect(samples.some((sample) => sample.phase === "closing")).toBe(true);
+  const xs = samples.map((sample) => sample.x);
   await expect(page.locator("[data-sidebar-peek]")).toHaveCount(0);
   expect(new Set(xs)).toEqual(new Set([48]));
   expect(await titleBar()).toBe(before);
