@@ -1,3 +1,4 @@
+import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { designSheetLimit, type DesignPreviewImage, type DesignSheetTarget, type DesignPreviewSheet } from "@zeros/protocol/cloud-design";
 import { designImageDecodedBytes } from "./state/design-image-residency";
@@ -10,6 +11,43 @@ export type SceneSheetReader = (items: DesignSheetTarget["items"], edge: DesignS
   signal: AbortSignal) => Promise<DesignPreviewSheet>;
 
 type Job = SceneTarget & { shrink?: boolean };
+type Batch = { targets: Job[]; restore?: DesignPreviewSheet };
+type EncodedSheet = { png: string; tiles: DesignPreviewSheet["tiles"] };
+
+/** Only compressed, complete sheets survive hiding. The mounted canvas key
+ * includes the owner, boot, checkout, directory, page and canvas revision. */
+export class SceneSheetCache extends DesignPictureCache<EncodedSheet> {
+  constructor() { super(4 * 1024 * 1024, 64); }
+}
+
+function sheetKey(targets: readonly Job[]) {
+  return JSON.stringify([targets[0]!.edge, targets.map(item => item.file)]);
+}
+
+// Group first, then schedule by viewport priority. Removing warm frames or
+// sorting by distance before partitioning can invalidate every sheet on return.
+function batches(items: readonly SceneTarget[], missing: ReadonlySet<string>, sheets: boolean): Batch[] {
+  const ordered = [...items];
+  const dense = sheets && items.length > designSheetLimit(32);
+  const rank = new Map(items.map((item, index) => [item.file, index]));
+  if (dense) ordered.sort((a, b) => a.edge - b.edge || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  const result: (Batch & { priority: number })[] = [];
+  for (let start = 0; start < ordered.length;) {
+    const edge = ordered[start]!.edge;
+    const limit = sheets ? designSheetLimit(edge) : 1;
+    let end = start + 1;
+    while (end - start < limit && ordered[end]?.edge === edge) end++;
+    const group = ordered.slice(start, end);
+    const needed = group.filter(item => missing.has(item.file));
+    if (needed.length) result.push({
+      targets: dense ? group : needed,
+      priority: Math.min(...needed.map(item => rank.get(item.file)!)),
+    });
+    start = end;
+  }
+  if (dense) result.sort((a, b) => a.priority - b.priority);
+  return result;
+}
 type Picture = { bitmap: ImageBitmap; bytes: number; revision?: string; edge: number; generation: number };
 
 function decode(png: string) {
@@ -24,25 +62,30 @@ function decode(png: string) {
 export class DesignScenePictures {
   private readonly pictures = new Map<string, Picture>();
   private bytes = 0;
-  private flight?: { targets: Job[]; controller: AbortController; generation: number };
-  private queue: Job[] = [];
+  private readonly flights = new Map<Batch, { controller: AbortController; generation: number }>();
+  private overlap = false;
+  private queue: Batch[] = [];
+  private cold = true;
   private generation = 0;
   private readonly failed = new Set<string>();
   private disposed = false;
 
   constructor(private readonly read: ScenePictureReader, private readonly changed: () => void,
-    private readonly readSheet?: SceneSheetReader, private readonly decodeImage = decode, private readonly budget = 48 * 1024 * 1024) {}
+    private readonly readSheet?: SceneSheetReader, private readonly decodeImage = decode, private readonly budget = 48 * 1024 * 1024,
+    private readonly encoded?: SceneSheetCache) {}
 
   get(file: string) { return this.pictures.get(file)?.bitmap; }
   error(file: string) { return this.failed.has(file); }
-  get busy() { return !!this.flight || this.queue.length > 0; }
+  get busy() { return this.flights.size > 0 || this.queue.length > 0; }
 
   demand(items: readonly SceneTarget[], generation: number) {
     if (this.disposed) return;
-    const current = this.flight;
-    if (generation !== this.generation) this.failed.clear();
+    if (generation !== this.generation) {
+      this.failed.clear();
+      this.encoded?.clear();
+    }
     this.generation = generation;
-    this.queue = [];
+    const missing = new Set<string>();
     // Reserve room for every requested picture before keeping extra detail
     // from a previous zoom. Otherwise the last sheet evicts visible frames.
     const reserve = (item: SceneTarget) => designImageDecodedBytes(item.edge, item.edge)!;
@@ -58,16 +101,24 @@ export class DesignScenePictures {
         this.pictures.delete(item.file);
         this.pictures.set(item.file, cached);
       } else if (!this.failed.has(item.file)) {
-        this.queue.push(item);
+        missing.add(item.file);
       }
     }
-    this.queue.unshift(...shrink);
-    if (current) {
-      // Changing selection can reorder demand without invalidating an expensive capture.
-      const edges = new Map(current.targets.map(item => [item.file, item.edge]));
-      const remaining = this.queue.filter(item => edges.get(item.file) !== item.edge);
-      if (current.generation === generation && !current.controller.signal.aborted &&
-          remaining.length + current.targets.length === this.queue.length) this.queue = remaining;
+    this.queue = batches(items, missing, !!this.readSheet);
+    const warm: Batch[] = [];
+    if (this.cold && this.encoded) {
+      for (const { targets } of this.queue) {
+        const entry = this.encoded.get(sheetKey(targets));
+        if (entry) warm.push({ targets, restore: { sheet: entry.png, tiles: entry.tiles } });
+      }
+    }
+    this.cold = false;
+    this.queue.unshift(...shrink.map(item => ({ targets: [item] })), ...warm);
+    for (const [active, current] of this.flights) {
+      const index = this.queue.findIndex(batch => !batch.restore &&
+        batch.targets[0]?.shrink === active.targets[0]?.shrink &&
+        sheetKey(batch.targets) === sheetKey(active.targets));
+      if (current.generation === generation && !current.controller.signal.aborted && index >= 0) this.queue.splice(index, 1);
       else current.controller.abort();
     }
     this.pump();
@@ -75,7 +126,7 @@ export class DesignScenePictures {
 
   pause() {
     this.queue = [];
-    this.flight?.controller.abort();
+    for (const flight of this.flights.values()) flight.controller.abort();
   }
 
   dispose() {
@@ -92,7 +143,7 @@ export class DesignScenePictures {
     this.pictures.delete(file);
   }
 
-  private store({ file, edge }: SceneTarget, revision: string | undefined, bitmap: ImageBitmap, signal: AbortSignal) {
+  private store({ file, edge }: SceneTarget, revision: string | undefined, bitmap: ImageBitmap, signal: AbortSignal, generation = this.generation) {
     if (signal.aborted) { bitmap.close(); return; }
     const bytes = designImageDecodedBytes(bitmap.width, bitmap.height);
     if (!bytes || bytes > this.budget) { bitmap.close(); throw new Error("Picture exceeds display budget"); }
@@ -101,7 +152,7 @@ export class DesignScenePictures {
       if (this.bytes + bytes <= this.budget && this.pictures.size < (this.readSheet ? DESIGN_MAX_FRAMES_PER_PAGE : 128)) break;
       this.remove(key);
     }
-    this.pictures.set(file, { bitmap, bytes, revision, edge, generation: this.generation });
+    this.pictures.set(file, { bitmap, bytes, revision, edge, generation });
     this.bytes += bytes;
   }
 
@@ -116,7 +167,7 @@ export class DesignScenePictures {
     previous.generation = this.generation;
   }
 
-  private async load(targets: Job[], signal: AbortSignal) {
+  private async load({ targets, restore }: Batch, signal: AbortSignal) {
     const first = targets[0]!;
     const edge = first.edge;
     const original = this.pictures.get(first.file);
@@ -137,8 +188,11 @@ export class DesignScenePictures {
       return;
     }
     const items = targets.map(target => ({ frameId: target.file, knownRevision: this.known(target)?.revision }));
-    const result = await this.readSheet(items, edge, signal);
+    const result = restore ?? await this.readSheet(items, edge, signal);
     if (signal.aborted) return;
+    // A mixed reply can supersede one cell while omitting all unchanged pixels.
+    if (!restore && (result.sheet || result.tiles.length !== targets.length))
+      this.encoded?.delete(sheetKey(targets));
     const sheet = result.sheet ? await this.decodeImage(result.sheet) : undefined;
     try {
       if (signal.aborted) return;
@@ -146,38 +200,48 @@ export class DesignScenePictures {
       if (!count || count > targets.length) throw new Error("Invalid sheet size");
       const tiles = new Map(result.tiles.map(tile => [tile.frameId, tile]));
       for (const target of targets.slice(0, count)) {
+        const current = this.pictures.get(target.file);
+        // A warm, higher-resolution frame can share a group with a cold neighbour.
+        if (current?.generation === this.generation && current.edge >= edge) continue;
         const tile = tiles.get(target.file);
         if (!tile) { this.failed.add(target.file); continue; }
         if (!tile.crop) { this.confirm(target, tile.revision); continue; }
         const { x, y, width, height } = tile.crop;
         if (!sheet || x + width > sheet.width || y + height > sheet.height || width > edge || height > edge)
           throw new Error("Invalid sheet crop");
-        this.store(target, tile.revision, await createImageBitmap(sheet, x, y, width, height), signal);
+        this.store(target, tile.revision, await createImageBitmap(sheet, x, y, width, height), signal, restore ? -1 : this.generation);
         if (signal.aborted) return;
       }
-      this.queue.unshift(...targets.slice(count));
+      if (count < targets.length) this.queue.unshift({ targets: targets.slice(count) });
+      if (!restore && this.encoded && result.sheet && result.tiles.length === targets.length &&
+          result.tiles.every(tile => tile.crop)) {
+        this.encoded.put(sheetKey(targets), { png: result.sheet, tiles: result.tiles }, 2 * JSON.stringify(result.tiles).length);
+      }
     } finally { sheet?.close(); }
   }
 
   private pump() {
-    if (this.flight || this.disposed || !this.queue.length) return;
-    const edge = this.queue[0]!.edge;
-    const limit = this.readSheet && !this.queue[0]!.shrink ? designSheetLimit(edge) : 1;
-    let count = 1;
-    while (count < limit && this.queue[count]?.edge === edge) count++;
-    const targets = this.queue.splice(0, count);
+    if (this.disposed || !this.queue.length || this.flights.size >= 2) return;
+    const batch = this.queue[0]!;
+    const { targets } = batch;
+    const small = (job: Batch) => !job.restore && job.targets.length > 1 && job.targets[0]!.edge <= 64;
+    if (this.flights.size && (!this.overlap || !small(batch) || ![...this.flights.keys()].every(small))) return;
+    this.queue.shift();
     const controller = new AbortController();
-    this.flight = { targets, controller, generation: this.generation };
-    void this.load(targets, controller.signal).catch(() => {
-      if (controller.signal.aborted) return;
+    this.flights.set(batch, { controller, generation: this.generation });
+    void this.load(batch, controller.signal).then(() => {
+      if (!controller.signal.aborted && small(batch)) this.overlap = true;
+    }).catch(() => {
+      if (controller.signal.aborted || batch.restore) return;
       for (const item of targets) this.failed.add(item.file);
       // Stop the entire sweep on transport failure. Retry belongs to Refresh.
-      if (targets.length > 1) this.queue = [];
+      if (targets.length > 1) { this.overlap = false; this.pause(); }
     }).finally(() => {
-      this.flight = undefined;
+      this.flights.delete(batch);
       if (this.disposed) return;
       this.pump();
       this.changed();
     });
+    if (this.overlap && small(batch)) this.pump();
   }
 }

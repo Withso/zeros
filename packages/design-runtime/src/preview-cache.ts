@@ -14,12 +14,16 @@ export class DesignPictureCache<T extends { png: string }> {
     return entry.value;
   }
 
-  put(key: string, value: T, metadataBytes = 0) {
+  delete(key: string) {
     const old = this.entries.get(key);
     if (old) {
       this.used -= old.bytes;
       this.entries.delete(key);
     }
+  }
+
+  put(key: string, value: T, metadataBytes = 0) {
+    this.delete(key);
     const bytes = value.png.length + 2 * key.length + metadataBytes;
     if (bytes > this.budget || this.capacity < 1) return;
     for (const [id, entry] of this.entries) {

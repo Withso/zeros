@@ -17,6 +17,7 @@ import type { FileService } from "./workspace/files";
 
 export type SheetItem = DesignBatchCaptureRequest["items"][number];
 export interface PreviewHost {
+  warm?(): void;
   captureSheet?(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal): Promise<Buffer>;
   capture(html: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension?: number): Promise<Buffer>;
   dispose(): Promise<void>;
@@ -153,7 +154,7 @@ function prepareFrames(files: FileService, canvas: string, target: {
 }
 
 async function renderSheet(host: PreviewHost, prepare: ReturnType<typeof prepareFrames>["prepare"],
-  target: DesignSheetTarget, check: () => void, signal: AbortSignal): Promise<DesignPreviewSheet> {
+  target: DesignSheetTarget, check: () => void, signal: AbortSignal, acquireCapture: () => Promise<void>): Promise<DesignPreviewSheet> {
   if (!host.captureSheet) throw new Error("Sheet capture unavailable.");
   const items = new Map<string, SheetItem>();
   const tiles: DesignPreviewSheet["tiles"] = [];
@@ -175,12 +176,15 @@ async function renderSheet(host: PreviewHost, prepare: ReturnType<typeof prepare
         if (!processed) processed++;
         break;
       }
+      // Only start Chromium once at least one frame actually needs pixels.
+      if (!items.size) host.warm?.();
       items.set(frameId, { id: frameId, html: sanitized, viewport, maxDimension: target.maxDimension });
     }
     tiles.push({ frameId, revision: version });
     processed++;
   }
   if (!items.size) return { tiles, processed };
+  await acquireCapture();
   // A photographic sheet can exceed the wire budget. Keep the original
   // raster scale and let the caller resume at the first unserved frame.
   while (items.size) {
@@ -208,10 +212,11 @@ type CachedPreview = {
   repository: PreviewDependencies;
 } & ({ revision: string } | { tiles: DesignPreviewSheet["tiles"] });
 
-/** One preparation/capture at a time across all direct sockets. Queue entries hold
- * only request metadata. No leases, files or browser work survive cancellation. */
+/** Across all sockets, one small sheet may prepare while Chromium paints
+ * the preceding one. Larger requests keep exclusive access to both stages. */
 export class DesignPreviews {
-  private tail = Promise.resolve();
+  private preparation = Promise.resolve();
+  private capture = Promise.resolve();
   private pending = 0;
   private readonly stop = new AbortController();
   private readonly pictures = new DesignPictureCache<CachedPreview>(8 * 1024 * 1024, 64);
@@ -224,7 +229,21 @@ export class DesignPreviews {
     this.pending++;
     const deadline = AbortSignal.any([signal, this.stop.signal, AbortSignal.timeout(DESIGN_LIMITS.timeoutMs - 1000)]);
     const check = () => { deadline.throwIfAborted(); if (!live()) throw new Error("Design session ended."); };
-    const next = this.tail.then(async () => {
+    const previous = this.preparation;
+    let finishPreparation!: () => void;
+    this.preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
+    const small = request.op === "design.preview.sheet" && request.params.maxDimension <= 64;
+    let finishCapture: (() => void) | undefined;
+    const acquireCapture = async () => {
+      if (!small) return;
+      await this.capture;
+      check();
+      this.capture = new Promise<void>(resolve => { finishCapture = resolve; });
+      finishPreparation();
+    };
+    try {
+      await previous;
+      if (!small) await this.capture;
       check();
       if (request.op === "design.preview.catalog") {
         const result = await catalog(files, check, request.params.canvas === true);
@@ -254,7 +273,7 @@ export class DesignPreviews {
       }
       const { prepare, inputs, repo } = prepareFrames(files, identity.canvas, request.params, check);
       if (request.op === "design.preview.sheet") {
-        const result = await renderSheet(this.host, prepare, request.params, check, deadline);
+        const result = await renderSheet(this.host, prepare, request.params, check, deadline, acquireCapture);
         if (result.sheet && result.tiles.length === request.params.items.length && result.tiles.every(tile => tile.crop))
           this.pictures.put(key, { tiles: result.tiles, png: result.sheet, design: inputs.dependencies, repository: repo.dependencies },
             inputs.dependencies.metadataBytes + repo.dependencies.metadataBytes + 2 * JSON.stringify(result.tiles).length);
@@ -269,14 +288,17 @@ export class DesignPreviews {
       this.pictures.put(key, { revision: version, png, design: inputs.dependencies, repository: repo.dependencies },
         inputs.dependencies.metadataBytes + repo.dependencies.metadataBytes);
       return { revision: version, png };
-    });
-    this.tail = next.then(() => {}, () => {});
-    try { return await next; } finally { this.pending--; }
+    } finally {
+      finishCapture?.();
+      finishPreparation();
+      this.pending--;
+    }
   }
 
   async dispose() {
     this.stop.abort();
-    await this.tail;
+    await this.preparation;
+    await this.capture;
     this.pictures.clear();
     await this.host.dispose();
   }

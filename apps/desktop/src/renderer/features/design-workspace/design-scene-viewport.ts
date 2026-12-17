@@ -2,7 +2,7 @@ import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { designWheelDeltaPixels, designWheelZoomFactor, fitDesignRects, zoomDesignViewportAtPoint,
   type DesignCanvasRect, type DesignViewport } from "./design-canvas-math";
 import { DesignScene, scenePoint, type SceneFrame } from "./design-scene";
-import { DesignScenePictures, type ScenePictureReader, type SceneSheetReader } from "./design-scene-pictures";
+import { SceneSheetCache, DesignScenePictures, type ScenePictureReader, type SceneSheetReader } from "./design-scene-pictures";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 
 const CAMERA_REST_MS = 150;
@@ -14,6 +14,7 @@ type Drag = { id: number; start: Point; view: DesignViewport; pan: boolean; addi
 
 export interface SceneView {
   camera?: DesignViewport;
+  sheets?: SceneSheetCache;
   selection: string[];
   tool: Tool;
 }
@@ -43,7 +44,8 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   let hovered: SceneFrame | undefined;
   let previous: SceneStatus | undefined;
   let overview: DesignViewport | undefined;
-  const pictures = new DesignScenePictures(read, requestPaint, readSheet);
+  const pictures = new DesignScenePictures(read, requestPaint, readSheet, undefined, undefined,
+    readSheet ? state.sheets ??= new SceneSheetCache() : undefined);
   const colors = () => {
     const style = getComputedStyle(canvas);
     const color = (token: string) => style.getPropertyValue(token).trim();

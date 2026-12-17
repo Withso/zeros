@@ -5,6 +5,7 @@ import {
   designCaptureRasterSize,
   type DesignBatchCaptureRequest,
 } from "@zeros/protocol/design-capture";
+import { withSharedDesignParses } from "./shared-parse";
 import { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } from "./source";
 
 /** One capture document lays out this many frames at most; more frames per
@@ -86,7 +87,7 @@ export function designCaptureSheetDocument(
   const cells = sheet.cells.map((cell) => {
     const item = items.get(cell.id);
     if (!item) throw new Error("Design capture sheet lost an item.");
-    const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(item.html), policy);
+    const html = withSharedDesignParses(() => insertDesignHeadMarkup(sanitizeDesignFrameMarkup(item.html), policy));
     const scale = cell.width / (cell.viewport.width * ratio);
     return `<div data-cell="${attribute(cell.id)}" style="position:absolute;overflow:hidden;left:${cell.x / ratio}px;top:${cell.y / ratio}px;width:${cell.width / ratio}px;height:${cell.height / ratio}px">` +
       `<iframe sandbox="allow-same-origin" srcdoc="${attribute(html)}" style="position:absolute;left:0;top:0;border:0;width:${cell.viewport.width}px;height:${cell.viewport.height}px;transform:scale(${scale});transform-origin:0 0"></iframe></div>`;

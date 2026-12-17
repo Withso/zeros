@@ -405,6 +405,8 @@ export class DesignFramePreviews {
   private readonly hostRetryAt = new Map<string, number>();
   /** workspaceId → when its last render ended, for the owner's render gap. */
   private readonly renderedAt = new Map<string, number>();
+  private readonly demandKeys = new Map<DesignPreviewDemandItem, string>();
+  private readonly requested = new Set<string>();
   private readonly firstSeen = new Map<string, number>();
   /** frameKey → the generation the current demand shows. */
   private readonly wanted = new Map<string, string>();
@@ -586,9 +588,13 @@ export class DesignFramePreviews {
       !sameOwner(this.demand.owner, demand.owner) || this.demand.theme !== demand.theme)
       this.productionEpoch++;
     this.demandToken = token;
+    this.demandKeys.clear();
+    this.requested.clear();
     const now = this.deps.now();
     for (const item of demand.items) {
       const key = designPreviewKey({ owner: demand.owner, theme: demand.theme, ...item });
+      this.demandKeys.set(item, key);
+      this.requested.add(key);
       if (!this.firstSeen.has(key)) this.firstSeen.set(key, now);
     }
     while (this.firstSeen.size > 4096) this.firstSeen.delete(this.firstSeen.keys().next().value!);
@@ -627,6 +633,8 @@ export class DesignFramePreviews {
     this.productionEpoch++;
     this.demandToken = null;
     this.demand = null;
+    this.demandKeys.clear();
+    this.requested.clear();
     this.cancelObsoleteProduction();
     this.wanted.clear();
     if (this.pumpTimer !== null) this.deps.clearTimer(this.pumpTimer);
@@ -840,7 +848,7 @@ export class DesignFramePreviews {
       return;
     const url = this.deps.createUrl(blob);
     // Shown pictures may fill the pool; then this one stays on disk only.
-    if (!this.memory.put(key, { blob, url, width, height })) {
+    if (!this.memory.put(key, { blob, url, width, height }, this.requested)) {
       this.deps.revokeUrl(url);
       return;
     }
@@ -920,7 +928,7 @@ export class DesignFramePreviews {
     for (const item of demand.items) {
       if (item.near === false && !far) continue;
       if (levelFull(item.level)) continue;
-      const key = designPreviewKey({ owner: demand.owner, theme: demand.theme, ...item });
+      const key = this.demandKeys.get(item)!;
       if (this.pictures.has(key) || this.reading.has(key) || this.stale.has(key) || this.made.has(key) ||
         this.producingKeys.has(key)) continue;
       // Stored but not yet read: the read in flight or the next hydrate paints it.

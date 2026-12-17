@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { DesignScene, scenePoint, SCENE_CAPTURE_LIMIT } from "../design-scene";
-import { DesignScenePictures } from "../design-scene-pictures";
+import { DesignScenePictures, SceneSheetCache } from "../design-scene-pictures";
 
 const frames = Array.from({ length: 1000 }, (_, n) => ({ file: String(n), title: String(n),
   x: n % 40 * 100, y: Math.floor(n / 40) * 100, z: n, width: 95, height: 95 }));
@@ -202,4 +202,97 @@ it("shrinks previously zoomed pictures locally before they can evict overview fr
     pics.dispose();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps overview sheet membership stable across prior zoom, selection changes and reopen", async () => {
+  const targets = frames.map(frame => ({ file: frame.file, edge: 32 as const }));
+  const sheetKeys: string[] = [];
+  const read = vi.fn().mockResolvedValue({ png: "detail", revision: "detail" });
+  const sheets = vi.fn(async (items: { frameId: string }[]) => {
+    sheetKeys.push(JSON.stringify(items.map(i => i.frameId).sort()));
+    return { sheet: "png", tiles: items.map(({ frameId }) => ({
+      frameId, revision: frameId, crop: { x: 0, y: 0, width: 10, height: 10 },
+    })) };
+  });
+  vi.stubGlobal("createImageBitmap", async () => bitmap());
+  const make = () => new DesignScenePictures(read, vi.fn(), sheets, async () => bitmap());
+  const original = make(), reopened = make();
+  try {
+    original.demand([{ file: "999", edge: 1280 }], 0);
+    await vi.waitFor(() => expect(original.busy).toBe(false));
+    original.demand(targets, 0);
+    await vi.waitFor(() => expect(original.busy).toBe(false));
+    const first = sheetKeys.splice(0).sort();
+    reopened.demand([...targets].reverse(), 0);
+    await vi.waitFor(() => expect(reopened.busy).toBe(false));
+    expect(sheetKeys).toHaveLength(42);
+    expect(sheetKeys.sort()).toEqual(first);
+  } finally {
+    original.dispose();
+    reopened.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("restores confirmed sheets before the VM responds and revalidates them on every activation", async () => {
+  const targets = ["a", "b"].map(file => ({ file, edge: 32 as const }));
+  const result = { sheet: "first", tiles: targets.map(({file}) => ({
+    frameId: file, revision: file, crop: { x: 0, y: 0, width: 10, height: 10 },
+  })) };
+  let finish!: (v: unknown) => void;
+  const sheets = vi.fn().mockResolvedValueOnce(result).mockImplementationOnce(() =>
+    new Promise(resolve => { finish = resolve; }));
+  const encoded = new SceneSheetCache();
+  const make = () => new DesignScenePictures(vi.fn(), vi.fn(), sheets, async () => bitmap(), undefined, encoded);
+  const first = make(), second = make();
+  const crop = vi.fn(async () => bitmap());
+  vi.stubGlobal("createImageBitmap", crop);
+  try {
+    first.demand(targets, 0);
+    await vi.waitFor(() => expect(first.busy).toBe(false));
+    const before = first.get("a")!;
+    first.dispose();
+    expect(before.close).toHaveBeenCalledOnce();
+    second.demand(targets, 0);
+    await vi.waitFor(() => expect(sheets).toHaveBeenCalledTimes(2));
+    const warm = second.get("a")!;
+    expect(warm).toBeDefined();
+    expect(warm).not.toBe(before);
+    expect(sheets.mock.calls[1]![0]).toEqual([{ frameId: "a", knownRevision: "a" }, { frameId: "b", knownRevision: "b" }]);
+    finish({ sheet: "changed", tiles: [{ ...result.tiles[0], revision: "new" }, { frameId: "b", revision: "b" }] });
+    await vi.waitFor(() => expect(second.busy).toBe(false));
+    expect(warm.close).toHaveBeenCalledOnce();
+    expect(crop).toHaveBeenCalledTimes(5);
+    // The complete original sheet contains superseded pixels for a.
+    second.dispose();
+    sheets.mockResolvedValueOnce(result);
+    const third = make();
+    try {
+      third.demand(targets, 0);
+      await vi.waitFor(() => expect(third.busy).toBe(false));
+      expect(sheets.mock.calls[2]![0][0].knownRevision).toBeUndefined();
+    } finally { third.dispose(); }
+  } finally {
+    first.dispose();
+    second.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("overlaps at most two overview sheets after the first success, and aborts both on movement", async () => {
+  const pending: AbortSignal[] = [];
+  const reader = vi.fn().mockResolvedValueOnce({tiles: []}).mockImplementation((_items, _edge, signal: AbortSignal) => {
+    pending.push(signal);
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  });
+  const pictures = new DesignScenePictures(vi.fn(), vi.fn(), reader);
+  pictures.demand(frames.map(frame => ({ file: frame.file, edge: 32 })), 0);
+  await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
+  const count = pending.length;
+  pictures.pause();
+  expect(pending.every(signal => signal.aborted)).toBe(true);
+  await vi.waitFor(() => expect(pictures.busy).toBe(false));
+  expect(count).toBe(2);
+  expect(reader).toHaveBeenCalledTimes(3);
+  pictures.dispose();
 });

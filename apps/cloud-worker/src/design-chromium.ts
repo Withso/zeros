@@ -17,6 +17,7 @@ export function previewExecutable() {
  * profiles, checkout URLs or inherited provider environment. Called serially. */
 export class ChromiumPreview implements PreviewHost {
   private browser?: Browser;
+  private starting?: Promise<Browser>;
   private idle?: NodeJS.Timeout;
 
   private async start() {
@@ -30,6 +31,24 @@ export class ChromiumPreview implements PreviewHost {
     });
   }
 
+  private open(): Promise<Browser> {
+    if (this.browser?.isConnected()) return Promise.resolve(this.browser);
+    return this.starting ??= this.start().then(browser => this.browser = browser)
+      .finally(() => { this.starting = undefined; });
+  }
+
+  warm() {
+    if (this.browser?.isConnected() || this.starting) return;
+    // A cancelled preparation may never reach capture, so arm retirement now.
+    this.retireWhenIdle();
+    void this.open().catch(() => {});
+  }
+
+  private retireWhenIdle() {
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => { void this.dispose(); }, IDLE_MS).unref();
+  }
+
   async captureSheet(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal) {
     signal.throwIfAborted();
     const html = designCaptureSheetDocument(sheet, items, "light", 1);
@@ -39,12 +58,12 @@ export class ChromiumPreview implements PreviewHost {
   private async withBrowser(signal: AbortSignal, run: (browser: Browser) => Promise<Buffer>) {
     signal.throwIfAborted();
     clearTimeout(this.idle);
-    const browser = this.browser?.isConnected() ? this.browser : this.browser = await this.start();
+    const browser = await this.open();
     try {
       signal.throwIfAborted();
       return await run(browser);
     } finally {
-      this.idle = setTimeout(() => { void this.dispose(); }, IDLE_MS).unref();
+      this.retireWhenIdle();
     }
   }
 
@@ -88,6 +107,7 @@ export class ChromiumPreview implements PreviewHost {
 
   async dispose() {
     clearTimeout(this.idle);
+    if (this.starting) await this.starting.catch(() => {});
     const browser = this.browser;
     this.browser = undefined;
     await browser?.close().catch(() => {});

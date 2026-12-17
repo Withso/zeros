@@ -25,7 +25,7 @@ const testing = { disabled: false, freeze: false, parses: 0, shared: 0 };
  * may change under it. */
 const readers = new WeakMap<Document, number>();
 
-export function withSharedDesignParses<T>(work: () => Promise<T>): Promise<T> {
+export function withSharedDesignParses<T>(work: () => T): T {
   if (testing.disabled || scope.getStore()) return work();
   return scope.run({ documents: new Map(), derived: new Map() }, work);
 }

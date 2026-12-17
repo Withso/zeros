@@ -251,3 +251,24 @@ it("returns a valid prefix when a combined PNG cannot fit the socket", async () 
   expect(result).toMatchObject({ processed: 1, tiles: [{ frameId: "a" }], sheet: png.toString("base64") });
   expect(captureSheet).toHaveBeenCalledTimes(2);
 });
+
+it("prepares the next small sheet during capture without opening a second capture", async () => {
+  let release!: () => void;
+  const captureSheet = vi.fn().mockImplementationOnce(() => new Promise<Buffer>(resolve => {
+    release = () => resolve(png);
+  })).mockResolvedValue(png);
+  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} });
+  const request = await sheetRequest();
+  const first = previews.run(files, request, live, signal);
+  await vi.waitFor(() => expect(captureSheet).toHaveBeenCalledOnce());
+  const read = vi.spyOn(files, "readDesignText");
+  const next = previews.run(files, { ...request, params: { ...request.params, maxDimension: 32 } }, live, signal);
+  try {
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+    expect(captureSheet).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    await Promise.all([first, next]);
+  }
+  expect(captureSheet).toHaveBeenCalledTimes(2);
+});

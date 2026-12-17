@@ -1005,3 +1005,14 @@ it("captures a live frame in its own document only while it is selected or has n
   expect(designFrameAutoCapture(false, picture)).toBe(false);
   expect(designFrameAutoCapture(false, { ...picture, current: false })).toBe(false);
 });
+
+it("does not evict requested miniatures for speculative zoom levels under encoded memory pressure", async () => {
+  const h = harness({ memoryBytes: 300, pictureBytes: 180, downscale: async () => new Blob([new Uint8Array(80)]) });
+  const items = ["a.html", "b.html", "c.html"].map(file => ({ file, sourceVersion: version(1), level: "mini" as const, live: false }));
+  h.previews.setDemand(h.token, { owner: local, theme: "dark", items });
+  for (const _item of items) await h.settle();
+  expect(h.renders).toHaveLength(3);
+  expect(items.map(item => h.previews.picture({ owner: local, theme: "dark", ...item })?.level))
+    .toEqual(["mini", "mini", "mini"]);
+  expect(h.previews.usage().memoryBytes).toBeLessThanOrEqual(300);
+});
