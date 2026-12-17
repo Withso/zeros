@@ -7,7 +7,7 @@ import { McpToolApprovals } from "./gateway/tool-approvals";
 import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
 import { mcpServerEnvironment } from "./mcp-process-env";
 import { mcpGatewayAllEnabled } from "../settings/mcp-gateway-all";
-import { organizationLocalServers, type OrganizationMcpDelivery, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
+import { McpCheckoutNotOnGitHubError, organizationLocalServers, type OrganizationMcpDelivery, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { materializeMcpServerRegistration, unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
 import {
@@ -4261,6 +4261,9 @@ export class AgentGateway {
   private organizationMcpResolver?: (workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers,
     delivery?: OrganizationMcpDelivery) => Promise<McpServerRegistration[]>;
   setOrganizationMcpResolver(resolve: NonNullable<AgentGateway["organizationMcpResolver"]>): void { this.organizationMcpResolver = resolve; }
+  /** The selected organization, for Local chats in workspaces this Mac owns. */
+  private localChatMcpOrganization?: () => string | null;
+  setLocalChatMcpOrganization(read: () => string | null): void { this.localChatMcpOrganization = read; }
   private mcpLauncher?: (servers: McpServerRegistration[], cwd: string, env: Record<string, string>, workspaceId?: string, signal?: AbortSignal) => Promise<{ servers: McpServerRegistration[]; unavailable: UnavailableMcpServer[] }>;
   setMcpLauncher(launch: NonNullable<AgentGateway["mcpLauncher"]>): void { this.mcpLauncher = launch; }
   /** Told, as each chat starts, which MCP servers it started with and which
@@ -4365,8 +4368,12 @@ export class AgentGateway {
       return launched.servers;
     };
     const workspace = workspaceId ? getWorkspaceById(workspaceId) : undefined;
-    if (workspace?.organizationId) {
-      if (!this.organizationMcpResolver || workspace.placement === "cloud") throw new Error("Organisation MCP configuration is unavailable in this runtime.");
+    // A Local workspace this Mac owns takes the selected organization's Myself
+    // and organization servers, as Customize lists them for that selection.
+    const deviceOwned = !!workspace && !workspace.organizationId && workspace.placement !== "cloud";
+    const selectedOrganization = deviceOwned && this.organizationMcpResolver ? this.localChatMcpOrganization?.() ?? null : null;
+    if (workspace?.organizationId || selectedOrganization) {
+      if (!this.organizationMcpResolver || workspace!.placement === "cloud") throw new Error("Organisation MCP configuration is unavailable in this runtime.");
       const local = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
       // This computer servers are the person's own: as in the local registry,
       // where the more specific and personal entry is first and wins, one of
@@ -4392,7 +4399,9 @@ export class AgentGateway {
           `[agents] ${agentId} MCP: organization servers unavailable for ${workspaceId}; starting with This computer's:`,
           error instanceof Error ? error.message : String(error),
         );
-        unavailable.push(ORGANIZATION_MCP_UNAVAILABLE);
+        // A checkout with no GitHub origin has no repository to resolve Used in
+        // for: a workspace this Mac owns quietly keeps This computer's servers.
+        if (!(deviceOwned && error instanceof McpCheckoutNotOnGitHubError)) unavailable.push(ORGANIZATION_MCP_UNAVAILABLE);
         this.recordMcpOffHere(executionId, local.offHere);
         const endpoint = local.gatewayBackends.length > 0 && this.scopedMcpGateway
           ? await this.scopedMcpGateway(mainRepoRoot ?? cwd, local.gatewayBackends)

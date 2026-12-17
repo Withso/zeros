@@ -144,6 +144,15 @@ d("organization MCP both run", () => {
     expect(await names(member, "both-run-v1")).toEqual([[copy, "linear"], [sharedId, "linear-acme-inc"]]);
   });
 
+  it("names the caller's own servers only for a desktop that asks (mcp-owners-v1)", async () => {
+    const sharedId = await put(admin, "organization", shared), ownId = await put(member, "user", { ...own, name: "notes" });
+    expect((await resolve(member)).body).not.toHaveProperty("mine");
+    const named = await resolve(member, "mcp-owners-v1");
+    expect(named.body.mine).toEqual([ownId]);
+    expect((named.body.servers as { id: string }[]).map(server => server.id).sort()).toEqual([ownId, sharedId].sort());
+    expect((await resolve(other, "mcp-owners-v1")).body.mine).toEqual([]);
+  });
+
   it("labels the organization's copy by its organization only for a desktop that asks (mcp-labels-v1, D21)", async () => {
     await pool.query("UPDATE organizations SET name='Acme, Inc.' WHERE id=$1", [org]);
     store.bothRun = true;

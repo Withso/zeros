@@ -10,6 +10,10 @@ import { gatewayToolPermissionsFromCloud } from "./tool-permissions";
 
 export interface McpWorkspaceIdentity {
   organizationId?: string | null;
+  /** A Local workspace this Mac owns, resolved for the selected organization:
+   * only the person's own (Myself) command servers run in it (as D88 keeps an
+   * organization's commands out of workspaces this Mac owns). */
+  deviceOwned?: boolean;
   placement?: "local" | "cloud";
   repoRoot: string;
   path: string;
@@ -49,11 +53,16 @@ export interface OrganizationMcpStatus {
 }
 const STATE_RANK: Record<GatewayBackendStatus["state"], number> = { connected: 0, "needs-auth": 1, error: 2 };
 
+/** The checkout has no GitHub origin, so there is no repository to resolve for. */
+export class McpCheckoutNotOnGitHubError extends Error {
+  constructor() { super("This checkout's origin is not a GitHub repository."); this.name = "McpCheckoutNotOnGitHubError"; }
+}
+
 /** The repository a checkout's organization servers resolve for: its origin, read as Customize matches a checkout
  * (D84, D93), so the servers a view lists for a checkout are the ones its agents get. */
 export function organizationRepositoryOfOrigin(originUrl: string): string {
   const repository = githubRemoteRepository(originUrl);
-  if (!repository) throw new Error("This checkout's origin is not a GitHub repository.");
+  if (!repository) throw new McpCheckoutNotOnGitHubError();
   return `${repository.owner}/${repository.repo}`;
 }
 
@@ -206,6 +215,11 @@ export class OrganizationMcpRuntime {
     for (const server of resolved.servers) {
       if (server.transport === "stdio") {
         if (shadow?.has(server.name)) continue;
+        // An older control plane names no owners: then none of its commands run here.
+        if (workspace.deviceOwned && !resolved.mine?.includes(server.id)) {
+          console.warn(`[mcp] "${server.name}" is an organization command server; a workspace this computer owns doesn't start it.`);
+          continue;
+        }
         // The agent starts a command server itself, so Zeros can't hold or
         // hide one of its calls here yet: rather than run tools set to Off
         // or Ask, this chat goes without that server.

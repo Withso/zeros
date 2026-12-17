@@ -7,7 +7,7 @@ import { McpServerRoutes } from "./agents/gateway/server-routes";
 import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
+import { McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
@@ -209,7 +209,7 @@ import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
 import { listKnownRepoRoots } from "./db/projects";
 import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
-import { configureSettingsOwnerLookup } from "./settings/team-context";
+import { configureSettingsOwnerLookup, getLocalChatMcpOrganizationId } from "./settings/team-context";
 import {
   filterRunActionsForPlatform,
   normalizeRunPlatform,
@@ -852,11 +852,21 @@ export class ZerosEngine {
     host: this.mcpHost,
     workspace: id => {
       const row = getWorkspaceById(id);
-      return row ? { organizationId: row.organizationId, placement: row.placement, repoRoot: row.repoRoot, path: row.path } : undefined;
+      if (!row) return undefined;
+      // A Local workspace this Mac owns resolves for the selected organization,
+      // so switching organization admits it again for the next chat.
+      const deviceOwned = !row.organizationId && row.placement !== "cloud";
+      const organizationId = row.organizationId ?? (deviceOwned ? getLocalChatMcpOrganizationId() : null);
+      return { organizationId, ...(deviceOwned ? { deviceOwned } : {}), placement: row.placement, repoRoot: row.repoRoot, path: row.path };
     },
     repository: async repoRoot => {
-      const { stdout } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 });
-      return organizationRepositoryOfOrigin(stdout.trim());
+      let origin: string;
+      try {
+        ({ stdout: origin } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 }));
+      } catch {
+        throw new McpCheckoutNotOnGitHubError();
+      }
+      return organizationRepositoryOfOrigin(origin.trim());
     },
     gateway: async (key, backends, force) => {
       const gateway = await this.scopedMcpGateways.get(key, backends, force);
@@ -2324,6 +2334,7 @@ export class ZerosEngine {
       for (const server of unavailable) this.mcpServerLogs.recordFailure(server.name, server.detail);
     });
     this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
+    this.agents.setLocalChatMcpOrganization(getLocalChatMcpOrganizationId);
     this.agents.setMcpServerRoutes(this.mcpServerRoutes);
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);

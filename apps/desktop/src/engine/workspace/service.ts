@@ -3397,7 +3397,7 @@ export class WorkspaceService {
           !Array.isArray(params.doc)
             ? (params.doc as Record<string, unknown>)
             : null;
-        setTeamContext({ teamId: optStr(params, "teamId") ?? null, doc });
+        setTeamContext({ teamId: optStr(params, "teamId") ?? null, doc, mcpOrganizationId: optStr(params, "mcpOrganizationId") ?? null });
         return { ok: true, ...getTeamContextMeta() };
       }
 

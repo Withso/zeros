@@ -103,6 +103,8 @@ export interface McpResolution {
   /** D21: what to show for each server delivered under a generated name, by
    * ID: its configured name and its organization's, "Linear · Acme". */
   labels: Map<string, string>;
+  /** The delivered servers the caller owns (Myself), by ID. */
+  mine: Set<string>;
 }
 /** Organization servers that both run delivers under a generated name, with
  * the name they are configured with and their organization's suffix (D21).
@@ -1065,7 +1067,7 @@ export class McpStore {
       const bothRun = this.bothRun && delivery.bothRun === true;
       const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
         : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
-      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [], labels: new Map() };
+      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [], labels: new Map(), mine: new Set() };
       // D21: the organization's copy is named by its owner.
       const organizationName = bothRun ? (await tx.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1",
         [organizationId])).rows[0]?.name : undefined;
@@ -1080,6 +1082,7 @@ export class McpStore {
         if (reason && !delivery.startedWith?.has(row.id)) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
         result.servers.push(this.runtime(row, delivery));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");
+        if (row.owner_user_id) result.mine.add(row.id);
         // D86: a turn records its Default too, so making another account the
         // Default applies from the next turn, like a repository's own choice.
         const account = row.chosen_account_id ?? row.default_account_id;

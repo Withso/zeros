@@ -258,6 +258,8 @@ export async function bridgeTeamSetContext(
   args: {
     teamId: string | null;
     doc: Record<string, unknown> | null;
+    /** The selection's cloud organization, for Local chats' MCP servers. */
+    mcpOrganizationId?: string | null;
   },
 ): Promise<void> {
   await workspaceOp(bridge, "team.setContext", args);
