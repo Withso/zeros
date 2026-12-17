@@ -112,6 +112,34 @@ describe("the Install MCPs for menu", () => {
     expect(onChange).toHaveBeenCalledWith("repo:p1");
   });
 
+  it("shows the key hints only once keys are used, and filters by name alone (Cust-Keyboard #1, Cust-MCP-Repo-view #1)", async () => {
+    const repoA = { id: "pa", name: "Repo A", repoRoot: "/repos/a", repoSlug: "repo-a" } as unknown as Project;
+    await act(async () => root.render(createElement(CustomizeViewPicker, {
+      view: "local", label: "This computer", organizationName: "Acme", localRepos: [repoA],
+      githubRepos: [{ value: "acme/app", label: "acme/app" }, { value: "acme/site", label: "acme/site" }],
+      attention: new Set<CustomizeViewId>(), onChange: () => {}, onWarmRepositories: () => {}, onOpenGithubSettings: () => {},
+    })));
+    await openMenu();
+    const sub = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.startsWith("Repositories"))!;
+    await act(async () => {
+      sub.focus();
+      sub.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(document.querySelector("[data-customize-picker-keys]")).toBeNull();
+    expect(document.body.textContent).toContain("From the GitHub accounts connected to Acme");
+    const search = document.querySelector<HTMLInputElement>("input[aria-label='Search repositories']")!;
+    await act(async () => {
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "ac");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.querySelector("[data-customize-picker-keys]")).not.toBeNull();
+    // A view id ("repo:pa") is no longer part of what the search matches.
+    expect([...document.querySelectorAll<HTMLElement>('[data-slot="command-item"]')].map((item) => item.textContent)).toEqual(["acme/app", "acme/site"]);
+    // While filtering, only the keys sit below the list.
+    expect(document.body.textContent).not.toContain("From the GitHub accounts connected to Acme");
+  });
+
   it("shows Connect GitHub instead of the footer when the organization has no GitHub", async () => {
     const onOpenGithubSettings = vi.fn();
     await act(async () => root.render(createElement(CustomizeViewPicker, {
