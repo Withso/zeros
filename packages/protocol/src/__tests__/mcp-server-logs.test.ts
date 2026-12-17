@@ -8,15 +8,16 @@ import { McpServerLogs } from "../mcp-server-logs";
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), "zeros-mcp-output-")); });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
-const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
+/** Ends a stream and waits until its last output has been read. */
+const finish = (stream: PassThrough, text: string) => new Promise<void>((resolve) => { stream.once("end", () => resolve()); stream.end(text); });
 
 describe("reading one server's kept output (U11)", () => {
   it("reads the masked tail from memory, then from its file after a restart", async () => {
     const logs = new McpServerLogs(dir, { lines: 2 });
     const err = new PassThrough();
     logs.capture("user/server", [err], ["sk-live-fixture-secret"]);
-    err.write("starting\nkey sk-live-fixture-secret loaded\nlistening\n");
-    await flush();
+    await finish(err, "starting\nkey sk-live-fixture-secret loaded\nlistening\n");
+    await logs.settled();
     expect(await logs.read("user/server")).toMatchObject({ lines: ["key •••• loaded", "listening"] });
     expect(await logs.read("other")).toBeNull();
 
@@ -42,15 +43,15 @@ describe("writing one server's output file", () => {
     const logs = new McpServerLogs(path.join(blocked, "logs"));
     const out = new PassThrough();
     logs.capture("server", [out], []);
-    out.write("hello\n");
-    await flush();
+    await finish(out, "hello\n");
+    await logs.settled();
     expect(logs.list()).toEqual([expect.objectContaining({ name: "server", log: expect.objectContaining({ path: null, lines: ["hello"] }) })]);
 
     const ok = new McpServerLogs(dir);
     const again = new PassThrough();
     ok.capture("server", [again], []);
-    again.write("hello\n");
-    await flush();
+    await finish(again, "hello\n");
+    await ok.settled();
     expect(ok.list()[0]?.log?.path).toMatch(/server-[0-9a-f]{8}\.log$/);
   });
 
@@ -58,9 +59,9 @@ describe("writing one server's output file", () => {
     const logs = new McpServerLogs(dir, { fileBytes: 64 });
     const out = new PassThrough();
     logs.capture("chatty", [out], []);
-    for (let i = 0; i < 200; i += 1) out.write(`line ${i}\n`);
-    await flush();
-    await flush();
+    for (let i = 0; i < 199; i += 1) out.write(`line ${i}\n`);
+    await finish(out, "line 199\n");
+    await logs.settled();
     const read = await new McpServerLogs(dir).read("chatty", 3);
     expect(read?.lines).toEqual(["line 197", "line 198", "line 199"]);
   });
@@ -69,8 +70,7 @@ describe("writing one server's output file", () => {
     const logs = new McpServerLogs(null);
     const out = new PassThrough();
     logs.capture("long", [out], ["sk-crossing-secret"]);
-    out.write(`${"x".repeat(495)}sk-crossing-secret\n`);
-    await flush();
+    await finish(out, `${"x".repeat(495)}sk-crossing-secret\n`);
     const line = logs.list()[0]?.log?.lines[0] ?? "";
     expect(line).not.toContain("sk-c");
     expect(line.startsWith("x".repeat(495))).toBe(true);

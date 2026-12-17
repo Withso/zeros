@@ -135,12 +135,22 @@ export class McpServerLogs {
     }
   }
 
+  /** Resolves once every write in flight, and any output that joined it, has landed or failed. */
+  async settled(): Promise<void> {
+    while (this.writes.size) await Promise.all(this.writes.values());
+  }
+
   private entry(name: string) {
     let entry = this.entries.get(name);
     this.entries.delete(name);
     entry ??= { lines: [], path: this.dir ? path.join(this.dir, fileName(name)) : null };
     this.entries.set(name, entry);
-    while (this.entries.size > this.limits.servers) this.entries.delete(this.entries.keys().next().value!);
+    while (this.entries.size > this.limits.servers) {
+      const [oldest, forgotten] = this.entries.entries().next().value!;
+      this.entries.delete(oldest);
+      // Only listed servers offer a file, so what was written is forgotten with them.
+      if (forgotten.path) this.written.delete(forgotten.path);
+    }
     return entry;
   }
 
@@ -159,20 +169,24 @@ export class McpServerLogs {
       return;
     }
     const drain = async () => {
-      let next: string | undefined = text;
-      while (next !== undefined) {
+      let next = text;
+      for (;;) {
         try {
           await this.write(file, next);
           this.written.add(file);
         } catch {
           // The tail stays in memory; the file is offered only once a write lands.
         }
-        next = this.pending.get(file);
+        const waiting = this.pending.get(file);
+        // Retire the writer in the same step that finds nothing waiting, so
+        // output arriving after it starts a new drain instead of being stranded.
+        if (waiting === undefined) { this.writes.delete(file); return; }
         this.pending.delete(file);
+        next = waiting;
       }
     };
-    const run = drain().finally(() => { if (this.writes.get(file) === run) this.writes.delete(file); });
-    this.writes.set(file, run);
+    // drain() reaches its first await before it can retire, so this set comes first.
+    this.writes.set(file, drain());
   }
 
   private async write(file: string, text: string): Promise<void> {
