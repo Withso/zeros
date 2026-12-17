@@ -556,6 +556,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
 
   // ── Sign-in, one at a time ──
   const signIn = useMcpSignIn(mcpActive);
+  // The server whose sign-in another one waits for, by name (Cust-MCP-Signin #1).
+  const signInWaitingFor = (row: McpRow) => {
+    const other = signIn.signingIn && signIn.signingIn !== row.key ? allRows.find((candidate) => candidate.key === signIn.signingIn) : undefined;
+    return other ? mcpDisplayName(other.server) || null : null;
+  };
   const signInTarget = (row: McpRow): McpSignInTarget | null => {
     const name = asString(row.server.name);
     if (row.storage === "cloud") return cloud.key && row.cloud ? { kind: "cloud", key: row.key, name, ownerKey: cloud.key, extension: row.cloud } : null;
@@ -1483,6 +1488,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             busy={busy}
             signingIn={signIn.signingIn === openRow.key}
             signInWaiting={signIn.busy && signIn.signingIn !== openRow.key}
+            signInWaitingFor={signInWaitingFor(openRow)}
             tools={openRow.tools ?? lastCheck?.tools}
             readOnlyTools={openRow.tools ? openRow.readOnlyTools : lastCheck?.readOnlyTools}
             toolsUpdatedAt={openRow.tools ? openLocalSource?.gatewayUpdatedAt : checkKey ? mcpConnectionCache.getSnapshot(checkKey).updatedAt : undefined}
