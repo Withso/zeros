@@ -157,6 +157,19 @@ describe("Retry runs on this Mac", () => {
     await expect(runs.run("r1", async () => "again")).resolves.toBe("again");
   });
 
+  it("hold a second Retry for the same server until the first has stopped", async () => {
+    const runs = new McpCommandRuns(2);
+    const stopping = held();
+    const first = runs.run("r1", async () => { await stopping.done; return "first"; }, "notes");
+    runs.cancel("r1");
+    // The first run is cancelled but its stop hasn't settled: a new request id for the same server must not launch.
+    await expect(runs.run("r2", async () => "second", "notes")).rejects.toThrow(/still stopping/);
+    await expect(runs.run("r3", async () => "other", "calendar")).resolves.toBe("other");
+    stopping.settle();
+    await expect(first).resolves.toBe("first");
+    await expect(runs.run("r4", async () => "again", "notes")).resolves.toBe("again");
+  });
+
   it("reserve the slot before the run's first await, and free it when the run throws", async () => {
     const runs = new McpCommandRuns(1);
     const lookup = held();

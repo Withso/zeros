@@ -1339,7 +1339,8 @@ export class ZerosEngine {
           launch: runCommand, logs: this.mcpServerLogs, baseEnv: () => repositoryScriptEnv({}),
           resolveSecrets: (servers, env) => this.fillSavedMcpValues(servers, env), unstopped: this.mcpUnstoppedCommands,
         }, signal);
-      });
+        // Keyed by name like the unstopped map: a second Retry for this server waits until this one has stopped.
+      }, name);
     });
     this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({

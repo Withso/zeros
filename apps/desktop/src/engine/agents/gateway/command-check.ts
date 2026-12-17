@@ -136,6 +136,8 @@ export async function runMcpCommandOnce(
  *  still stopping keeps counting and its id can't start a second run. */
 export class McpCommandRuns {
   private readonly runs = new Map<string, AbortController>();
+  /** Servers with a run in flight, stop included: a second Retry for one waits until the first has settled. */
+  private readonly servers = new Set<string>();
 
   constructor(private readonly limit = 2) {}
 
@@ -143,12 +145,17 @@ export class McpCommandRuns {
 
   cancel(id: string): void { this.runs.get(id)?.abort(); }
 
-  async run<T>(id: string, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  async run<T>(id: string, task: (signal: AbortSignal) => Promise<T>, server?: string): Promise<T> {
     if (this.runs.has(id)) throw new Error("This retry is still stopping. Try again in a moment.");
+    if (server !== undefined && this.servers.has(server)) throw new Error("This server is still stopping. Try again in a moment.");
     if (this.runs.size >= this.limit) throw new Error("Wait for the current retry to finish.");
     // Reserved before any await, so a cancel during the task's first await reaches it.
     const abort = new AbortController();
     this.runs.set(id, abort);
-    try { return await task(abort.signal); } finally { this.runs.delete(id); }
+    if (server !== undefined) this.servers.add(server);
+    try { return await task(abort.signal); } finally {
+      this.runs.delete(id);
+      if (server !== undefined) this.servers.delete(server);
+    }
   }
 }
