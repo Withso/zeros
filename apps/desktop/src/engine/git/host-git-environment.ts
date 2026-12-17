@@ -101,8 +101,11 @@ export function withHostGitEnvironment(env: NodeJS.ProcessEnv, explicit: Explici
   if (!hostGit) return env;
   const kept: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
-    if (key.startsWith("GIT_") && !HOST_GIT_KEEP.has(key)) continue;
-    kept[key] = value;
+    // Windows environment names are case-insensitive, while spread copies
+    // are ordinary JS objects. Drop mixed-case aliases before overriding.
+    const name = process.platform === "win32" ? key.toUpperCase() : key;
+    if (name.startsWith("GIT_") && (!HOST_GIT_KEEP.has(name) || name !== key)) continue;
+    kept[name] = value;
   }
   return {
     ...kept,

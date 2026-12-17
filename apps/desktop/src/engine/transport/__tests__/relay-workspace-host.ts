@@ -1,0 +1,71 @@
+// Disposable offline engine for the native host journey. Only the inherited
+// control channel can approve a comparison code. No provider login is used.
+import { type KeyObject, randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { execFileSync } from "node:child_process";
+import { hostServeSteps, serveHost } from "../../host/serve";
+import { createPrivateWindowsProfile } from "../../host/windows-profile";
+import { RelayChildLink } from "../relay-child";
+import { RelayIngress } from "../relay-ingress";
+
+type Setup = { folder: string; token: string; roomId: string; roomKey: string };
+async function start({ folder, token, roomId, roomKey }: Setup) {
+  const root = join(folder, "host");
+  if (process.platform === "win32") createPrivateWindowsProfile(root);
+  else mkdirSync(root, { mode: 0o700 });
+  const repo = join(folder, "web");
+  mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync("git", args, {
+    cwd: repo, stdio: "ignore",
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+  });
+  git("init", "-b", "main");
+  writeFileSync(join(repo, "README.md"), "fixture\n");
+  git("add", "README.md");
+  git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture");
+  const link = new RelayChildLink(process);
+  let ingress!: RelayIngress;
+  let key: KeyObject | null = null;
+  const service = await serveHost(hostServeSteps({
+    root, diagnostic: diagnostic => process.send!({ diagnostic }),
+    deviceAdmission: (_, db) => ({
+      store: { kind: "fixture-file", load: () => key, create: k => {
+        if (!k || key) throw new Error("unexpected device creation");
+        return key = k;
+      } },
+      relay: controllers => ingress = new RelayIngress({
+        link, enabled: true, environment: "staging", token, roomId, roomKey, db, controllers, invitationKey: randomBytes(32),
+      }),
+    }),
+  }));
+  if (service.services.transport.socketPath !== null) throw new Error("unexpected controller socket");
+  service.services.repositories.approve("web", repo);
+  process.once("disconnect", () => { void service.stop(); });
+  process.on("message", async (msg: { action?: string; code?: string; controllerKey?: string }) => {
+    if (msg.action === "invite") {
+      const invitation = await ingress.authority.invite(await ingress.publish());
+      process.send!({ invitation });
+    } else if (msg.action === "approve") {
+      for (let i = 0; i < 250; i++) {
+        const offer = ingress.authority.review();
+        if (offer?.state === "connected" && offer.confirmed && offer.controllerKey === msg.controllerKey && msg.code) {
+          ingress.authority.approve(offer.pairingId, msg.code, {
+            repositories: { web: ["read", "run-agent", "edit", "create-workspace"] },
+          });
+          return;
+        }
+        await delay(20);
+      }
+      throw new Error("pairing confirmation missing");
+    } else if (msg.action === "verify") {
+      const count = (table: string) => service.profile.hostDb.prepare(table).pluck().get();
+      process.send!({ receipts: count("SELECT count(*) FROM remote_receipts WHERE state = 'succeeded'"),
+        completions: count("SELECT count(*) FROM host_transcript WHERE kind = 'done'") });
+    }
+  });
+  process.send!({ ready: true });
+}
+
+process.once("message", (input: Setup) => { void start(input); });
