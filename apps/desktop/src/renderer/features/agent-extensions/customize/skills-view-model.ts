@@ -142,7 +142,8 @@ export interface SkillFact {
 export function skillMetadata(row: SkillRow): SkillFact[] {
   const path = row.entry.sourcePath;
   return [
-    ...(row.readOnly ? [{ label: "Source", value: row.source }] : []),
+    // Another tool's skill was found there (Cust-Skills-More #2).
+    ...(row.readOnly ? [{ label: "Source", value: row.group === "other" && row.tool ? `Found in ${row.tool}` : row.source }] : []),
     { label: "Stored at", value: row.group === "builtin" ? "Inside the app" : homeRelative(path), mono: true, title: path },
     { label: "Identifier", value: row.group === "mine" || row.group === "repo" ? `zeros:${row.entry.id}` : row.entry.name, mono: true },
   ];
