@@ -3,6 +3,7 @@ import type pg from "pg";
 import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
 import { securityStreamAuthoritySql } from "../security-events.js";
+import { secretForms } from "../secret-forms.js";
 import { sql } from "../sql-fragment.js";
 import { withSystemTx } from "../db.js";
 import { memberNotOnHoldSql } from "../organization-seats.js";
@@ -116,7 +117,7 @@ export async function approveRemoteAgentLogin(deps: Dependencies, owner: Owner, 
         const reply = await deps.run({ material, model: t.model, prompt: t.prompt, signal: stop });
         if (stop.aborted || !await check(selected.payer) || !live() || stop.aborted) return { ok: false };
         const answer = text.parse(reply);
-        if (answer.includes(secret)) return { ok: false };
+        if (secretForms(secret).some(form => answer.includes(form))) return { ok: false };
         return { ok: true, text: answer };
       } catch {
         return { ok: false };

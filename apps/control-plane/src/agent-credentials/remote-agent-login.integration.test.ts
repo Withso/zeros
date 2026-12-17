@@ -30,7 +30,7 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     const owner = { id: userId, accountRevision, identity: { provider: "workos", subject: "workos|" + userId }, authentication: { sessionId, tokenExpiresAt: Math.floor(now / 1000) + 3600 } };
     const service = new DatabaseCloudAgentCredentialService(pool, keys);
     const credentialId = randomUUID();
-    const apiKey = randomBytes(24).toString("hex");
+    const apiKey = randomBytes(24).toString("hex") + "+/~=";
     const material = { kind: provider + "-api-key", apiKey };
     const model = { claude: "claude-haiku-4-5", cursor: "default", codex: "gpt-6-luna" }[provider];
     const input = { ownerUserId: userId, organizationId, credentialId, displayName: "Synthetic", material };
@@ -189,6 +189,20 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
       expect((await grant.execute(w.request(grant.id))).ok).toBe(false);
       expect(w.run).not.toHaveBeenCalled();
     });
+
+  it("refuses encoded copies of the selected credential in otherwise successful replies", async () => {
+    const w = await setup();
+    const grant = (await w.approve())!;
+    const value = w.material.apiKey;
+    const standard = Buffer.from(value).toString("base64");
+    const forms = [standard, standard.replace(/=+$/, ""), Buffer.from(value).toString("base64url"), encodeURIComponent(value)];
+    expect(new Set(forms).size).toBe(4);
+    for (const form of forms) {
+      w.run.mockResolvedValueOnce("prefix " + form + " suffix");
+      expect((await grant.execute(w.request(grant.id))).ok).toBe(false);
+    }
+    expect(w.run).toHaveBeenCalledTimes(forms.length);
+  });
 
   it("withholds an answer after revocation and never retries or leaks a provider error", async () => {
     const w = await setup();
