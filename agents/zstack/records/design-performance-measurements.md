@@ -348,3 +348,37 @@ sanitized HTML and 999 stylesheet cache hits on both. Keep aggregate process
 RSS, renderer working set and macOS footprint separate. Record the actual
 active tab with the time series before attributing background CPU to a hidden
 canvas.
+
+## Cloud canvas verification, December 2026
+
+Count catalog requests, picture requests, revision-only replies and Chromium
+captures separately. On a 1,000-frame page, verify that fit-all asks for at
+most 16 pictures and that hover and drag add no requests during movement.
+A Linux loopback run of the read-only canvas opened with six visible frames.
+Refresh returned six revision-only replies without recapturing. A request
+count alone would have missed that saving. Check tab reactivation with a
+freshly allocated but equivalent catalog, as object identity alone can
+restart the first capture. Measure the Mac and Boat separately before making
+any end-to-end latency or CPU claim.
+
+For dense pan, start with every frame, border and label inside the viewport.
+Use a 1,050 × 800 browser window at 1× density. Send one wheel delta per
+animation frame for 60 steps, then reverse for 60. Measure animation frame
+intervals separately from time inside the paint callback. In a Linux Chromium
+loopback run with other tests running, the 95th percentile interval was
+33.4 ms with a redraw on each step and 16.7 ms when moving the painted
+overview. Both runs made zero picture requests during movement. Fit-all
+includes outlines for uncaptured frames. Repeat with a clipped edge and
+check newly exposed content, where the canvas must redraw. This is a
+single comparison under load, not a native performance threshold.
+
+## Cloud thumbnail sheets
+
+For a sheet-capable worker, count distinct frame positions drawn after
+Fit All, including the last selected frame. The 16-frame cap above still
+applies to older workers. A sweep can return every requested picture and
+still leave gaps if retained detail pictures displace visible thumbnails.
+Visit distant frames at high zoom before fitting the page to exercise
+this case. Keep the 48 MiB decoded budget and check that a second visit
+can reuse verified sheets after selection changes their request order.
+The scene picture and worker preview tests cover these cases.

@@ -327,7 +327,7 @@ export class CloudWorker {
           if (secondary) await runtime?.refresh?.touch();
           else await this.touchCheckout();
         }
-        if (frame.op === "design.preview.catalog" || frame.op === "design.preview.render")
+        if (frame.op === "design.preview.catalog" || frame.op === "design.preview.render" || frame.op === "design.preview.sheet")
           return await this.previews.run(service.files, frame, live, signal);
         return await this.designSources.run(designFiles(service, live), frame, live);
       } finally {

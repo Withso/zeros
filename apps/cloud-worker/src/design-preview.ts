@@ -9,12 +9,16 @@ import { designStyleSourcePathError } from "@zeros/design-runtime/style-source-p
 import { DESIGN_ASSET_MIME_TYPES, DESIGN_FONT_MIME_TYPES, MAX_ASSET_BYTES } from "@zeros/design-runtime/assets";
 import { MAX_DESIGN_TEXT_BYTES } from "@zeros/design-runtime/render-budget";
 import { DesignSourceConflict } from "@zeros/design-runtime/source-store";
-import { DESIGN_LIMITS, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewRequest } from "@zeros/protocol/cloud-design";
+import { layoutDesignCaptureSheets, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
+import type { DesignBatchCaptureRequest } from "@zeros/protocol/design-capture";
+import { DESIGN_LIMITS, type DesignPreviewSheet, type DesignSheetTarget, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewRequest } from "@zeros/protocol/cloud-design";
 import { sanitizeDesignDirectoryName } from "@zeros/protocol/design-path";
 import type { FileService } from "./workspace/files";
 
+export type SheetItem = DesignBatchCaptureRequest["items"][number];
 export interface PreviewHost {
-  capture(html: string, viewport: { width: number; height: number }, signal: AbortSignal): Promise<Buffer>;
+  captureSheet?(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal): Promise<Buffer>;
+  capture(html: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension?: number): Promise<Buffer>;
   dispose(): Promise<void>;
 }
 
@@ -27,7 +31,7 @@ async function registration(files: FileService, directory: string) {
   return { directoryId: manifest.id, revision: digest(canvas), canvas };
 }
 
-async function catalog(files: FileService, check: () => void): Promise<DesignPreviewCatalog> {
+async function catalog(files: FileService, check: () => void, includePlacement: boolean): Promise<DesignPreviewCatalog> {
   const directories: DesignPreviewCatalog["directories"] = [];
   let bytes = 0;
   for (const directory of await files.designDirectories()) {
@@ -35,7 +39,7 @@ async function catalog(files: FileService, check: () => void): Promise<DesignPre
     if (sanitizeDesignDirectoryName(directory) !== directory || directory.includes(":") || directory.length > 512) continue;
     try {
       const { canvas, ...identity } = await registration(files, directory);
-      const { pages } = previewScene(canvas);
+      const { pages } = previewScene(canvas, includePlacement);
       const entry = { directory, ...identity, pages };
       bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
       directories.push(entry);
@@ -95,80 +99,171 @@ function snapshot(files: FileService, directory: string, check: () => void) {
   };
 }
 
+function prepareFrames(files: FileService, canvas: string, target: {
+  workspaceId: string; repository: string;
+  directory: string; directoryId: string; revision: string; maxDimension?: number;
+}, check: () => void) {
+  const { workspaceId, repository, directory, directoryId, revision, maxDimension } = target;
+  const { components, pages } = previewScene(canvas);
+  const frames = new Map(pages.flatMap(page => page.frames).map(frame => [frame.id, frame]));
+  const registry = designComponentRegistry({ frame_info: components }).files;
+  const inputs = snapshot(files, directory, check);
+  const repo = snapshot(files, "", check);
+  const prepare = async (frameId: string) => {
+    check();
+    const file = registeredFrameSource(canvas, frameId);
+    const frame = frames.get(frameId)!;
+    const viewport = { width: Math.round(frame.width), height: Math.round(frame.height) };
+    if (viewport.width * viewport.height > 16_777_216) throw new Error("Frame too large.");
+    const source = await inputs.readText(file);
+    if (source === null) throw new Error("Frame missing.");
+    const styles = previewStyles(canvas, frameId);
+    const { createSnapshotRuntime } = await import("@zeros/design-runtime/snapshot-runtime");
+    const runtime = createSnapshotRuntime({
+      ...inputs, registry,
+      async frameStyleSources(_root, _canvas, _file, options) {
+        const sheets = [];
+        let bytes = 0;
+        const read = (path: string) => designStyleSourcePathError(path) ? Promise.resolve(null) : repo.readText(path);
+        for (const { id, kind, path } of styles) {
+          // Never invoke a repository build command or load a checkout plugin.
+          if (kind !== "css" && kind !== "tailwind") continue;
+          const content = await read(path);
+          if (!content) continue;
+          let css = content;
+          if (kind === "tailwind") {
+            const { compileDesignTailwind, designTailwindCandidates } = await import("@zeros/design-runtime/style-tailwind");
+            const compiler = await compileDesignTailwind({ file: path, content }, read);
+            css = compiler.build(designTailwindCandidates(options.html, options.stylesheetVariables));
+          }
+          bytes += Buffer.byteLength(css);
+          if (bytes > MAX_DESIGN_TEXT_BYTES) throw new Error("Design styles too large.");
+          sheets.push({ id, css, revision: digest(css) });
+        }
+        return sheets;
+      },
+    });
+    const { sanitized, surfaceCost } = await runtime.prepare(file, source, viewport);
+    check();
+    if (!surfaceCost || surfaceCost.imageBytes > 64 * 1024 * 1024 || surfaceCost.nodes > 50_000) throw new Error("Frame exceeds preview budget.");
+    const version = digest(JSON.stringify([workspaceId, repository, directory, directoryId, revision, frameId, viewport, ...(maxDimension ? [maxDimension] : [])]) + sanitized);
+    return { viewport, sanitized, surfaceCost, version };
+  };
+  return { prepare, inputs, repo };
+}
+
+async function renderSheet(host: PreviewHost, prepare: ReturnType<typeof prepareFrames>["prepare"],
+  target: DesignSheetTarget, check: () => void, signal: AbortSignal): Promise<DesignPreviewSheet> {
+  if (!host.captureSheet) throw new Error("Sheet capture unavailable.");
+  const items = new Map<string, SheetItem>();
+  const tiles: DesignPreviewSheet["tiles"] = [];
+  let nodes = 0, images = 0, bytes = 0, area = 0, processed = 0;
+  for (const { frameId, knownRevision } of target.items) {
+    const frame = await prepare(frameId).catch(() => { check(); return null; });
+    if (!frame) {
+      // A missing or unsafe frame must not suppress its neighbours.
+      processed++;
+      continue;
+    }
+    const { viewport, sanitized, surfaceCost, version } = frame;
+    if (version !== knownRevision) {
+      nodes += surfaceCost.nodes;
+      images += surfaceCost.imageBytes;
+      bytes += Buffer.byteLength(sanitized);
+      area += viewport.width * viewport.height;
+      if (nodes > 50_000 || images > 64 * 1024 * 1024 || bytes > 16 * 1024 * 1024 || area > 64 * 1024 * 1024) {
+        if (!processed) processed++;
+        break;
+      }
+      items.set(frameId, { id: frameId, html: sanitized, viewport, maxDimension: target.maxDimension });
+    }
+    tiles.push({ frameId, revision: version });
+    processed++;
+  }
+  if (!items.size) return { tiles, processed };
+  // A photographic sheet can exceed the wire budget. Keep the original
+  // raster scale and let the caller resume at the first unserved frame.
+  while (items.size) {
+    const [layout, extra] = layoutDesignCaptureSheets([...items.values()]);
+    if (!layout || extra || layout.width * layout.height > 2_000_000) throw new Error("Sheet too large.");
+    check();
+    const sheet = (await host.captureSheet(layout, items, signal)).toString("base64");
+    check();
+    if (sheet.length <= DESIGN_LIMITS.pngChars) {
+      for (const { id, x, y, width, height } of layout.cells)
+        tiles.find(tile => tile.frameId === id)!.crop = { x, y, width, height };
+      return { tiles, sheet, processed };
+    }
+    if (items.size === 1) break;
+    const drop = layout.cells[Math.ceil(items.size / 2)]!.id;
+    processed = target.items.findIndex(item => item.frameId === drop);
+    for (const tile of tiles.splice(tiles.findIndex(tile => tile.frameId === drop))) items.delete(tile.frameId);
+  }
+  throw new Error("Sheet exceeds transfer budget.");
+}
+
+type CachedPreview = {
+  png: string;
+  design: PreviewDependencies;
+  repository: PreviewDependencies;
+} & ({ revision: string } | { tiles: DesignPreviewSheet["tiles"] });
+
 /** One preparation/capture at a time across all direct sockets. Queue entries hold
  * only request metadata. No leases, files or browser work survive cancellation. */
 export class DesignPreviews {
   private tail = Promise.resolve();
   private pending = 0;
   private readonly stop = new AbortController();
-  private readonly pictures = new DesignPictureCache<DesignPreviewImage & {
-    design: PreviewDependencies; repository: PreviewDependencies;
-  }>();
+  private readonly pictures = new DesignPictureCache<CachedPreview>(8 * 1024 * 1024, 64);
 
   constructor(private readonly host: PreviewHost) {}
 
   async run(files: FileService, request: DesignPreviewRequest, live: () => boolean, signal: AbortSignal):
-    Promise<DesignPreviewCatalog | DesignPreviewImage | { revision: string; unchanged: true }> {
+    Promise<DesignPreviewCatalog | DesignPreviewSheet | DesignPreviewImage | { revision: string; unchanged: true }> {
     if (this.pending >= DESIGN_LIMITS.pending) throw new Error("Design busy.");
     this.pending++;
     const deadline = AbortSignal.any([signal, this.stop.signal, AbortSignal.timeout(DESIGN_LIMITS.timeoutMs - 1000)]);
     const check = () => { deadline.throwIfAborted(); if (!live()) throw new Error("Design session ended."); };
     const next = this.tail.then(async () => {
       check();
-      if (request.op === "design.preview.catalog") return catalog(files, check);
-      const { directory, directoryId, frameId, revision } = request.params;
+      if (request.op === "design.preview.catalog") {
+        const result = await catalog(files, check, request.params.canvas === true);
+        if (request.params.sheets && this.host.captureSheet) result.sheets = true;
+        return result;
+      }
+      const { directory, directoryId, revision } = request.params;
       const identity = await registration(files, directory);
       if (identity.directoryId !== directoryId || identity.revision !== revision) throw new DesignSourceConflict();
-      const { workspaceId, repository, knownRevision } = request.params;
-      const key = JSON.stringify([workspaceId, repository, directory, directoryId, revision, frameId]);
+      const { workspaceId, repository, maxDimension } = request.params;
+      const ids = request.op === "design.preview.sheet" ? request.params.items.map(item => item.frameId).sort() : request.params.frameId;
+      const key = JSON.stringify([workspaceId, repository, directory, directoryId, revision, ids, maxDimension]);
       const cached = this.pictures.get(key);
       if (cached && await cached.design.matches(snapshot(files, directory, check).read) &&
           await cached.repository.matches(snapshot(files, "", check).read)) {
         check();
-        return knownRevision === cached.revision ? { revision: cached.revision, unchanged: true as const }
-          : { revision: cached.revision, png: cached.png };
+        if ("tiles" in cached && request.op === "design.preview.sheet") {
+          // Priority changes can reorder a batch. Tile coordinates and revisions follow the frame ID.
+          const known = new Map(request.params.items.map(item => [item.frameId, item.knownRevision]));
+          if (cached.tiles.every(tile => tile.revision === known.get(tile.frameId)))
+            return { tiles: cached.tiles.map(({ frameId, revision }) => ({ frameId, revision })) };
+          return { tiles: cached.tiles, sheet: cached.png, processed: cached.tiles.length };
+        }
+        if ("revision" in cached && request.op === "design.preview.render")
+          return request.params.knownRevision === cached.revision ? { revision: cached.revision, unchanged: true as const }
+            : { revision: cached.revision, png: cached.png };
       }
-      const file = registeredFrameSource(identity.canvas, frameId);
-      const { components, pages } = previewScene(identity.canvas);
-      const frame = pages.flatMap(page => page.frames).find(item => item.id === frameId)!;
-      const viewport = { width: Math.round(frame.width), height: Math.round(frame.height) };
-      if (viewport.width * viewport.height > 16_777_216) throw new Error("Frame too large.");
-      const inputs = snapshot(files, directory, check);
-      const repo = snapshot(files, "", check);
-      const source = await inputs.readText(file);
-      if (source === null) throw new Error("Frame missing.");
-      const styles = previewStyles(identity.canvas, frameId);
-      const { createSnapshotRuntime } = await import("@zeros/design-runtime/snapshot-runtime");
-      const runtime = createSnapshotRuntime({
-        ...inputs, registry: designComponentRegistry({ frame_info: components }).files,
-        async frameStyleSources(_root, _canvas, _file, options) {
-          const sheets = [];
-          let bytes = 0;
-          const read = (path: string) => designStyleSourcePathError(path) ? Promise.resolve(null) : repo.readText(path);
-          for (const { id, kind, path } of styles) {
-            // Never invoke a repository build command or load a checkout plugin.
-            if (kind !== "css" && kind !== "tailwind") continue;
-            const content = await read(path);
-            if (!content) continue;
-            let css = content;
-            if (kind === "tailwind") {
-              const { compileDesignTailwind, designTailwindCandidates } = await import("@zeros/design-runtime/style-tailwind");
-              const compiler = await compileDesignTailwind({ file: path, content }, read);
-              css = compiler.build(designTailwindCandidates(options.html, options.stylesheetVariables));
-            }
-            bytes += Buffer.byteLength(css);
-            if (bytes > MAX_DESIGN_TEXT_BYTES) throw new Error("Design styles too large.");
-            sheets.push({ id, css, revision: digest(css) });
-          }
-          return sheets;
-        },
-      });
-      const { sanitized, surfaceCost } = await runtime.prepare(file, source, viewport);
-      check();
-      if (!surfaceCost || surfaceCost.imageBytes > 64 * 1024 * 1024 || surfaceCost.nodes > 50_000) throw new Error("Frame exceeds preview budget.");
-      const version = digest(JSON.stringify([workspaceId, repository, directory, directoryId, revision, frameId, viewport]) + sanitized);
+      const { prepare, inputs, repo } = prepareFrames(files, identity.canvas, request.params, check);
+      if (request.op === "design.preview.sheet") {
+        const result = await renderSheet(this.host, prepare, request.params, check, deadline);
+        if (result.sheet && result.tiles.length === request.params.items.length && result.tiles.every(tile => tile.crop))
+          this.pictures.put(key, { tiles: result.tiles, png: result.sheet, design: inputs.dependencies, repository: repo.dependencies },
+            inputs.dependencies.metadataBytes + repo.dependencies.metadataBytes + 2 * JSON.stringify(result.tiles).length);
+        return result;
+      }
+      const { frameId, knownRevision } = request.params;
+      const { sanitized, viewport, version } = await prepare(frameId);
       if (knownRevision === version) return { revision: version, unchanged: true as const };
-      const png = cached?.revision === version ? cached.png : (await this.host.capture(sanitized, viewport, deadline)).toString("base64");
+      const png = cached && "revision" in cached && cached.revision === version ? cached.png : (await this.host.capture(sanitized, viewport, deadline, maxDimension)).toString("base64");
       check();
       if (png.length > DESIGN_LIMITS.pngChars) throw new Error("Preview exceeds transfer budget.");
       this.pictures.put(key, { revision: version, png, design: inputs.dependencies, repository: repo.dependencies },

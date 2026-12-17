@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DesignReplySchema } from "@zeros/protocol/cloud-design";
+import { DesignReplySchema, DesignRequestSchema } from "@zeros/protocol/cloud-design";
 import { ChromiumPreview } from "../design-chromium";
 import { DesignPreviews } from "../design-preview";
 import { FileService } from "../workspace/files";
@@ -15,7 +15,7 @@ const params = { workspaceId, repository };
 const base = { type: "WORKSPACE_REQUEST", id: randomUUID() } as const;
 const catalog = { ...base, op: "design.preview.catalog", params } as const;
 const png = Buffer.from("89504e470d0a1a0a", "hex");
-const capture = vi.fn(async (_html: string, _viewport: { width: number; height: number }, _signal: AbortSignal) => png);
+const capture = vi.fn(async (_html: string, _viewport: { width: number; height: number }, _signal: AbortSignal, _maxDimension?: number) => png);
 let root: string, directory: string, files: FileService, previews: DesignPreviews;
 const live = () => true;
 const signal = new AbortController().signal;
@@ -116,6 +116,11 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("renders a bounded PNG 
   const bytes = Buffer.from(result.png, "base64");
   expect(bytes.subarray(0, 8)).toEqual(png);
   expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([240, 180]);
+  const a = await renderRequest();
+  const mini = await previews.run(files, { ...a, params: { ...a.params, maxDimension: 64 } }, live, signal);
+  if (!("png" in mini)) throw new Error("Missing miniature");
+  const thumbnail = Buffer.from(mini.png, "base64");
+  expect([thumbnail.readUInt32BE(16), thumbnail.readUInt32BE(20)]).toEqual([64, 48]);
   bytes.writeUInt32BE(100_000, 16);
   expect(DesignReplySchema.safeParse({ type: "WORKSPACE_RESPONSE", requestId: base.id,
     result: { ...result, png: bytes.toString("base64") } }).success).toBe(false);
@@ -152,4 +157,97 @@ it("rechecks absent dependencies and never reuses a frame after replacement with
   await previews.run(files, a, live, signal);
   expect(capture.mock.calls.at(-1)![0]).not.toContain("magenta");
   expect(capture).toHaveBeenCalledTimes(3);
+});
+
+it("negotiates canvas geometry and keeps preview sizes independent", async () => {
+  const legacy = await previews.run(files, catalog, live, signal);
+  const result = await previews.run(files, { ...catalog, params: { ...params, canvas: true } }, live, signal);
+  if (!("directories" in result && "directories" in legacy)) throw new Error("Missing catalog");
+  const first = result.directories[0]!.pages[0]!.frames[0]!;
+  expect(first.placement).toEqual({ x: 0, y: 0, z: 0 });
+  expect(legacy.directories[0]!.pages[0]!.frames[0]).not.toHaveProperty("placement");
+  DesignReplySchema.parse({ type: "WORKSPACE_RESPONSE", requestId: base.id, result });
+  const request = await renderRequest();
+  const detail = await previews.run(files, request, live, signal);
+  if (!("png" in detail)) throw new Error("Missing image");
+  const small = { ...request, params: { ...request.params, maxDimension: 128 as const, knownRevision: detail.revision } };
+  const image = await previews.run(files, small, live, signal);
+  expect(image).toHaveProperty("png");
+  expect(capture.mock.calls.at(-1)?.[3]).toBe(128);
+  await previews.run(files, request, live, signal);
+  expect(capture).toHaveBeenCalledTimes(2);
+});
+
+async function sheetRequest() {
+  const { directory, directoryId, revision } = (await renderRequest()).params;
+  return { ...base, op: "design.preview.sheet" as const, params: { ...params, directory, directoryId, revision,
+    maxDimension: 64 as const, items: [{ frameId: "a" }, { frameId: "card" }] } };
+}
+
+it("bounds sheets and forbids duplicate ids or oversized tiers", async () => {
+  const sheet = await sheetRequest();
+  expect(DesignRequestSchema.safeParse(sheet).success).toBe(true);
+  for (const change of [{ maxDimension: 1280 }, { items: [] }, { items: [sheet.params.items[0], sheet.params.items[0]] },
+    { items: Array.from({ length: 25 }, (_, n) => ({ frameId: "f" + n })) }]) {
+    expect(DesignRequestSchema.safeParse({ ...sheet, params: { ...sheet.params, ...change } }).success).toBe(false);
+  }
+});
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("captures two real cells and rechecks dependencies before reusing either", async () => {
+  previews = new DesignPreviews(new ChromiumPreview());
+  const sheet = await sheetRequest();
+  const first = await previews.run(files, sheet, live, signal);
+  if (!("tiles" in first) || !first.sheet) throw new Error("Missing sheet");
+  DesignReplySchema.parse({ type: "WORKSPACE_RESPONSE", requestId: base.id, result: first });
+  expect(first.tiles).toMatchObject([
+    { frameId: "a", crop: { x: 0, y: 0, width: 64, height: 48 } },
+    { frameId: "card", crop: { x: 64, y: 0, width: 64, height: 38 } },
+  ]);
+  const bytes = Buffer.from(first.sheet, "base64");
+  expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([128, 48]);
+  const items = first.tiles.map(({ frameId, revision }) => ({ frameId, knownRevision: revision }));
+  const refresh = { ...sheet, params: { ...sheet.params, items } };
+  const warm = await previews.run(files, refresh, live, signal);
+  expect(warm).not.toHaveProperty("sheet");
+  await writeFile(join(directory, "tokens.css"), "body{background:hotpink}");
+  const changed = await previews.run(files, refresh, live, signal);
+  if (!("tiles" in changed)) throw new Error("Missing tiles");
+  expect(changed.tiles[0]!.revision).not.toBe(first.tiles[0]!.revision);
+  expect(changed.tiles[1]!).not.toHaveProperty("crop");
+  expect(changed.tiles[1]!.revision).toBe(first.tiles[1]!.revision);
+  await expect(previews.run(files, { ...sheet, params: { ...sheet.params, revision: "0".repeat(64) } }, live, signal)).rejects.toThrow();
+}, 30_000);
+
+it("reuses a complete sheet only after verifying every source, including shared inputs", async () => {
+  const captureSheet = vi.fn().mockResolvedValue(png);
+  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} });
+  const sheet = await sheetRequest();
+  const first = await previews.run(files, sheet, live, signal);
+  expect(await previews.run(files, sheet, live, signal)).toEqual(first);
+  await previews.run(files, { ...sheet, params: { ...sheet.params, items: [...sheet.params.items].reverse() } }, live, signal);
+  expect(captureSheet).toHaveBeenCalledOnce();
+  await writeFile(join(directory, "pages/card.html"), "<html><body>updated</body></html>");
+  await previews.run(files, sheet, live, signal);
+  expect(captureSheet).toHaveBeenCalledTimes(2);
+  await writeFile(join(root, "theme.css"), "body{color:green}");
+  await previews.run(files, sheet, live, signal);
+  expect(captureSheet).toHaveBeenCalledTimes(3);
+});
+
+it("keeps valid neighbours when a sheet includes a missing source", async () => {
+  const captureSheet = vi.fn().mockResolvedValue(png);
+  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} });
+  const sheet = await sheetRequest();
+  await rm(join(directory, "pages/main.html"));
+  const result = await previews.run(files, sheet, live, signal);
+  expect(result).toMatchObject({ tiles: [{ frameId: "card" }] });
+  expect(captureSheet).toHaveBeenCalledOnce();
+});
+
+it("returns a valid prefix when a combined PNG cannot fit the socket", async () => {
+  const captureSheet = vi.fn().mockResolvedValueOnce(Buffer.alloc(1_500_000)).mockResolvedValueOnce(png);
+  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} });
+  const result = await previews.run(files, await sheetRequest(), live, signal);
+  expect(result).toMatchObject({ processed: 1, tiles: [{ frameId: "a" }], sheet: png.toString("base64") });
+  expect(captureSheet).toHaveBeenCalledTimes(2);
 });

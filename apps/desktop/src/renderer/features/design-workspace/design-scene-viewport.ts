@@ -1,0 +1,313 @@
+import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
+import { designWheelDeltaPixels, designWheelZoomFactor, fitDesignRects, zoomDesignViewportAtPoint,
+  type DesignCanvasRect, type DesignViewport } from "./design-canvas-math";
+import { DesignScene, scenePoint, type SceneFrame } from "./design-scene";
+import { DesignScenePictures, type ScenePictureReader, type SceneSheetReader } from "./design-scene-pictures";
+import type { DesignCanvasZoomActions } from "./design-workspace-types";
+
+const CAMERA_REST_MS = 150;
+const DENSE_PAGE_THRESHOLD = 64;
+const MAX_CANVAS_PIXELS = 4_000_000;
+type Point = { x: number; y: number };
+type Tool = "select" | "hand";
+type Drag = { id: number; start: Point; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
+
+export interface SceneView {
+  camera?: DesignViewport;
+  selection: string[];
+  tool: Tool;
+}
+
+export interface SceneStatus {
+  zoom: number;
+  selection: readonly string[];
+  busy: boolean;
+  failed: boolean;
+  tool: Tool;
+}
+
+function rectangle(a: Point, b: Point) {
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };
+}
+
+export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene, state: SceneView,
+  read: ScenePictureReader, publish: (status: SceneStatus) => void, readSheet?: SceneSheetReader) {
+  const context = canvas.getContext("2d");
+  const events = new AbortController();
+  const options = { signal: events.signal };
+  const size = { width: 0, height: 0 };
+  let ratio = 1;
+  let animation: number | undefined, rest: ReturnType<typeof setTimeout> | undefined;
+  let marquee: DesignCanvasRect | undefined, drag: Drag | undefined;
+  let space = false, generation = 0;
+  let hovered: SceneFrame | undefined;
+  let previous: SceneStatus | undefined;
+  let overview: DesignViewport | undefined;
+  const pictures = new DesignScenePictures(read, requestPaint, readSheet);
+  const colors = () => {
+    const style = getComputedStyle(canvas);
+    const color = (token: string) => style.getPropertyValue(token).trim();
+    return { text: color("--fg2"), selection: color("--design-selection-stroke"), placeholder: color("--bg3"),
+      background: color("--bg1"), border: color("--border3"), error: color("--red-text"), font: style.fontFamily };
+  };
+  let palette = colors();
+
+  function paint() {
+    animation = undefined;
+    const view = state.camera;
+    if (!view || !context) return;
+    const { zoom, panX, panY } = view;
+    // The complete page already fits in this backing store. Move only the
+    // painted content, leaving the event target fixed. Never slide clipped
+    // frames, a hover label or a marquee into the viewport.
+    if (overview?.zoom === zoom && (rest !== undefined || drag?.pan) && !hovered && !marquee) {
+      canvas.style.objectPosition = `${panX - overview.panX}px ${panY - overview.panY}px`;
+      return;
+    }
+    if (canvas.style.objectPosition) canvas.style.objectPosition = "";
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, size.width, size.height);
+    const frames = scene.visible(view, size);
+    const selection = new Set(state.selection);
+    const dense = frames.length > DENSE_PAGE_THRESHOLD;
+    let complete = dense && !hovered && !marquee && frames.length === scene.frames.length;
+    let failed = false;
+    context.font = '12px ' + palette.font;
+    for (const frame of frames) {
+      const x = panX + frame.x * zoom, y = panY + frame.y * zoom;
+      const width = frame.width * zoom, height = frame.height * zoom;
+      if (complete && (x < 2 || y < 24 || x + width > size.width - 2 || y + height > size.height - 2)) complete = false;
+      const bitmap = pictures.get(frame.file);
+      const error = pictures.error(frame.file);
+      failed ||= error;
+      const selected = selection.has(frame.file);
+      if (bitmap) context.drawImage(bitmap, x, y, width, height);
+      else {
+        context.fillStyle = palette.placeholder;
+        context.fillRect(x, y, width, height);
+      }
+      context.strokeStyle = selected || frame === hovered ? palette.selection : error ? palette.error : palette.border;
+      context.lineWidth = selected ? 2 : 1;
+      context.strokeRect(x, y, width, height);
+      if (width >= (dense ? 128 : 32)) {
+        context.fillStyle = selected ? palette.selection : palette.text;
+        context.fillText(frame.title || frame.file, x, y - 7, width);
+      }
+    }
+    overview = complete ? { ...view } : undefined;
+    if (hovered) {
+      // At overview scale a label inside each frame would be illegible.
+      const title = hovered.title || hovered.file;
+      const width = Math.min(size.width - 16, context.measureText(title).width + 16);
+      const x = Math.max(8, Math.min(panX + hovered.x * zoom, size.width - width - 8));
+      const y = Math.max(8, panY + hovered.y * zoom - 30);
+      context.fillStyle = palette.background;
+      context.fillRect(x, y, width, 24);
+      context.strokeStyle = palette.border;
+      context.lineWidth = 1;
+      context.strokeRect(x, y, width, 24);
+      context.fillStyle = palette.text;
+      context.fillText(title, x + 8, y + 16, width - 16);
+    }
+    if (marquee) {
+      const { x, y, width, height } = marquee;
+      context.fillStyle = context.strokeStyle = palette.selection;
+      context.globalAlpha = 0.12;
+      context.fillRect(x, y, width, height);
+      context.globalAlpha = 1;
+      context.lineWidth = 1;
+      context.strokeRect(x, y, width, height);
+    }
+    report(zoom, failed);
+  }
+
+  function report(zoom: number, failed: boolean) {
+    if (drag || rest !== undefined) return;
+    const { selection: files, tool } = state;
+    if (previous?.zoom === zoom && previous.selection === files && previous.tool === tool &&
+        previous.busy === pictures.busy && previous.failed === failed) return;
+    previous = { zoom, selection: files, busy: pictures.busy, failed, tool };
+    publish(previous);
+  }
+
+  function requestPaint() {
+    if (animation === undefined && !events.signal.aborted) animation = requestAnimationFrame(paint);
+  }
+
+  function settle() {
+    if (rest !== undefined) clearTimeout(rest);
+    rest = undefined;
+    if (!drag && state.camera && size.width && size.height) {
+      pictures.demand(scene.demand(state.camera, size, state.selection, ratio, !!readSheet), generation);
+      // Keep the busy region continuous across the catalog → pixels handoff.
+      if (pictures.busy) report(state.camera.zoom, previous?.failed ?? false);
+    }
+    requestPaint();
+  }
+
+  function move(view: DesignViewport) {
+    hovered = undefined;
+    state.camera = view;
+    if (rest === undefined) pictures.pause();
+    clearTimeout(rest);
+    rest = setTimeout(settle, CAMERA_REST_MS);
+    requestPaint();
+  }
+
+  function fit(frames: readonly SceneFrame[]) {
+    const next = fitDesignRects(frames, size, 40, { top: 12, bottom: 40, left: 0, right: 0 });
+    if (next) { hovered = undefined; state.camera = next; settle(); }
+  }
+  function zoomTo(zoom: number) {
+    if (state.camera) move(zoomDesignViewportAtPoint(state.camera, zoom, { x: size.width / 2, y: size.height / 2 }));
+  }
+  const actions: DesignCanvasZoomActions = {
+    zoomTo, zoomIn: () => zoomTo((state.camera?.zoom ?? 1) * 1.2),
+    zoomOut: () => zoomTo((state.camera?.zoom ?? 1) / 1.2),
+    zoomToFit: () => fit(scene.frames),
+    zoomToSelection: () => fit(state.selection.length ? state.selection.map(file => scene.byFile.get(file)!) : scene.frames),
+    revealFrames: ({ files }) => {
+      state.selection = files.filter(file => scene.byFile.has(file)).slice(0, DESIGN_SELECTION_NODE_LIMIT);
+      actions.zoomToSelection();
+    },
+  };
+
+  function resize() {
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!width || !height || (size.width === width && size.height === height)) return;
+    hovered = undefined;
+    overview = undefined;
+    if (state.camera && size.width) {
+      state.camera.panX += (width - size.width) / 2;
+      state.camera.panY += (height - size.height) / 2;
+    }
+    size.width = width;
+    size.height = height;
+    ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (width * height)));
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    if (!state.camera) {
+      const first = scene.frames[0]!;
+      const fitted = fitDesignRects(scene.frames, size, 48)!;
+      // On a large page, begin at a readable neighbourhood rather than a wall of tiny frames.
+      if (fitted.zoom < 0.25) state.camera = { zoom: 0.25, panX: 56 - first.x / 4, panY: 72 - first.y / 4 };
+      else state.camera = fitted.zoom > 1 ? zoomDesignViewportAtPoint(fitted, 1, { x: width / 2, y: height / 2 }) : fitted;
+    }
+    settle();
+  }
+
+  const point = (event: MouseEvent) => {
+    const bounds = canvas.getBoundingClientRect();
+    return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+  };
+  canvas.addEventListener("wheel", event => {
+    if (!state.camera || drag) return;
+    event.preventDefault();
+    const view = state.camera;
+    if (event.ctrlKey || event.metaKey) {
+      const { deltaY, deltaMode, ctrlKey, metaKey } = event;
+      const factor = designWheelZoomFactor({ deltaY, deltaMode, ctrlKey, metaKey, pageHeight: size.height });
+      move(zoomDesignViewportAtPoint(view, view.zoom * factor, point(event)));
+    } else move({ ...view, panX: view.panX - designWheelDeltaPixels(event.deltaX, event.deltaMode, size.width),
+      panY: view.panY - designWheelDeltaPixels(event.deltaY, event.deltaMode, size.height) });
+  }, { ...options, passive: false });
+
+  function cursor() { if (space || state.tool === "hand") hover(); canvas.style.cursor = drag?.pan ? "grabbing" : space || state.tool === "hand" ? "grab" : "default"; }
+  function cancelDrag() {
+    const id = drag?.id;
+    drag = undefined;
+    marquee = undefined;
+    if (id !== undefined && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    cursor();
+    settle();
+  }
+  function hover(frame?: SceneFrame) {
+    if (hovered === frame) return;
+    hovered = frame;
+    requestPaint();
+  }
+  canvas.addEventListener("pointerleave", () => hover(), options);
+  canvas.addEventListener("pointerdown", event => {
+    if (drag || !state.camera || event.button > 1) return;
+    event.preventDefault();
+    canvas.focus({ preventScroll: true });
+    hover();
+    canvas.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, start: point(event), view: state.camera, moved: false,
+      pan: space || state.tool === "hand" || event.button === 1, additive: event.shiftKey || event.metaKey || event.ctrlKey };
+    cursor();
+  }, options);
+  canvas.addEventListener("pointermove", event => {
+    if (!drag && state.camera && rest === undefined && !space && state.tool === "select") {
+      const hit = scene.hit(scenePoint(state.camera, point(event)));
+      hover(hit && hit.width * state.camera.zoom < 128 ? hit : undefined);
+      return;
+    }
+    if (!drag || drag.id !== event.pointerId) return;
+    const end = point(event), dx = end.x - drag.start.x, dy = end.y - drag.start.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    if (drag.pan) move({ ...drag.view, panX: drag.view.panX + dx, panY: drag.view.panY + dy });
+    else { marquee = rectangle(drag.start, end); requestPaint(); }
+  }, options);
+  canvas.addEventListener("pointerup", event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    if (!drag.pan) {
+      const previous = drag.additive ? state.selection : [];
+      const start = scenePoint(drag.view, drag.start);
+      if (drag.moved) state.selection = scene.select(rectangle(start, scenePoint(drag.view, point(event))), previous);
+      else {
+        const hit = scene.hit(start);
+        state.selection = !hit ? previous : previous.includes(hit.file) ? previous.filter(file => file !== hit.file)
+          : [...previous, hit.file].slice(0, DESIGN_SELECTION_NODE_LIMIT);
+      }
+    }
+    cancelDrag();
+  }, options);
+  canvas.addEventListener("lostpointercapture", () => { if (drag) cancelDrag(); }, options);
+  canvas.addEventListener("dblclick", event => {
+    if (state.tool === "select" && state.camera && scene.hit(scenePoint(state.camera, point(event)))) actions.zoomToSelection();
+  }, options);
+  canvas.addEventListener("keydown", event => {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    switch (event.code) {
+      case "Space": space = true; cursor(); break;
+      case "Escape": state.selection = []; cancelDrag(); break;
+      case "Equal": case "NumpadAdd": actions.zoomIn(); break;
+      case "Minus": case "NumpadSubtract": actions.zoomOut(); break;
+      case "Digit0": case "Digit1": case "Digit2":
+        if (!event.shiftKey) return;
+        if (event.code === "Digit0") zoomTo(1);
+        else if (event.code === "Digit1") actions.zoomToFit();
+        else actions.zoomToSelection();
+        break;
+      case "KeyH": case "KeyV":
+        state.tool = event.code === "KeyH" ? "hand" : "select";
+        cursor(); requestPaint(); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }, options);
+  canvas.addEventListener("keyup", event => { if (event.code === "Space") { space = false; cursor(); } }, options);
+  canvas.addEventListener("blur", () => { space = false; if (drag) cancelDrag(); cursor(); }, options);
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
+  resize();
+  cursor();
+  return {
+    actions,
+    setTool(tool: Tool) { state.tool = tool; cursor(); canvas.focus({ preventScroll: true }); requestPaint(); },
+    theme() { overview = undefined; palette = colors(); requestPaint(); },
+    refresh() { generation++; settle(); },
+    dispose() {
+      events.abort();
+      observer.disconnect();
+      if (animation !== undefined) cancelAnimationFrame(animation);
+      clearTimeout(rest);
+      pictures.dispose();
+      canvas.style.objectPosition = "";
+      canvas.width = canvas.height = 0;
+    },
+  };
+}

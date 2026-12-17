@@ -30,13 +30,46 @@ and non-ignored files under Git, using v3 registrations and v2 canvases. The
 worker prepares linked CSS, local assets, registered components and declared
 CSS or Tailwind sheets. Repository build commands, Sass builds and remote
 resources are omitted. Fonts depend on the image and available local assets.
-The viewer supports fit, actual size and explicit refresh. Workspace changes
-on the existing refresh bus revalidate the active preview. There is no timer
-polling the filesystem.
+A worker advertising `direct-design-canvas-v1` on the Design socket can
+return frame positions and stacking order on request. Older clients receive
+the original catalog. Older preview workers keep the single-frame viewer.
+Workspace changes on the existing refresh bus and explicit refresh revalidate
+the active preview. There is no timer polling the filesystem.
+
+The read-only canvas uses the desktop spatial index, camera math, zoom menu
+and preview sizes. Scroll to pan, pinch to zoom, drag with Space or H, and
+use V to select. Shift-click or drag a marquee to select up to 32 frames.
+Double-click or use Shift+2 to fit a selection, Shift+1 for the page and
+Shift+0 for actual size. The searchable frame picker jumps to any frame.
+Selection is transient and never changes the checkout or a chat request.
+
+The desktop composites cached pictures while the camera moves. If a dense
+page fits entirely on screen, panning can slide the painted overview without
+another backing store. Clipped frames and zoom changes require a redraw.
+When movement settles, the selected frames and those closest to the center
+take priority. The first 16 can use detail captures. The desktop negotiates
+`direct-design-sheet-v1` on the existing Design socket to progressively
+fill the rest of the visible page with small pictures. An older canvas
+worker still serves only the priority set. Until pictures arrive, hover
+over outlines to read frame names.
+
+Both hosts use the sheet layout and sandboxed frame documents from
+`capture-sheet.ts`. The VM accepts at most six frames at the 384-pixel
+tier or 24 at the 32, 64 and 128-pixel tiers. It may return a smaller
+prefix to stay within resource limits. The client requests the remaining
+frames in order, with a single request in flight. A camera change cancels
+the pending work. A connection failure stops the sweep until user action.
+
+The desktop caps the drawing surface at four million pixels. Decoded
+pictures share a 48 MiB budget for up to 1,000 entries with sheet support
+or 128 on older workers. A zoomed picture can be resized locally to leave
+room for the overview. These limits exclude the browser process and
+temporary decode buffers. Hiding the tab cancels outstanding work and
+releases pictures while retaining the camera.
 
 Only one capture runs per worker. Chromium starts on demand with a new offline,
-script-disabled context per frame and closes after 30 idle seconds. The desktop
-receives scene metadata and a bounded PNG for the selected frame. Revalidation
+script-disabled context per sheet or individual frame and closes after 30 idle seconds. The desktop
+receives scene metadata and bounded PNGs for requested frames. Revalidation
 can return the same revision without the PNG. Frames above 16,777,216 layout
 pixels, unknown or excessive surface costs, and catalogs or captures that
 exceed the wire budget fail closed. The preview image is limited to 2,048
@@ -69,8 +102,10 @@ source again before retrying.
 
 ### Repeated visits
 
-The Cloud worker and desktop each retain up to eight recently used pictures
-within an 8 MiB encoded budget. The desktop scopes the cache to the mounted
+The Cloud worker shares an 8 MiB budget across up to 64 complete sheets
+and individual pictures. Each sheet key includes the exact set of frames
+and the size tier. The single-frame desktop viewer retains up to eight
+pictures within 8 MiB. The desktop scopes the cache to the mounted
 owner, boot and repository, and releases the extra entries when hidden.
 A revisit still requires a direct VM response. The worker rechecks the
 registration and canvas revision, then verifies every recorded input through

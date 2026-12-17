@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import type { Browser } from "playwright-core";
 import { DESIGN_LIMITS } from "@zeros/protocol/cloud-design";
 import { DESIGN_SURFACE_STATIC_CSS } from "@zeros/protocol/design-surface";
-import type { PreviewHost } from "./design-preview";
+import { designCaptureSheetDocument, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
+import type { PreviewHost, SheetItem } from "./design-preview";
 
 const ORIGIN = "https://preview.invalid/";
 const POLICY = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox";
@@ -29,13 +30,27 @@ export class ChromiumPreview implements PreviewHost {
     });
   }
 
-  async capture(source: string, viewport: { width: number; height: number }, signal: AbortSignal) {
+  async captureSheet(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const html = designCaptureSheetDocument(sheet, items, "light", 1);
+    return this.withBrowser(signal, browser => this.rasterize(browser, html, { width: sheet.width, height: sheet.height }, 1, signal, true));
+  }
+
+  private async withBrowser(signal: AbortSignal, run: (browser: Browser) => Promise<Buffer>) {
     signal.throwIfAborted();
     clearTimeout(this.idle);
     const browser = this.browser?.isConnected() ? this.browser : this.browser = await this.start();
     try {
       signal.throwIfAborted();
-      const scale = Math.min(1, DESIGN_LIMITS.maxEdge / Math.max(viewport.width, viewport.height), Math.sqrt(2_000_000 / (viewport.width * viewport.height)));
+      return await run(browser);
+    } finally {
+      this.idle = setTimeout(() => { void this.dispose(); }, IDLE_MS).unref();
+    }
+  }
+
+  async capture(source: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension: number = DESIGN_LIMITS.maxEdge) {
+    return this.withBrowser(signal, async browser => {
+      const scale = Math.min(1, Math.min(maxDimension, DESIGN_LIMITS.maxEdge) / Math.max(viewport.width, viewport.height), Math.sqrt(2_000_000 / (viewport.width * viewport.height)));
       const { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } = await import("@zeros/design-runtime/source");
       const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(source), `<style>${DESIGN_SURFACE_STATIC_CSS}</style>`);
       const image = await this.rasterize(browser, html, viewport, scale, signal);
@@ -43,12 +58,10 @@ export class ChromiumPreview implements PreviewHost {
       // and reduce only raster resolution for one last bounded capture.
       if (image.byteLength * 4 <= DESIGN_LIMITS.pngChars * 3) return image;
       return await this.rasterize(browser, html, viewport, scale * 0.4, signal);
-    } finally {
-      this.idle = setTimeout(() => { void this.dispose(); }, IDLE_MS).unref();
-    }
+    });
   }
 
-  private async rasterize(browser: Browser, html: string, viewport: { width: number; height: number }, scale: number, signal: AbortSignal) {
+  private async rasterize(browser: Browser, html: string, viewport: { width: number; height: number }, scale: number, signal: AbortSignal, sheet = false) {
     signal.throwIfAborted();
     const context = await browser.newContext({
       viewport, deviceScaleFactor: scale, javaScriptEnabled: false, serviceWorkers: "block",
@@ -62,7 +75,7 @@ export class ChromiumPreview implements PreviewHost {
       await context.route("**/*", async route => {
         if (served || route.request().url() !== ORIGIN || route.request().resourceType() !== "document") return route.abort();
         served = true;
-        await route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "Content-Security-Policy": POLICY }, body: html });
+        await route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "Content-Security-Policy": sheet ? POLICY + "; frame-src 'self'" : POLICY }, body: html });
       });
       const page = await context.newPage();
       await page.goto(ORIGIN, { timeout: 4000 });

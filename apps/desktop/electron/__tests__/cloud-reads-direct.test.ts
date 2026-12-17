@@ -686,3 +686,46 @@ it("replaces a nearly expired Design link before dispatch and discards links fro
   expect(f.grant).toHaveBeenCalledTimes(3);
   f.reads.dispose();
 });
+
+it.each([false, true])("negotiates geometry only on capable Design sockets (canvas=%s)", async canvas => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    ...(canvas ? ["direct-design-canvas-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: canvas ? { ...params, canvas: true } : params }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  f.reads.dispose();
+});
+
+it("opts in to thumbnail sheets only on a capable connection", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-sheet-v1"] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, canvas: true, sheets: true } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  f.reads.dispose();
+});
+
+it("does not forward sheets or their smaller tier to a canvas-only worker", async () => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1", "direct-design-canvas-v1"] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design", directoryId: "design_one",
+    revision: "a".repeat(64), maxDimension: 32 };
+  for (const request of [
+    { op: "design.preview.sheet", params: { ...params, items: [{ frameId: "one" }, { frameId: "two" }] } },
+    { op: "design.preview.render", params: { ...params, frameId: "one" } },
+  ]) {
+    const frame = { type: "WORKSPACE_REQUEST", id: W2, ...request };
+    const reply = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+    expect(socket.requests()).toEqual([]);
+    expect(await reply).toEqual({ relay: "invalid" });
+  }
+  f.reads.dispose();
+});

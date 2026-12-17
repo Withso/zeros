@@ -1,4 +1,4 @@
-import { DesignReplySchema, DesignRequestSchema, type DesignSource, type DesignResult, type DesignPreviewCatalog, type DesignPreviewImage } from "@zeros/protocol/cloud-design";
+import { DesignReplySchema, DesignRequestSchema, type DesignSource, type DesignResult, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewSize, type DesignSheetTarget } from "@zeros/protocol/cloud-design";
 import type { CloudReadDialReply } from "../../../../shared/cloud-reads";
 import { getActiveWorkspaceFolder, onActiveWorkspaceChange } from "../../state/active-workspace-folder";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, cloudWorkspaceOwnerGeneration,
@@ -12,7 +12,8 @@ type SourceOperation = { op: "design.source.read"; params: SourceTarget } |
   { op: "design.source.write"; params: SourceTarget & { expectedRevision: string; source: string } };
 
 type PreviewOperation = { op: "design.preview.catalog"; params: { repository: string } } |
-  { op: "design.preview.render"; params: SourceTarget & { revision: string; knownRevision?: string } };
+  { op: "design.preview.sheet"; params: Omit<DesignSheetTarget, "workspaceId"> } |
+  { op: "design.preview.render"; params: SourceTarget & { revision: string; maxDimension?: DesignPreviewSize; knownRevision?: string } };
 
 function identity(folder: string, repository: string, preview = false) {
   const target = parseCloudWorkspaceKey(folder);
@@ -54,10 +55,23 @@ export async function directDesignCatalog(folder: string, repository: string, si
   return result;
 }
 
+export async function directDesignSheet(folder: string, params: Omit<DesignSheetTarget, "workspaceId">, signal: AbortSignal) {
+  const result = await directDesign(folder, { op: "design.preview.sheet", params }, signal);
+  if (!("tiles" in result)) throw new Error("Mismatched Design sheet.");
+  return result;
+}
+
+export async function directDesignPicture(folder: string, params: SourceTarget & { revision: string; maxDimension?: DesignPreviewSize },
+  signal: AbortSignal, knownRevision?: string) {
+  const result = await directDesign(folder, { op: "design.preview.render",
+    params: { ...params, ...(knownRevision ? { knownRevision } : {}) } }, signal);
+  if ("png" in result || ("unchanged" in result && knownRevision === result.revision)) return result;
+  throw new Error("Mismatched Design image.");
+}
+
 export async function directDesignPreview(folder: string, params: SourceTarget & { revision: string }, signal: AbortSignal,
   known?: DesignPreviewImage): Promise<DesignPreviewImage> {
-  const result = await directDesign(folder, { op: "design.preview.render",
-    params: { ...params, ...(known ? { knownRevision: known.revision } : {}) } }, signal);
+  const result = await directDesignPicture(folder, params, signal, known?.revision);
   if ("unchanged" in result && known?.revision === result.revision) return known;
   if (!("png" in result)) throw new Error("Mismatched Design image.");
   return result;

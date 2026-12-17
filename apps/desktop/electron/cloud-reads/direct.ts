@@ -1,4 +1,4 @@
-import { DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DesignRequestSchema } from "@zeros/protocol/cloud-design";
+import { DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DesignRequestSchema } from "@zeros/protocol/cloud-design";
 import { randomUUID } from "node:crypto";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_GITHUB_PR_OPERATION, DIRECT_READ_REFUSED_CODE, isDirectGithubFrame, isDirectReadFrame,
   READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
@@ -66,6 +66,8 @@ interface Link {
   /** Its ENGINE_READY listed DIRECT_GITHUB_CAPABILITY: the worker answers github.prRead on it. */
   github?: boolean;
   preview?: boolean;
+  canvas?: boolean;
+  sheets?: boolean;
   connecting?: Promise<CloudReadDialReply>;
   pending: Map<string, (reply: CloudReadRequestReply) => void>;
   sentAt: Map<string, number>;
@@ -146,6 +148,15 @@ export class DirectReads {
     if (!link || !socket || socket.readyState !== 1 || !link.instanceId) return relay("not_open");
     if (this.deps.design && String(frame.op).startsWith("design.preview.") && !link.preview) return relay("invalid");
     if (link.instanceId !== input.instanceId) return relay("instance");
+    // Old workers reject unknown fields and old desktops reject extra response fields.
+    if (this.deps.design) {
+      const params = frame.params as Record<string, unknown>;
+      if (!link.sheets && (frame.op === "design.preview.sheet" || "sheets" in params || params.maxDimension === 32))
+        return relay("invalid");
+      if (!link.canvas && ("canvas" in params || "maxDimension" in params)) return relay("invalid");
+      if (frame.op === "design.preview.catalog" && link.canvas)
+        return this.send(link, socket, id, { ...frame, params: { ...params, canvas: true, ...(link.sheets ? { sheets: true } : {}) } }, input.keep);
+    }
     return this.send(link, socket, id, frame, input.keep);
   }
 
@@ -280,7 +291,7 @@ export class DirectReads {
           if (binary || link.instanceId) return;
           const ready = readyFrame(String(data), this.deps.design);
           if (this.deps.design && !ready) { resolve({ reason: "protocol" }); return; }
-          if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; resolve({ instanceId: ready.instanceId }); }
+          if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; link.canvas = ready.canvas; link.sheets = ready.sheets; resolve({ instanceId: ready.instanceId }); }
         });
         opened.on("error", () => resolve({ reason: "dial_failed" }));
         opened.on("close", code => resolve({ reason: code === 4003 ? "protocol" : "dial_failed" }));
@@ -326,7 +337,7 @@ export class DirectReads {
     if (frame.type === "ENGINE_READY") {
       if (this.deps.design) { this.end(link, undefined); return; }
       const ready = readyFrame(raw);
-      if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; }
+      if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; link.canvas = ready.canvas; link.sheets = ready.sheets; }
       return;
     }
     if (frame.type === "CONNECTION_REJECTED") {
@@ -534,11 +545,14 @@ function grantRefusal(error: unknown): { code: string; status?: number } {
   return { code, ...(status !== undefined ? { status } : {}) };
 }
 
-function readyFrame(raw: string, design = false): { instanceId: string; github: boolean; preview: boolean } | undefined {
+function readyFrame(raw: string, design = false): { instanceId: string; github: boolean; preview: boolean; canvas: boolean; sheets: boolean } | undefined {
   try {
     const frame = JSON.parse(raw) as { type?: unknown; instanceId?: unknown; capabilities?: unknown };
     if (frame?.type !== "ENGINE_READY" || typeof frame.instanceId !== "string" || !frame.instanceId) return undefined;
     if (design && (!Array.isArray(frame.capabilities) || !frame.capabilities.includes(DIRECT_DESIGN_FEATURE))) return undefined;
-    return { instanceId: frame.instanceId, preview: Array.isArray(frame.capabilities) && frame.capabilities.includes(DESIGN_PREVIEW_FEATURE), github: Array.isArray(frame.capabilities) && frame.capabilities.includes(DIRECT_GITHUB_CAPABILITY) };
+    const features = Array.isArray(frame.capabilities) ? frame.capabilities : [];
+    return { instanceId: frame.instanceId, canvas: features.includes(DESIGN_CANVAS_FEATURE),
+      sheets: features.includes(DESIGN_SHEET_FEATURE), preview: features.includes(DESIGN_PREVIEW_FEATURE),
+      github: features.includes(DIRECT_GITHUB_CAPABILITY) };
   } catch { return undefined; }
 }

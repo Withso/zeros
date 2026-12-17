@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bindActiveWorkspaceFolder } from "../../../state/active-workspace-folder";
-import { cloudDesignTarget, directDesignCatalog, directDesignPreview, directDesignSource } from "../direct-design";
+import { cloudDesignTarget, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
 import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
 
 const state = vi.hoisted(() => ({ invoke: vi.fn(), owner: 1, write: true, preview: 1, status: "ready", pending: false }));
@@ -92,4 +92,24 @@ it("rejects source replies for preview requests and uses only the Design socket"
   await expect(directDesignPreview(key, { ...read.params, revision: source.revision }, signal)).rejects.toThrow(/Mismatched/);
   expect(state.invoke.mock.calls.filter(([op]) => op === "cloud_design_request").map(([, args]) => args.frame.op))
     .toEqual(["design.preview.catalog", "design.preview.render"]);
+});
+
+it("only accepts unchanged pixels for the supplied tier and revision", async () => {
+  const signal = new AbortController().signal;
+  const params = { ...read.params, revision: source.revision, maxDimension: 128 as const };
+  const result = { unchanged: true, revision: "c".repeat(64) };
+  state.invoke.mockImplementation(async (op, args) => op === "cloud_design_dial" ? { open: true, instanceId: workspaceId }
+    : { type: "WORKSPACE_RESPONSE", requestId: args.frame.id, result });
+  await expect(directDesignPicture(key, params, signal, result.revision)).resolves.toEqual(result);
+  expect(state.invoke.mock.calls[1]![1].frame.params).toEqual({ ...params, workspaceId, knownRevision: result.revision });
+  await expect(directDesignPicture(key, params, signal, source.revision)).rejects.toThrow(/Mismatched/);
+});
+
+it("rejects duplicate frame identities before constructing a spatial index from VM data", async () => {
+  const frame = { id: "same", title: "Title", width: 40, height: 60, placement: { x: 0, y: 0, z: 1 } };
+  const result = { directories: [{ directory: "Design", directoryId: "design_main", revision: source.revision,
+    pages: [{ id: "home", title: "Home", frames: [frame, frame] }] }] };
+  state.invoke.mockImplementation(async (op, args) => op === "cloud_design_dial" ? { open: true, instanceId: workspaceId }
+    : { type: "WORKSPACE_RESPONSE", requestId: args.frame.id, result });
+  await expect(directDesignCatalog(key, "org/web", new AbortController().signal)).rejects.toThrow();
 });

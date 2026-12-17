@@ -4,6 +4,7 @@ import React, { useId, useMemo, useRef, useState } from "react";
 import { Button, Input, ListRow, Popover, PopoverContent, PopoverTrigger } from "../../shared/ui/primitives";
 
 interface FramePickerProps {
+  label?: string;
   items: readonly { id: string; title: string }[];
   value: string;
   onChange: (id: string) => void;
@@ -85,7 +86,7 @@ export function DesignFramePicker(props: FramePickerProps) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="secondary" aria-label="Frame" className="min-w-0 max-w-40">
-          <span className="truncate">{props.items.find(item => item.id === props.value)?.title || props.value}</span>
+          <span className="truncate">{props.label || props.items.find(item => item.id === props.value)?.title || props.value}</span>
           <ChevronDown aria-hidden />
         </Button>
       </PopoverTrigger>

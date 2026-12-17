@@ -256,15 +256,16 @@ export function previewStyles(source: string, frameId: string) {
 }
 
 /** Detached, closed projection. Author extensions and editable metadata stay on the host. */
-export function previewScene(source: string) {
+export function previewScene(source: string, includePlacement = false) {
   const { frames, pages } = validatedCanvas(source, { version: 2 });
   return {
     components: Object.fromEntries(Object.values(frames).filter(frame => frame.kind === "html" && frame.component !== undefined)
       .map(frame => [frame.source, { component: frame.component }])),
     pages: pages!.map(({ id, title, frames: ids }) => ({
-      id, title, frames: ids.flatMap(frameId => {
+      id, title, frames: ids.flatMap((frameId, order) => {
         const frame = frames[frameId]!;
-        return frame.kind === "html" ? [{ id: frameId, title: frame.title, width: frame.width, height: frame.height }] : [];
+        return frame.kind === "html" ? [{ id: frameId, title: frame.title, width: frame.width, height: frame.height,
+          ...(includePlacement ? { placement: { x: frame.x, y: frame.y, z: frame.z ?? order } } : {}) }] : [];
       }),
     })),
   };

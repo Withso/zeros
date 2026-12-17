@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Maximize, PenTool, RefreshCw, Scan } from "lucide-react";
 import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
+import { CloudDesignCanvas } from "./cloud-design-canvas";
 import { DesignFramePicker } from "./design-frame-picker";
 import type { DesignPreviewCatalog, DesignPreviewImage } from "@zeros/protocol/cloud-design";
 import { cloudDesignTarget, directDesignCatalog, directDesignPreview } from "../../platform/bridge/direct-design";
@@ -49,7 +50,7 @@ function usePreviewRead<T>(key: string | null, refresh: number, read: (signal: A
     return () => controller.abort();
   }, [active, key, refresh, read]);
   const current = key && state?.key === key ? state : undefined;
-  return { value: current?.value, busy: !!key && current?.refresh !== refresh, error: current?.error && current.refresh === refresh };
+  return { value: current?.value, confirmedRefresh: current?.refresh, busy: !!key && current?.refresh !== refresh, error: current?.error && current.refresh === refresh };
 }
 
 function PreviewRepository({ folder, repositories, repository, onRepository }: {
@@ -68,7 +69,8 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
   const page = directory?.pages.find(item => item.id === selection.page) ?? directory?.pages[0];
   const frame = page?.frames.find(item => item.id === selection.frame) ?? page?.frames[0];
   const name = directory?.directory, directoryId = directory?.directoryId, revision = directory?.revision, frameId = frame?.id;
-  const imageKey = frame ? JSON.stringify([folder, repository, name, directoryId, revision, page?.id, frameId]) : null;
+  const canvas = !!page?.frames.length && page.frames.every(item => item.placement);
+  const imageKey = frame && !canvas ? JSON.stringify([folder, repository, name, directoryId, revision, page?.id, frameId]) : null;
   const [pictures] = useState(() => new DesignPictureCache<DesignPreviewImage>());
   useEffect(() => { if (!active) pictures.clear(); }, [active, pictures]);
   const render = useCallback(async (signal: AbortSignal, known?: DesignPreviewImage) => {
@@ -81,17 +83,27 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
   const image = usePreviewRead<DesignPreviewImage>(imageKey, refresh, render);
   const busy = catalog.busy || image.busy;
   const error = catalog.error ? "Couldn’t read Design from this VM." : image.error ? "Couldn’t render this frame. Check the VM’s Chromium installation and frame size." : null;
+  const navigation = (
+    <>
+      {repositories.length > 1 && <Picker label="Repository" items={repositories.map(id => ({ id, title: id }))}
+        value={repository} onChange={onRepository} />}
+      {directory && <Picker label="Design directory" items={directories.map(item => ({ id: item.directory, title: item.directory }))}
+        value={directory.directory} onChange={directory => select({ directory })} />}
+      {page && <Picker label="Page" items={directory!.pages} value={page.id}
+        onChange={page => select({ directory: name, page })} />}
+    </>
+  );
+  if (canvas && page && directory) return (
+    <CloudDesignCanvas key={JSON.stringify([folder, repository, name, directoryId, revision, page.id])}
+      folder={folder} repository={repository} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
+      confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
+  );
   const zoom = actualSize ? "Fit frame" : "Actual size";
   return (
     <>
       <WorkbenchTabToolbar>
         <PanelHeader size="window" role="group" aria-label="Design preview" className="zd-design-directory-pill min-w-0">
-          {repositories.length > 1 && <Picker label="Repository" items={repositories.map(id => ({ id, title: id }))}
-            value={repository} onChange={onRepository} />}
-          {directory && <Picker label="Design directory" items={directories.map(item => ({ id: item.directory, title: item.directory }))}
-            value={directory.directory} onChange={directory => select({ directory })} />}
-          {page && <Picker label="Page" items={directory!.pages} value={page.id}
-            onChange={page => select({ directory: name, page })} />}
+          {navigation}
           {frame && <Picker label="Frame" items={page!.frames} value={frame.id}
             onChange={frame => select({ directory: name, page: page!.id, frame })} />}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
