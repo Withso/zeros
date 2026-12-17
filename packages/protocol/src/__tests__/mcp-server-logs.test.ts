@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McpServerLogs } from "../mcp-server-logs";
 
 let dir: string;
@@ -57,11 +57,28 @@ describe("writing one server's output file", () => {
 
   it("keeps one bounded buffer while a write is in flight, newest output last", async () => {
     const logs = new McpServerLogs(dir, { fileBytes: 64 });
+    // Hold the first write open so every later line has to wait behind it.
+    type Writer = { write(file: string, text: string): Promise<void>; pending: Map<string, string> };
+    const internals = logs as unknown as Writer;
+    const realWrite = internals.write.bind(logs);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const write = vi.spyOn(internals, "write").mockImplementationOnce(async (file, text) => { await held; await realWrite(file, text); });
     const out = new PassThrough();
     logs.capture("chatty", [out], []);
     for (let i = 0; i < 199; i += 1) out.write(`line ${i}\n`);
     await finish(out, "line 199\n");
+
+    // The window is open: one write in flight, everything else in one buffer no bigger than a file.
+    expect(write).toHaveBeenCalledTimes(1);
+    const waiting = [...internals.pending.values()];
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.length).toBeLessThanOrEqual(64);
+    expect(waiting[0]!.endsWith("line 199\n")).toBe(true);
+
+    release();
     await logs.settled();
+    expect(write).toHaveBeenCalledTimes(2);
     const read = await new McpServerLogs(dir).read("chatty", 3);
     expect(read?.lines).toEqual(["line 197", "line 198", "line 199"]);
   });
