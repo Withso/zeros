@@ -1183,6 +1183,14 @@ describe("the server drawer", () => {
     oauth: { status: "needs-auth", reason }, ...extra,
   }], { editable: true })[0]!;
 
+  it("keeps Used in settable before it connects: a client identity or a refused sign-in shows Repositories (Signin-2 #1-#2)", async () => {
+    const repositories = { data: [{ value: "acme/app", label: "acme/app" }, { value: "acme/old", label: "acme/old" }], error: null };
+    await render(signInRow("client", "user", { usedIn: { excluded: ["acme/old"] } }), { callbackUrl: "https://api.zeros.build/mcp/oauth/callback", repositories });
+    expect(section("Advanced client identity")).toBeDefined();
+    expect(section("Repositories")).toBeDefined();
+    expect(section("Tools")).toBeUndefined();
+  });
+
   it("asks for a client identity in place, with the callback URL to copy, then signs in once it's saved (D33)", async () => {
     const row = signInRow("client");
     await render(row, { callbackUrl: "https://api.zeros.build/mcp/oauth/callback" });
@@ -1195,7 +1203,7 @@ describe("the server drawer", () => {
     expect(fix.querySelector("[data-mcp-callback-url]")!.getAttribute("title")).toBe("https://api.zeros.build/mcp/oauth/callback");
     expect(fix.querySelector("[data-mcp-callback-url]")!.textContent).toBe("api.zeros.build/mcp/oauth/callback");
     expect(fix.querySelector<HTMLInputElement>("input[aria-label='Scopes']")!.placeholder).toBe("read write");
-    for (const title of ["Use", "Account", "Repositories", "Tools"]) expect(section(title)).toBeUndefined();
+    for (const title of ["Use", "Account", "Tools"]) expect(section(title)).toBeUndefined();
     expect(section("Metadata")).toBeDefined();
     const signIn = [...fix.querySelectorAll("button")].find((node) => node.textContent === "Sign in")!;
     // Sign in is offered at once (Cust-MCP-Signin-2 #1); without a client ID it says what is missing and saves nothing.

@@ -58,8 +58,9 @@ export function mcpAccountRows(accounts: readonly McpAccountInput[], chosen: rea
     const name = account.label ?? account.identity ?? (account.isDefault ? "Default account" : `Account ${index + 1}`);
     const own = chosen.filter((row) => row.accountId === account.id);
     const repositories = own.map((row) => labels?.get(row.repository) ?? row.repository).sort();
-    // The Default signs in wherever the server is used and no other account was chosen.
-    const usedIn = account.isDefault ? options.usedIn : undefined;
+    // The Default signs in wherever the server is used and no other account was
+    // chosen. With one account that only repeats Used in, so it says nothing.
+    const usedIn = account.isDefault && accounts.length > 1 ? options.usedIn : undefined;
     const shown = !usedIn ? repositories : [
       ...usedIn.filter((repository) => { const holder = holders.get(repository.value.toLowerCase()); return !holder || holder === account.id; })
         .map((repository) => repository.label),

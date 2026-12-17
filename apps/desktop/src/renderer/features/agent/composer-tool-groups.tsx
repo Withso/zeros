@@ -195,7 +195,7 @@ export function mcpServerStatus(
     case "loaded":
       return { text: STATUS_LABELS[entry.status], tone: "green", signIn: false };
     case "deferred":
-      return { text: "Starts with this chat", tone: "neutral", signIn: false };
+      return { text: STATUS_LABELS.deferred, tone: "neutral", signIn: false };
     case "connecting":
       return { text: "Connecting", tone: "accent", signIn: false };
     case "needs-auth":

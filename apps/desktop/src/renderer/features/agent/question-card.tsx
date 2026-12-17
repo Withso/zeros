@@ -356,7 +356,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
                       rows={1}
                       value={value.text}
                       spellCheck={false}
-                      className="min-h-7 max-h-32 max-w-80"
+                      className="min-h-7 max-h-32 max-w-80 font-mono"
                       onCompositionStart={ime.onCompositionStart}
                       onCompositionEnd={ime.onCompositionEnd}
                       onKeyUp={(event) => ime.onKeyUp(event.nativeEvent)}

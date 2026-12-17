@@ -36,6 +36,11 @@ describe("MCP account rows", () => {
     const many = ["a", "b", "c", "d", "e"].map((name) => ({ value: `acme/${name}`, label: `acme/${name}` }));
     expect(mcpAccountRows(accounts, [], undefined, { usedIn: many })[0]!.detail).toBe("ada@acme.example · used in a, b and 3 more");
   });
+  it("names no repositories on the only account, since that only repeats Used in (Cust-MCP-Roles #1, RunsIn #1)", () => {
+    const usedIn = [{ value: "acme/app", label: "acme/app" }, { value: "acme/site", label: "acme/site" }];
+    const only = [account("a", { identity: "ada@acme.example", isDefault: true })];
+    expect(mcpAccountRows(only, [], undefined, { usedIn })[0]!.detail).toBeNull();
+  });
 });
 
 describe("Use for repositories…", () => {

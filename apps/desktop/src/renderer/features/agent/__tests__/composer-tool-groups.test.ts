@@ -40,7 +40,7 @@ describe("MCP sign-in rows", () => {
     expect(render("needs-auth", true, "linear")).toContain("Opening…");
     expect(render("connected", false)).toContain(">Connected<");
     expect(render("connecting", false)).toContain(">Connecting<");
-    expect(render("deferred", false)).toContain(">Starts with this chat<");
+    expect(render("deferred", false)).toContain(">Starts on first use<");
     expect(render("error", false)).toContain(">Couldn’t connect<");
     expect(render("error", false)).not.toContain("Sign in");
   });
