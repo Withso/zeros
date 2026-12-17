@@ -229,6 +229,39 @@ database("cloud API through the assembled router and PostgreSQL", () => {
     expect(observer.keys()).toEqual([]);
   });
 
+  it("replays a native cross-workspace creation through the CLI and retires access with the caller", async () => {
+    const { env, command } = await cloudCli();
+    const { credential } = await workspaceCredential();
+    const target = await createWorkspace();
+    const hidden = await createWorkspace(org, member);
+    await store.writeHistory(workspace.id, { chats: [{ id: env.ZEROS_SESSION_ID, agentId: "claude" }] });
+    const source = new URL("../../../../cloud-worker/src/mcp/agent-tools.ts", import.meta.url);
+    const { WorkspaceAgentTools } = await import(source.href);
+    const caller = { ZEROS_API_TOKEN: credential, ZEROS_API_URL: env.ZEROS_API_URL,
+      ZEROS_WORKSPACE_ID: workspace.id, ZEROS_SESSION_ID: env.ZEROS_SESSION_ID };
+    const native = new WorkspaceAgentTools({
+      assertCurrent: vi.fn(), diff: vi.fn(), terminalOutput: vi.fn(),
+      coordination: () => ({ env: caller, writable: true, check: vi.fn() }),
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const req = new Request(url, init);
+      req.headers.set("x-real-ip", clientAddress);
+      return app.fetch(req);
+    });
+    const invoke = async (operation: string, input: object, requestId?: string) =>
+      (await native.callTool("CallWorkspaceTool", { operation, input, requestId }, new AbortController().signal)).structuredContent;
+    const task = { workspaceId: target.id, agent: "cursor", model: "default", text: "Check the fixture" };
+    const first = await invoke("session.create", task, "native-create");
+    expect(first).toMatchObject({ ok: true, data: { workspaceId: target.id, agent: "cursor" } });
+    env.ZEROS_API_KEY = credential;
+    expect(await command("tools", "session.create", "--input", JSON.stringify(task), "--request-id", "native-create")).toEqual(first);
+    expect((await pool.query("SELECT chat_id,created_by_session_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [target.id])).rows)
+      .toEqual([{ chat_id: first.data.sessionId, created_by_session_id: env.ZEROS_SESSION_ID }]);
+    expect(await invoke("session.list", { workspaceId: hidden.id })).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+    await store.requestLifecycle(workspace.id, owner, "stop");
+    expect(await invoke("session.status", { sessionId: first.data.sessionId })).toMatchObject({ ok: false, error: { code: "AUTH_REQUIRED" } });
+  });
+
   it("coordinates another workspace through the shared CLI, mirror and authenticated API", async () => {
     const { command } = await cloudCli();
     const target = await createWorkspace();
