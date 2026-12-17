@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { rehearsal, provision, stagingTarget } from "./staging-run";
 import { bundle, config, startStage } from "./staging-worker";
@@ -293,5 +294,56 @@ it("waits for stable live routing before reservations without retrying mutations
     expect(requests).toEqual([...Array(5).fill("/ready"), "/reserve"]);
   } finally {
     vi.unstubAllGlobals();
+  }
+}, 15000);
+
+it("stops idle sockets only after a signed pause and only for the current slot", async () => {
+  const { WebSocket } = await import("ws");
+  const { randomBytes } = await import("node:crypto");
+  const { ed25519 } = await import("@noble/curves/ed25519.js");
+  const { encode } = await import("../src/ticket");
+  const run = await testStage(provision());
+  const slot = await run.reserve(0);
+  expect((await slot.register()).status).toBe(201);
+  const at = Date.now();
+  const nonce = encode(randomBytes(16));
+  const body = new TextEncoder().encode(
+    ["zeros.relay.v1/host", "staging", slot.roomId, slot.slot, nonce, at].join(
+      "\0",
+    ),
+  );
+  const proof = {
+    roomId: slot.roomId,
+    slot: slot.slot,
+    at,
+    nonce,
+    signature: encode(ed25519.sign(body, slot.pair.secretKey)),
+  };
+  const socket = new WebSocket(run.origin.replace(/^http/, "ws") + "/host", {
+    headers: run.headers("/host", "", "", {
+      authorization:
+        "Bearer " + Buffer.from(JSON.stringify(proof)).toString("base64url"),
+    }),
+  });
+  try {
+    const [ready] = await once(socket, "message");
+    expect(JSON.parse(String(ready)).kind).toBe("ready");
+    const stop = () => run.post("/close", "0", slot.slot);
+    expect((await stop()).status).toBe(409);
+    expect((await run.post("/freeze")).status).toBe(204);
+    expect((await stop()).status).toBe(409);
+    expect((await run.post("/pause")).status).toBe(204);
+    expect(
+      (await run.post("/close", "0", encode(randomBytes(16)))).status,
+    ).toBe(409);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+    const closed = once(socket, "close");
+    expect((await stop()).status).toBe(204);
+    expect((await closed)[0]).toBe(4000);
+    expect((await stop()).status).toBe(204);
+    expect(await slot.counters()).toMatchObject({ unsettled: false });
+  } finally {
+    socket.terminate();
+    await slot.remove();
   }
 }, 15000);

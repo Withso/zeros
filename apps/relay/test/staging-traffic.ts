@@ -269,6 +269,8 @@ export async function exercise(
   let freezeMs = 0,
     pauseMs = 0,
     redeployMs: number | null = null;
+  let openAfterDeploy: number | null = null;
+  let drainMs = 0;
   try {
     await pool(count, async (index) => {
       const started = performance.now();
@@ -327,19 +329,30 @@ export async function exercise(
     if (performance.now() - pause < 60_500)
       await delay(60_500 - (performance.now() - pause));
     check(!(await probe(sleeping)), "sleeping room still forwards");
+    check(idle.open, "idle socket already closed");
+    const begin = performance.now();
     if (immediate) {
-      check(idle.open, "idle socket already closed");
-      const begin = performance.now();
       await immediate();
-      const end = await Promise.race([
-        Promise.all(Array.from(peers, (p) => p.ended)).then((times) =>
-          Math.max(...times),
-        ),
-        delay(60_000, 0, { ref: false }),
-      ]);
-      check(end >= begin, "redeploy failed to drain");
-      redeployMs = end - begin;
+      redeployMs = performance.now() - begin;
+      openAfterDeploy = Array.from(peers).filter((p) => p.open).length;
     }
+    // A hibernated WebSocket can survive code replacement. Wake each
+    // current slot explicitly and verify closure from the client side.
+    await pool(
+      slots.length,
+      async (i) => {
+        check((await slots[i].close()).status === 204, "close slot");
+      },
+      true,
+    );
+    const end = await Promise.race([
+      Promise.all(Array.from(peers, (p) => p.ended)).then((times) =>
+        Math.max(...times),
+      ),
+      delay(60_000, 0, { ref: false }),
+    ]);
+    check(end >= begin, "failed to drain");
+    drainMs = end - begin;
     for (const peer of peers) peer.close();
     await pool(slots.length, async (i) => {
       const slot = slots[i];
@@ -386,6 +399,8 @@ export async function exercise(
     freezeMs,
     pauseMs,
     redeployMs,
+    openAfterDeploy,
+    drainMs,
     durationMs: performance.now() - start,
   };
 }

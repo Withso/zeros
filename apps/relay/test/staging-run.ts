@@ -133,6 +133,7 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
           ed25519.sign(registrationMessage(ticket), pair.secretKey),
         ),
       });
+    const close = () => post("/close", String(index), slot);
     const remove = () => post("/remove", String(index), slot);
     const counters = async () => {
       const res = await post("/counters", String(index), slot);
@@ -143,7 +144,7 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
         unsettled: boolean;
       };
     };
-    return { register, remove, pair, roomId, slot, counters };
+    return { register, remove, close, pair, roomId, slot, counters };
   }
   return {
     origin,

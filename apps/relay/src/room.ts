@@ -200,7 +200,7 @@ export class Room extends DurableObject<Bindings> {
       // full value, even when the closing socket lost its progress.
     }
   }
-  private closeAll(reason: string) {
+  protected closeAll(reason: string) {
     const host = this.host();
     if (host) this.settleHost(host);
     for (const socket of this.sockets()) end(socket, reason);

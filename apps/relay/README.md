@@ -156,12 +156,18 @@ or the provider invoice. Check account usage before and after the run.
 
 The staging gate blocks new connections first. The directory then disables
 forwarding at lease expiry or on wake. Finally the live harness requests an
-immediate Durable Object update and waits for every remaining connection to
-end. If the process is lost, set the dedicated Worker’s `ENABLED` variable to
+immediate Durable Object update. [Hibernated sockets can survive a code
+update](https://developers.cloudflare.com/durable-objects/best-practices/websockets/).
+The harness records how many sockets remain, then explicitly wakes and closes
+every current slot. The signed close command requires both the freeze and the
+pause. The harness waits for every connection to end before reading meters
+and removing the slots.
+
+If the process is lost, set the dedicated Worker’s `ENABLED` variable to
 `0` and publish the change with immediate updates. Disable its workers.dev
-endpoint if necessary. Keep the namespaces until the
-room alarms have cleaned up. Each room retains the original run deadline.
-Check room deletion and connection counts before declaring cleanup complete.
+endpoint if necessary. Keep the namespaces until the room alarms have cleaned
+up. Each room retains the original run deadline. Verify room deletion and
+connection counts before declaring cleanup complete.
 
 The CLI reports aggregate counts and durations in milliseconds. Cold and
 reconnect times include the client's full exchange. They are not billed CPU
