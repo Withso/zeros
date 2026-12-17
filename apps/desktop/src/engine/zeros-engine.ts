@@ -5,6 +5,9 @@ import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpServerRoutes } from "./agents/gateway/server-routes";
 import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
+import { McpCommandRuns, runMcpCommandOnce, type McpCommandServer } from "./agents/gateway/command-check";
+import { repositoryScriptEnv } from "./git/setup-hooks";
+import os from "node:os";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
 import { McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
@@ -273,7 +276,7 @@ import { canonicalResourceUri } from "./agents/gateway/oauth-url";
 import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
-import { AgentFailureError, type AgentGatewayOptions } from "./agents/types";
+import { AgentFailureError, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
 import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
 import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -889,6 +892,9 @@ export class ZerosEngine {
    *  Command servers start inside the same execution boundary as listen_url ones. */
   private readonly mcpServerRoutes: McpServerRoutes;
   private readonly mcpProbes = new Map<string, AbortController>();
+  private readonly mcpCommandRuns = new McpCommandRuns();
+  /** Retry runs whose process stop wasn't proven, by server name: stopped again before that server runs again. */
+  private readonly mcpUnstoppedCommands = new Map<string, () => Promise<void>>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
   }
@@ -1322,6 +1328,29 @@ export class ZerosEngine {
         }
         return result;
       } finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
+    });
+    // Retry on a command server that couldn't start (Customize): the saved
+    // command, run once inside the same boundary a chat's would use.
+    const runCommand = boundaryProcessLauncher(repoTaskBoundaryFactory);
+    this.workspace.setMcpCommandRun(async (name, root, id, cancel, shown) => {
+      if (!id || id.length > 128) throw new Error("Invalid retry.");
+      if (cancel) { this.mcpCommandRuns.cancel(id); return { ok: true }; }
+      return this.mcpCommandRuns.run(id, async (signal) => {
+        const registry = root ? await resolveMcpServersForRepo(root) : resolveMcpServers();
+        const server = registry.servers.find((row): row is McpCommandServer => row.name === name && row.transport === "stdio" && !row.listenUrl);
+        if (!server) throw new Error("This command server isn't saved here any more.");
+        // A same-named server from another layer (such as a managed one) wins here: never run it for this row.
+        if (shown && (server.command !== shown.command || JSON.stringify(server.args ?? []) !== JSON.stringify(shown.args))) {
+          throw new Error("This server runs a different command here. Reopen Customize and try again.");
+        }
+        if (signal.aborted) return { status: "failed", stages: [] };
+        const workspace = root ?? os.homedir();
+        return await runMcpCommandOnce(server, workspace, root ? personalRepoRoot(root) : workspace, {
+          launch: runCommand, logs: this.mcpServerLogs, baseEnv: () => repositoryScriptEnv({}),
+          resolveSecrets: (servers, env) => this.fillSavedMcpValues(servers, env), unstopped: this.mcpUnstoppedCommands,
+        }, signal);
+        // Keyed by name like the unstopped map: a second Retry for this server waits until this one has stopped.
+      }, name);
     });
     this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({
@@ -2340,18 +2369,7 @@ export class ZerosEngine {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
     });
-    this.agents.setMcpSecretResolver((servers, env) => {
-      const vault = this.ensureMcpVault();
-      for (const server of servers) {
-        if (server.transport !== "stdio" || !server.credentialKey) continue;
-        const saved = vault.readEntry(server.credentialKey)?.env;
-        for (const [name, alias] of Object.entries(server.envFromEnv ?? {})) {
-          const value = saved?.[name];
-          if (value === undefined) throw new McpServerStartError(`The saved variable ${name} is unavailable. Edit the server to enter it again.`);
-          env[alias] = value;
-        }
-      }
-    });
+    this.agents.setMcpSecretResolver((servers, env) => this.fillSavedMcpValues(servers, env));
     this.loadMcpRegistry(); // boot-load; re-run by the settings watcher on edit
 
     const engineStartTime = Date.now();
@@ -2361,6 +2379,21 @@ export class ZerosEngine {
       connections: this.local.connectionCount,
       stats: this.cache.stats(),
     }));
+  }
+
+  /** Fills each command server's saved variables from the vault into `env`
+   *  (by its alias); throws when one is gone. */
+  private fillSavedMcpValues(servers: readonly McpServerRegistration[], env: Record<string, string>): void {
+    const vault = this.ensureMcpVault();
+    for (const server of servers) {
+      if (server.transport !== "stdio" || !server.credentialKey) continue;
+      const saved = vault.readEntry(server.credentialKey)?.env;
+      for (const [name, alias] of Object.entries(server.envFromEnv ?? {})) {
+        const value = saved?.[name];
+        if (value === undefined) throw new McpServerStartError(`The saved variable ${name} is unavailable. Edit the server to enter it again.`);
+        env[alias] = value;
+      }
+    }
   }
 
   /** (Re)load the unified MCP registry from the resolved (user-level, global)

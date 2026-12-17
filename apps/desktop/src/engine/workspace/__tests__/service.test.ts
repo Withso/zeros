@@ -6151,6 +6151,25 @@ describe("WorkspaceService", () => {
     await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: false })).rejects.toThrow();
   });
 
+  it("retries a saved command server by name on this Mac only", async () => {
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r1" }, { hostLocalResources: true })).rejects.toThrow(/only on this Mac/);
+    const run = vi.fn(async () => ({ status: "connected", stages: [], toolCount: 3 }));
+    svc.setMcpCommandRun(run);
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r1" }, { hostLocalResources: true })).resolves.toMatchObject({ toolCount: 3 });
+    expect(run).toHaveBeenLastCalledWith("notes", undefined, "r1", false, undefined);
+    // The command the row shows travels along, so the engine can refuse another same-named server.
+    await svc.handle("mcp.runCommand", { name: "notes", requestId: "r1", command: "npx", args: ["-y", "notes-mcp"] }, { hostLocalResources: true });
+    expect(run).toHaveBeenLastCalledWith("notes", undefined, "r1", false, { command: "npx", args: ["-y", "notes-mcp"] });
+    await svc.handle("mcp.cancelRunCommand", { requestId: "r1" }, { hostLocalResources: true });
+    expect(run).toHaveBeenLastCalledWith("", undefined, "r1", true, undefined);
+    // A paired or cloud client never starts a command on this Mac.
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r2" }, { remote: true, hostLocalResources: true })).rejects.toThrow();
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r2" }, { hostLocalResources: false })).rejects.toThrow();
+    // Only a repository open in Zeros names the command.
+    await expect(svc.handle("mcp.runCommand", { name: "notes", requestId: "r3", repoRoot: "/not/open/here" }, { hostLocalResources: true })).rejects.toThrow(/isn't open in Zeros/);
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
   it("reads how organization and Myself servers run on this Mac only (U1)", async () => {
     const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0";
     const entries = [{ organizationId: one, id: one, state: "connected" as const, toolCount: 12 }];

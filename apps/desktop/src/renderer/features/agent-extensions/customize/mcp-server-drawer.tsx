@@ -684,7 +684,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
       {row.status.tone === "error" ? "Check again" : "Check connection"}
     </Button>
   ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
-    <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onRetry}><RefreshCw aria-hidden="true" />Retry</Button>
+    <Button variant="secondary" size="compact" loading={checking} disabled={busy} onClick={actions.onRetry}><RefreshCw aria-hidden="true" />Retry</Button>
   ) : null;
   // The steps of a connection, while signing in or after a failed check
   // (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3), replace the status card.
