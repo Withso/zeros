@@ -202,6 +202,36 @@ it("requires fresh duration headroom for the whole fleet before any live deploym
   }
 });
 
+it("keeps a Free run and its reserve within the daily limit without configuring paid CPU", async () => {
+  const { checkDurationHeadroom } = await import("./staging-deploy");
+  const now = Date.now();
+  const env = {
+    RELAY_STAGING_PLAN: "free",
+    RELAY_STAGING_MEASURED_AT: new Date(now).toISOString(),
+    RELAY_STAGING_REMAINING_GBS: "12500",
+  };
+  expect(() => checkDurationHeadroom(env, now)).not.toThrow();
+  for (const remaining of ["12441", "13001"]) {
+    expect(() =>
+      checkDurationHeadroom(
+        { ...env, RELAY_STAGING_REMAINING_GBS: remaining },
+        now,
+      ),
+    ).toThrow();
+  }
+  expect(() =>
+    checkDurationHeadroom({ ...env, RELAY_STAGING_PLAN: undefined }, now),
+  ).toThrow();
+  const keys = provision("free");
+  expect(keys.until).toBeLessThanOrEqual(Date.now() + 360000);
+  for (const mode of [true, "drain", false] as const) {
+    const settings = config(keys, mode);
+    expect(settings).not.toHaveProperty("limits");
+    expect(settings.vars.RUN_UNTIL).toBe(String(keys.until));
+  }
+  expect(config(provision(), true).limits?.cpu_ms).toBe(100);
+});
+
 it("leaves only cleanup and counters available during immediate drain", async () => {
   const keys = provision();
   const run = await testStage(keys, "drain");
@@ -245,3 +275,23 @@ it.each(["publish", "exercise", "drain", "cleanup"])(
     );
   },
 );
+
+it("waits for stable live routing before reservations without retrying mutations", async () => {
+  const run = rehearsal(
+    "https://zeros-relay-staging.test.workers.dev",
+    provision(),
+  );
+  const statuses = [204, 503, 204, 204, 204, 503];
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    requests.push(new URL(url).pathname);
+    return new Response(null, { status: statuses.shift() });
+  });
+  try {
+    await run.ready("1");
+    await expect(run.reserve(0)).rejects.toThrow("reservation refused 503");
+    expect(requests).toEqual([...Array(5).fill("/ready"), "/reserve"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}, 15000);

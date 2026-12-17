@@ -130,6 +130,13 @@ requires a reading within five minutes and at least 31,104 GB-seconds
 (135 objects awake for 15 minutes plus 15 minutes for outstanding I/O).
 Stop if usage or the other billable dimensions cannot be verified.
 
+For a verified Workers Free account only, set `RELAY_STAGING_PLAN=free`.
+Use the remaining **daily** allowance after deducting other usage and lag.
+The driver requires 12,442–13,000 GB-seconds, limits the run to six minutes
+with six more minutes reserved for outstanding I/O, and uses the Free CPU
+limit. It never changes the account plan. The default paid configuration
+keeps its 15-minute deadline and requires the monthly reading above.
+
 The only clients are in the test process. It signs requests with a fresh key
 and reserves 100 deterministic room slots across 34 synthetic owners through
 the private issuer. The Worker gets only public keys. The origin is fixed to

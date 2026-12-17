@@ -64,9 +64,12 @@ export default {
     )
       return empty(401);
     try {
-      if (pathname === "/ready" && req.method === "POST")
-        return empty(h.get("x-argument") === env.ENABLED ? 204 : 409);
       const gate = env.DIRECTORY.getByName("staging:" + env.TICKET_PUBLIC_KEY);
+      if (pathname === "/ready" && req.method === "POST") {
+        if (h.get("x-argument") !== env.ENABLED) return empty(409);
+        // A Worker may be reachable before its Durable Object bindings.
+        return empty((await gate.closed()) && !draining ? 503 : 204);
+      }
       if (
         ["/register", "/host", "/stream", "/certificate"].includes(pathname)
       ) {

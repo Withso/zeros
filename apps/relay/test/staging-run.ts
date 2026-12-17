@@ -26,11 +26,16 @@ export function checkBudget(
     throw Error("run budget");
 }
 
-export function provision() {
+export type Plan = "paid" | "free";
+export const runDuration = (plan: Plan) =>
+  plan === "free" ? 6 * 60_000 : duration;
+
+export function provision(plan: Plan = "paid") {
   return {
+    plan,
     issuer: ed25519.keygen(),
     operator: ed25519.keygen(),
-    until: Date.now() + duration,
+    until: Date.now() + runDuration(plan),
   };
 }
 
@@ -84,12 +89,17 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
   // Wrangler can announce a bound port before workerd accepts requests.
   // Only the side-effect-free probe can be retried during version cutover.
   async function ready(mode: "1" | "drain") {
-    const end = performance.now() + 20000;
+    const live = origin.startsWith("https:");
+    const end = performance.now() + (live ? 45000 : 20000);
+    let consecutive = 0;
     do {
       const response = await post("/ready", "", mode).catch(() => undefined);
-      if (response?.status === 204) return;
+      // During deployment different edges can still serve the previous
+      // Worker. Require consecutive successes before starting live writes.
+      consecutive = response?.status === 204 ? consecutive + 1 : 0;
+      if (consecutive >= (live ? 3 : 1)) return;
       await response?.body?.cancel();
-      await delay(200);
+      await delay(live ? 2000 : 200);
     } while (performance.now() < end);
     throw Error("staging version unavailable");
   }
