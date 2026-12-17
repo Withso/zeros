@@ -1,7 +1,7 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { McpServerStartError } from "../../mcp-registration";
-import { runMcpCommandOnce, type McpCommandServer, type McpCommandRunDeps } from "../command-check";
+import { McpCommandRuns, runMcpCommandOnce, type McpCommandServer, type McpCommandRunDeps } from "../command-check";
 import type { McpProcessHandle, McpProcessSpec } from "../process-transport";
 
 const SERVER: McpCommandServer = { name: "notes", transport: "stdio", command: "notes-mcp", args: ["--stdio"], envFromEnv: { NOTES_TOKEN: "ZEROS_MCP_NOTES_TOKEN" } };
@@ -131,5 +131,41 @@ describe("Retry runs a saved command server once", () => {
     expect(result.status).toBe("failed");
     expect(run.stop).toHaveBeenCalled();
     expect(run.logs.recordFailure).not.toHaveBeenCalled();
+  });
+});
+
+describe("Retry runs on this Mac", () => {
+  const held = () => { let settle!: () => void; const done = new Promise<void>((resolve) => { settle = resolve; }); return { done, settle }; };
+
+  it("keep a cancelled run's slot and id until it has settled", async () => {
+    const runs = new McpCommandRuns(2);
+    const stopping = held();
+    let aborted = false;
+    const first = runs.run("r1", async (signal) => { signal.addEventListener("abort", () => { aborted = true; }); await stopping.done; return "first"; });
+    runs.cancel("r1");
+    expect(aborted).toBe(true);
+    // Still stopping: the same id can't start a second run, and it still counts.
+    await expect(runs.run("r1", async () => "again")).rejects.toThrow(/still stopping/);
+    expect(runs.size).toBe(1);
+    const other = held();
+    const second = runs.run("r2", async () => { await other.done; return "second"; });
+    await expect(runs.run("r3", async () => "third")).rejects.toThrow(/Wait for the current retry/);
+    stopping.settle(); other.settle();
+    await expect(first).resolves.toBe("first");
+    await expect(second).resolves.toBe("second");
+    expect(runs.size).toBe(0);
+    await expect(runs.run("r1", async () => "again")).resolves.toBe("again");
+  });
+
+  it("reserve the slot before the run's first await, and free it when the run throws", async () => {
+    const runs = new McpCommandRuns(1);
+    const lookup = held();
+    const pending = runs.run("r1", async (signal) => { await lookup.done; if (signal.aborted) return "skipped"; return "ran"; });
+    runs.cancel("r1");
+    await expect(runs.run("r2", async () => "late")).rejects.toThrow(/Wait for the current retry/);
+    lookup.settle();
+    await expect(pending).resolves.toBe("skipped");
+    await expect(runs.run("r3", async () => { throw new Error("gone"); })).rejects.toThrow("gone");
+    expect(runs.size).toBe(0);
   });
 });

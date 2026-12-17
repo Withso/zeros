@@ -5,7 +5,7 @@ import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpServerRoutes } from "./agents/gateway/server-routes";
 import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
-import { runMcpCommandOnce, type McpCommandServer } from "./agents/gateway/command-check";
+import { McpCommandRuns, runMcpCommandOnce, type McpCommandServer } from "./agents/gateway/command-check";
 import { repositoryScriptEnv } from "./git/setup-hooks";
 import os from "node:os";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
@@ -882,7 +882,7 @@ export class ZerosEngine {
    *  Command servers start inside the same execution boundary as listen_url ones. */
   private readonly mcpServerRoutes: McpServerRoutes;
   private readonly mcpProbes = new Map<string, AbortController>();
-  private readonly mcpCommandRuns = new Map<string, AbortController>();
+  private readonly mcpCommandRuns = new McpCommandRuns();
   /** Retry runs whose process stop wasn't proven, by server name: stopped again before that server runs again. */
   private readonly mcpUnstoppedCommands = new Map<string, () => Promise<void>>();
   private mcpClientOrigin(): string | undefined {
@@ -1324,14 +1324,8 @@ export class ZerosEngine {
     const runCommand = boundaryProcessLauncher(repoTaskBoundaryFactory);
     this.workspace.setMcpCommandRun(async (name, root, id, cancel, shown) => {
       if (!id || id.length > 128) throw new Error("Invalid retry.");
-      // Cancel aborts the run; its slot stays taken until the run has settled (its process stopped).
-      if (cancel) { this.mcpCommandRuns.get(id)?.abort(); return { ok: true }; }
-      // An id names one run: a second request with it waits for that run to settle.
-      if (this.mcpCommandRuns.has(id)) throw new Error("This retry is still stopping. Try again in a moment.");
-      if (this.mcpCommandRuns.size >= 2) throw new Error("Wait for the current retry to finish.");
-      // Reserved before any await, so a cancel during the lookup reaches it and the cap holds.
-      const abort = new AbortController(); this.mcpCommandRuns.set(id, abort);
-      try {
+      if (cancel) { this.mcpCommandRuns.cancel(id); return { ok: true }; }
+      return this.mcpCommandRuns.run(id, async (signal) => {
         const registry = root ? await resolveMcpServersForRepo(root) : resolveMcpServers();
         const server = registry.servers.find((row): row is McpCommandServer => row.name === name && row.transport === "stdio" && !row.listenUrl);
         if (!server) throw new Error("This command server isn't saved here any more.");
@@ -1339,13 +1333,13 @@ export class ZerosEngine {
         if (shown && (server.command !== shown.command || JSON.stringify(server.args ?? []) !== JSON.stringify(shown.args))) {
           throw new Error("This server runs a different command here. Reopen Customize and try again.");
         }
-        if (abort.signal.aborted) return { status: "failed", stages: [] };
+        if (signal.aborted) return { status: "failed", stages: [] };
         const workspace = root ?? os.homedir();
         return await runMcpCommandOnce(server, workspace, root ? personalRepoRoot(root) : workspace, {
           launch: runCommand, logs: this.mcpServerLogs, baseEnv: () => repositoryScriptEnv({}),
           resolveSecrets: (servers, env) => this.fillSavedMcpValues(servers, env), unstopped: this.mcpUnstoppedCommands,
-        }, abort.signal);
-      } finally { if (this.mcpCommandRuns.get(id) === abort) this.mcpCommandRuns.delete(id); }
+        }, signal);
+      });
     });
     this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({

@@ -130,3 +130,25 @@ export async function runMcpCommandOnce(
     await transport.close().catch(() => {});
   }
 }
+
+/** At most `limit` Retry runs at once, one per request id. A cancel aborts its
+ *  run; the slot stays taken until the run settles, so a cancelled run that is
+ *  still stopping keeps counting and its id can't start a second run. */
+export class McpCommandRuns {
+  private readonly runs = new Map<string, AbortController>();
+
+  constructor(private readonly limit = 2) {}
+
+  get size(): number { return this.runs.size; }
+
+  cancel(id: string): void { this.runs.get(id)?.abort(); }
+
+  async run<T>(id: string, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (this.runs.has(id)) throw new Error("This retry is still stopping. Try again in a moment.");
+    if (this.runs.size >= this.limit) throw new Error("Wait for the current retry to finish.");
+    // Reserved before any await, so a cancel during the task's first await reaches it.
+    const abort = new AbortController();
+    this.runs.set(id, abort);
+    try { return await task(abort.signal); } finally { this.runs.delete(id); }
+  }
+}
