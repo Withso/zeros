@@ -318,7 +318,7 @@ d("organization MCP member choices", () => {
     it("creates a shared server already left out of the repositories it names, by their GitHub IDs", async () => {
       const id = randomUUID();
       const extension = await create(id, { excluded: [{ repository: "Org/A", repositoryId: "42" }, { repository: "org/a", repositoryId: "42" }] });
-      expect(extension.usedIn).toEqual({ excluded: ["org/a"] });
+      expect(extension.usedIn).toEqual({ excluded: ["org/a"], included: [], newRepositories: true });
       expect(await exclusions()).toEqual([{ extension_id: id, repository: "org/a", repository_id: "42" }]);
       expect(await ids(member, "org/a")).toEqual([]);
       expect(await ids(member, "org/b")).toEqual([id]);
