@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { z } from "zod";
 import type { SdkCredentialStore } from "@cursor/sdk";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
 import { parseAntigravityUsage, USAGE_MAX_STDOUT_BYTES, USAGE_TIMEOUT_MS } from "../agents/adapters/antigravity/usage";
+import { windowsProviderEnvironment } from "./windows-provider-env";
+import { localWindowsPath } from "./windows-profile";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 
 type Target = { executable: string; home: string } & (
@@ -30,15 +32,28 @@ function loginCommand(target: Target): string[] | undefined {
   }
 }
 
+const windowsExecutables = {
+  claude: ["claude.exe"], codex: ["codex.exe"], opencode: ["opencode.exe"], antigravity: ["agy.exe", "antigravity.exe"],
+};
+
+/** Direct native launch only. No command interpreter, inherited PATH,
+ * caller-selected script, remote share or fallback to another profile. */
+export function windowsLoginEnvironment(target: Target, scratch: string, system: string | undefined) {
+  if (!localWindowsPath(target.executable) ||
+      !windowsExecutables[target.provider]?.includes(win32.basename(target.executable).toLowerCase())) return undefined;
+  return windowsProviderEnvironment(target.home, scratch, system);
+}
+
 /** Host administration only. Run the owner's trusted binary outside the checkout.
  * Neither the controller nor a repository can supply the command, home or arguments. */
 export async function discoverHostCliLogin(
-  target: Target, signal?: AbortSignal,
+  selected: Target, signal?: AbortSignal,
 ): Promise<{ provider: Target["provider"]; status: Status }> {
+  const target = { ...selected };
   const { provider, executable, home } = target;
   if (signal?.aborted) return { provider, status: "unverified" };
   const args = loginCommand(target);
-  if (process.platform === "win32" || !isAbsolute(executable) || !isAbsolute(home) || !args)
+  if (!isAbsolute(executable) || !isAbsolute(home) || !args)
     return { provider, status: "unavailable" };
 
   // npm launchers use /usr/bin/env node. Never inherit a checkout-controlled PATH.
@@ -47,13 +62,15 @@ export async function discoverHostCliLogin(
     ? nodeDir + ":/usr/bin:/bin" : "/usr/bin:/bin";
   const cwd = await mkdtemp(join(await realpath(tmpdir()), "zeros-login-probe-"));
   try {
+    const launch = process.platform === "win32" ? windowsLoginEnvironment(target, cwd, process.env.SystemRoot) : { PATH: path };
+    if (!launch) return { provider, status: "unavailable" };
     const status = await new Promise<Status>(resolve => {
       const child = execFile(executable, args, {
-        cwd, signal, killSignal: "SIGKILL", encoding: "utf8",
+        cwd, signal, windowsHide: true, killSignal: "SIGKILL", encoding: "utf8",
         timeout: provider === "antigravity" ? USAGE_TIMEOUT_MS : 8_000,
         maxBuffer: provider === "antigravity" ? USAGE_MAX_STDOUT_BYTES : 64 * 1024,
         env: {
-          HOME: home, TMPDIR: cwd, PATH: path, LANG: "C", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          ...launch, HOME: home, TMPDIR: cwd, LANG: "C", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           ...(provider === "opencode" && {
             OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
           }),

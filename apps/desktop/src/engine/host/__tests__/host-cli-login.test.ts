@@ -135,3 +135,24 @@ it("ends a held Cursor probe on cancellation without returning a late account", 
     release();
   }
 });
+
+it("builds a private Windows login environment only for the selected provider's native executable", async () => {
+  const { windowsLoginEnvironment } = await import("../host-cli-login");
+  const selected = {
+    provider: "opencode" as const, version: "2.4.4", home: "C:\\Profiles\\Test Host",
+    executable: "C:\\Trusted Bin\\opencode.exe",
+  };
+  const scratch = "D:\\temp\\empty";
+  const system = "C:\\Windows";
+  expect(windowsLoginEnvironment(selected, scratch, system)).toEqual({
+    PATH: "C:\\Windows\\System32", SystemRoot: system, WINDIR: system, TEMP: scratch, TMP: scratch,
+    USERPROFILE: selected.home, APPDATA: selected.home + "\\AppData\\Roaming",
+    LOCALAPPDATA: selected.home + "\\AppData\\Local",
+  });
+  for (const executable of ["opencode.exe", "C:\\opencode.cmd", "C:\\other.exe", "C:\\agy.exe", "\\\\server\\opencode.exe"]) {
+    expect(windowsLoginEnvironment({ ...selected, executable }, scratch, system)).toBeUndefined();
+  }
+  expect(windowsLoginEnvironment({ ...selected, home: "C:relative" }, scratch, system)).toBeUndefined();
+  expect(windowsLoginEnvironment(selected, scratch, "")).toBeUndefined();
+  expect(windowsLoginEnvironment(selected, "\\\\server\\scratch", system)).toBeUndefined();
+});

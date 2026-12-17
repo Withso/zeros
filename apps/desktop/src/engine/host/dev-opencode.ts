@@ -1,10 +1,12 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 import { z } from "zod";
 import { JsonRpcStdioClient } from "../agents/adapters/shared/jsonrpc";
 import { spawnStdioAgent } from "../agents/adapters/shared/stdio-process";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
+import { windowsProviderEnvironment } from "./windows-provider-env";
 import { type GenerateText, ProviderShutdownError } from "./text-turns";
 
 const model = "localtest/qwenlocal";
@@ -19,7 +21,12 @@ const notification = z.object({
 });
 const chunk = z.object({ type: z.literal("text"), text: z.string() });
 
-function environment(home: string, port: number) {
+export function openCodeTestEnvironment(
+  home: string, port: number, platform = process.platform, system = process.env.SystemRoot,
+) {
+  const launch = platform === "win32" ? windowsProviderEnvironment(home, home, system) : { PATH: "/usr/bin:/bin" };
+  if (!launch) throw new Error("Invalid provider environment");
+  const subdir = platform === "win32" ? win32.join : join;
   const config = {
     enabled_providers: ["localtest"],
     provider: {
@@ -32,9 +39,9 @@ function environment(home: string, port: number) {
     model, small_model: model, permission: { "*": "deny" }, share: "disabled", autoupdate: false,
   };
   return {
-    HOME: home, TMPDIR: home, PATH: "/usr/bin:/bin",
-    XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
-    XDG_CACHE_HOME: join(home, "cache"), XDG_STATE_HOME: join(home, "state"),
+    ...launch, HOME: home, TMPDIR: home,
+    XDG_CONFIG_HOME: subdir(home, "config"), XDG_DATA_HOME: subdir(home, "data"),
+    XDG_CACHE_HOME: subdir(home, "cache"), XDG_STATE_HOME: subdir(home, "state"),
     HTTP_PROXY: "http://127.0.0.1:1", HTTPS_PROXY: "http://127.0.0.1:1", NO_PROXY: "127.0.0.1",
     OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
@@ -88,7 +95,9 @@ async function cleanUp(agent: ReturnType<typeof spawnStdioAgent> | undefined, cw
   try {
     await agent?.stop();
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    // On Windows the last file handle can outlive the process exit signal.
+    // Wait for bounded filesystem retries before publishing any reply.
+    await rm(cwd, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 }
 
@@ -103,7 +112,7 @@ export function devOpenCodeText({ executable, loopbackPort }: { executable: stri
     let reply: string;
     let agent: ReturnType<typeof spawnStdioAgent> | undefined;
     try {
-      agent = spawnStdioAgent({ command: executable, args: ["acp"], cwd, env: environment(cwd, loopbackPort) });
+      agent = spawnStdioAgent({ command: executable, args: ["acp"], cwd, env: openCodeTestEnvironment(cwd, loopbackPort) });
       agent.child.stderr?.resume();
       const rpc = new JsonRpcStdioClient(agent.child, { strictFrames: true });
       agent.child.stdin?.on("error", () => rpc.close());
