@@ -1,12 +1,14 @@
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import pg from "pg";
+import { Hono } from "hono";
+import { createRemoteAgentRoutes } from "./remote-agent-routes.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
-import { withSystemTx } from "../db.js";
+import { withSystemTx, withUserTx } from "../db.js";
 import { syntheticCodexCache } from "./codex-auth-test-fixture.js";
 import { seedCredentialOwner } from "./test-fixtures.js";
 import { DatabaseCloudAgentCredentialService } from "./agent-credentials.js";
-import { approveRemoteAgentLogin } from "./remote-agent-login.js";
+import { approveRemoteAgentLogin, restoreRemoteAgentLogin, renewRemoteAgentLogin, revokeRemoteAgentLogin } from "./remote-agent-login.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const keyring = () => ({ currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } });
@@ -43,16 +45,113 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     const approval = { ...scope, organizationId, credentialId, credentialRevision: 1, connectionRevision: 1,
       hostKey: publicKey.export({ format: "jwk" }).x!, consent: "remote-text" };
     const run = vi.fn(async () => "reply");
+    const deps = { pool, keys, now: () => now, run };
     const approve = (selection: unknown = approval, actor = owner) =>
-      approveRemoteAgentLogin({ pool, keys, now: () => now, run }, actor, selection);
+      approveRemoteAgentLogin(deps, actor, selection);
     function request(id: string, overrides = {}, key = privateKey) {
       const fields = { ...scope, grantId: id, turnId: randomUUID(), prompt: "hello", ...overrides };
       const bytes = JSON.stringify(["zeros.remote.agent-text.v1", fields.grantId, fields.hostId, fields.profileId,
         fields.controllerId, fields.grantEpoch, fields.repositoryId, fields.provider, fields.model, fields.turnId, fields.prompt]);
       return { ...fields, signature: sign(null, Buffer.from(bytes), key).toString("base64url") };
     }
-    return { owner, approval, privateKey, scope, run, service, material, input, approve, request, advance: () => { now += 300_000; } };
+    return { deps, owner, approval, privateKey, scope, run, service, material, input, approve, request, advance: () => { now += 300_000; } };
   }
+
+  it("separates the owner API from signed host traffic and denies unsigned and changed requests", async () => {
+    const w = await setup();
+    const routes = createRemoteAgentRoutes(w.deps);
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", w.owner as never); await next(); });
+    app.route("/", routes.owner);
+    const post = (target: Hono, path: string, body: unknown) =>
+      target.request("/v1/remote-agent/" + path, { method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json" } });
+    expect((await post(routes.owner, "approve", w.approval)).ok).toBe(false);
+    expect((await post(routes.host, "approve", w.approval)).ok).toBe(false);
+    const issued = await post(app, "approve", w.approval);
+    expect(issued.status).toBe(200);
+    expect(issued.headers.get("cache-control")).toBe("no-store");
+    const grant = await issued.json() as { id: string; consentId: string };
+    expect(Object.keys(grant).sort()).toEqual(["consentId", "expiresAt", "id"]);
+    const recovered = await post(app, "current", { consentId: grant.consentId });
+    expect(recovered.ok).toBe(true);
+    expect(await recovered.json()).toEqual(grant);
+    const signed = w.request(grant.id);
+    const fresh = createRemoteAgentRoutes(w.deps);
+    for (const invalid of [{ ...signed, signature: undefined }, { ...signed, prompt: "changed" }, { ...signed, bearer: "ignored" }]) {
+      const rejected = await post(fresh.host, "turn", invalid);
+      expect(rejected.ok).toBe(false);
+      expect(await rejected.json()).toEqual({ ok: false });
+    }
+    expect(w.run).not.toHaveBeenCalled();
+    const root = new URL(process.env.CLOUD_API_TEST_CLIENT_ROOT ?? "../../../../", import.meta.url);
+    const { remoteAgentClient } = await import(new URL("apps/desktop/src/engine/host/dev-agent-login.ts", root).href);
+    const execute = remoteAgentClient("https://control.example.test", (request: Request) => fresh.host.fetch(request));
+    expect(await execute(signed, new AbortController().signal)).toEqual({ ok: true, text: "reply" });
+    expect(await execute(signed, new AbortController().signal)).toEqual({ ok: false });
+    expect((await post(app, "revoke", { consentId: grant.consentId })).ok).toBe(true);
+    expect(await execute(w.request(grant.id), new AbortController().signal)).toEqual({ ok: false });
+    expect(w.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares a durable budget and duplicate fence across replicas, including a lost acknowledgement", async () => {
+    const w = await setup();
+    const first = (await w.approve())!;
+    const other = (await restoreRemoteAgentLogin(w.deps, first.id))!;
+    const signed = w.request(first.id);
+    const replies = await Promise.all([first.execute(signed), other.execute(signed)]);
+    expect(replies.filter(r => r.ok)).toHaveLength(1);
+    const third = (await restoreRemoteAgentLogin(w.deps, first.id))!;
+    expect((await third.execute(signed)).ok).toBe(false);
+    const more = await Promise.all([first, other, third, first].map(g => g.execute(w.request(g.id))));
+    expect(more.filter(r => r.ok)).toHaveLength(3);
+    expect(w.run).toHaveBeenCalledTimes(4);
+    const rows = await withSystemTx(pool, tx => tx.query("SELECT * FROM remote_agent_consents"));
+    expect(rows.rowCount).toBe(1);
+    for (const value of [w.material.apiKey, signed.prompt, signed.signature, w.owner.authentication.sessionId])
+      expect(JSON.stringify(rows.rows)).not.toContain(value);
+    const hidden = await withUserTx(pool, w.owner.id, tx => tx.query("SELECT * FROM remote_agent_consents"));
+    expect(hidden.rowCount).toBe(0);
+  });
+
+  it("requires explicit permission to issue another lease", async () => {
+    const w = await setup();
+    const grant = (await w.approve())!;
+    w.advance();
+    expect(await renewRemoteAgentLogin(w.deps, w.owner, grant.id)).toBeNull();
+  });
+
+  it("renews only from the same owner session and never resets the turn history", async () => {
+    const w = await setup();
+    const first = (await w.approve({ ...w.approval, remember: true }))!;
+    const turn = w.request(first.id);
+    expect((await first.execute(turn)).ok).toBe(true);
+    expect(await renewRemoteAgentLogin(w.deps, w.owner, first.id)).toBeNull();
+    w.advance();
+    expect(await restoreRemoteAgentLogin(w.deps, first.id)).toBeNull();
+    const foreign = { ...w.owner, id: randomUUID() };
+    expect(await renewRemoteAgentLogin(w.deps, foreign, first.id)).toBeNull();
+    expect(await revokeRemoteAgentLogin(w.deps, foreign, first.consentId)).toBe(false);
+    const renewals = await Promise.all([1, 2].map(() => renewRemoteAgentLogin(w.deps, w.owner, first.id)));
+    expect(renewals.filter(Boolean)).toHaveLength(1);
+    const next = renewals.find(Boolean)!;
+    expect(next.id).not.toBe(first.id);
+    expect((await next.execute(w.request(next.id, { turnId: turn.turnId }))).ok).toBe(false);
+    expect((await next.execute(w.request(next.id))).ok).toBe(true);
+    expect(await revokeRemoteAgentLogin(w.deps, w.owner, next.consentId)).toBe(true);
+    expect(await restoreRemoteAgentLogin(w.deps, next.id)).toBeNull();
+    expect((await next.execute(w.request(next.id))).ok).toBe(false);
+    expect(w.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("suppresses a reply if a different replica withdrew access while it ran", async () => {
+    const w = await setup();
+    const first = (await w.approve())!;
+    const second = (await restoreRemoteAgentLogin(w.deps, first.id))!;
+    w.run.mockImplementationOnce(async () => { await first.revoke(); return "late"; });
+    expect(await second.execute(w.request(first.id))).toEqual({ ok: false });
+    expect(w.run).toHaveBeenCalledTimes(1);
+  });
 
   it.each(["codex", "claude", "cursor"] as const)("uses only the pinned %s login inside the control plane", async provider => {
     const w = await setup(provider);
@@ -63,7 +162,7 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     expect(w.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ material: w.material, prompt: "hello", model: first.model }));
     expect(await grant.execute(w.request(grant.id))).toEqual({ ok: true, text: "reply" });
     expect(JSON.stringify([grant, replies])).not.toContain(w.material.apiKey);
-    grant.revoke();
+    await grant.revoke();
     expect((await grant.execute(w.request(grant.id))).ok).toBe(false);
     expect(w.run).toHaveBeenCalledTimes(2);
   });
@@ -88,7 +187,7 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
         await vi.waitFor(() => expect(events).toHaveLength(n * 2));
         expect(events.at(-2)).toMatchObject({ kind: "text", text: "reply" });
       }
-      grant.revoke();
+      await grant.revoke();
       expect(start()).toBe(true);
       await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ kind: "done", stopReason: "cancelled" }));
       expect(w.run).toHaveBeenCalledTimes(2);
@@ -130,7 +229,7 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     w.run.mockImplementationOnce(() => held);
     const running = grant.execute(w.request(grant.id));
     await vi.waitFor(() => expect(w.run).toHaveBeenCalledTimes(1));
-    grant.revoke();
+    await grant.revoke();
     expect(w.run).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.objectContaining({ aborted: true }) }));
     resolve("late answer");
     expect(await running).toEqual({ ok: false });

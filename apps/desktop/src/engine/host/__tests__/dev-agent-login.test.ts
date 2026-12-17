@@ -65,3 +65,27 @@ it("blocks expired access and never falls back or exposes a broker failure", asy
   expect(execute).toHaveBeenCalledTimes(1);
   await agent.stop();
 });
+
+it("uses only an explicit HTTPS service origin and refuses redirects, extra fields and oversized responses", async () => {
+  const { remoteAgentClient } = await import("../dev-agent-login");
+  const send = vi.fn(async (_request: Request) => Response.json({ ok: true, text: "result" }));
+  for (const url of ["http://unsafe.test", "https://user@example.test", "https://example.test/other", "https://example.test?query"]) {
+    expect(() => remoteAgentClient(url, send)).toThrow();
+  }
+  const execute = remoteAgentClient("https://control.example.test", send);
+  const signal = new AbortController().signal;
+  expect(await execute({}, AbortSignal.abort())).toEqual({ ok: false });
+  expect(send).not.toHaveBeenCalled();
+  for (const response of [
+    Response.redirect("https://foreign.test"), Response.json({ ok: true, text: "x", secret: "not allowed" }),
+    Response.json({ ok: true, text: "中".repeat(50_000) }), new Response("x".repeat(650_000)),
+  ]) {
+    send.mockResolvedValueOnce(response);
+    expect(await execute({}, signal)).toEqual({ ok: false });
+  }
+  expect(await execute({}, signal)).toEqual({ ok: true, text: "result" });
+  const [request] = send.mock.calls[0]!;
+  expect(request.url).toBe("https://control.example.test/v1/remote-agent/turn");
+  expect(request.credentials).toBe("omit");
+  expect(request.redirect).toBe("error");
+});
