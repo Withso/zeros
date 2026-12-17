@@ -335,8 +335,16 @@ export class LocalOrchestrationService {
             const fresh = this.workspaceStatus(this.context(scope), { workspace: workspace.workspaceId }).workspace;
             return workspaceInfo(fresh, fresh.state);
           }
-          case "session.list":
-            return localPage(this.chatList(current, { workspace: input.workspaceId }).chats.map(sessionInfo), input);
+          case "session.list": {
+            // A visible tab may use a provider mode this engine cannot assign. Listing
+            // needs its identity only. Creation and delivery still validate modes.
+            const rows = this.listedChats(current, input.workspaceId);
+            rows.sort((a, b) => Number(b.chat.id === scope.chatId) - Number(a.chat.id === scope.chatId));
+            return localPage(rows.map(({ chat, owner }) => sessionInfo({
+              chatId: chat.id, workspaceId: owner?.id ?? null, title: chat.title || "Untitled",
+              agent: chat.agentId, link: this.chatLink(chat.id, owner),
+            })), input);
+          }
           case "session.status":
             return this.workspaceSessionStatus(scope, input.sessionId);
           case "session.wait": {

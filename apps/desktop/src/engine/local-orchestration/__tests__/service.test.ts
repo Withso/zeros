@@ -1106,6 +1106,17 @@ describe("shared workspace operations", () => {
     expect(code(await run("session.cancel", { sessionId: "p" }))).toBe("USAGE");
   });
 
+  it("lists visible sessions without interpreting another provider's mode as a creation policy", async () => {
+    ports.upsertChat(chat("s", WS_A, { agentId: "cursor", lastModeId: "unrecognized-mode" }));
+    expect(ok(await run("session.list", { workspaceId: "ws_a" }))).toMatchObject({
+      data: { items: [{ sessionId: "p" }, { sessionId: "s", agent: "cursor", workspaceId: "ws_a" }] },
+    });
+    expect(code(await run("session.list", { workspaceId: "ws_b" }))).toBe("NOT_FOUND");
+    ports.setLive("p", "turn-p", "unrecognized-mode");
+    expect(code(await run("session.create", { workspaceId: "ws_a", agent: "cursor", text: "Test" }, "request"))).toBe("MODE_FORBIDS");
+    expect(ports.started).toEqual([]);
+  });
+
   it("does not bypass the active execution or owner when changing placement or mode", async () => {
     const args = { operation: "message.send", input: { sessionId: "s", text: "hello" } };
     expect(code(await call({ ...parent, chatId: "o" }, "tools", args, "x"))).toBe("NOT_LOCAL");
