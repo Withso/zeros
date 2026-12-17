@@ -4,6 +4,7 @@ import { githubRepositoryOfRemote } from "../../../../renderer/features/agent-ex
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend } from "../../mcp-registry";
 import { aggregateTools } from "../aggregate";
+import type { GatewayBackendStatus } from "../server";
 
 const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0", two = "bdf387ea-d119-40f4-bcf3-34ef29879038";
 function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<string, string>) {
@@ -18,11 +19,13 @@ function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<str
     authorize: vi.fn(async () => ({ accountId: "account", headers: { Authorization: "only-this-user" } })),
   };
   const removeGateway = vi.fn(async () => {});
+  let statuses: GatewayBackendStatus[] = [];
   const runtime = new OrganizationMcpRuntime({ host, workspace: () => workspace,
     repository: async () => "example/repo", removeGateway,
+    statuses: key => key === "organization:workspace" ? statuses : undefined,
     gateway: async (_key, values, force) => { backends = values; forced.push(force); return { url: "http://127.0.0.1:1234/mcp", authorization: `Bearer ${"a".repeat(43)}` }; },
   });
-  return { runtime, host, removeGateway, backends: () => backends, forced,
+  return { runtime, host, removeGateway, backends: () => backends, forced, setStatuses: (value: GatewayBackendStatus[]) => { statuses = value; },
     switchAccount: () => generation++, setWorkspace: (value: McpWorkspaceIdentity) => { workspace = value; } };
 }
 describe("organisation MCP admission on Local", () => {
@@ -191,5 +194,52 @@ describe("organisation MCP admission on Local", () => {
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear"]);
     expect(delivery).toEqual({ bothRun: false, renamed: new Map(), labels: new Map() });
     await fixture.runtime.reset();
+  });
+  it("reports how each organization and Myself server runs on this computer, by its id, and only while its gateway runs it (U1)", async () => {
+    const three = "5d0c3f9e-3c55-4a2e-9a55-1f6f8a0e7a11";
+    const fixture = setup([
+      { id: one, name: "notion", transport: "http", url: "https://example.test/notion", auth: "header" },
+      { id: two, name: "linear", transport: "http", url: "https://example.test/linear", auth: "oauth" },
+      { id: three, name: "files", transport: "stdio", command: "node" },
+    ]);
+    expect(fixture.runtime.statuses()).toEqual([]);
+    // This computer's own "linear" shadows the organization's, so only "notion" runs from the organization here.
+    await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [],
+      gatewayBackends: [{ name: "linear", url: "https://linear.test/mine", auth: "oauth", source: "user" }], unavailable: [], disabled: [] }));
+    fixture.setStatuses([
+      { name: "linear", url: "https://linear.test/mine", state: "error", toolCount: 0, detail: "mine" },
+      { name: "notion", url: "https://example.test/notion", state: "connected", toolCount: 12, tools: ["search"] },
+    ]);
+    expect(fixture.runtime.statuses()).toEqual([{ organizationId: one, id: one, state: "connected", toolCount: 12 }]);
+
+    // This computer's "linear" is removed: the organization's joins the gateway and reports its own state.
+    await fixture.runtime.refreshLocal(async () => organizationLocalServers({ servers: [], gatewayBackends: [], unavailable: [], disabled: [] }));
+    fixture.setStatuses([
+      { name: "notion", url: "https://example.test/notion", state: "needs-auth", toolCount: 0, detail: "401 Unauthorized" },
+      { name: "linear", url: "https://example.test/linear", state: "needs-auth", toolCount: 0, reason: "expired" },
+    ]);
+    expect(fixture.runtime.statuses()).toEqual([
+      { organizationId: one, id: one, state: "needs-auth", toolCount: 0, detail: "401 Unauthorized" },
+      { organizationId: one, id: two, state: "needs-auth", toolCount: 0, reason: "expired" },
+    ]);
+
+    // A removed workspace's servers no longer run here.
+    await fixture.runtime.remove("workspace");
+    expect(fixture.runtime.statuses()).toEqual([]);
+  });
+  it("reports the worst state of a server two workspaces run (U1)", async () => {
+    const fixture = setup([{ id: one, name: "notion", transport: "http", url: "https://example.test/notion", auth: "header" }]);
+    let statuses: Record<string, GatewayBackendStatus[]> = {};
+    const runtime = new OrganizationMcpRuntime({ host: fixture.host, workspace: () => ({ organizationId: one, placement: "local", repoRoot: "/repo", path: "/worktree" }),
+      repository: async () => "example/repo", removeGateway: async () => {}, statuses: key => statuses[key],
+      gateway: async () => ({ url: "http://127.0.0.1:1234/mcp", authorization: `Bearer ${"a".repeat(43)}` }) });
+    await runtime.resolve("first", {});
+    await runtime.resolve("second", {});
+    statuses = {
+      "organization:first": [{ name: "notion", url: "https://example.test/notion", state: "connected", toolCount: 3 }],
+      "organization:second": [{ name: "notion", url: "https://example.test/notion", state: "error", toolCount: 0, detail: "fetch failed" }],
+    };
+    expect(runtime.statuses()).toEqual([{ organizationId: one, id: one, state: "error", toolCount: 0, detail: "fetch failed" }]);
+    await runtime.reset();
   });
 });

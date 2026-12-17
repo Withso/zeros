@@ -864,6 +864,7 @@ export class ZerosEngine {
       return { url: gateway.url, authorization: gateway.authorization };
     },
     removeGateway: key => this.scopedMcpGateways.remove(key),
+    statuses: key => this.scopedMcpGateways.statuses(key),
   });
   private readonly vaultConfirmation = new McpVaultConfirmation(line => {
     const fd = Number(process.env.ZEROS_CONTROL_FD);
@@ -1327,6 +1328,7 @@ export class ZerosEngine {
     });
     this.workspace.setGatewayErrorAccessor(() => this.gatewayError);
     this.workspace.setMcpServerLogs(() => this.mcpServerLogs.list());
+    this.workspace.setMcpOrganizationStatus(() => this.organizationMcp.statuses());
     this.workspace.setGatewayHeaderSecretSetter((url, name, value) =>
       this.setMcpHeaderSecret(url, name, value),
     );

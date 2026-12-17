@@ -152,7 +152,7 @@ function LockedMode({ mode }: { mode: McpToolMode }) {
   );
 }
 
-export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "notRunning"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud" | "thisComputer">>): string {
   if (row.notRunning) return "not running";
   if (row.notUsedHere) return "Off in this repository";
   if (row.memberOff && isEnabled(row.server)) return "Off for you";
