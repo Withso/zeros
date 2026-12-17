@@ -85,6 +85,8 @@ export interface JsonRpcClientOptions {
   onOutbound?: (line: string) => void;
   /** Forward every line we read from stdout (off by default). */
   onInbound?: (line: string) => void;
+  /** Reject incomplete streams instead of ignoring malformed or oversized lines. */
+  strictFrames?: boolean;
   /** Override the default 60s request timeout. */
   defaultTimeoutMs?: number;
 }
@@ -105,6 +107,7 @@ export class JsonRpcStdioClient {
   >();
   private stdoutBuffer = "";
   private closed = false;
+  private readonly strictFrames: boolean;
   private readonly defaultTimeoutMs: number;
   private readonly logTag: string;
   private readonly onOutbound?: (line: string) => void;
@@ -114,6 +117,7 @@ export class JsonRpcStdioClient {
     private readonly child: ChildProcess,
     options: JsonRpcClientOptions = {},
   ) {
+    this.strictFrames = options.strictFrames === true;
     this.logTag = options.logTag ?? "jsonrpc";
     this.defaultTimeoutMs =
       options.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -215,11 +219,16 @@ export class JsonRpcStdioClient {
   }
 
   private feedStdout(chunk: string): void {
+    if (this.strictFrames && this.closed) return;
     this.stdoutBuffer += chunk;
     // Cap an un-newlined line so a runaway CLI cannot grow the buffer until
     // the engine OOMs. On overflow drop the partial line and resync to the next
     // newline.
     if (this.stdoutBuffer.length > MAX_JSONRPC_LINE_BYTES) {
+      if (this.strictFrames) {
+        this.stdoutBuffer = "";
+        return this.close("oversized JSON-RPC frame");
+      }
       const nlOverflow = this.stdoutBuffer.indexOf("\n");
       this.stdoutBuffer =
         nlOverflow === -1 ? "" : this.stdoutBuffer.slice(nlOverflow + 1);
@@ -233,6 +242,7 @@ export class JsonRpcStdioClient {
       const line = this.stdoutBuffer.slice(0, nl);
       this.stdoutBuffer = this.stdoutBuffer.slice(nl + 1);
       if (line.trim()) this.handleLine(line);
+      if (this.strictFrames && this.closed) return;
       nl = this.stdoutBuffer.indexOf("\n");
     }
   }
@@ -243,10 +253,15 @@ export class JsonRpcStdioClient {
     try {
       frame = JSON.parse(line) as Record<string, unknown>;
     } catch {
+      if (this.strictFrames) return this.close("invalid JSON-RPC frame");
       // Some agents print non-JSON banners on first connect — ignore.
       return;
     }
 
+    if (this.strictFrames && (!frame || typeof frame !== "object" || Array.isArray(frame) ||
+      (typeof frame.method !== "string" && frame.id == null))) {
+      return this.close("invalid JSON-RPC frame");
+    }
     if (!frame || typeof frame !== "object") return;
     const id = frame.id as number | string | null | undefined;
     const method = frame.method as string | undefined;

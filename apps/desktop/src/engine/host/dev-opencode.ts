@@ -5,7 +5,7 @@ import { z } from "zod";
 import { JsonRpcStdioClient } from "../agents/adapters/shared/jsonrpc";
 import { spawnStdioAgent } from "../agents/adapters/shared/stdio-process";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
-import type { GenerateText } from "./text-turns";
+import { type GenerateText, ProviderShutdownError } from "./text-turns";
 
 const model = "localtest/qwenlocal";
 const session = z.object({
@@ -41,6 +41,57 @@ function environment(home: string, port: number) {
   };
 }
 
+async function requestText(rpc: JsonRpcStdioClient, cwd: string, prompt: string, signal: AbortSignal) {
+  let refused = false;
+  const refuse = () => {
+    refused = true;
+    rpc.close();
+  };
+  let reply = "";
+  signal.addEventListener("abort", refuse, { once: true });
+  try {
+    rpc.onRequest("session/request_permission", refuse);
+    const hello = await rpc.request("initialize", {
+      protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+    z.object({ protocolVersion: z.literal(1) }).parse(hello);
+    const created = session.parse(await rpc.request("session/new", { cwd, mcpServers: [] }));
+    const selected = created.configOptions?.find(option => option.id === "model")?.currentValue;
+    if ((selected ?? created.models?.currentModelId) !== model) throw new Error("Unexpected model");
+    let bytes = 0;
+    rpc.onNotification("session/update", params => {
+      const parsed = notification.safeParse(params);
+      if (!parsed.success || parsed.data.sessionId !== created.sessionId) return refuse();
+      const { update } = parsed.data;
+      if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") return refuse();
+      if (update.sessionUpdate !== "agent_message_chunk") return;
+      const content = chunk.safeParse(update.content);
+      if (!content.success) return refuse();
+      bytes += Buffer.byteLength(content.data.text);
+      if (bytes > TRANSCRIPT_ENTRY_MAX_BYTES) return refuse();
+      reply += content.data.text;
+    });
+    signal.throwIfAborted();
+    const result = await rpc.request("session/prompt", {
+      sessionId: created.sessionId, prompt: [{ type: "text", text: prompt }],
+    });
+    z.object({ stopReason: z.literal("end_turn") }).parse(result);
+    if (refused || !reply.trim()) throw new Error("No valid text reply");
+    return reply;
+  } finally {
+    signal.removeEventListener("abort", refuse);
+    rpc.close();
+  }
+}
+
+async function cleanUp(agent: ReturnType<typeof spawnStdioAgent> | undefined, cwd: string) {
+  try {
+    await agent?.stop();
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
 /** Source-only probe. The host supplies the verified binary and a disposable loopback model. */
 export function devOpenCodeText({ executable, loopbackPort }: { executable: string; loopbackPort: number }): GenerateText {
   if (!isAbsolute(executable) || !Number.isInteger(loopbackPort) || loopbackPort < 1024 || loopbackPort > 65535) {
@@ -49,56 +100,18 @@ export function devOpenCodeText({ executable, loopbackPort }: { executable: stri
   return async function* ({ prompt, signal }) {
     signal.throwIfAborted();
     const cwd = mkdtempSync(join(realpathSync(tmpdir()), "zeros-oc-"));
-    let reply = "";
+    let reply: string;
+    let agent: ReturnType<typeof spawnStdioAgent> | undefined;
     try {
-      const process = spawnStdioAgent({ command: executable, args: ["acp"], cwd, env: environment(cwd, loopbackPort) });
-      try {
-        process.child.stderr?.resume();
-        const rpc = new JsonRpcStdioClient(process.child);
-        let refused = false;
-        const refuse = () => {
-          refused = true;
-          rpc.close();
-        };
-        process.child.stdin?.on("error", refuse);
-        signal.addEventListener("abort", refuse, { once: true });
-        try {
-          rpc.onRequest("session/request_permission", refuse);
-          const hello = await rpc.request("initialize", {
-            protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          });
-          z.object({ protocolVersion: z.literal(1) }).parse(hello);
-          const created = session.parse(await rpc.request("session/new", { cwd, mcpServers: [] }));
-          const selected = created.configOptions?.find(option => option.id === "model")?.currentValue;
-          if ((selected ?? created.models?.currentModelId) !== model) throw new Error("Unexpected model");
-          let bytes = 0;
-          rpc.onNotification("session/update", params => {
-            const parsed = notification.safeParse(params);
-            if (!parsed.success || parsed.data.sessionId !== created.sessionId) return refuse();
-            const { update } = parsed.data;
-            if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") return refuse();
-            if (update.sessionUpdate !== "agent_message_chunk") return;
-            const content = chunk.safeParse(update.content);
-            if (!content.success) return refuse();
-            bytes += Buffer.byteLength(content.data.text);
-            if (bytes > TRANSCRIPT_ENTRY_MAX_BYTES) return refuse();
-            reply += content.data.text;
-          });
-          signal.throwIfAborted();
-          const result = await rpc.request("session/prompt", {
-            sessionId: created.sessionId, prompt: [{ type: "text", text: prompt }],
-          });
-          z.object({ stopReason: z.literal("end_turn") }).parse(result);
-          if (refused || !reply.trim()) throw new Error("No valid text reply");
-        } finally {
-          signal.removeEventListener("abort", refuse);
-          rpc.close();
-        }
-      } finally {
-        await process.stop();
-      }
+      agent = spawnStdioAgent({ command: executable, args: ["acp"], cwd, env: environment(cwd, loopbackPort) });
+      agent.child.stderr?.resume();
+      const rpc = new JsonRpcStdioClient(agent.child, { strictFrames: true });
+      agent.child.stdin?.on("error", () => rpc.close());
+      reply = await requestText(rpc, cwd, prompt, signal);
     } finally {
-      rmSync(cwd, { recursive: true, force: true });
+      await cleanUp(agent, cwd).catch(() => {
+        throw new ProviderShutdownError();
+      });
     }
     signal.throwIfAborted();
     yield reply;

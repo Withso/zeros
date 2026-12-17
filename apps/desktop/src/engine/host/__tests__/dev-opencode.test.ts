@@ -1,10 +1,22 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import * as stdio from "../../agents/adapters/shared/stdio-process";
 import { devOpenCodeText } from "../dev-opencode";
 import { HOST_OPERATION_PARAMS } from "../operation-params";
 import { HostTextTurns } from "../text-turns";
+
+function readMarker(path: string) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 8192) throw new Error("Invalid test marker");
+    return readFileSync(fd, "utf8").trim();
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function fixture(mode: string) {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "zeros-acp-"));
@@ -43,6 +55,16 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   if (mode === "tool") update("tool_call", "");
   update("agent_thought_chunk", "hidden");
   update("agent_message_chunk", "hel");
+  if (mode === "oversize") {
+    update("agent_message_chunk", "a".repeat(8 * 1024 * 1024));
+    setTimeout(() => send({ id, result: { stopReason: "end_turn" } }), 200);
+    return;
+  }
+  if (mode === "invalid") console.log("{");
+  if (mode === "late") process.once("SIGTERM", () => {
+    update("agent_message_chunk", "late");
+    process.exit(0);
+  });
   update("agent_message_chunk", mode === "large" ? "中".repeat(40000) : "lo");
   send({ id, result: { stopReason: mode === "stop" ? "cancelled" : "end_turn" } });
 });
@@ -71,12 +93,19 @@ it.skipIf(process.platform === "win32")("uses a fresh empty provider home per tu
     for await (const text of generate({ prompt: "test", signal: new AbortController().signal })) parts.push(text);
     expect(parts.join("")).toBe("hello");
   }
-  const homes = readFileSync(marker, "utf8").trim().split("\n");
+  const homes = readMarker(marker).split("\n");
   expect(new Set(homes).size).toBe(2);
   for (const home of homes) expect(existsSync(home)).toBe(false);
 });
 
-it.skipIf(process.platform === "win32").each(["other", "foreign", "tool", "permission", "large", "stop"])(
+it.skipIf(process.platform === "win32")("ignores a late message emitted during shutdown", async () => {
+  const { generate } = fixture("late");
+  const parts: string[] = [];
+  for await (const text of generate({ prompt: "test", signal: new AbortController().signal })) parts.push(text);
+  expect(parts.join("")).toBe("hello");
+});
+
+it.skipIf(process.platform === "win32").each(["other", "foreign", "tool", "permission", "large", "oversize", "invalid", "stop"])(
   "withholds partial output on %s", async mode => {
     const { marker, generate } = fixture(mode);
     const next = generate({ prompt: "test", signal: new AbortController().signal })[Symbol.asyncIterator]().next();
@@ -88,13 +117,39 @@ it.skipIf(process.platform === "win32").each(["other", "foreign", "tool", "permi
 it.skipIf(process.platform === "win32")("stops an idle provider and removes its temporary home", async () => {
   const { marker, generate } = fixture("held");
   const emit = vi.fn();
+  let home = "";
   const turns = new HostTextTurns("opencode", generate, emit);
   try {
     expect(turns.start({ turnId: "t", chatId: "c", prompt: "test", authorize: () => true })).toBe(true);
-    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 3000 });
+    home = await vi.waitFor(() => {
+      const value = readMarker(marker);
+      expect(value).not.toBe("");
+      return value;
+    }, { timeout: 3000 });
   } finally {
     await turns.stop();
   }
-  expect(existsSync(readFileSync(marker, "utf8").trim())).toBe(false);
+  expect(existsSync(home)).toBe(false);
   expect(emit).toHaveBeenCalledExactlyOnceWith({ kind: "done", turnId: "t", stopReason: "cancelled" });
+});
+
+it.skipIf(process.platform === "win32")("keeps a provider shutdown failure visible after the turn ends", async () => {
+  const spawn = stdio.spawnStdioAgent;
+  const spy = vi.spyOn(stdio, "spawnStdioAgent").mockImplementationOnce(options => {
+    const agent = spawn(options);
+    return { ...agent, async stop() {
+      await agent.stop();
+      throw new Error("private process details");
+    } };
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+  const { generate } = fixture("reply");
+  const emit = vi.fn();
+  const turns = new HostTextTurns("opencode", generate, emit);
+  const request = { turnId: "t", chatId: "c", prompt: "test", authorize: () => true };
+  expect(turns.start(request)).toBe(true);
+  await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ kind: "done", turnId: "t", stopReason: "cancelled" }), { timeout: 3000 });
+  expect(JSON.stringify(emit.mock.calls)).not.toMatch(/private process details|hello/);
+  await expect(turns.stop()).rejects.toThrow("Provider shutdown unconfirmed");
+  await expect(turns.stop()).rejects.toThrow("Provider shutdown unconfirmed");
 });
