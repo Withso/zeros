@@ -56,16 +56,27 @@ over outlines to read frame names.
 Both hosts use the sheet layout and sandboxed frame documents from
 `capture-sheet.ts`. The VM accepts at most six frames at the 384-pixel
 tier or 24 at the 32, 64 and 128-pixel tiers. It may return a smaller
-prefix to stay within resource limits. The client requests the remaining
-frames in order, with a single request in flight. A camera change cancels
-the pending work. A connection failure stops the sweep until user action.
+prefix to stay within resource limits. On dense pages the desktop groups
+visible frames by tier and ID before checking which pictures it already has.
+Selection and distance determine which group goes first. A camera change
+cancels pending work. A connection failure stops the sweep until user action.
+
+The first request runs alone. For small pictures up to 64 pixels, the
+desktop can then send one more group while the worker captures the previous
+group. If a response takes 40% or more of the request deadline, the desktop
+returns to serial requests until refresh. Chromium still captures one sheet
+at a time. It can start while the worker prepares the rest of a cold sheet.
 
 The desktop caps the drawing surface at four million pixels. Decoded
 pictures share a 48 MiB budget for up to 1,000 entries with sheet support
 or 128 on older workers. A zoomed picture can be resized locally to leave
 room for the overview. These limits exclude the browser process and
 temporary decode buffers. Hiding the tab cancels outstanding work and
-releases pictures while retaining the camera.
+releases the drawing surface and decoded pictures. The mounted page retains
+the camera and up to 4 MiB of compressed complete sheets. On return it can
+paint those pictures while checking their revisions with the worker. A new
+workspace, boot, checkout, directory, page or canvas revision gets its own
+empty cache. No hidden tab schedules captures, decodes or polling.
 
 Only one capture runs per worker. Chromium starts on demand with a new offline,
 script-disabled context per sheet or individual frame and closes after 30 idle seconds. The desktop

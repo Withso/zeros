@@ -382,3 +382,13 @@ Visit distant frames at high zoom before fitting the page to exercise
 this case. Keep the 48 MiB decoded budget and check that a second visit
 can reuse verified sheets after selection changes their request order.
 The scene picture and worker preview tests cover these cases.
+
+## Reopening a dense page
+
+Open the first six frames, jump to frame 1,000, then Fit All. Compare the
+frame IDs in each sheet before and after hiding the tab. Filtering out the
+eight warm frames before grouping changed all 42 groups on the original
+772 × 874 canvas. Test both first and second reopens and count visible
+positions independently of request completion. A fast second reopen alone
+can miss the expensive first one. Verify an edited frame survives another
+hide and reopen without restoring obsolete pixels.

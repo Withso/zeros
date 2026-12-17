@@ -1,6 +1,6 @@
 import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
-import { designSheetLimit, type DesignPreviewImage, type DesignSheetTarget, type DesignPreviewSheet } from "@zeros/protocol/cloud-design";
+import { DESIGN_LIMITS, designSheetLimit, type DesignPreviewImage, type DesignSheetTarget, type DesignPreviewSheet } from "@zeros/protocol/cloud-design";
 import { designImageDecodedBytes } from "./state/design-image-residency";
 import type { SceneTarget } from "./design-scene";
 
@@ -63,7 +63,7 @@ export class DesignScenePictures {
   private readonly pictures = new Map<string, Picture>();
   private bytes = 0;
   private readonly flights = new Map<Batch, { controller: AbortController; generation: number }>();
-  private overlap = false;
+  private overlap: "cold" | "ready" | "slow" = "cold";
   private queue: Batch[] = [];
   private cold = true;
   private generation = 0;
@@ -81,6 +81,7 @@ export class DesignScenePictures {
   demand(items: readonly SceneTarget[], generation: number) {
     if (this.disposed) return;
     if (generation !== this.generation) {
+      this.overlap = "cold";
       this.failed.clear();
       this.encoded?.clear();
     }
@@ -225,23 +226,27 @@ export class DesignScenePictures {
     const batch = this.queue[0]!;
     const { targets } = batch;
     const small = (job: Batch) => !job.restore && job.targets.length > 1 && job.targets[0]!.edge <= 64;
-    if (this.flights.size && (!this.overlap || !small(batch) || ![...this.flights.keys()].every(small))) return;
+    if (this.flights.size && (this.overlap !== "ready" || !small(batch) || ![...this.flights.keys()].every(small))) return;
     this.queue.shift();
     const controller = new AbortController();
     this.flights.set(batch, { controller, generation: this.generation });
+    const started = performance.now();
     void this.load(batch, controller.signal).then(() => {
-      if (!controller.signal.aborted && small(batch)) this.overlap = true;
+      // Queue time counts against the same deadline as preparation and capture.
+      // Leave room for both jobs plus transit, and stay serial until refresh.
+      if (!controller.signal.aborted && small(batch) && this.overlap !== "slow")
+        this.overlap = performance.now() - started < DESIGN_LIMITS.timeoutMs * 0.4 ? "ready" : "slow";
     }).catch(() => {
       if (controller.signal.aborted || batch.restore) return;
       for (const item of targets) this.failed.add(item.file);
       // Stop the entire sweep on transport failure. Retry belongs to Refresh.
-      if (targets.length > 1) { this.overlap = false; this.pause(); }
+      if (targets.length > 1) { this.overlap = "slow"; this.pause(); }
     }).finally(() => {
       this.flights.delete(batch);
       if (this.disposed) return;
       this.pump();
       this.changed();
     });
-    if (this.overlap && small(batch)) this.pump();
+    if (this.overlap === "ready" && small(batch)) this.pump();
   }
 }

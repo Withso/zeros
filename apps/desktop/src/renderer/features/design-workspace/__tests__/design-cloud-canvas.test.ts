@@ -296,3 +296,20 @@ it("overlaps at most two overview sheets after the first success, and aborts bot
   expect(reader).toHaveBeenCalledTimes(3);
   pictures.dispose();
 });
+
+it("stays serial when one sheet alone consumes most of the response deadline", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const read = vi.fn().mockImplementationOnce(async () => { now += 9_000; return { tiles: [] }; })
+    .mockImplementation((_items, _edge, signal: AbortSignal) => new Promise((_resolve, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason))));
+  const pictures = new DesignScenePictures(vi.fn(), vi.fn(), read);
+  try {
+    pictures.demand(frames.map(frame => ({ file: frame.file, edge: 32 })), 0);
+    await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1));
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    pictures.dispose();
+    clock.mockRestore();
+  }
+});
