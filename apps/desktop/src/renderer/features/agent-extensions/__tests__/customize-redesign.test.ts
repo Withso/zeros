@@ -367,7 +367,7 @@ describe("the Customize redesign", () => {
     await render();
     await act(async () => rowButton("files")!.click());
     expect([...dialog()!.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Check connection");
-    expect(drawerSection(dialog()!, "Tools")!.querySelector("button")).toBeNull();
+    expect(drawerSection(dialog()!, "Tools")).toBeUndefined();
     expect(drawerSection(dialog()!, "Command")!.textContent).toContain("npx files-mcp");
   });
 

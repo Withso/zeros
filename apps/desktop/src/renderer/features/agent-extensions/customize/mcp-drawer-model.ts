@@ -22,6 +22,8 @@ export interface McpDrawerFact {
   value: string;
   /** Literals (addresses, commands, identifiers) are set in mono. */
   mono?: boolean;
+  /** A line under the label, such as where values are kept. */
+  hint?: string;
 }
 
 /** The read-only Metadata section, from data the list already holds. Without
@@ -89,15 +91,23 @@ export function foundToolName(label: string): string {
 }
 
 /** The Command card of a command server (Cust-MCP-Repos #2, Cust-MCP-RunsIn
- * #3): the whole command, its environment variables by name (values stay in
- * secure storage) and where it runs. Null for a server with a URL. */
-export function commandFacts(server: RawServer): McpDrawerFact[] | null {
+ * #3): the whole command, its environment variables by name with how many
+ * and where their values are kept ("1 variable · Keychain" on this computer,
+ * Zeros for Myself and organizations) and where it runs. Null for a server
+ * with a URL. */
+export function commandFacts(server: RawServer, storage: McpAvailability["storage"] = "local"): McpDrawerFact[] | null {
   if (transportOf(server) !== "stdio") return null;
-  const env = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? Object.keys(server.env) : [];
+  const values = server.env && typeof server.env === "object" && !Array.isArray(server.env) ? server.env as Record<string, unknown> : {};
+  const env = Object.keys(values);
   const cwd = asString(server.cwd);
+  // This computer keeps a value in the Keychain only when settings hold its
+  // sentinel: an imported "${MODE}" reference has no value to keep.
+  const inKeychain = env.filter((name) => values[name] === MCP_SECRET_SENTINEL).length;
+  const kept = storage === "cloud" ? " · Zeros"
+    : inKeychain === 0 ? "" : inKeychain === env.length ? " · Keychain" : ` · ${inKeychain} in Keychain`;
   return [
     { label: "Command", value: endpointSummary(server), mono: true },
-    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true }] : []),
+    ...(env.length ? [{ label: "Environment", value: env.join(", "), mono: true, hint: `${env.length} ${env.length === 1 ? "variable" : "variables"}${kept}` }] : []),
     cwd ? { label: "Working directory", value: cwd, mono: true } : { label: "Working directory", value: "Workspace folder" },
   ];
 }
