@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -31,5 +31,37 @@ describe("reading one server's kept output (U11)", () => {
   it("reads nothing from disk without a directory", async () => {
     const logs = new McpServerLogs(null);
     expect(await logs.read("server")).toBeNull();
+  });
+});
+
+describe("writing one server's output file", () => {
+  it("offers the file only once a write has landed", async () => {
+    // A file where the folder should be: every write fails.
+    const blocked = path.join(dir, "not-a-folder");
+    await writeFile(blocked, "");
+    const logs = new McpServerLogs(path.join(blocked, "logs"));
+    const out = new PassThrough();
+    logs.capture("server", [out], []);
+    out.write("hello\n");
+    await flush();
+    expect(logs.list()).toEqual([expect.objectContaining({ name: "server", log: expect.objectContaining({ path: null, lines: ["hello"] }) })]);
+
+    const ok = new McpServerLogs(dir);
+    const again = new PassThrough();
+    ok.capture("server", [again], []);
+    again.write("hello\n");
+    await flush();
+    expect(ok.list()[0]?.log?.path).toMatch(/server-[0-9a-f]{8}\.log$/);
+  });
+
+  it("keeps one bounded buffer while a write is in flight, newest output last", async () => {
+    const logs = new McpServerLogs(dir, { fileBytes: 64 });
+    const out = new PassThrough();
+    logs.capture("chatty", [out], []);
+    for (let i = 0; i < 200; i += 1) out.write(`line ${i}\n`);
+    await flush();
+    await flush();
+    const read = await new McpServerLogs(dir).read("chatty", 3);
+    expect(read?.lines).toEqual(["line 197", "line 198", "line 199"]);
   });
 });
