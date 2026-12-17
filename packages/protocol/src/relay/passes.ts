@@ -39,7 +39,11 @@ export class PassPublisher {
     const salt = randomToken(16);
     const message = ["zeros.relay.v1/publish", this.challenge, sequence, salt].join("\0");
     const passId = toBase64(sha256Hash(utf8Encode(message)).subarray(0, 16));
-    const pass = issue(this, this.signer, passId, scope, now, until);
+    // The relay admits host proofs up to five seconds ahead of its clock.
+    // Leave that margin on the scope limit without relaxing verification
+    // or extending the grant's own expiry.
+    const latest = now + lifetime[scope] - 5000;
+    const pass = issue(this, this.signer, passId, scope, now, Math.min(latest, until ?? Infinity));
     return { kind: "publish" as const, sequence, salt, pass };
   }
 }

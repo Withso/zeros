@@ -1,4 +1,6 @@
-import { sessionToolQuerySchema, countedSessionToolInventory, labeledSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, withExcludedMcpServers, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, REPOSITORY_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
+import { sessionToolQuerySchema, countedSessionToolInventory, labeledSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, withExcludedMcpServers, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, REPOSITORY_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP,
+  MCP_SERVER_OUTPUT_CAPABILITY, MCP_SERVER_OUTPUT_OP, mcpServerOutputRequestSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
+import { McpServerLogs } from "@zeros/protocol/mcp-server-logs";
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
 import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import { formatCloudWorkspaceLink } from "@zeros/protocol/cloud-workspace-link";
@@ -57,7 +59,9 @@ import { retireContext } from "./sharing/retire";
 import { removeLegacyMaterial } from "./sharing/legacy-material";
 import type { ModelDiscoveryOptions } from "./credentials/model-availability";
 import { PromptInbox } from "./prompt-inbox";
+import type { Readable } from "node:stream";
 import { McpGateway } from "./mcp/gateway";
+import { MCP_OUTPUT_DIRECTORY, MCP_OUTPUT_LINES, mcpOutputKey } from "./mcp/server-output";
 import { WorkspaceToolsMcp } from "./mcp/workspace-tools";
 import { WorkspaceAgentTools } from "./mcp/agent-tools";
 import { MemoryWatchdog, type KillReport } from "./resources/watchdog";
@@ -250,6 +254,8 @@ export class CloudWorker {
   private readonly contextGithub = new Map<string, { tokens: GithubTokens; recovery: GithubCredentialRecovery }>();
   /** A context's own MCP servers, behind its own gateway; closed when the context ends. */
   private readonly contextMcp = new Map<string, Promise<McpGateway>>();
+  /** U11: each MCP server's output, masked and bounded, per person, under the state directory. */
+  private readonly mcpOutput: McpServerLogs;
   private configuring: Promise<void> = Promise.resolve();
   private appliedSections?: Map<string, string>;
   private disconnects = 0;
@@ -290,6 +296,7 @@ export class CloudWorker {
     });
     this.gitEnvironment = githubEnvironment(this.github.socketPath, options.gitAskpassPath ?? fileURLToPath(new URL("../bin/git-askpass", import.meta.url)));
     this.personal = new PersonalEnvironments(options.homeDirectory ?? homedir());
+    this.mcpOutput = new McpServerLogs(join(options.directory, MCP_OUTPUT_DIRECTORY), { lines: MCP_OUTPUT_LINES });
     this.commitIdentities = new ContextCommitIdentities(options.homeDirectory ?? homedir());
     const transport = options.transport;
     if (transport.contextRequest) this.contexts = new ExecutionContexts({ post: (path, body) => transport.contextRequest!(path, body),
@@ -308,7 +315,10 @@ export class CloudWorker {
     let gateway = this.contextMcp.get(contextId);
     if (!gateway) {
       const transport = this.options.transport;
+      const owner = this.contexts.userOf(contextId) ?? null;
       const created = new McpGateway({ workspaceRoot, admit: async () => this.runtimeGate.admit(),
+        // A context's runs are its person's; without a person its output is kept for no one.
+        ...(owner ? { output: this.mcpOutputSink(owner) } : {}),
         ...(transport.mcpAuthorization ? { authorization: (id: string, force?: boolean, signal?: AbortSignal) => transport.mcpAuthorization!(id, force, signal, contextId) } : {}),
         onFailure: (executionId, failure, during) => agents.mcpFailure(executionId, failure, during),
         onConnection: (executionId, serverId, outcome) => agents.mcpConnection(executionId, serverId, outcome),
@@ -730,6 +740,7 @@ export class CloudWorker {
             this.scope!.assertId(frame.params?.workspaceId);
             return this.terminals!.runInfo(client, frame.params?.sessionIds);
           }
+          if (frame.op === MCP_SERVER_OUTPUT_OP) return this.mcpServerOutput(client, frame.params ?? {});
           if (frame.op === "workspace.runLog") {
             this.scope!.assertId(frame.params?.workspaceId);
             const id = frame.params?.sessionId;
@@ -756,6 +767,20 @@ export class CloudWorker {
         if (activeMutation) this.activeMutations--;
       }
     }
+  }
+
+  private mcpOutputSink(owner: string | null) {
+    return (serverId: string, streams: readonly Readable[], secrets: readonly string[]) => this.mcpOutput.capture(mcpOutputKey(owner, serverId), streams, secrets);
+  }
+
+  /** U11: one server's kept output, only from the asking person's own runs. */
+  private async mcpServerOutput(client: Client, params: Record<string, unknown>): Promise<McpServerOutput> {
+    const request = mcpServerOutputRequestSchema.safeParse(params);
+    if (!request.success) throw new WorkspaceError("VALIDATION_FAILED", "Choose an MCP server.");
+    this.scope!.assertId(request.data.workspaceId);
+    if (this.acting && !client.userId) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to the workspace to read your own logs.");
+    const output = await this.mcpOutput.read(mcpOutputKey(this.acting ? client.userId! : null, request.data.serverId));
+    return { lines: output?.lines ?? [], updatedAt: output?.updatedAt ?? null };
   }
 
   private dropGithubGrants(): void {
@@ -1073,6 +1098,8 @@ export class CloudWorker {
       await writeWorkspaceInstructions(scope).catch(() => this.options.log?.("[repositories] workspace instructions could not be written"));
       if (this.disposed || this.stopping) { await Promise.allSettled([...repositories.values()].map(entry => entry.dispose())); return false; }
       mcp = new McpGateway({ workspaceRoot: rootScope.root, authorization: this.options.transport.mcpAuthorization?.bind(this.options.transport), admit: async () => this.runtimeGate.admit(),
+        // Without acting users every run is the creator's; with them this gateway serves no person's turn.
+        ...(this.acting ? {} : { output: this.mcpOutputSink(null) }),
         onFailure: (executionId, failure, during) => agents?.mcpFailure(executionId, failure, during),
         onConnection: (executionId, serverId, outcome) => agents?.mcpConnection(executionId, serverId, outcome),
         approve: async (executionId, request, signal) => agents ? agents.mcpApproval(executionId, request, signal) : "deny" });
@@ -1599,7 +1626,7 @@ export class CloudWorker {
     return createMessage({ type: "ENGINE_READY", source: "engine", version: "0.0.0", root: "", framework: "cloud", port: 0,
       protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL, instanceId: this.instanceId,
       capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY,
-        ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
+        MCP_SERVER_OUTPUT_CAPABILITY, ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
   }
   private async touchCheckout(): Promise<void> {
     await this.checkoutRefresh?.touch();

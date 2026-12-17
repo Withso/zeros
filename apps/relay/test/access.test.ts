@@ -146,3 +146,17 @@ it("retires a timed staging room even with a connected host and a long re-entry 
   await expect.poll(async () => (await room.inspect()).binding).toBeUndefined();
   expect(await register(s.headers)).toBe(401);
 });
+
+it("publishes within the room lifetime even with the maximum admitted host clock lead", async () => {
+  const { book, publish, host } = await setup();
+  for (const scope of ["pairing", "session", "reentry"] as const) {
+    const now = Date.now();
+    const pass = book.issue(scope, now + 5000);
+    const limit = { pairing: 45 * 60000, session: 7 * day, reentry: 90 * day };
+    expect(pass.exp).toBe(now + limit[scope]);
+    await publish(pass);
+    const earlier = now + 60000;
+    expect(book.issue(scope, now + 5000, earlier).exp).toBe(earlier);
+  }
+  host.socket.close();
+});

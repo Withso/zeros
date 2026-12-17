@@ -7,10 +7,11 @@ import {
   checkBudget,
   provision,
   rehearsal,
+  runDuration,
   stagingTarget,
 } from "./staging-run";
 import { exercise } from "./staging-traffic";
-import { duration, rooms } from "../src/staging-proof";
+import { rooms } from "../src/staging-proof";
 
 type Access = { account: string; token: string };
 const api = "https://api.cloudflare.com/client/v4";
@@ -28,20 +29,32 @@ export function credentials(env: NodeJS.ProcessEnv): Access {
   return { account, token };
 }
 
-// Excess duration rounds up in million GB-second units. Even one unit
+function plan(env: NodeJS.ProcessEnv) {
+  const value = env.RELAY_STAGING_PLAN ?? "paid";
+  if (value !== "paid" && value !== "free") throw Error("invalid plan");
+  return value;
+}
+
+// Excess paid duration rounds up in million GB-second units. Even one unit
 // exceeds this pilot's entire budget. Require a recent operator reading of
 // unused included duration, net of other workloads and reporting lag.
-export function checkDurationHeadroom(env: NodeJS.ProcessEnv, now = Date.now()) {
+export function checkDurationHeadroom(
+  env: NodeJS.ProcessEnv,
+  now = Date.now(),
+) {
   const measured = Date.parse(env.RELAY_STAGING_MEASURED_AT ?? "");
   const remaining = Number(env.RELAY_STAGING_REMAINING_GBS);
   const fleet = rooms + Math.ceil(rooms / 3) + 1;
-  // Allow another 15 minutes for outstanding I/O after the run deadline.
-  const required = fleet * 0.128 * (duration / 1000 + 900);
+  // Reserve an additional full window for outstanding I/O. Free has a
+  // hard daily quota. Never treat a monthly reading as daily headroom.
+  const tier = plan(env);
+  const required = (fleet * 0.128 * 2 * runDuration(tier)) / 1000;
   if (
     !Number.isFinite(measured) ||
     measured > now ||
     now - measured > 300_000 ||
     !Number.isSafeInteger(remaining) ||
+    (tier === "free" && remaining > 13_000) ||
     remaining < Math.ceil(required)
   )
     throw Error("insufficient or unverified duration headroom");
@@ -93,14 +106,35 @@ async function preflight(access: Access) {
     if (body.success !== true || !body.result) throw Error("preflight failed");
     return body.result;
   }
-  const { subdomain } = await get<{ subdomain: string }>("subdomain");
-  const worker = await get<{ subdomain?: { enabled?: boolean } }>(
-    "workers/" + name,
-  );
-  if (worker.subdomain?.enabled !== true)
+  // A per-Worker token cannot read the account-wide workers.dev subdomain.
+  const worker = await get<{
+    name: string;
+    subdomain?: { enabled?: boolean; url?: string };
+    references?: { domains?: unknown[] };
+  }>("workers/" + name);
+  const url = worker.subdomain?.url;
+  if (
+    worker.name !== name ||
+    worker.subdomain?.enabled !== true ||
+    !url?.startsWith("https://") ||
+    worker.references?.domains?.length !== 0
+  )
     throw Error("missing isolated endpoint");
-  checkTarget(await get<Settings>("scripts/" + name + "/settings"));
-  return stagingTarget("https://" + name + "." + subdomain + ".workers.dev");
+  const target = stagingTarget(url);
+  const script = "scripts/" + name;
+  checkTarget(await get<Settings>(script + "/settings"));
+  const routes = await get<unknown[]>(script + "/routes");
+  const { schedules } = await get<{ schedules: unknown[] }>(
+    script + "/schedules",
+  );
+  if (
+    !Array.isArray(routes) ||
+    routes.length ||
+    !Array.isArray(schedules) ||
+    schedules.length
+  )
+    throw Error("unexpected traffic source");
+  return target;
 }
 
 // No local credentials, Wrangler login state, inherited deploy target or
@@ -150,7 +184,7 @@ export async function runStage(
 ) {
   checkBudget(2000, 10000, 32 * 1024 * 1024);
   if (mode === "--local") {
-    const keys = provision();
+    const keys = provision(plan(env));
     const local = await startStage(keys);
     try {
       return await exercise(rehearsal(local.origin, keys));
@@ -162,7 +196,7 @@ export async function runStage(
   if (mode === "--live") checkDurationHeadroom(env);
   const origin = access ? await preflight(access) : undefined;
   if (mode === "--preflight") return { ready: true };
-  const keys = provision();
+  const keys = provision(plan(env));
   const worker = await bundle(keys);
   try {
     worker.enable(true);

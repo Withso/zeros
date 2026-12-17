@@ -62,6 +62,10 @@ export async function start(enabled = "1") {
         await this.ctx.storage.setAlarm(Date.now()+1);
       }
       impair(kind){
+        if(kind==="erase"){
+          this.ctx.storage.deleteAll=async()=>{throw new Error("erase interrupted")};
+          return;
+        }
         if(kind==="lease"){ this.lease=undefined;return; }
         if(kind==="storage"){
           this.ctx.storage.kv.delete("usage");return;

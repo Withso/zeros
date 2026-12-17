@@ -8,7 +8,7 @@
 // an admin removed keeps only its notice and Metadata (Cust-MCP-Roles #3).
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { Ban, ChevronDown, CircleAlert, CircleCheck, Copy, Ellipsis, ExternalLink, Lock, RefreshCw, Search, TriangleAlert } from "lucide-react";
+import { Ban, ChevronDown, CircleAlert, CircleCheck, Copy, Ellipsis, ExternalLink, Lock, RefreshCw, Search, TriangleAlert, X } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
@@ -29,6 +29,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/prim
 import { SETTINGS_CARD_LIST_CLS, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
 import { asString, endpointSummary, isEnabled, secureDraftFromServer, transportOf, type Draft, type RawServer } from "../mcp-server-model";
+import type { McpServerOutput } from "@zeros/protocol/agent-extensions";
+import type { McpCloudLogs } from "./mcp-cloud-logs";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
   cloudSecretChanges,
@@ -190,6 +192,57 @@ function Section({ title, meta, action, hint, children, className }: { title: st
   );
 }
 
+/** A Zeros server's output kept by a cloud workspace (U11, Cust-MCP-Accounts
+ * #3), shown here as there is no Finder in the cloud. Each person sees only
+ * the output of their own runs; another workspace is a pick away. */
+function CloudLogsSection({ logs, onClose }: { logs: McpCloudLogs; onClose: () => void }) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const place = logs.places.find((entry) => entry.key === chosen) ?? logs.places[0]!;
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ key: string; output?: McpServerOutput; failed?: boolean } | null>(null);
+  const read = logs.read;
+  useEffect(() => {
+    let current = true;
+    void read(place.key).then(
+      (output) => { if (current) setResult({ key: place.key, output }); },
+      () => { if (current) setResult({ key: place.key, failed: true }); },
+    );
+    return () => { current = false; };
+  }, [read, place.key, attempt]);
+  // Another workspace's answer never shows here; a refresh keeps the last one until it lands.
+  const shown = result?.key === place.key ? result : null;
+  return (
+    <Section title="Logs">
+      <div className="flex min-w-0 items-center gap-2">
+        {logs.places.length > 1 ? (
+          <Select value={place.key} onValueChange={setChosen}>
+            <SelectTrigger size="compact" aria-label="Workspace"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {logs.places.map((entry) => <SelectItem key={entry.key} value={entry.key}>{entry.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        ) : <span className="text-fg3 min-w-0 truncate text-3xxs leading-4">{place.label}</span>}
+        <span className="ml-auto flex items-center gap-1">
+          <IconButton size="compact" label="Refresh logs" onClick={() => setAttempt((count) => count + 1)}><RefreshCw /></IconButton>
+          <IconButton size="compact" label="Close logs" onClick={onClose}><X /></IconButton>
+        </span>
+      </div>
+      {!shown ? (
+        <div aria-busy="true" className="flex h-10 flex-col justify-center gap-2"><SkeletonLine style={{ width: "62%" }} /></div>
+      ) : shown.failed ? (
+        <div className="flex items-center gap-2">
+          <span role="alert" className="text-red-text text-xs leading-4.5">Couldn’t read the logs.</span>
+          <Button variant="secondary" size="compact" className="ml-auto" onClick={() => setAttempt((count) => count + 1)}>Retry</Button>
+        </div>
+      ) : shown.output?.lines.length ? (
+        <pre data-mcp-log="" className="bg-bg2 text-fg2 m-0 max-h-80 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 break-all whitespace-pre-wrap">
+          {shown.output.lines.join("\n")}
+        </pre>
+      ) : <p className="text-fg3 m-0 text-xs leading-4.5">No output yet</p>}
+    </Section>
+  );
+}
+
 /** The tools card (Cust-MCP-States #1): SETTINGS_CARD_LIST_CLS split in two,
  * so its search row and its list share one card. */
 const TOOLS_CARD_CLS = "bg-bg1-raised border-border1 divide-border1 flex flex-col divide-y rounded-lg border px-4";
@@ -312,7 +365,7 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
   );
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, signInWaitingFor = null, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localNewRepositories = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, signInWaitingFor = null, checking = false, tools, readOnlyTools, toolsUpdatedAt, removed = false, placement = null, moveDestination = null, repository = null, repositories, localUsedIn = null, localNewRepositories = null, localAccounts = null, waitingForCode = false, lastCheck, callbackUrl = null, cloudLogs = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -357,6 +410,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** Where this server's sign-in returns: the control plane's callback for
    * Zeros-saved servers, this computer's loopback one otherwise (D33). */
   callbackUrl?: string | null;
+  /** A Zeros server's output in the organization's connected cloud workspaces (U11), or null. */
+  cloudLogs?: McpCloudLogs | null;
   actions: McpServerDrawerActions;
 }) {
   const name = mcpDisplayName(row.server) || "(unnamed)";
@@ -584,6 +639,10 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     if (await copyToClipboardWithFallback(mcpConfigurationText(row.server))) toast.success("Configuration copied");
     else toast.error("Couldn’t copy the configuration.");
   };
+  // Open logs for a Zeros server reads a connected cloud workspace (U11); it closes with another server.
+  const cloudLogsShown = row.storage === "cloud" && !!cloudLogs?.places.length;
+  const [logsOf, setLogsOf] = useState<string | null>(null);
+  const logsOpen = cloudLogsShown && logsOf === row.key;
   const statusText = signingIn ? waitingForCode ? "Waiting for the code…" : "Waiting for the browser…" : statusLine(row);
   const problem = row.tone === "warning" || row.tone === "error";
   const statusAction = actions.onCheck && (!command || problem) ? (
@@ -712,7 +771,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               {editable ? <DropdownMenuItem disabled={busy || signingIn} onSelect={() => setEditing(true)}>Edit</DropdownMenuItem> : null}
               {reconnect ? <DropdownMenuItem disabled={busy || signingIn || signInWaiting || !enabled} onSelect={reconnect}>Reconnect</DropdownMenuItem> : null}
               <DropdownMenuItem onSelect={() => void copyConfiguration()}>Copy configuration</DropdownMenuItem>
-              {actions.onOpenLogs ? <DropdownMenuItem onSelect={actions.onOpenLogs}>Open logs</DropdownMenuItem> : null}
+              {actions.onOpenLogs ? <DropdownMenuItem onSelect={actions.onOpenLogs}>Open logs</DropdownMenuItem>
+                : cloudLogsShown ? <DropdownMenuItem onSelect={() => setLogsOf(row.key)}>Open logs</DropdownMenuItem> : null}
               {editable ? (
                 <>
                   <DropdownMenuSeparator />
@@ -740,6 +800,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             </SettingsList>
           </section>
         ) : null}
+
+        {logsOpen && cloudLogs ? <CloudLogsSection logs={cloudLogs} onClose={() => setLogsOf(null)} /> : null}
 
         {steps ? (
           // Retry sits beside the title (Cust-MCP-Signin #4).
