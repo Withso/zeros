@@ -776,6 +776,17 @@ it("delivers the servers a running turn may keep only to workers that support it
   }
 });
 
+it("names servers off for this repository only to workers that support it, over both HTTP config carriers (U6)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const mcpServers = [{ id: randomUUID(), name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpOffHere = ["Notion"];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers, mcpOffHere });
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1" })).json()).config).not.toHaveProperty("mcpOffHere");
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1,mcp-off-here-v1" })).json()).config.mcpOffHere)
+      .toEqual(mcpOffHere);
+  }
+});
+
 it("delivers setup only to supporting workers on hello and config refresh", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, setup: "pnpm install" } });

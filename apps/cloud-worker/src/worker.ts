@@ -1,4 +1,4 @@
-import { sessionToolQuerySchema, countedSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
+import { sessionToolQuerySchema, countedSessionToolInventory, labeledSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, withExcludedMcpServers, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, REPOSITORY_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
 import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import { formatCloudWorkspaceLink } from "@zeros/protocol/cloud-workspace-link";
@@ -203,6 +203,8 @@ export class CloudWorker {
   private mcp?: McpGateway;
   /** D87: the agent sessions that were running when a configuration left out a server they may still call. */
   private mcpKeepers?: ReadonlySet<object>;
+  /** config.mcpOffHere: servers Used in leaves out of this workspace's repositories, by name (U6). */
+  private mcpOffHere: readonly string[] = [];
   private readonly workspaceMcp = new WorkspaceToolsMcp(async () => this.runtimeGate.admit());
   private reviews?: WorkerCodeReview;
   private chats?: ChatService;
@@ -714,9 +716,12 @@ export class CloudWorker {
         }
         const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
-          if (frame.op === LABELED_SESSION_INVENTORY_OP || frame.op === COUNTED_SESSION_INVENTORY_OP || frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
-            const snapshot = await this.agents!.toolsInventory(sessionToolQuerySchema.parse(frame.params));
-            return frame.op === LABELED_SESSION_INVENTORY_OP ? snapshot : frame.op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot)
+          if (frame.op === REPOSITORY_SESSION_INVENTORY_OP || frame.op === LABELED_SESSION_INVENTORY_OP || frame.op === COUNTED_SESSION_INVENTORY_OP || frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
+            // U6: the servers this workspace's Used in leaves out, by name, as "Off for this repository".
+            const snapshot = withExcludedMcpServers(await this.agents!.toolsInventory(sessionToolQuerySchema.parse(frame.params)), this.mcpOffHere,
+              name => `excluded:${createHash("sha256").update(name).digest("hex")}`);
+            return frame.op === REPOSITORY_SESSION_INVENTORY_OP ? snapshot : frame.op === LABELED_SESSION_INVENTORY_OP ? labeledSessionToolInventory(snapshot)
+              : frame.op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot)
               : frame.op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot) : legacySessionToolInventory(snapshot);
           }
           if (frame.op === "workspace.get" && frame.params?.archiveCheck === true)
@@ -1071,6 +1076,7 @@ export class CloudWorker {
         onFailure: (executionId, failure, during) => agents?.mcpFailure(executionId, failure, during),
         onConnection: (executionId, serverId, outcome) => agents?.mcpConnection(executionId, serverId, outcome),
         approve: async (executionId, request, signal) => agents ? agents.mcpApproval(executionId, request, signal) : "deny" });
+      this.mcpOffHere = config.mcpOffHere ?? [];
       await measureStartup("worker_services_mcp", () => mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (this.disposed || this.stopping) return false;
       const currentGitEnvironment = () => this.workspaceGitEnvironment(config.workspace.repository);
@@ -1667,6 +1673,7 @@ export class CloudWorker {
     const keepers = new Set([...this.mcpKeepers && agents.mcpSessionsRunning(this.mcpKeepers) ? this.mcpKeepers : [], ...agents.mcpSessions()]);
     const keep = keepers.size && config.mcpKeepRunning?.length ? new Set(config.mcpKeepRunning) : undefined;
     await mcp.configure(config.mcpServers ?? [], config.loginRevision, keep ? { keep } : {});
+    this.mcpOffHere = config.mcpOffHere ?? [];
     this.mcpKeepers = mcp.retaining ? keepers : undefined;
   }
 

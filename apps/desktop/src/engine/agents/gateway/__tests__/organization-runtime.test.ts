@@ -6,7 +6,7 @@ import type { GatewayBackend } from "../../mcp-registry";
 import { aggregateTools } from "../aggregate";
 
 const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0", two = "bdf387ea-d119-40f4-bcf3-34ef29879038";
-function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<string, string>) {
+function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<string, string>, omitted?: { id: string; name: string; reason: string }[]) {
   let workspace: McpWorkspaceIdentity = { organizationId: one, placement: "local", repoRoot: "/repo", path: "/worktree" };
   let generation = 0;
   let backends: GatewayBackend[] = [];
@@ -14,7 +14,7 @@ function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<str
   const host = {
     get generation() { return generation; },
     isCurrent: (epoch: number, account: string) => epoch === generation && account === "account",
-    resolve: vi.fn(async () => ({ accountId: "account", servers, ...(bothRun ? { bothRun: true as const } : {}), ...(labels ? { labels } : {}) })),
+    resolve: vi.fn(async () => ({ accountId: "account", servers, ...(bothRun ? { bothRun: true as const } : {}), ...(labels ? { labels } : {}), ...(omitted ? { omitted } : {}) })),
     authorize: vi.fn(async () => ({ accountId: "account", headers: { Authorization: "only-this-user" } })),
   };
   const removeGateway = vi.fn(async () => {});
@@ -169,6 +169,16 @@ describe("organisation MCP admission on Local", () => {
     const delivery: OrganizationMcpDelivery = {};
     await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [], gatewayBackends: [], unavailable: [], disabled: [] }), delivery);
     expect(delivery.labels).toEqual(new Map([["Linear-acme", "Linear · Acme"]]));
+    await fixture.runtime.reset();
+  });
+  it("names the servers Used in leaves out of the repository, not those turned off or delivered (U6)", async () => {
+    const three = "c3a1b9e2-5f0d-4c6e-9a7b-1d2e3f4a5b6c";
+    const fixture = setup([{ id: one, name: "Linear", transport: "http", url: "https://example.test/org-linear", auth: "oauth" }], false, undefined, [
+      { id: two, name: "Notion", reason: "excluded" }, { id: three, name: "Sentry", reason: "turned_off" }, { id: one.replace("0", "1"), name: "linear", reason: "excluded" },
+    ]);
+    const delivery: OrganizationMcpDelivery = {};
+    await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [], gatewayBackends: [], unavailable: [], disabled: [] }), delivery);
+    expect(delivery.offHere).toEqual(["Notion"]);
     await fixture.runtime.reset();
   });
   it("says nothing was renamed without both run", async () => {

@@ -577,6 +577,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(environment ? { environment } : {}),
       ...(mcpServers ? { mcpServers } : {}),
       ...(mcpKeepRunning.length ? { mcpKeepRunning } : {}),
+      ...(mcpConfiguration?.offHere.length ? { mcpOffHere: mcpConfiguration.offHere } : {}),
     };
   };
 

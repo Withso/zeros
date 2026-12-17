@@ -53,6 +53,18 @@ describe("MCP sign-in rows", () => {
     expect(html.match(/data-tool-count/g)).toHaveLength(1);
     expect(html).toMatch(/data-tool-count="">12<span class="sr-only"> tools<\/span><\/span><span role="img" aria-label="Connected"/);
   });
+  it("lists a server off for this repository without counting it or offering a sign-in (U6)", () => {
+    const html = renderToStaticMarkup(createElement(ComposerToolGroups, {
+      snapshot: { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [
+        { id: "linear", name: "Linear", status: "connected", toolCount: 24 },
+        { id: "excluded:notion", name: "Notion", status: "excluded", canAuthenticate: true },
+      ] }] },
+      authBusy: null, onAuthenticate: () => {},
+    }));
+    expect(html).toContain('aria-label="MCPs, 1"');
+    expect(html).toContain('<span class="text-fg2 shrink-0">Off for this repository</span>');
+    expect(html).not.toContain("Authenticate Notion");
+  });
   it("says why a server without a sign-in action failed", () => {
     const html = renderToStaticMarkup(createElement(ComposerToolGroups, {
       snapshot: { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [

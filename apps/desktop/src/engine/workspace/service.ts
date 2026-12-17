@@ -66,7 +66,9 @@ import {
   SCOPED_SESSION_INVENTORY_OP,
   COUNTED_SESSION_INVENTORY_OP,
   LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
   countedSessionToolInventory,
+  labeledSessionToolInventory,
   legacySessionToolInventory,
   scopedSessionToolInventory,
   sessionToolAuthSchema,
@@ -1286,6 +1288,7 @@ const REMOTE_READABLE = new Set<string>([
   SCOPED_SESSION_INVENTORY_OP,
   COUNTED_SESSION_INVENTORY_OP,
   LABELED_SESSION_INVENTORY_OP,
+  REPOSITORY_SESSION_INVENTORY_OP,
 ]);
 
 /** Chat/transcript LIST mutations a remote client may issue without host
@@ -3943,7 +3946,8 @@ export class WorkspaceService {
       case "tools.session.inventory":
       case SCOPED_SESSION_INVENTORY_OP:
       case COUNTED_SESSION_INVENTORY_OP:
-      case LABELED_SESSION_INVENTORY_OP: {
+      case LABELED_SESSION_INVENTORY_OP:
+      case REPOSITORY_SESSION_INVENTORY_OP: {
         const query = sessionToolQuerySchema.parse(params);
         const cwd = this.resolveSessionToolCwd(query.workspaceId, remote);
         if (!this.sessionToolAccess)
@@ -3960,7 +3964,8 @@ export class WorkspaceService {
         );
         const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot)
           : op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot)
-          : op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot) : snapshot;
+          : op === COUNTED_SESSION_INVENTORY_OP ? countedSessionToolInventory(snapshot)
+          : op === LABELED_SESSION_INVENTORY_OP ? labeledSessionToolInventory(snapshot) : snapshot;
         return remote || !hostLocalResources
           ? {
               ...result,

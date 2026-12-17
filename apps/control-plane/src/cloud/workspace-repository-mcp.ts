@@ -76,9 +76,11 @@ export async function resolveWorkspaceMcpServers(store: Pick<McpStore, "resolve"
  * resolveWorkspaceMcpServers delivers them, and `leftOut`, the servers the
  * person's choices (turn-off, D57 off copy, Used in) leave out of every
  * repository. A turn already running may keep calling one of those; any other
- * server the configuration leaves out goes at once. */
+ * server the configuration leaves out goes at once. `offHere` (U6): by name,
+ * those Used in leaves out, for the chat's Tools list; a name the workspace
+ * delivers is not listed. */
 export async function resolveWorkspaceMcpConfiguration(store: Pick<McpStore, "resolution">, tx: Tx, workspace: CloudV2Workspace, userId: string,
-  first: CloudMcpRepositoryTarget | undefined, log?: (line: string) => void): Promise<{ servers: RuntimeMcpServer[]; leftOut: string[] }> {
+  first: CloudMcpRepositoryTarget | undefined, log?: (line: string) => void): Promise<{ servers: RuntimeMcpServer[]; leftOut: string[]; offHere: string[] }> {
   const perRepository = [{ repository: workspace.repository,
     ...await store.resolution(workspace.organizationId, userId, workspace.repository, first, tx, CLOUD_DELIVERY) }];
   for (const other of await otherRepositories(tx, workspace))
@@ -87,7 +89,11 @@ export async function resolveWorkspaceMcpConfiguration(store: Pick<McpStore, "re
   const servers = perRepository.length === 1 ? perRepository[0]!.servers.slice() : mergeRepositoryMcpServers(perRepository, log);
   const delivered = new Set(servers.map(server => server.id));
   const leftOut = [...new Set(perRepository.flatMap(source => source.omitted.map(entry => entry.id)))].filter(id => !delivered.has(id));
-  return { servers, leftOut: leftOut.slice(0, LIMIT) };
+  const running = new Set(servers.map(server => server.name.toLowerCase()));
+  const offHere = [...new Map(perRepository.flatMap(source => source.omitted)
+    .filter(entry => entry.reason === "excluded" && !delivered.has(entry.id) && !running.has(entry.name.toLowerCase()))
+    .map(entry => [entry.name.toLowerCase(), entry.name])).values()].sort((a, b) => a.localeCompare(b));
+  return { servers, leftOut: leftOut.slice(0, LIMIT), offHere: offHere.slice(0, LIMIT) };
 }
 
 /** A turn's servers, as resolveWorkspaceMcpServers delivers them, with the

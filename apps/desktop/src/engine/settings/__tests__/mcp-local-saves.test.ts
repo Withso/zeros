@@ -378,6 +378,20 @@ describe("Used in for This computer servers (D45, D85)", () => {
     expect(listStoredMcpUsedIn({ repoRoots: [app] }).repositories).toEqual([{ repoRoot: app, off: [] }]);
   });
 
+  it("names the servers Used in leaves out for the chat's Tools list, unless another server runs that name (U6)", async () => {
+    const other = path.join(root, "other");
+    mkdirSync(other);
+    git(other, "init", "-q", "-b", "main");
+    expect((await resolveMcpServersForRepo(app)).offHere).toBeUndefined();
+    await setStoredMcpUsedIn({ name: "tracker", repoRoots: [app], used: false }, store());
+    expect((await resolveMcpServersForRepo(app)).offHere).toEqual(["tracker"]);
+    expect((await resolveMcpServersForRepo(other)).offHere).toBeUndefined();
+    expect(resolveMcpServers().offHere).toBeUndefined();
+    // The repository's own server of that name runs there instead.
+    await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server: { name: "tracker", transport: "http", url: "https://repo.example.test/tracker" } }, writers());
+    expect((await resolveMcpServersForRepo(app)).offHere).toBeUndefined();
+  });
+
   it("keys a worktree's choice to its main checkout, where the registry reads it", async () => {
     const worktree = path.join(root, "app-feature");
     git(app, "worktree", "add", "-q", "-b", "feature", worktree);

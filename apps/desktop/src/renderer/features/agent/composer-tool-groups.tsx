@@ -30,6 +30,7 @@ const STATUS_LABELS = {
   loaded: "Loaded",
   connecting: "Connecting",
   deferred: "Starts on first use",
+  excluded: "Off for this repository",
   disabled: "Disabled",
   unavailable: "Unavailable",
   unverified: "Not verified",
@@ -80,11 +81,13 @@ export const ComposerToolGroups = memo(function ComposerToolGroups({
       {groups.map((group) => {
         const open = expanded.has(group.kind);
         const label = LABELS[group.kind];
+        // A server off for this repository is listed, not counted: the chat has none of its tools.
+        const counted = group.entries.filter((entry) => entry.status !== "excluded").length;
         const count =
           group.state === "unsupported" ||
-          (group.state === "partial" && !group.entries.length)
+          (group.state === "partial" && !counted)
             ? "—"
-            : `${group.entries.length}${group.state === "partial" ? "*" : ""}`;
+            : `${counted}${group.state === "partial" ? "*" : ""}`;
         const local =
           group.kind === "mcp"
             ? group.entries.filter((entry) => entry.source === "local")
@@ -308,7 +311,7 @@ function ToolStatus({
       </Tooltip>
     );
   }
-  if (entry.status === "deferred") return <span className="text-fg2 shrink-0">{label}</span>;
+  if (entry.status === "deferred" || entry.status === "excluded") return <span className="text-fg2 shrink-0">{label}</span>;
   if (entry.status === "connecting")
     return (
       <span role="status" aria-label="Connecting" className="shrink-0">
