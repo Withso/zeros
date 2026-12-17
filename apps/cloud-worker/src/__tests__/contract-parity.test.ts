@@ -76,6 +76,7 @@ const cases = {
     { id: WORKSPACE_ID, name: "fixture", transport: "sse", url: "https://example.test/sse" },
     { id: WORKSPACE_ID, name: "fixture", transport: "stdio", command: "tool", tool_permissions: { v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { drop: "off" } } },
     { id: WORKSPACE_ID, name: "fixture", transport: "http", url: "https://example.test/mcp", disabled_tools: ["drop"], tool_permissions: { v: 1, tools: { drop: "off", write: "ask", read: "allow" } } },
+    { id: WORKSPACE_ID, name: "fixture", transport: "http", url: "https://example.test/mcp", tool_permissions: { v: 1 }, member_tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { read: "off" } } },
   ],
 } as const;
 
@@ -114,6 +115,9 @@ it("keeps optional MCP tool permissions strict and bounded identically on both d
       { v: 1, tools: Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`t${i}`, "off"])) }])
       expect(contract.RuntimeMcpServerSchema.safeParse({ ...server, tool_permissions }).success).toBe(false);
   }
+  for (const contract of [shared, control])
+    for (const member_tool_permissions of [null, {}, { v: 2 }, { v: 1, tools: { drop: "deny" } }])
+      expect(contract.RuntimeMcpServerSchema.safeParse({ ...server, member_tool_permissions }).success).toBe(false);
   // Workers already in the field reject the field, so it is sent only on opt-in.
   const { tool_permissions: _permissions, ...legacy } = cases.RuntimeMcpServerSchema[4];
   expect(legacyWorkerFrame.safeParse({ ...config, mcpServers: [legacy] }).success).toBe(true);

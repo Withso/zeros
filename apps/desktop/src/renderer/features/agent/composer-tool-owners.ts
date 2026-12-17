@@ -29,3 +29,36 @@ export function mcpOwnerNames(
   }
   return names;
 }
+
+/** A cloud chat's server URLs by row id, for each row's logo. */
+export function mcpRowUrls(
+  entries: readonly Pick<SessionToolInventoryEntry, "id">[],
+  extensions: readonly { id: string; config?: { url?: unknown } }[],
+): Map<string, string> {
+  const urls = new Map<string, string>();
+  const byId = new Map(extensions.map((extension) => [extension.id, extension]));
+  for (const entry of entries) {
+    const match = CLOUD_ROW_ID.exec(entry.id);
+    const url = match ? byId.get(match.slice(1).join("-"))?.config?.url : undefined;
+    if (typeof url === "string" && url.trim()) urls.set(entry.id, url.trim());
+  }
+  return urls;
+}
+
+/** The owner word before a server's status when two of one name reach the
+ * chat (Cust-MCP-Edit-flows #4): yours, and the organization's "shared"
+ * ("Linear · Acme"); a This computer copy keeps its label alone. */
+export function mcpOwnerWords(rows: readonly { id: string; shown: string }[]): Map<string, string> {
+  const SEPARATOR = " · ";
+  const base = (shown: string) => shown.split(SEPARATOR)[0]!;
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(base(row.shown), (counts.get(base(row.shown)) ?? 0) + 1);
+  const words = new Map<string, string>();
+  for (const row of rows) {
+    if ((counts.get(base(row.shown)) ?? 0) < 2) continue;
+    const suffix = row.shown.includes(SEPARATOR) ? row.shown.slice(row.shown.indexOf(SEPARATOR) + SEPARATOR.length) : null;
+    if (suffix === null) words.set(row.id, "yours");
+    else if (suffix !== "This computer") words.set(row.id, "shared");
+  }
+  return words;
+}

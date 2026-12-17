@@ -764,6 +764,23 @@ it("delivers tool rules only to workers that enforce them, over both HTTP config
   }
 });
 
+it("delivers a member's own tool rules only to workers that apply them, folded in, never looser, for the rest (U9)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const linear = { id: randomUUID(), name: "linear", transport: "http" as const, url: "https://linear.example.test", disabled_tools: ["write"],
+    tool_permissions: { v: 1 as const, tools: { write: "ask" as const } }, member_tool_permissions: { v: 1 as const, tools: { read: "off" as const } } };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers: [linear] });
+  const { member_tool_permissions: _member, ...admin } = linear;
+  const folded = { ...admin, disabled_tools: ["write", "read"], tool_permissions: { v: 1, tools: { write: "ask", read: "off" } } };
+  const { tool_permissions: _permissions, ...legacy } = folded;
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const servers = async (features: string) =>
+      (await (await f.request(path, body, { "x-zeros-worker-features": `prompt-outbox-v1,mcp-v1${features}` })).json()).config.mcpServers;
+    expect(await servers(",mcp-tool-permissions-v1,mcp-member-tool-rules-v1")).toEqual([linear]);
+    expect(await servers(",mcp-tool-permissions-v1")).toEqual([folded]);
+    expect(await servers("")).toEqual([legacy]);
+  }
+});
+
 it("delivers the servers a running turn may keep only to workers that support it, over both HTTP config carriers (D87)", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   const mcpServers = [{ id: randomUUID(), name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpKeepRunning = [randomUUID()];

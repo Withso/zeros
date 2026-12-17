@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mcpOwnerNames } from "../composer-tool-owners";
+import { mcpOwnerNames, mcpOwnerWords, mcpRowUrls } from "../composer-tool-owners";
+import { mcpChatLogoServer } from "../mcp-chat-logo";
 
 const mine = "11111111-1111-4111-8111-111111111111", acme = "22222222-2222-4222-8222-222222222222";
 const row = (name: string, id: string) => ({ id: `${name}_${id.replaceAll("-", "")}`, name, status: "connected" as const });
@@ -25,5 +26,28 @@ describe("MCP servers named by owner (D21)", () => {
     expect(mcpOwnerNames([row("Linear", acme)], [extension(acme, "organization")], "Acme").size).toBe(0);
     expect(mcpOwnerNames([row("Linear", mine), row("Linear", acme)], [], "Acme").size).toBe(0);
     expect(mcpOwnerNames([row("Linear", mine), row("Linear", acme)], [extension(acme, "organization")], null).size).toBe(0);
+  });
+});
+
+describe("Tools popover rows (Cust-MCP-Chat #3, Edit-flows #4)", () => {
+  it("words both owners of a same-named server, and nothing for a lone or This computer copy", () => {
+    const words = mcpOwnerWords([
+      { id: "a", shown: "Linear" }, { id: "b", shown: "Linear · Acme" },
+      { id: "c", shown: "GitHub" },
+      { id: "d", shown: "Notion" }, { id: "e", shown: "Notion · This computer" },
+    ]);
+    expect([...words]).toEqual([["a", "yours"], ["b", "shared"], ["d", "yours"]]);
+  });
+
+  it("finds a cloud row's URL from the organization's list, for its logo", () => {
+    const urls = mcpRowUrls([row("Linear", acme), row("Local", mine)], [{ id: acme, config: { url: "https://mcp.linear.app/mcp" } }]);
+    expect([...urls]).toEqual([[`Linear_${acme.replaceAll("-", "")}`, "https://mcp.linear.app/mcp"]]);
+  });
+
+  it("gives a known product's server its catalog logo by name, and anything else its letter", () => {
+    expect(mcpChatLogoServer("Linear")).toEqual({ name: "Linear", transport: "http", url: "https://linear.app/" });
+    expect(mcpChatLogoServer("figma")).toEqual({ name: "figma", transport: "http", url: "https://figma.com/" });
+    expect(mcpChatLogoServer("linear-dev")).toEqual({ name: "linear-dev" });
+    expect(mcpChatLogoServer("Linear", "https://example.test/mcp")).toEqual({ name: "Linear", transport: "http", url: "https://example.test/mcp" });
   });
 });

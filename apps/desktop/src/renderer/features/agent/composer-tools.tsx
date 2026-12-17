@@ -9,8 +9,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
-import { Blocks, RefreshCw } from "lucide-react";
-import { ComposerToolGroups } from "./composer-tool-groups";
+import { RefreshCw, Settings, Wrench } from "lucide-react";
+import { ComposerToolGroups, countedMcpServers } from "./composer-tool-groups";
 import { NativeBrowserAvailability } from "./native-browser-availability";
 import {
   sessionToolGroups,
@@ -23,13 +23,12 @@ import { cloudMcpCache, cloudMcpKey, readCloudMcp } from "../agent-extensions/mc
 import { getTeamStoreState } from "../team/team-store";
 import { cloudOrganizationFor } from "../team/cloud-owner";
 import { desktopOrganizationChoices } from "../team/personal-organization";
-import { mcpOwnerNames } from "./composer-tool-owners";
+import { mcpOwnerNames, mcpRowUrls } from "./composer-tool-owners";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-  Tooltip,
 } from "../../shared/ui/primitives";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { workspaceOp } from "../../platform/bridge/workspace-bridge";
@@ -151,6 +150,17 @@ function ToolsPopover({
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
     return mcpOwnerNames(entries, cloudList.data, organizationName);
   }, [read.data, cloudList.data, cloudOrganizationId]);
+  const serverUrls = useMemo(() => {
+    if (!cloudList.data || !read.data) return undefined;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return mcpRowUrls(entries, cloudList.data);
+  }, [read.data, cloudList.data]);
+  // The trigger counts the servers this chat gets once a read has listed them.
+  const serverCount = useMemo(() => {
+    if (!read.data) return null;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return countedMcpServers(entries);
+  }, [read.data]);
   const refreshTools = read.refresh;
   useEffect(() => {
     if (concealed) setOpen(false);
@@ -229,21 +239,27 @@ function ToolsPopover({
         if (nextOpen && enabled) onPrepare?.();
       }}
     >
-      <Tooltip label="Tools" disabled={visible}>
-        <PopoverTrigger asChild>
-          <IconButton
-            type="button"
-            size="standard"
-            label="Tools"
-            data-composer-tools-trigger=""
-            ref={trigger}
-            onPointerEnter={warm}
-            onFocus={warm}
-          >
-            <Blocks className="size-4" />
-          </IconButton>
-        </PopoverTrigger>
-      </Tooltip>
+      {/* "Tools 5" (Cust-MCP-Chat #3): the count shows once a read listed the servers. */}
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          data-composer-tools-trigger=""
+          ref={trigger}
+          onPointerEnter={warm}
+          onFocus={warm}
+          className="text-fg2"
+        >
+          <Wrench aria-hidden="true" />
+          Tools
+          {serverCount ? (
+            <span className="text-fg3 tabular-nums" data-composer-tools-count="">
+              {serverCount}
+              <span className="sr-only">{serverCount === 1 ? " MCP server" : " MCP servers"}</span>
+            </span>
+          ) : null}
+        </Button>
+      </PopoverTrigger>
       <PopoverContent
         side="top"
         align="end"
@@ -270,9 +286,9 @@ function ToolsPopover({
           escaped.current = false;
         }}
       >
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <h2 id={titleId} className="text-fg1 text-xs leading-4.5 font-medium">
-            Tools
+        <div className="mb-1 flex items-center justify-between gap-2 pl-1.5">
+          <h2 id={titleId} className="text-fg3 text-xs leading-4.5">
+            MCP servers in this chat
           </h2>
           <IconButton
             type="button"
@@ -333,6 +349,7 @@ function ToolsPopover({
             authFailed={authState?.key === key && authState.error ? (authState.toolId ?? null) : null}
             onAuthenticate={authenticate}
             displayNames={displayNames}
+            serverUrls={serverUrls}
           />
         )}
         {(read.error || authError) && (
@@ -344,18 +361,21 @@ function ToolsPopover({
           </p>
         )}
         {onManageMcp && (
+          <div className="border-border1 mt-1 border-t pt-1">
           <Button
             type="button"
             variant="ghost"
-            className="mt-2 w-full justify-start"
+            className="w-full justify-start"
             data-composer-tools-manage=""
             onClick={() => {
               setOpen(false);
               onManageMcp();
             }}
           >
+            <Settings aria-hidden="true" />
             Manage in Customize
           </Button>
+          </div>
         )}
       </PopoverContent>
     </Popover>
