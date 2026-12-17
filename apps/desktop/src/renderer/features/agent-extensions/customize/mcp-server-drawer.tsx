@@ -1095,114 +1095,107 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {!readOnly && !focused && !(command && !toolsShown) ? (
+        {!readOnly && !focused && toolsShown ? (
           // Tools (Cust-MCP-States #1): one card with search and Refresh on
           // top, the group defaults with their counts, then each tool and
-          // "Show N more". Until it connects the section says when they
-          // appear; a server that needs sign-in shows none, even from an
-          // earlier check. A command's tools load when a chat starts it, so it
-          // has no Tools card until then (Cust-MCP-States #4, Repos #2).
+          // "Show N more". Until it connects there is no Tools card (Arun,
+          // 17 Dec: Repositories only before connecting); a server that needs
+          // sign-in shows none, even from an earlier check.
           <Section title="Tools"
-            meta={!toolsShown ? undefined : toolNote && !member ? toolNote : toolsUpdated ?? toolText(toolList.length)}
-            hint={toolsShown && toolNote && member ? toolNote : undefined}>
-            {!toolsShown ? (
-              <SettingsList>
-                <SettingsRow label={<span className="text-fg3">{!enabled ? "Tools appear when it’s on and connected." : "Tools appear after it connects."}</span>} />
-              </SettingsList>
-            ) : (
-              <>
-                {!toolControls ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
-                <div className={TOOLS_CARD_CLS}>
-                  {toolList.length > TOOL_FIRST || actions.onRefreshTools ? (
-                    <div className="flex items-center gap-2 py-2.5">
-                      {toolList.length > TOOL_FIRST ? (
-                        <InputGroup className="min-w-0 flex-1">
-                          <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
-                          <InputGroupInput aria-label="Search tools" placeholder={`Search ${toolList.length} tools`} value={toolQuery}
-                            onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_FIRST); }}
-                            spellCheck={false} autoComplete="off" />
-                        </InputGroup>
-                      ) : <span className="flex-1" />}
-                      {actions.onRefreshTools ? (
-                        <Button variant="ghost" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
-                          <RefreshCw aria-hidden="true" />Refresh
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {toolControls && toolRules && actions.onToolGroupChange ? (
-                    <div role="group" aria-label="Tool groups" className="divide-border1 flex flex-col divide-y">
-                      {TOOL_GROUPS.map(({ group, label }) => {
-                        const count = toolList.filter((tool) => readOnlySet.has(tool) === (group === "read_only")).length;
-                        const mode = toolRules.defaults?.[group] ?? "allow";
-                        // U9: where the control plane keeps a member's own rules, they
-                        // choose within the admins' level, which shows beside the count.
-                        if (ownRulesEditable) return (
-                          <SettingsRow key={group} label={label}
-                            hint={mode === "allow" ? toolText(count) : `${toolText(count)} · ${mode === "ask" ? "Admins allow Ask at most" : "Admins turned these off"}`}>
+            meta={toolNote && !member ? toolNote : toolsUpdated ?? toolText(toolList.length)}
+            hint={toolNote && member ? toolNote : undefined}>
+            <>
+              {!toolControls ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
+              <div className={TOOLS_CARD_CLS}>
+                {toolList.length > TOOL_FIRST || actions.onRefreshTools ? (
+                  <div className="flex items-center gap-2 py-2.5">
+                    {toolList.length > TOOL_FIRST ? (
+                      <InputGroup className="min-w-0 flex-1">
+                        <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+                        <InputGroupInput aria-label="Search tools" placeholder={`Search ${toolList.length} tools`} value={toolQuery}
+                          onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_FIRST); }}
+                          spellCheck={false} autoComplete="off" />
+                      </InputGroup>
+                    ) : <span className="flex-1" />}
+                    {actions.onRefreshTools ? (
+                      <Button variant="ghost" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
+                        <RefreshCw aria-hidden="true" />Refresh
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {toolControls && toolRules && actions.onToolGroupChange ? (
+                  <div role="group" aria-label="Tool groups" className="divide-border1 flex flex-col divide-y">
+                    {TOOL_GROUPS.map(({ group, label }) => {
+                      const count = toolList.filter((tool) => readOnlySet.has(tool) === (group === "read_only")).length;
+                      const mode = toolRules.defaults?.[group] ?? "allow";
+                      // U9: where the control plane keeps a member's own rules, they
+                      // choose within the admins' level, which shows beside the count.
+                      if (ownRulesEditable) return (
+                        <SettingsRow key={group} label={label}
+                          hint={mode === "allow" ? toolText(count) : `${toolText(count)} · ${mode === "ask" ? "Admins allow Ask at most" : "Admins turned these off"}`}>
+                          <SegmentedControl
+                            aria-label={label}
+                            value={stricterMode(mode, ownRules?.defaults?.[group] ?? "allow")}
+                            options={cappedToolOptions(toolOptions, mode)}
+                            disabled={ownRulesDisabled}
+                            onValueChange={(value) => actions.onMemberToolRules?.(withMemberGroupMode(ownRules, group, value, mode))}
+                          />
+                        </SettingsRow>
+                      );
+                      return (
+                        <SettingsRow key={group} label={label} hint={toolText(count)}>
+                          {member ? <LockedMode mode={mode} /> : (
                             <SegmentedControl
                               aria-label={label}
-                              value={stricterMode(mode, ownRules?.defaults?.[group] ?? "allow")}
-                              options={cappedToolOptions(toolOptions, mode)}
-                              disabled={ownRulesDisabled}
-                              onValueChange={(value) => actions.onMemberToolRules?.(withMemberGroupMode(ownRules, group, value, mode))}
-                            />
-                          </SettingsRow>
-                        );
-                        return (
-                          <SettingsRow key={group} label={label} hint={toolText(count)}>
-                            {member ? <LockedMode mode={mode} /> : (
-                              <SegmentedControl
-                                aria-label={label}
-                                value={mode}
-                                options={toolOptions}
-                                disabled={!editable || busy}
-                                onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
-                              />
-                            )}
-                          </SettingsRow>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                  <ul aria-label="Tools" className={TOOLS_LIST_CLS}>
-                    {shownTools.map((tool) => {
-                      const readOnly = readOnlySet.has(tool), admins = toolModeOf(row.server, tool, readOnly);
-                      return (
-                        <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
-                          <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
-                          {!toolControls ? null : ownRulesEditable ? (
-                            <SegmentedControl
-                              aria-label={toolLabel(tool)}
-                              value={stricterMode(admins, memberModeOf(ownRules, tool, readOnly))}
-                              options={cappedToolOptions(toolOptions, admins)}
-                              disabled={ownRulesDisabled}
-                              onValueChange={(value) => actions.onMemberToolRules?.(withMemberToolMode(ownRules, tool, readOnly, value, admins))}
-                            />
-                          ) : member ? <LockedMode mode={admins} /> : (
-                            <SegmentedControl
-                              aria-label={toolLabel(tool)}
-                              value={admins}
+                              value={mode}
                               options={toolOptions}
                               disabled={!editable || busy}
-                              onValueChange={(value) => actions.onToolChange(tool, value)}
+                              onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
                             />
                           )}
-                        </li>
+                        </SettingsRow>
                       );
                     })}
-                    {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
-                  </ul>
-                  {matchingTools.length > shownTools.length ? (
-                    <div className="py-1.5">
-                      <Button variant="ghost" size="compact" className="text-fg3 -ml-2" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
-                        {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              </>
-            )}
+                  </div>
+                ) : null}
+                <ul aria-label="Tools" className={TOOLS_LIST_CLS}>
+                  {shownTools.map((tool) => {
+                    const readOnly = readOnlySet.has(tool), admins = toolModeOf(row.server, tool, readOnly);
+                    return (
+                      <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
+                        <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
+                        {!toolControls ? null : ownRulesEditable ? (
+                          <SegmentedControl
+                            aria-label={toolLabel(tool)}
+                            value={stricterMode(admins, memberModeOf(ownRules, tool, readOnly))}
+                            options={cappedToolOptions(toolOptions, admins)}
+                            disabled={ownRulesDisabled}
+                            onValueChange={(value) => actions.onMemberToolRules?.(withMemberToolMode(ownRules, tool, readOnly, value, admins))}
+                          />
+                        ) : member ? <LockedMode mode={admins} /> : (
+                          <SegmentedControl
+                            aria-label={toolLabel(tool)}
+                            value={admins}
+                            options={toolOptions}
+                            disabled={!editable || busy}
+                            onValueChange={(value) => actions.onToolChange(tool, value)}
+                          />
+                        )}
+                      </li>
+                    );
+                  })}
+                  {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
+                </ul>
+                {matchingTools.length > shownTools.length ? (
+                  <div className="py-1.5">
+                    <Button variant="ghost" size="compact" className="text-fg3 -ml-2" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
+                      {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            </>
           </Section>
         ) : null}
 

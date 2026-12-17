@@ -247,7 +247,8 @@ describe("the server drawer", () => {
     expect(host.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
     // Not signed in yet: tools from an earlier check stay hidden.
     expect(host.querySelector('[role="radio"]')).toBeNull();
-    expect(section("Tools")!.textContent).toContain("Tools appear after it connects.");
+    // Before it connects there is no Tools card at all (Repositories only).
+    expect(section("Tools")).toBeUndefined();
     // Members still sign in with their own account.
     await act(async () => button("Sign in")!.click());
     expect(actions.onSignIn).toHaveBeenCalled();
@@ -444,9 +445,11 @@ describe("the server drawer", () => {
     expect(section("Tools")).toBeUndefined();
   });
 
-  it("says when tools appear for a server with none yet", async () => {
+  it("shows no Tools card before a server connects, keeping Repositories settable", async () => {
     await render(localRow({ name: "fresh", transport: "http", url: "https://fresh.example/mcp" }));
-    expect(section("Tools")!.textContent).toBe("ToolsTools appear after it connects.");
+    expect(section("Tools")).toBeUndefined();
+    expect(host.textContent).not.toContain("Tools appear");
+    expect(section("Repositories") ?? section("Use")).toBeDefined();
   });
 
   it("waits for the code while signing in without a browser; the dialog takes it, not the drawer (Cust-MCP-Signin #2)", async () => {
