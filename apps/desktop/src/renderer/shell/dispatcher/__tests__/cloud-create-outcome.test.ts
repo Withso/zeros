@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   getLiveDraft: vi.fn(),
   setLiveDraft: vi.fn(),
-  parkedFirstTurns: {} as Record<string, { text: string; attachments: never[]; json?: object | null }>,
+  parkedTurns: {} as Record<string, Array<{ id: string; text: string; attachments: never[]; json?: object | null }>>,
   generation: vi.fn(),
   page: vi.fn(),
   activeFolder: vi.fn(),
@@ -51,7 +51,7 @@ vi.mock("../../../state/workspace-store", () => ({
     navigationVersion: mocks.page() === "create" ? 1 : 0,
     chats: [{ id: chatId, folder }],
     chatComposerDrafts: {},
-    parkedFirstTurns: mocks.parkedFirstTurns,
+    parkedTurns: mocks.parkedTurns,
     dispatch: mocks.dispatch,
   }) },
 }));
@@ -72,7 +72,7 @@ const payload: DispatcherCreatePayload = {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  for (const key of Object.keys(mocks.parkedFirstTurns)) delete mocks.parkedFirstTurns[key];
+  for (const key of Object.keys(mocks.parkedTurns)) delete mocks.parkedTurns[key];
   mocks.generation.mockReturnValue(1);
   mocks.page.mockReturnValue("workspace");
   mocks.activeFolder.mockReturnValue(folder);
@@ -107,15 +107,19 @@ it("restores and then clears live chat edits when the initial receipt has alread
   expect(mocks.setLiveDraft).toHaveBeenCalledWith(chatId, null);
 });
 
-it("restores the parked prompt, then what was typed after it, when the workspace fails", async () => {
+it("restores the parked rows in order, then what was typed after them, when the workspace fails", async () => {
   const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
-  mocks.parkedFirstTurns[chatId] = { text: "Original prompt", attachments: [], json: { type: "doc", content: [paragraph("Original prompt")] } };
+  mocks.parkedTurns[chatId] = [
+    { id: "a", text: "Original prompt", attachments: [], json: { type: "doc", content: [paragraph("Original prompt")] } },
+    { id: "b", text: "Second message", attachments: [], json: { type: "doc", content: [paragraph("Second message")] } },
+  ];
   mocks.getLiveDraft.mockReturnValue({ text: "Also check the retry path", attachments: [], json: { type: "doc", content: [paragraph("Also check the retry path")] } });
   await failCreate();
   expect(mocks.setDraft).toHaveBeenCalledWith(payload.draft?.key, {
-    text: "Original prompt\n\nAlso check the retry path",
+    text: "Original prompt\n\nSecond message\n\nAlso check the retry path",
     attachments: [],
-    json: { type: "doc", content: [paragraph("Original prompt"), { type: "paragraph" }, paragraph("Also check the retry path")] },
+    json: { type: "doc", content: [paragraph("Original prompt"), { type: "paragraph" }, paragraph("Second message"), { type: "paragraph" },
+      paragraph("Also check the retry path")] },
   });
 });
 

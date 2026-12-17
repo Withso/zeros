@@ -52,6 +52,7 @@ const parkedFirstTurn = new URLSearchParams(location.search).has("parked-first-t
 let finishSetup = () => {};
 const durableCloud = cloudFeedback || createFirstTurn;
 const followUps: Array<{ chatId: string; behavior: string | undefined }> = [];
+const sentTexts: string[] = [];
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, async invoke<T>(command: string): Promise<T> {
   if (command === "auth_get_access_token") return { access_token: "fixture-session" } as T;
@@ -153,6 +154,7 @@ const actions = {
   resolveCloudPlanReview: (chatId, reviewId, choice) => { planDecisions.push({ chatId, reviewId, choice }); },
   sendPrompt: async (chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction, onAccepted, _cloudQueue, _wakeIntent, followUpBehavior, onCommitted) => {
     sends++;
+    sentTexts.push(displayText ?? text);
     followUps.push({ chatId, behavior: followUpBehavior });
     if (cloudRuntime && isCloudWorkspace(chats.find(chat => chat.id === chatId)?.folder) && (createFirstTurn || chatId === chats[0].id)) {
       await cloudRuntime.send(chatId, { text, displayText, attachments, bubbleAttachments, segments }, { autoAction, accepted: onAccepted, committed: onCommitted });
@@ -169,6 +171,7 @@ const actions = {
 } satisfies Partial<SessionsActions>;
 Object.assign(window, { composerSendFailureFixture: {
   get sends() { return sends; },
+  get sentTexts() { return sentTexts; },
   get controls() { return controls; },
   setClaudeBusy(chatId: string) {
     useSessionsStore.getState().patchSession(chatId, { status: "streaming" });
@@ -189,7 +192,7 @@ Object.assign(window, { composerSendFailureFixture: {
   planDecisions,
   stopRuntime,
   finishSetup: () => finishSetup(),
-  parked: (index: number) => useWorkspaceStore.getState().parkedFirstTurns[chats[index].id]?.text ?? null,
+  parked: (index: number) => useWorkspaceStore.getState().parkedTurns[chats[index].id]?.map(row => row.text) ?? [],
   armed: (index: number) => useWorkspaceStore.getState().pendingAutoSend[chats[index].id] !== undefined,
   // Docks a queued message card above the composer mid-turn, as a send typed
   // while the agent runs does.

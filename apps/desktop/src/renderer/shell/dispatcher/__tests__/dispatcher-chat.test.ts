@@ -44,7 +44,7 @@ describe("dispatcher chat destination", () => {
       activeChatId: null,
       chatComposerDrafts: {},
       pendingAutoSend: {},
-      parkedFirstTurns: {},
+      parkedTurns: {},
       pendingWorkspaceValidationFolder: null,
     });
   });
@@ -136,11 +136,12 @@ describe("dispatcher chat destination", () => {
     ]);
     const state = useWorkspaceStore.getState();
     // Armed, the seeded prompt is the chat's parked turn: a queue row, not a draft.
-    expect(state.parkedFirstTurns[id]).toEqual({
+    expect(state.parkedTurns[id]).toEqual([{
+      id: expect.any(String),
       text: serialized.displayText,
       attachments: serialized.attachments,
       json: serialized.json,
-    });
+    }]);
     expect(state.chatComposerDrafts[id]).toBeUndefined();
     expect(Object.keys(state.pendingAutoSend)).toEqual([id]);
     expect(state.chats[0].folder).toBe(folder);
