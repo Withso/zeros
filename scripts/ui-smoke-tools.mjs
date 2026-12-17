@@ -221,7 +221,8 @@ export async function runToolsSmoke({ page, check }) {
     .getByRole("button", { name: "Restore inventory", exact: true })
     .click();
   await trigger.click();
-  await refreshOpen();
+  // An unavailable list does not poll: its Refresh button brings it back.
+  await panel.getByRole("button", { name: "Refresh tools" }).click();
   await expect(panel.locator("[data-tool-group]")).toHaveCount(3);
   await expect(panel.getByRole("status")).toHaveCount(0);
   await expandMcp();
