@@ -1,15 +1,19 @@
-// A first turn parked before its chat can run it is a queue row, not composer
-// text: the composer stays free for the next message while the row waits.
+// Messages sent before a new chat can run them are queue rows, not composer
+// text: the composer stays free while they wait. Each Send is its own row, and
+// the rows keep the order they were sent in.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWorkspaceStore } from "../workspace-store";
+import { MAX_PARKED_TURNS } from "../parked-turns";
 import type { Action } from "../store";
 
 const draft = (text: string) => ({ text, attachments: [], json: null });
+const turn = (id: string, text: string) => ({ id, ...draft(text) });
 const state = () => useWorkspaceStore.getState();
 const dispatch = (action: Action) => state().dispatch(action);
+const texts = () => state().parkedTurns.chat?.map(parked => parked.text);
 
-describe("parked first turns", () => {
+describe("parked turns", () => {
   afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
     const values = new Map<string, string>();
@@ -24,49 +28,73 @@ describe("parked first turns", () => {
         agentName: "Codex", model: null, effort: "high", permissionMode: "auto" }],
       chatComposerDrafts: {},
       pendingAutoSend: {},
-      parkedFirstTurns: {},
+      parkedTurns: {},
       retiredDraftChatIds: [],
     });
   });
 
-  it("arms a seeded draft by moving it out of the composer into the parked turn", () => {
+  it("arms a seeded draft by moving it out of the composer into the first row", () => {
     dispatch({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: draft("Fix the flaky upload test") });
     dispatch({ type: "REQUEST_AUTO_SEND", chatId: "chat" });
-    expect(state().parkedFirstTurns.chat).toEqual(draft("Fix the flaky upload test"));
+    expect(state().parkedTurns.chat).toEqual([{ id: expect.any(String), ...draft("Fix the flaky upload test") }]);
     expect(state().chatComposerDrafts.chat).toBeUndefined();
     expect(state().pendingAutoSend.chat).toEqual(expect.any(Number));
   });
 
-  it("keeps the next draft when a turn is already parked, and keeps the first arm's stamp", () => {
-    dispatch({ type: "PARK_FIRST_TURN", chatId: "chat", draft: draft("first") });
+  it("adds each Send while waiting as its own row, in order, and keeps the first arm's stamp", () => {
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("a", "Fix the flaky upload test") });
     const armedAt = state().pendingAutoSend.chat;
-    dispatch({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: draft("Also check the retry path") });
-    dispatch({ type: "REQUEST_AUTO_SEND", chatId: "chat" });
-    dispatch({ type: "PARK_FIRST_TURN", chatId: "chat", draft: draft("first, then more") });
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("b", "Also check the retry path") });
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("c", "Then open a pull request") });
+    expect(texts()).toEqual(["Fix the flaky upload test", "Also check the retry path", "Then open a pull request"]);
     expect(state().pendingAutoSend.chat).toBe(armedAt);
-    expect(state().parkedFirstTurns.chat).toEqual(draft("first, then more"));
   });
 
-  it("keeps the row when its arm is consumed, so a turn that didn't send is never lost", () => {
-    dispatch({ type: "PARK_FIRST_TURN", chatId: "chat", draft: draft("first") });
+  it("keeps the next draft when rows already wait: re-arming never moves it into a row", () => {
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("a", "first") });
     dispatch({ type: "CONSUME_AUTO_SEND", chatId: "chat" });
-    expect(state().pendingAutoSend.chat).toBeUndefined();
-    expect(state().parkedFirstTurns.chat).toEqual(draft("first"));
-    // Retry re-arms the same turn without touching the composer.
     dispatch({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: draft("typing") });
     dispatch({ type: "REQUEST_AUTO_SEND", chatId: "chat" });
-    expect(state().parkedFirstTurns.chat).toEqual(draft("first"));
+    expect(texts()).toEqual(["first"]);
     expect(state().chatComposerDrafts.chat).toEqual(draft("typing"));
+    expect(state().pendingAutoSend.chat).toEqual(expect.any(Number));
   });
 
-  it("removes the row and its arm when it is sent or deleted, and with its chat", () => {
-    dispatch({ type: "PARK_FIRST_TURN", chatId: "chat", draft: draft("first") });
-    dispatch({ type: "CLEAR_PARKED_FIRST_TURN", chatId: "chat" });
-    expect(state().parkedFirstTurns).toEqual({});
+  it("keeps the rows when their arm is consumed, so messages that didn't send are never lost", () => {
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("a", "first") });
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("b", "second") });
+    dispatch({ type: "CONSUME_AUTO_SEND", chatId: "chat" });
+    expect(state().pendingAutoSend.chat).toBeUndefined();
+    expect(texts()).toEqual(["first", "second"]);
+  });
+
+  it("removes only the row that was sent, edited or deleted, and keeps the others armed", () => {
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("a", "first") });
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("b", "second") });
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("c", "third") });
+    dispatch({ type: "CLEAR_PARKED_TURN", chatId: "chat", id: "b" });
+    expect(texts()).toEqual(["first", "third"]);
+    expect(state().pendingAutoSend.chat).toEqual(expect.any(Number));
+    dispatch({ type: "CLEAR_PARKED_TURN", chatId: "chat", id: "a" });
+    dispatch({ type: "CLEAR_PARKED_TURN", chatId: "chat", id: "c" });
+    // The last row takes its arm with it.
+    expect(state().parkedTurns).toEqual({});
     expect(state().pendingAutoSend).toEqual({});
-    dispatch({ type: "PARK_FIRST_TURN", chatId: "chat", draft: draft("again") });
+  });
+
+  it("removes every row and the arm with its chat", () => {
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("a", "first") });
+    dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn("b", "second") });
     dispatch({ type: "DELETE_CHAT", id: "chat" });
-    expect(state().parkedFirstTurns).toEqual({});
+    expect(state().parkedTurns).toEqual({});
     expect(state().pendingAutoSend).toEqual({});
+  });
+
+  it("bounds the rows a chat can hold", () => {
+    for (let index = 0; index < MAX_PARKED_TURNS + 3; index++) {
+      dispatch({ type: "PARK_TURN", chatId: "chat", turn: turn(`t${index}`, `message ${index}`) });
+    }
+    expect(texts()).toHaveLength(MAX_PARKED_TURNS);
+    expect(texts()?.at(-1)).toBe(`message ${MAX_PARKED_TURNS - 1}`);
   });
 });
