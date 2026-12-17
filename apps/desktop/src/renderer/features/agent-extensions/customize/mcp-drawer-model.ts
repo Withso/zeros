@@ -502,24 +502,37 @@ export interface UsedInChoice {
 
 /** Used in as a checklist: the organization's repositories, each used unless
  * excluded, then any excluded repository the catalog no longer lists, so it
- * can be included again. */
-export function usedInChoices(repositories: readonly { value: string; label: string }[], excluded: readonly string[]): UsedInChoice[] {
+ * can be included again. `included` is set while New repositories is off: a
+ * repository is used only when named there, and a named one the catalog no
+ * longer lists is shown too, so it can be left out. */
+export function usedInChoices(repositories: readonly { value: string; label: string }[], excluded: readonly string[], included: readonly string[] | null = null): UsedInChoice[] {
   const out = new Set(excluded.map((name) => name.toLowerCase()));
+  const named = included ? new Set(included.map((name) => name.toLowerCase())) : null;
+  const used = (repository: string) => !out.has(repository) && (!named || named.has(repository));
   const listed = new Set<string>();
   const choices: UsedInChoice[] = [];
   for (const row of repositories) {
     const repository = row.value.toLowerCase();
     if (listed.has(repository)) continue;
     listed.add(repository);
-    choices.push({ repository, label: row.label, used: !out.has(repository) });
+    choices.push({ repository, label: row.label, used: used(repository) });
   }
-  for (const repository of [...out].sort()) if (!listed.has(repository)) choices.push({ repository, label: repository, used: false });
+  for (const repository of [...new Set([...out, ...named ?? []])].sort())
+    if (!listed.has(repository)) choices.push({ repository, label: repository, used: used(repository) });
   return choices;
 }
 
-/** One line for Used in: every repository, or which ones it leaves out. */
-export function usedInSummary(excluded: readonly string[]): string {
+/** The repositories a list of names uses, in one line. */
+function onlyThese(names: readonly string[]): string {
+  if (!names.length) return "No repositories";
+  return names.length <= 2 ? names.join(" and ") : `${names.length} repositories`;
+}
+
+/** One line for Used in: every repository, or which ones it leaves out; while
+ * New repositories is off (`included` set), the ones it is used in. */
+export function usedInSummary(excluded: readonly string[], included: readonly string[] | null = null): string {
   const names = [...new Set(excluded.map((name) => name.toLowerCase()))].sort();
+  if (included) return onlyThese([...new Set(included.map((name) => name.toLowerCase()))].filter((name) => !names.includes(name)).sort());
   if (!names.length) return "All repositories";
   return names.length <= 2 ? `All but ${names.join(" and ")}` : `All but ${names.length} repositories`;
 }
@@ -542,8 +555,9 @@ export function localUsedInChoices(
   return choices;
 }
 
-/** One line for a checklist's Used in, by the names it shows. */
-export function usedInChoicesSummary(choices: readonly UsedInChoice[]): string {
+/** One line for a checklist's Used in, by the names it shows; with New repositories off, the ones it is used in. */
+export function usedInChoicesSummary(choices: readonly UsedInChoice[], newRepositories = true): string {
+  if (!newRepositories) return onlyThese(choices.filter((choice) => choice.used).map((choice) => choice.label));
   const left = choices.filter((choice) => !choice.used).map((choice) => choice.label);
   if (!left.length) return "All repositories";
   return left.length <= 2 ? `All but ${left.join(" and ")}` : `All but ${left.length} repositories`;

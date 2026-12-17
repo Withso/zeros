@@ -109,6 +109,7 @@ import {
   setMemberUse,
   setMemberToolRules,
   setRepositoryAccount,
+  setServerNewRepositories,
   setServerUsedIn,
   usedInRepository,
   useCloudMcpSource,
@@ -777,6 +778,15 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const changeLocalUsedIn = (row: McpRow, repoRoot: string, used: boolean) => void run(async () => {
     if (!localUsedIn) throw new Error("Connect to this computer’s engine to change this server.");
     await localUsedIn.set({ name: asString(row.server.name), repoRoots: [repoRoot], used });
+  }, "Couldn’t update where this MCP server is used.");
+  // Used in's New repositories (Cust-MCP-Repos #1): off keeps the server in the repositories shown as used.
+  const changeUsedInNew = (row: McpRow, used: boolean, repositories: string[]) => void run(async () => {
+    if (!cloud.repositoryKey) throw new Error("Sign in to change this server.");
+    await setServerNewRepositories(cloud.repositoryKey, row, used, repositories);
+  }, "Couldn’t update where this MCP server is used.");
+  const changeLocalUsedInNew = (row: McpRow, used: boolean, repoRoots: string[]) => void run(async () => {
+    if (!localUsedIn) throw new Error("Connect to this computer’s engine to change this server.");
+    await localUsedIn.set({ name: asString(row.server.name), repoRoots, newRepositories: used });
   }, "Couldn’t update where this MCP server is used.");
   const changeRepositoryAccount = (row: McpRow, accountId: string) => void run(async () => {
     if (!cloud.repositoryKey || !viewRepository) throw new Error("Sign in to change this server.");
@@ -1523,6 +1533,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
             localAccounts={openLocalAccountsId ? openLocalAccounts.data ?? null : null}
             localUsedIn={localUsedIn && canSwitchLocalUsedIn(openRow) ? localUsedInChoices(asString(openRow.server.name), projects, localUsedIn.off) : null}
+            localNewRepositories={localUsedIn?.newOff && canSwitchLocalUsedIn(openRow) ? !localUsedIn.newOff.has(asString(openRow.server.name).trim().toLowerCase()) : null}
             waitingForCode={noBrowserHere}
             callbackUrl={openRow.storage === "cloud" ? cloudMcpCallbackUrl() : openLocalSource?.callbackUrl ?? null}
             cloudLogs={openRow.storage === "cloud" ? openCloudLogs : null}
@@ -1564,8 +1575,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 ...(!openRow.canEdit ? { onMemberToolRules: (rules: McpToolRules | null) => changeMemberToolRules(openRow, rules) } : {}),
               } : {}),
               // Used in: shared servers and your own (D45, D85).
-              ...(openRow.storage === "cloud" && !openRow.repository ? { onUsedIn: (repository: string, used: boolean) => changeUsedIn(openRow, repository, used) }
-                : localUsedIn && canSwitchLocalUsedIn(openRow) ? { onUsedIn: (repoRoot: string, used: boolean) => changeLocalUsedIn(openRow, repoRoot, used) } : {}),
+              ...(openRow.storage === "cloud" && !openRow.repository ? {
+                onUsedIn: (repository: string, used: boolean) => changeUsedIn(openRow, repository, used),
+                onUsedInNew: (used: boolean, repositories: string[]) => changeUsedInNew(openRow, used, repositories),
+              } : localUsedIn && canSwitchLocalUsedIn(openRow) ? {
+                onUsedIn: (repoRoot: string, used: boolean) => changeLocalUsedIn(openRow, repoRoot, used),
+                onUsedInNew: (used: boolean, repoRoots: string[]) => changeLocalUsedInNew(openRow, used, repoRoots),
+              } : {}),
               ...(openRow.storage === "cloud" && viewRepository ? { onRepositoryAccount: (accountId: string) => changeRepositoryAccount(openRow, accountId) } : {}),
               ...(accountActions(openRow) ? { accounts: accountActions(openRow)! } : {}),
             }}
