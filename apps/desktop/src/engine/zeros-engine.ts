@@ -1323,8 +1323,9 @@ export class ZerosEngine {
     this.workspace.setMcpCommandRun(async (name, root, id, cancel, shown) => {
       if (!id || id.length > 128) throw new Error("Invalid retry.");
       // Cancel aborts the run; its slot stays taken until the run has settled (its process stopped).
-      this.mcpCommandRuns.get(id)?.abort();
-      if (cancel) return { ok: true };
+      if (cancel) { this.mcpCommandRuns.get(id)?.abort(); return { ok: true }; }
+      // An id names one run: a second request with it waits for that run to settle.
+      if (this.mcpCommandRuns.has(id)) throw new Error("This retry is still stopping. Try again in a moment.");
       if (this.mcpCommandRuns.size >= 2) throw new Error("Wait for the current retry to finish.");
       // Reserved before any await, so a cancel during the lookup reaches it and the cap holds.
       const abort = new AbortController(); this.mcpCommandRuns.set(id, abort);

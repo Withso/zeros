@@ -84,7 +84,8 @@ export async function runMcpCommandOnce(
     const handle = await deps.launch(spec, combined);
     started = true;
     // The transport reports a failed stop only to onerror; Retry must know, so it never says "started" for a process still running.
-    return { ...handle, stop: () => handle.stop().catch((error: unknown) => { stopFailed = true; throw error; }) };
+    // One more attempt before giving up; the boundary that owns the process tree keeps it after that.
+    return { ...handle, stop: () => handle.stop().catch(() => handle.stop()).catch((error: unknown) => { stopFailed = true; throw error; }) };
   },
     logs ? (stderr) => logs.capture(server.name, [stderr], redact) : undefined);
   const client = new CatalogClient({ name: "Zeros command check", version: "1.0.0" });
