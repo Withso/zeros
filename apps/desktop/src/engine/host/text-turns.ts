@@ -5,6 +5,12 @@ type Request = Parameters<HostEnginePort["startTurn"]>[0];
 type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "authorize">;
 export type GenerateText = (input: { prompt: string; signal: AbortSignal }) => AsyncIterable<string>;
 
+export class ProviderShutdownError extends Error {
+  constructor() {
+    super("Provider shutdown unconfirmed");
+  }
+}
+
 interface Running {
   turnId: string;
   abort: AbortController;
@@ -15,9 +21,10 @@ interface Running {
 export class HostTextTurns {
   private readonly active = new Map<string, Running>();
   private stopped = false;
+  private shutdownError?: ProviderShutdownError;
 
   constructor(
-    readonly agentId: "claude" | "codex" | "cursor",
+    readonly agentId: "claude" | "codex" | "cursor" | "opencode",
     private readonly generate: GenerateText,
     private readonly emit: (event: HostAgentEvent) => void,
   ) {}
@@ -43,6 +50,7 @@ export class HostTextTurns {
     const turns = [...this.active.values()];
     for (const turn of turns) turn.abort.abort();
     await Promise.allSettled(turns.map(turn => turn.ended));
+    if (this.shutdownError) throw this.shutdownError;
   }
 
   private async run({ turnId, prompt, authorize }: TextRequest, abort: AbortController): Promise<void> {
@@ -81,7 +89,12 @@ export class HostTextTurns {
       }
       if (!bytes) throw new Error("Empty reply");
       complete = allowed();
-    } catch {
+    } catch (error) {
+      // A failed stop must still block profile release after the turn leaves the active map.
+      if (error instanceof ProviderShutdownError) {
+        this.stopped = true;
+        this.shutdownError = error;
+      }
       if (allowed()) publish({ kind: "text", turnId, text: "The agent could not complete this request." });
     } finally {
       clearInterval(monitor);
