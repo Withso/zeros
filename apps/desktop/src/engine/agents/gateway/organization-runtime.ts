@@ -7,7 +7,6 @@ import type { GatewayBackend, ResolvedMcpRegistry } from "../mcp-registry";
 import type { McpHostControl } from "./host-control";
 import { githubRemoteRepository } from "../../settings/remote-identity-key";
 import { gatewayToolPermissionsFromCloud } from "./tool-permissions";
-import type { GatewayBackendStatus } from "./server";
 
 export interface McpWorkspaceIdentity {
   organizationId?: string | null;
@@ -15,6 +14,18 @@ export interface McpWorkspaceIdentity {
   repoRoot: string;
   path: string;
 }
+/** What this reads of a gateway backend's status (server.ts's
+ * GatewayBackendStatus). Kept here: the Electron main process reaches this
+ * file through the settings code, and the gateway server isn't part of it. */
+interface GatewayBackendStatus {
+  name: string;
+  url: string;
+  state: "connected" | "needs-auth" | "error";
+  toolCount: number;
+  detail?: string;
+  reason?: "expired" | "client";
+}
+
 interface Dependencies {
   host: Pick<McpHostControl, "generation" | "isCurrent" | "resolve" | "authorize">;
   workspace: (id: string) => McpWorkspaceIdentity | undefined;
