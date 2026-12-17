@@ -190,8 +190,6 @@ export function mcpServerStatus(
       return { text: "Needs sign-in", tone: "yellow", signIn };
     case "disabled":
       return { text: "Off", tone: "neutral", signIn: false };
-    case "excluded":
-      return { text: STATUS_LABELS.excluded, tone: "neutral", signIn: false };
     case "unverified":
       return { text: "Not verified", tone: "neutral", signIn: false };
     case "unavailable":
