@@ -45,9 +45,9 @@ describe("Tools popover rows (Cust-MCP-Chat #3, Edit-flows #4)", () => {
   });
 
   it("gives a known product's server its catalog logo by name, and anything else its letter", () => {
-    expect(mcpChatLogoServer("Linear")).toEqual({ name: "Linear", url: "https://linear.app/" });
-    expect(mcpChatLogoServer("figma")).toEqual({ name: "figma", url: "https://figma.com/" });
+    expect(mcpChatLogoServer("Linear")).toEqual({ name: "Linear", transport: "http", url: "https://linear.app/" });
+    expect(mcpChatLogoServer("figma")).toEqual({ name: "figma", transport: "http", url: "https://figma.com/" });
     expect(mcpChatLogoServer("linear-dev")).toEqual({ name: "linear-dev" });
-    expect(mcpChatLogoServer("Linear", "https://example.test/mcp")).toEqual({ name: "Linear", url: "https://example.test/mcp" });
+    expect(mcpChatLogoServer("Linear", "https://example.test/mcp")).toEqual({ name: "Linear", transport: "http", url: "https://example.test/mcp" });
   });
 });
