@@ -9,7 +9,7 @@ import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } f
 import type { McpRepository } from "./repositories.js";
 import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpExcludedIn, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, noMcpChoices, type McpChoices, type McpOmission } from "./choices.js";
-import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
+import { McpConfigSchema, McpCreateUsedInSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
   assertMcpCommandRunsInCloud, materializeMcp, memberToolPermissionsFrom, mcpBothRunNames, mcpOffByCopy, mcpOrganizationNameSuffix, MCP_ORGANIZATION_NAME_SUFFIX, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
@@ -127,6 +127,22 @@ const McpAccountLabelSchema = z.string().trim().min(1).max(128)
 const McpAccountInputSchema = z.object({ label: McpAccountLabelSchema.optional() }).strict();
 const McpAccountPatchSchema = z.object({ label: McpAccountLabelSchema.nullable().optional(), isDefault: z.literal(true).optional() }).strict()
   .refine(value => value.label !== undefined || value.isDefault !== undefined);
+const invalidMcpUsedIn = () => new HttpError(422, "invalid_mcp_used_in", "Invalid Used in");
+type McpCreateExclusion = { repository: string; repositoryId?: string | undefined };
+/** Share's Used in, once per repository; undefined when the write has none.
+ * Only a server for every repository has one. */
+function createExclusions(raw: unknown, repository: string | null): McpCreateExclusion[] | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = McpCreateUsedInSchema.safeParse(raw);
+  if (!parsed.success || repository !== null) throw invalidMcpUsedIn();
+  const byName = new Map<string, McpCreateExclusion>();
+  for (const entry of parsed.data.excluded) {
+    const seen = byName.get(entry.repository);
+    if (seen && seen.repositoryId !== entry.repositoryId) throw invalidMcpUsedIn();
+    byName.set(entry.repository, entry);
+  }
+  return [...byName.values()];
+}
 export const mcpNotFound = () => new HttpError(404, "not_found", "MCP configuration not found");
 export const mcpConflict = () => new HttpError(409, "revision_conflict", "MCP configuration changed. Reload it before saving.");
 export function uuid(value: string): string {
@@ -396,6 +412,7 @@ export class McpStore {
     if (!parsed.success && parsed.error.issues.some(issue => issue.message === TOO_MANY_MCP_TOOLS)) throw tooManyMcpTools();
     if (!parsed.success) throw new HttpError(422, "invalid_mcp_config", "Invalid MCP configuration");
     const input = parsed.data;
+    const excluded = createExclusions(input.usedIn, input.repository);
     await this.requireMember(organizationId, userId);
     // The settings chooser is explicit. Cloud provider I/O finishes before
     // the mutation transaction; native runtime admission below stays separate.
@@ -404,6 +421,7 @@ export class McpStore {
       if (!this.cloudRepositoryAdmission) throw new HttpError(503, "cloud_github_unavailable", "Cloud GitHub is unavailable.");
       cloudAdmission = await this.cloudRepositoryAdmission(organizationId, userId, input.repository);
     }
+    const excludedAdmissions = excluded?.length && githubPlacement === "cloud" ? await this.admitCloudRepositories(organizationId, userId, excluded) : undefined;
     try {
       return await withSystemTx(this.pool, async tx => {
         // Mutations alone serialize the per-owner bound and name uniqueness.
@@ -419,6 +437,8 @@ export class McpStore {
         if (input.owner === "organization" && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
         const existing = (await tx.query<McpRow>("SELECT * FROM organization_extensions WHERE id=$1 FOR UPDATE", [id])).rows[0];
         if (existing && (existing.org_id !== organizationId || (existing.owner_user_id !== null && existing.owner_user_id !== userId))) throw mcpNotFound();
+        // Share's Used in comes with a create only: an edit changes it through used-in.
+        if (existing && excluded) throw invalidMcpUsedIn();
         // An id that another owner's removed server still holds stays theirs
         // until it is restored or purged, so removing a copy here can't erase their Undo.
         if (!existing && (await tx.query(`SELECT 1 FROM organization_mcp_removed WHERE id=$1
@@ -454,6 +474,8 @@ export class McpStore {
             config=excluded.config,secret_names=excluded.secret_names,secret_envelope=excluded.secret_envelope,oauth_binding=excluded.oauth_binding,updated_at=clock_timestamp()
           RETURNING *`, [id, organizationId, ownerUserId, input.repository, revision, next.config, names, envelope, binding, repositoryId, userId]);
         const row = result.rows[0]!;
+        // In the same transaction as the server, so it is never live in a repository it leaves out.
+        if (excluded?.length) await this.insertCreateExclusions(tx, row, userId, excluded, excludedAdmissions);
         if (existing && (existing.oauth_binding !== binding || existing.owner_user_id !== ownerUserId ||
           existing.repository_id !== repositoryId || (!repositoryId && existing.repository !== input.repository))) {
           await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1", [id]);
@@ -469,6 +491,40 @@ export class McpStore {
       if (error && typeof error === "object" && "code" in error && error.code === "23505")
         throw new HttpError(409, "mcp_name_conflict", "That owner and project already have an MCP server with this name");
       throw error;
+    }
+  }
+  /** Share's Used in (D45) on a Cloud GitHub placement: each repository
+   * admitted as `put` admits one, before the mutation transaction. */
+  private async admitCloudRepositories(organizationId: string, userId: string, excluded: readonly McpCreateExclusion[]) {
+    if (!this.cloudRepositoryAdmission) throw new HttpError(503, "cloud_github_unavailable", "Cloud GitHub is unavailable.");
+    const admit = this.cloudRepositoryAdmission, admissions = new Map<string, Awaited<ReturnType<CloudMcpRepositoryAdmission>>>();
+    for (let start = 0; start < excluded.length; start += 16)
+      for (const [repository, admission] of await Promise.all(excluded.slice(start, start + 16)
+        .map(async entry => [entry.repository, await admit(organizationId, userId, entry.repository)] as const))) admissions.set(repository, admission);
+    return admissions;
+  }
+  /** Records Share's exclusions by each repository's admitted GitHub ID. The
+   * ID the caller's list showed must still be that repository's: a repository
+   * renamed or replaced since then is refused rather than another one left out. */
+  private async insertCreateExclusions(tx: Tx, row: McpRow, userId: string, excluded: readonly McpCreateExclusion[],
+    cloud: ReadonlyMap<string, Awaited<ReturnType<CloudMcpRepositoryAdmission>>> | undefined): Promise<void> {
+    const catalog = cloud ? null : new Map(((await this.repositories(row.org_id, userId, tx)) ?? [])
+      .map(entry => typeof entry === "string" ? { repository: entry } : entry).map(entry => [entry.repository.toLowerCase(), entry]));
+    for (const entry of excluded) {
+      let repositoryId: string | null;
+      if (cloud) {
+        const admission = cloud.get(entry.repository)!;
+        await admission.assertCurrent(tx);
+        repositoryId = McpRepositoryIdSchema.parse(admission.repositoryId);
+      } else {
+        const admitted = catalog!.get(entry.repository);
+        if (!admitted) throw new HttpError(404, "repository_not_found", "Select a repository available to this organization");
+        repositoryId = admitted.repositoryId ? McpRepositoryIdSchema.parse(admitted.repositoryId) : null;
+      }
+      if (entry.repositoryId && repositoryId && entry.repositoryId !== repositoryId)
+        throw new HttpError(409, "mcp_repository_changed", "A repository changed. Choose where this server is used again.");
+      await tx.query(`INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,$2,$3)
+        ON CONFLICT DO NOTHING`, [row.id, entry.repository, repositoryId]);
     }
   }
   /** Adds an account of the caller's on an OAuth server; it needs sign-in.

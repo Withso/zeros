@@ -118,6 +118,8 @@ import {
   useLocalMcpSource,
   useLocalUsedIn,
   writeCloudServer,
+  createUsedIn,
+  shareCloudServer,
   writeLocalServer,
   type McpRow,
 } from "./mcp-view-sources";
@@ -978,7 +980,14 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         // D4: a new server's changing tools ask first, where something asks.
         // The Share form says the most its tools may do (Cust-MCP-Edit-flows #2).
         const config = toolAccessEnforced({ storage: "cloud", server }) ? { ...server, tool_permissions: where.toolRules ?? NEW_SERVER_TOOL_RULES } : server;
-        const saved = await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config, secrets });
+        // Share's Used in goes with the create, by each repository's GitHub ID,
+        // so the server is never live in a repository it leaves out (D45).
+        const sharing = !!where.excluded?.length && addTargetOwner === "organization" && !addRepository;
+        const shared = sharing ? await shareCloudServer(cloud.repositoryKey, {
+          owner: addTargetOwner, config, ...(secrets ? { secrets } : {}), usedIn: createUsedIn(where.excluded!, repositories.data),
+        }) : null;
+        const saved = shared?.extension
+          ?? await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config, secrets });
         // Share: "Members can turn it off" unticked requires it (Cust-MCP-Edit-flows #2).
         // The server is saved either way: a failed flag says so and moves on to
         // its drawer, where the switch can be set again, rather than Share twice.
@@ -987,8 +996,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             toast.error("Shared, but members can still turn it off. Try again in its drawer.");
           });
         }
-        // Share's Used in: the repositories it leaves out, the same way.
-        if (where.excluded?.length && addTargetOwner === "organization") {
+        // A control plane before Used in on create: the repositories it leaves out, after it, the same way.
+        if (shared?.excludeLater && where.excluded?.length) {
           const repositoryKey = cloud.repositoryKey;
           // Every response settles before the list is read again, so a late one
           // can't replace the read that reconciles them.
