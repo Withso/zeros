@@ -15,6 +15,8 @@ const DENY = "deny";
 export function mcpToolApprovalRequest(request: McpToolApprovalRequest, permissionId: string): RequestPermissionRequest {
   const tool = request.title ?? request.tool;
   const origin = mcpServerOrigin(request.url);
+  // "· as ada@acme.example" (Cust-MCP-Chat #1): the account's address or name, bounded.
+  const account = request.account?.trim().slice(0, 128) || undefined;
   return {
     sessionId: request.caller.executionId,
     executionId: request.caller.executionId,
@@ -35,7 +37,7 @@ export function mcpToolApprovalRequest(request: McpToolApprovalRequest, permissi
     contextItems: [tool, request.readOnly ? "Read-only" : "Can make changes"],
     useOptionNames: true,
     allowLocalPolicies: false,
-    mcpTool: { server: request.server, tool, readOnly: request.readOnly, ...(origin ? { origin } : {}) },
+    mcpTool: { server: request.server, tool, readOnly: request.readOnly, ...(origin ? { origin } : {}), ...(account ? { account } : {}) },
   };
 }
 

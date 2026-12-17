@@ -18,6 +18,8 @@ export interface McpToolApprovalRequest {
   title?: string;
   /** The server's URL; the card shows only its origin, for the logo. */
   url?: string;
+  /** The account the call runs as, by its address or name, where known. */
+  account?: string;
   readOnly: boolean;
   arguments: Record<string, unknown>;
   /** Always allow can be saved for this server (This computer servers). */

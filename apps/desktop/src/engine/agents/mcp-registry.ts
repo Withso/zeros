@@ -224,6 +224,9 @@ export interface GatewayBackend {
   memberToolPermissions?: GatewayToolPermissions;
   /** The zeros.db row of a This computer server, so "Always allow" can be saved. */
   storeId?: string;
+  /** The account it signs in as, by its address or name: an Ask card says
+   * "· as ada@acme.example" (Cust-MCP-Chat #1). Display only. */
+  account?: string;
   source: SettingsLayerName;
 }
 
@@ -524,6 +527,7 @@ function storedEntry(row: McpServerRecord, repoId: string | null): ComposeEntry 
   return {
     raw: mcpStoredServerSettings(row, !!account), layer: storedSource(row),
     ...(account ? { credentialKey: mcpAccountKey(account.id) } : {}),
+    ...(account && (account.identity ?? account.label) ? { account: (account.identity ?? account.label)! } : {}),
     ...(off.length ? { offTools: off } : {}),
     // The row id lets an Ask card save Always allow; without Ask there is nothing to save.
     ...(toolPermissions ? { toolPermissions, storeId: row.id } : {}),
@@ -615,6 +619,8 @@ interface ComposeEntry {
   storeId?: string;
   /** A stored row's tools turned Off (any transport). */
   offTools?: string[];
+  /** A stored row's account, by its address or name, for the Ask card. */
+  account?: string;
 }
 
 function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): ResolvedMcpRegistry {
@@ -632,7 +638,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   /** Endpoint plus key of each header sign-in, so two keys for one endpoint both run. */
   const keyedTargets = new Set<string>();
 
-  for (const { raw: entry, layer, secretRoot, credentialKey, offTools, toolPermissions, storeId } of entries) {
+  for (const { raw: entry, layer, secretRoot, credentialKey, offTools, toolPermissions, storeId, account } of entries) {
     const parsed = mcpServerSchema.safeParse(entry);
     if (!parsed.success) continue;
     // A URL whose query keeps a value in the vault is only ever opened by the gateway, which adds the value;
@@ -697,6 +703,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
           : {}),
         ...(toolPermissions ? { toolPermissions } : {}),
         ...(storeId ? { storeId } : {}),
+        ...(account ? { account } : {}),
         source: layer,
       });
       continue;

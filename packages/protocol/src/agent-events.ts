@@ -965,6 +965,10 @@ export interface McpToolApproval {
   /** The server's origin (scheme, host and port), for its logo. Older engines
    * omit it and the card shows the server's letter. */
   origin?: string;
+  /** The account the call runs as, by its address or name, when the engine
+   * knows it: "· as ada@acme.example" (Cust-MCP-Chat #1). At most 128
+   * characters. Older engines omit it. */
+  account?: string;
 }
 
 export interface RequestPermissionRequest {
@@ -1118,8 +1122,10 @@ export interface QuestionRequest {
   /** 1..N — drives the carousel. */
   questions: QuestionSpec[];
   /** An MCP server's form asked mid-turn (D47, Cust-MCP-Chat #4): every
-   * question is one of its fields (`mcpField`), answered at once. */
-  mcpForm?: { server?: string; message?: string };
+   * question is one of its fields (`mcpField`), answered at once. `host` is
+   * the server's public site, from its configured address (never from the
+   * request); absent for command servers and private addresses. */
+  mcpForm?: { server?: string; host?: string; message?: string };
 }
 
 export interface QuestionAnswer {

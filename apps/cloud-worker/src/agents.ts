@@ -24,6 +24,7 @@ import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome, type Mc
 import { mcpFailureNotice } from "./mcp/failure";
 import { mcpCallServerId, mcpKeyName } from "./mcp/removed-calls";
 import { withCloudMcp } from "./mcp/session-inventory";
+import { withMcpFormSource } from "./mcp/elicitation-source";
 import { mcpToolDecision, mcpToolPermissionRequest, type McpToolApprovalRequest, type McpToolDecision } from "./mcp/tool-permissions";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
 import { TurnService } from "./workspace/turns";
@@ -1184,7 +1185,8 @@ export class Agents {
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
           ...(mcpServers || route.workspaceTools ? { mcpServers: { ...mcpServers, ...route.workspaceTools?.servers } } : {}),
           ...(this.config.agentInteractions === 1 ? { modeId: cloudModeId(route.agentId, route.permissionMode ?? "bypass"),
-            onQuestion: (request, signal) => interactions!.question(request, signal),
+            onQuestion: (request, signal) => interactions!.question(withMcpFormSource(request, route.mcpServers,
+              (context ? context.lease.mcpServers : this.config.mcpServers) ?? []), signal),
             onPermission: (request, signal) => interactions!.permission(request, signal) } : {}),
           onTiming: stage => {
             if (!route.closed && this.chats.get(route.chatId) === route && route.driver === driver)

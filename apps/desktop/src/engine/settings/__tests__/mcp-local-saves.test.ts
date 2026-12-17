@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { projectIdForRoot, upsertRepoByRoot } from "../../db/projects";
-import { getMcpServer, insertMcpServer, listMcpAccounts, listMcpServers, updateMcpServer } from "../../db/mcp-servers";
+import { getMcpServer, insertMcpServer, listMcpAccounts, listMcpServers, updateMcpAccount, updateMcpServer } from "../../db/mcp-servers";
 import { mcpAccountKey, mcpCredentialKey } from "../../agents/gateway/credential-key";
 import { OAuthVault } from "../../agents/gateway/oauth-provider";
 import type { VaultSnapshot } from "../../agents/gateway/vault-persist";
@@ -171,6 +171,12 @@ describe("This computer MCP saves with the local store active", () => {
     expect(vault.readEntry(mcpAccountKey(account!.id))?.headers).toEqual({ "X-Fake": NEW_VALUE });
     expect(rawRow(row.id)).not.toContain(NEW_VALUE);
     expect(resolveMcpServers().gatewayBackends.find((b) => b.name === "search")?.credentialKey).toBe(mcpAccountKey(account!.id));
+    // No address or name yet: an Ask card names no account. Then its address, else its name (Cust-MCP-Chat #1).
+    expect(resolveMcpServers().gatewayBackends.find((b) => b.name === "search")).not.toHaveProperty("account");
+    updateMcpAccount(account!.id, { label: "Work" });
+    expect(resolveMcpServers().gatewayBackends.find((b) => b.name === "search")?.account).toBe("Work");
+    updateMcpAccount(account!.id, { identity: "ada@acme.example" });
+    expect(resolveMcpServers().gatewayBackends.find((b) => b.name === "search")?.account).toBe("ada@acme.example");
     expect(entry("search")).toEqual({ ...server, credential_id: row.id, tool_permissions: { v: 1 } });
     expect(userToml()).toBe(USER_TOML);
   });

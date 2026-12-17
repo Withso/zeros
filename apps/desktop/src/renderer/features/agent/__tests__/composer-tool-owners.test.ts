@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mcpOwnerNames, mcpOwnerWords, mcpRowUrls } from "../composer-tool-owners";
+import { mcpCustomizeOrder, mcpOwnerNames, mcpOwnerWords, mcpRowUrls } from "../composer-tool-owners";
 import { mcpChatLogoServer } from "../mcp-chat-logo";
 
 const mine = "11111111-1111-4111-8111-111111111111", acme = "22222222-2222-4222-8222-222222222222";
@@ -49,5 +49,14 @@ describe("Tools popover rows (Cust-MCP-Chat #3, Edit-flows #4)", () => {
     expect(mcpChatLogoServer("figma")).toEqual({ name: "figma", transport: "http", url: "https://figma.com/" });
     expect(mcpChatLogoServer("linear-dev")).toEqual({ name: "linear-dev" });
     expect(mcpChatLogoServer("Linear", "https://example.test/mcp")).toEqual({ name: "Linear", transport: "http", url: "https://example.test/mcp" });
+  });
+});
+
+describe("Customize order for a cloud chat's servers", () => {
+  it("numbers each row by its server's place in the list Customize reads", () => {
+    const github = "33333333-3333-4333-8333-333333333333";
+    const order = mcpCustomizeOrder([row("GitHub", github), row("Linear", mine), row("local-tool", "x")],
+      [extension(mine, "user"), extension(github, "user"), extension(acme, "organization")]);
+    expect([...order]).toEqual([[`GitHub_${github.replaceAll("-", "")}`, 1], [`Linear_${mine.replaceAll("-", "")}`, 0]]);
   });
 });

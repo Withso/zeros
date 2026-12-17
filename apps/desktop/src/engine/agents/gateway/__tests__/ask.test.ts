@@ -93,6 +93,14 @@ describe("McpGateway Ask", () => {
     expect(backend.calls).toEqual(["list_issues", "create_issue"]);
   });
 
+  it("names the account the call runs as, where the server has one (Cust-MCP-Chat #1)", async () => {
+    const { gateway, callers, asked } = await setup({ toolPermissions: { defaults: { write: "ask" } }, account: "ada@acme.example" }, async () => "allow_once");
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    await client.callTool({ name: "Linear__create_issue", arguments: { title: "Bug" } });
+    expect(asked[0]).toMatchObject({ server: "Linear", tool: "create_issue", account: "ada@acme.example" });
+  });
+
   it("returns a tool error and never calls the server on Deny or no answer", async () => {
     let decision: McpToolDecision = "deny";
     const { backend, gateway, callers } = await setup({ toolPermissions: { tools: { delete_issue: "ask" } } }, async () => decision);

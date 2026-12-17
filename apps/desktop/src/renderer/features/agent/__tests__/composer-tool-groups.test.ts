@@ -127,3 +127,43 @@ describe("same-named MCP servers", () => {
     expect(html).not.toContain("shared ·");
   });
 });
+
+describe("MCP server order (Cust-MCP-Chat #3, Edit-flows #4)", () => {
+  const order = (entries: SessionToolInventoryEntry[], extra: { displayNames?: Map<string, string>; customizeOrder?: Map<string, number> } = {}) => {
+    const html = renderToStaticMarkup(createElement(ComposerToolGroups, {
+      snapshot: { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries }] }, authBusy: null, onAuthenticate: () => {}, ...extra,
+    }));
+    return [...html.matchAll(/data-tool-id="([^"]+)"/g)].map((match) => match[1]);
+  };
+
+  it("lists working servers first, then those that start with the chat, connect, need attention, and are off, each in Customize order", () => {
+    // The inventory comes sorted by name.
+    expect(order([
+      { id: "figma", name: "Figma", status: "error", canAuthenticate: true },
+      { id: "github", name: "GitHub", status: "connected", toolCount: 41 },
+      { id: "linear", name: "Linear", status: "connected", toolCount: 24 },
+      { id: "notion", name: "Notion", status: "excluded" },
+      { id: "postgres", name: "Postgres", status: "deferred" },
+      { id: "sentry", name: "Sentry", status: "connecting" },
+    ], { customizeOrder: new Map([["linear", 0], ["github", 1], ["sentry", 2], ["figma", 3], ["notion", 4]]) }))
+      .toEqual(["linear", "github", "postgres", "sentry", "figma", "notion"]);
+  });
+
+  it("keeps a server's copies together, yours first, at the place of the first in Customize", () => {
+    expect(order([
+      { id: "github", name: "GitHub", status: "connected", toolCount: 41 },
+      { id: "linear-a", name: "Linear", status: "connected", toolCount: 24 },
+      { id: "linear-b", name: "Linear", status: "connected", toolCount: 24 },
+    ], { displayNames: new Map([["linear-b", "Linear · Acme"]]), customizeOrder: new Map([["linear-b", 0], ["github", 1], ["linear-a", 2]]) }))
+      .toEqual(["linear-a", "linear-b", "github"]);
+  });
+
+  it("orders by name within a state where Customize's order is unknown, the agent's own servers last", () => {
+    expect(order([
+      { id: "repo-tools", name: "repo-tools", status: "connected", source: "local" },
+      { id: "linear", name: "Linear", status: "connected" },
+      { id: "github", name: "GitHub", status: "connected" },
+      { id: "docs", name: "docs", status: "disabled" },
+    ])).toEqual(["github", "linear", "repo-tools", "docs"]);
+  });
+});
