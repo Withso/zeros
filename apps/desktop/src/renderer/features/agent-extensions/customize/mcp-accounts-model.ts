@@ -31,6 +31,13 @@ export interface McpAccountRow {
   repositories: string[];
 }
 
+/** The account a sign-in is for (mcp-sign-in.ts): its own name, if it has one
+ * yet, and whether it is the Default. `added`: it was just added. */
+export function signInAccount(accounts: readonly McpAccountInput[] | undefined, accountId: string, added = false): { name: string | null; isDefault: boolean; added?: boolean } {
+  const account = accounts?.find((row) => row.id === accountId);
+  return { name: account?.label ?? account?.identity ?? null, isDefault: account?.isDefault === true, ...(added ? { added } : {}) };
+}
+
 const repositoryName = (repository: string) => repository.split("/").pop() || repository;
 
 /** The rows, Default first, as the list shows them. `labels` names repositories chosen by id (This computer). */

@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { SettingsField, SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
+import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { parseMcpConfiguration } from "../mcp-configuration-import";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 import { mcpDraftError } from "../mcp-form-save";
@@ -26,6 +27,7 @@ import { catalogForHost, mcpDisplayName, type McpCatalogEntry } from "./mcp-logo
 import { McpImportStep } from "./mcp-import-step";
 import { McpLogo } from "./mcp-logo";
 import type { McpAddressEntry } from "./customize-view-model";
+import { sharedToolRules, type McpToolCeiling, type McpToolRules } from "./mcp-drawer-model";
 
 /** A new remote server signs in by default (Cust-MCP-Add-flows #2). */
 function newDraft(): Draft {
@@ -33,6 +35,12 @@ function newDraft(): Draft {
 }
 
 type AddOwner = "organization" | "user";
+
+const TOOL_CEILINGS = [
+  { value: "off", label: "Off" },
+  { value: "ask", label: "Ask" },
+  { value: "allow", label: "Allow" },
+] as const;
 
 /** A shared server's sign-in, in members' terms (Cust-MCP-Edit-flows #2). */
 const SHARE_AUTH: readonly AuthOption[] = [
@@ -85,7 +93,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   /** Resolves true once the server is saved; `thisComputer` when it goes to
    * This computer instead; `required` when a shared server is on for every
    * member (members can't turn it off). */
-  onAdd: (draft: Draft, where: { thisComputer: boolean; required?: boolean }) => Promise<boolean>;
+  onAdd: (draft: Draft, where: { thisComputer: boolean; required?: boolean; toolRules?: McpToolRules }) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const id = useId();
@@ -98,6 +106,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   const [saving, setSaving] = useState(false);
   const [thisComputer, setThisComputer] = useState(false);
   const [membersCanTurnOff, setMembersCanTurnOff] = useState(true);
+  const [ceiling, setCeiling] = useState<McpToolCeiling>("ask");
   // A pasted address waits on the first step: a known product first, then
   // "Add as a custom server" (Cust-MCP-Add-flows #1).
   const [found, setFound] = useState<{ server: RawServer; entry: McpCatalogEntry | null } | null>(null);
@@ -148,7 +157,10 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     setSaving(true);
     // Saved: the drawer stays busy until it turns into the new server's.
     let saved = false;
-    try { saved = await onAdd(draft, step === "share" ? { thisComputer: false, required: !membersCanTurnOff } : { thisComputer: keptHere }); }
+    // A shared command's tools aren't checked, so it has no "Most it may do".
+    const where = step !== "share" ? { thisComputer: keptHere }
+      : { thisComputer: false, required: !membersCanTurnOff, ...(draft.transport !== "stdio" ? { toolRules: sharedToolRules(ceiling) } : {}) };
+    try { saved = await onAdd(draft, where); }
     finally { if (!saved) setSaving(false); }
   };
 
@@ -262,6 +274,11 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
                   <Checkbox checked={membersCanTurnOff} disabled={saving} onChange={() => setMembersCanTurnOff((value) => !value)}
                     label="Members can turn it off" hint={membersCanTurnOff ? undefined : `On for everyone in ${shareWith}`} />
                 </SettingsField>
+                {connection.draft.transport !== "stdio" ? (
+                  <SettingsField label="Most it may do">
+                    <SegmentedControl aria-label="Most it may do" value={ceiling} options={TOOL_CEILINGS} disabled={saving} onValueChange={setCeiling} />
+                  </SettingsField>
+                ) : null}
                 <SettingsField label="Used in" hint="Choose repositories once it’s shared.">
                   <Select value="all" disabled>
                     <SelectTrigger aria-label="Used in" className="w-fit min-w-40"><SelectValue /></SelectTrigger>

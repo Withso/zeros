@@ -48,6 +48,11 @@ export class ScopedMcpGateways {
     if (this.entries.get(root)?.gateway !== gateway) throw new Error("This MCP project was removed. Reopen the session.");
   }
   roots(): string[] { return [...this.entries.keys()]; }
+  /** The open gateways, once each has connected (C5 Retry). */
+  async gateways(): Promise<McpGateway[]> {
+    const settled = await Promise.allSettled([...this.entries.values()].map(entry => entry.flight));
+    return settled.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+  }
   async remove(root: string): Promise<void> {
     const entry = this.entries.get(root);
     if (!entry) return;

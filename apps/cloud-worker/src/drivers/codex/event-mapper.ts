@@ -180,8 +180,11 @@ export class CodexEventMapper {
     nativeToolCallId: string | undefined,
     title: string,
     rawInput: unknown,
+    /** An MCP elicitation's row keeps Local's `mcp-elicitation:` id, which the card reads (D47). */
+    id?: string,
   ): string | undefined {
     if (!nativeToolCallId) return undefined;
+    if (id && !this.toolCallIds.has(nativeToolCallId)) this.toolCallIds.set(nativeToolCallId, id);
     const toolCallId = this.ensureToolCallId(nativeToolCallId);
     this.emitToolCallUpsert(toolCallId, {
       nativeToolCallId,

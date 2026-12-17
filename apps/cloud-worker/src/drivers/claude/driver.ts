@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult, ElicitationRequest, ElicitationResult } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import type { SessionToolInventoryEntry, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
@@ -23,6 +23,7 @@ import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
+import { answerMcpElicitation, buildMcpElicitationQuestion, mcpElicitationAuditInput } from "@zeros/protocol/mcp-elicitation";
 import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
 import { WorkspaceError } from "../../workspace/scope";
 
@@ -416,8 +417,11 @@ export class ClaudeDriver implements Driver {
       systemPrompt: { type: "preset", preset: "claude_code", append: cloudAgentInstructions(session) },
       onUserDialog: (request, options) => process && this.process === process && !this.disposed
         ? this.dialog(process, request, options?.signal) : Promise.resolve({ behavior: "cancelled" }),
-      onElicitation: async () => {
-        if (process && this.process === process && !this.disposed) this.emit(unsupportedInputNotice(session.sessionId, "elicitation"));
+      onElicitation: async (request, options) => {
+        if (!process || this.process !== process || this.disposed) return { action: "cancel" };
+        if (session.onQuestion && request.mode !== "url") return this.elicit(process, request, options?.signal);
+        // A sign-in link opens on the person's device, which a cloud turn can't reach.
+        this.emit(unsupportedInputNotice(session.sessionId, "elicitation"));
         return { action: "cancel" };
       },
       supportedDialogKinds: session.onQuestion ? ["ask_user_question"] : [],
@@ -477,6 +481,24 @@ export class ClaudeDriver implements Driver {
     process.questions.set(nativeId, pending);
     void response.finally(() => { if (process.questions.get(nativeId) === pending) process.questions.delete(nativeId); });
     return pending;
+  }
+
+  /** An MCP server's own form mid-turn (D47) takes the composer's place as
+   * the chat's question card, as in Local; its answer goes back to the server. */
+  private async elicit(process: Process, native: ElicitationRequest, signal?: AbortSignal): Promise<ElicitationResult> {
+    const session = this.input!, questionId = randomUUID();
+    const nativeRequestId = native.elicitationId || `${native.serverName || "mcp"}:${questionId}`;
+    const request = buildMcpElicitationQuestion({ sessionId: session.sessionId, questionId, nativeRequestId,
+      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+    request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId!, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId);
+    const combined = signal ? AbortSignal.any([signal, process.abort.signal]) : process.abort.signal;
+    const dismissed = { outcome: { outcome: "dismissed" } } as QuestionResponse;
+    const response = await nativeInputResponse(() => this.process === process && !this.disposed && !combined.aborted
+      ? session.onQuestion!(cleanInteraction(request, session), combined) : Promise.resolve(dismissed), combined, dismissed);
+    const answer = answerMcpElicitation(native, response);
+    // The cloud can't open a link on the person's device; an accepted link request is cancelled.
+    if (answer.openUrl) return { action: "cancel" };
+    return { action: answer.response.action, ...(answer.response.content ? { content: answer.response.content as ElicitationResult["content"] } : {}) };
   }
 
   private async dialog(process: Process, request: UserDialogRequest, signal?: AbortSignal): Promise<UserDialogResult> {

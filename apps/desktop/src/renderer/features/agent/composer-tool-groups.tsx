@@ -202,7 +202,7 @@ function ToolRows({
   authFailed: string | null;
   onAuthenticate: (id: string) => void;
 }) {
-  const shown = (entry: SessionToolInventoryEntry) => displayNames?.get(entry.id) ?? entry.name;
+  const shown = (entry: SessionToolInventoryEntry) => displayNames?.get(entry.id) ?? entry.label ?? entry.name;
   const counts = new Map<string, number>();
   for (const entry of entries) counts.set(shown(entry), (counts.get(shown(entry)) ?? 0) + 1);
   return (

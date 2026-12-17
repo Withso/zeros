@@ -33,7 +33,7 @@ const script = buildSync({
     const primeSettingsLayer = (_layer, _root, result) => { f.doc = result.doc; f.render(); };
     const workspaceOp = async (_bridge, op, params) => {
       if (op !== "mcp.saveServer" || params.layer !== "user" || params.repoRoot) throw new Error("Unexpected save target");
-      f.attempts.push({ name: params.server.name, id: params.server.credential_id });
+      f.attempts.push({ name: params.server.name, id: params.server.credential_id, importedFrom: params.importedFrom });
       if (f.hold) await new Promise(resolve => f.release = resolve);
       if (params.server.name === f.failName) throw new Error("Fixture vault unavailable");
       const servers = f.doc.mcp?.servers ?? [];
@@ -102,6 +102,8 @@ it("allows a discovered name already used in Zeros to be imported under a differ
   await submit.click();
   await page.waitForFunction(() => (window as any).fixture.closed === 1);
   expect(await page.evaluate(() => (window as any).fixture.doc.mcp.servers.map((server: any) => server.command))).toEqual(["saved", "discovered"]);
+  // Metadata › Source reads "Imported from Cursor".
+  expect(await page.evaluate(() => (window as any).fixture.attempts.map((attempt: any) => attempt.importedFrom))).toEqual(["Cursor"]);
 });
 
 it("keeps failed rows selected and retries only those rows with their original credential identity", async () => {

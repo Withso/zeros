@@ -39,10 +39,10 @@ describe("main private MCP control courier", () => {
   });
 
   it("asks for both run on resolve and authorization only in the channels that ship it", async () => {
-    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1"]);
-    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1"]);
-    // Every channel's gateway asks before a tool set to Ask runs (B16).
-    expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1"]);
+    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1"]);
+    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1"]);
+    // Every channel's gateway asks before a tool set to Ask runs (B16) and shows labels (D21).
+    expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1", "mcp-labels-v1"]);
     const released = fixture();
     await released.client.receive(request());
     expect(Object.keys(released.fetcher.mock.calls[0]![1]!.headers as object)).toEqual(["authorization", "content-type"]);
@@ -51,7 +51,7 @@ describe("main private MCP control courier", () => {
     f.fetcher.mockImplementation(async () => Response.json({ headers: {} }));
     await f.client.receive({ ...request(), action: "authorization", serverId, accountId: session.accountId });
     expect(f.fetcher.mock.calls.map(call => (call[1]!.headers as Record<string, string>)["x-zeros-mcp-features"]))
-      .toEqual(["both-run-v1,both-run-local-v1,tool-permissions-v1", "both-run-v1,both-run-local-v1,tool-permissions-v1"]);
+      .toEqual(["both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1", "both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1"]);
     expect(f.output.map(message => message.error)).toEqual([undefined, undefined]);
   });
 
@@ -62,6 +62,18 @@ describe("main private MCP control courier", () => {
     await f.client.receive(value);
     expect(f.output).toEqual([{ type: "host.mcp.response", requestId: value.requestId, data: { accountId: session.accountId, servers: [server], bothRun: true } }]);
     f.fetcher.mockImplementation(async () => Response.json({ servers: [server], bothRun: false }));
+    await f.client.receive({ ...request(), requestId: randomUUID() });
+    expect(f.output[1]).toHaveProperty("error");
+  });
+
+  it("passes on the control plane's labels for servers it renamed (D21)", async () => {
+    const f = fixture(undefined, undefined, () => mcpResolveFeatures("dev"));
+    const labels = { [server.id]: "Linear · Acme" };
+    f.fetcher.mockImplementation(async () => Response.json({ servers: [server], bothRun: true, labels }));
+    const value = request();
+    await f.client.receive(value);
+    expect(f.output).toEqual([{ type: "host.mcp.response", requestId: value.requestId, data: { accountId: session.accountId, servers: [server], bothRun: true, labels } }]);
+    f.fetcher.mockImplementation(async () => Response.json({ servers: [server], labels: { "not-a-server": "x" } }));
     await f.client.receive({ ...request(), requestId: randomUUID() });
     expect(f.output[1]).toHaveProperty("error");
   });
