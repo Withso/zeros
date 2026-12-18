@@ -57,6 +57,8 @@ internal static class WorkspaceTerminal {
     [DllImport(Kernel, CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool CreateProcessW(string app, StringBuilder command, P process, P thread, bool inherit, uint flags,
         P env, string cwd, ref Startup startup, out ProcessInfo info);
+    [DllImport(Kernel, SetLastError=true)] static extern bool AssignProcessToJobObject(P job, P process);
+    [DllImport(Kernel, SetLastError=true)] static extern bool TerminateProcess(P process, uint exitCode);
     [DllImport(Kernel, SetLastError=true)] static extern uint ResumeThread(P thread);
     [DllImport(Kernel)] static extern uint WaitForSingleObject(P handle, uint ms);
     [DllImport(Kernel)] static extern bool CloseHandle(P handle);
@@ -95,7 +97,7 @@ internal static class WorkspaceTerminal {
     }
     static void Run(string root, int size) {
         P input = P.Zero, write = P.Zero, output = P.Zero, read = P.Zero, console = P.Zero;
-        P job = P.Zero, sid = P.Zero, token = P.Zero, env = P.Zero, cap = P.Zero, jobPtr = P.Zero;
+        P job = P.Zero, sid = P.Zero, token = P.Zero, env = P.Zero, cap = P.Zero;
         var name = "Zeros.Workspace." + Guid.NewGuid().ToString("N");
         var startup = new Startup { cb = Marshal.SizeOf(typeof(Startup)) };
         var child = new ProcessInfo();
@@ -119,19 +121,16 @@ internal static class WorkspaceTerminal {
             var limits = new Limits { flags = 0x2000 | 0x8, active = 32 };
             Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(Limits))));
             P bytes = P.Zero;
-            InitializeProcThreadAttributeList(P.Zero, 3, 0, ref bytes);
+            InitializeProcThreadAttributeList(P.Zero, 2, 0, ref bytes);
             startup.attributes = Marshal.AllocHGlobal(bytes);
-            Check(InitializeProcThreadAttributeList(startup.attributes, 3, 0, ref bytes));
+            Check(InitializeProcThreadAttributeList(startup.attributes, 2, 0, ref bytes));
             attrs = true;
             var caps = new Capabilities { sid = sid };
             int length = Marshal.SizeOf(caps);
             cap = Marshal.AllocHGlobal(length);
             Marshal.StructureToPtr(caps, cap, false);
-            jobPtr = Marshal.AllocHGlobal(P.Size);
-            Marshal.WriteIntPtr(jobPtr, job);
             Install(startup.attributes, 0x20009, cap, length);
             Install(startup.attributes, 0x20016, console, P.Size);
-            Install(startup.attributes, 0x2000D, jobPtr, P.Size);
             stage = 5;
             string bin = Environment.SystemDirectory;
             string cmd = Path.Combine(bin, "cmd.exe");
@@ -141,6 +140,7 @@ internal static class WorkspaceTerminal {
             Check(CreateProcessW(cmd, command, P.Zero, P.Zero, false, 0x80000 | 0x400 | 4, env, root, ref startup, out child));
             // The process cannot execute until we verify its actual AppContainer SID.
             stage = 6;
+            Check(AssignProcessToJobObject(job, child.process));
             Check(OpenProcessToken(child.process, 8, out token));
             P actual;
             int returned;
@@ -175,6 +175,7 @@ internal static class WorkspaceTerminal {
             Check(ResumeThread(child.thread) != UInt32.MaxValue);
             while (!done.WaitOne(100) && WaitForSingleObject(child.process, 0) == 258) {}
         } finally {
+            if (child.process != P.Zero) TerminateProcess(child.process, 1);
             Close(ref job);
             if (child.process != P.Zero) WaitForSingleObject(child.process, 3000);
             Close(ref token); Close(ref child.process); Close(ref child.thread);
@@ -183,7 +184,7 @@ internal static class WorkspaceTerminal {
             Close(ref read);
             if (attrs) DeleteProcThreadAttributeList(startup.attributes);
             Marshal.FreeHGlobal(startup.attributes); Marshal.FreeHGlobal(env);
-            Marshal.FreeHGlobal(cap); Marshal.FreeHGlobal(jobPtr);
+            Marshal.FreeHGlobal(cap);
             try {
                 if (package != null) Access(root, package, false);
             } finally {
@@ -208,7 +209,8 @@ internal static class WorkspaceTerminal {
             Run(root, Size(args[1], args[2]));
             return 0;
         } catch (Exception error) {
-            Console.Error.WriteLine("terminal setup {0} ({1:X8})", stage, error.HResult);
+            var win = error as Win32Exception;
+            Console.Error.WriteLine("terminal setup {0} ({1:X8})", stage, win == null ? error.HResult : win.NativeErrorCode);
             return 1;
         }
     }
