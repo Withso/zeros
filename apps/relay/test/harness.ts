@@ -35,7 +35,19 @@ export async function start(enabled = "1", environment = "dev") {
       resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
       contents: `
     import {Room as Original} from "./index";
-    export {default,OwnerRooms,Directory} from "./index";
+    import {Directory as Routes} from "./index";
+    export {default,OwnerRooms} from "./index";
+    export class Directory extends Routes {
+      pauseAtPublication(id,method) { this.ctx.storage.kv.put("pause:"+id,method); }
+      add(id,route) {
+        const method=this.ctx.storage.kv.get("pause:"+id);
+        if(method){
+          this.ctx.storage.kv.delete("pause:"+id);
+          this[method](false);
+        }
+        return super.add(id,route);
+      }
+    }
     export class Room extends Original{
       now(){return this.clock??Date.now();}
       webSocketMessage(ws,data){

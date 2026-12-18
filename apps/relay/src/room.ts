@@ -163,10 +163,17 @@ export class Room extends DurableObject<Bindings> {
         });
       }
       await this.schedule();
-      await directory(this.env).add(r.roomId, {
+      const publication = await directory(this.env).add(r.roomId, {
         roomKey: r.roomKey,
         slot: r.slot,
       });
+      if (publication === "unpublished") {
+        // No route was published. Undo only this attempt's fresh binding
+        // and alarm. Never erase existing state on a retry or RPC error.
+        if (existing) throw new Error("paused");
+        await this.ctx.storage.deleteAll();
+        return "unpublished" as const;
+      }
       return "bound" as const;
     });
   }
