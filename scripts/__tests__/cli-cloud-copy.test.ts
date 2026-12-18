@@ -22,6 +22,8 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
   const base = "https://dev-api.zeros.build/p/zd-1234abcd/12345678abcd";
   let checkpoint: unknown;
   let destinationWrites = 0;
+  let loseReply = false;
+  let revoked = false;
   server.on("connection", (socket, req) => {
     const token = req.headers["sec-websocket-protocol"]?.split(/,\s*/)[1] ?? "";
     const service = issued.get(token);
@@ -32,6 +34,10 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
       if (frame.type === "CONNECTED") return;
       if (frame.op === "file.write") destinationWrites++;
       const result = await service.handle(frame.op, frame.params);
+      if (frame.op === "file.write" && loseReply) {
+        loseReply = false;
+        return socket.terminate();
+      }
       socket.send(JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result }));
     });
     socket.send(JSON.stringify({ type: "ENGINE_READY", protocolVersion: 1 }));
@@ -41,6 +47,7 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
     post: async () => { throw new Error("Unexpected passive device connection"); },
     mirrorRecord: () => ({ read: () => checkpoint, exists: () => !!checkpoint, write: state => { checkpoint = state; }, release() {} }),
     async editor(id, connect) {
+      if (revoked) throw new Error("Access revoked");
       if (!connect) return { workspace: {
         id, creatorUserId: accountId, organizationId: org, repository: "test/test", state: "running", archivedAt: null,
       } };
@@ -76,6 +83,28 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
     expect(await readFile(file, "utf8")).toBe("independent edit");
     expect(destinationWrites).toBe(1);
     expect(JSON.stringify(checkpoint)).not.toContain("new content");
+    const onceMore = () => runCloudCopy(["connect", "--cloud", a, "--preview", "zd-1234abcd/12345678abcd",
+      "--to-cloud", b, "--file", "readme.txt", "--once"], {
+      out: line => lines.push(line),
+      openEditor: (_, protocols) => new WebSocket("ws://127.0.0.1:" + address.port, protocols),
+    });
+
+    // The owner has resolved the conflict in both editors. No write is needed.
+    await writeFile(join(source.root, "readme.txt"), "independent edit");
+    expect(await onceMore()).toBe(0);
+    expect(destinationWrites).toBe(1);
+
+    await writeFile(join(source.root, "readme.txt"), "after resolution");
+    loseReply = true;
+    expect(await onceMore()).toBe(1);
+    expect(await readFile(file, "utf8")).toBe("after resolution");
+    expect(await onceMore()).toBe(0);
+    expect(destinationWrites).toBe(2);
+    await writeFile(join(source.root, "readme.txt"), "no access");
+    revoked = true;
+    expect(await onceMore()).toBe(1);
+    expect(await readFile(file, "utf8")).toBe("after resolution");
+    expect(destinationWrites).toBe(2);
     expect(issued.size).toBe(0);
   } finally {
     for (const client of server.clients) client.terminate();

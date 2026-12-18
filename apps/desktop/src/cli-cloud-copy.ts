@@ -150,9 +150,9 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
               const text = await source.read(path);
               const actual = hash(current);
               const latest = hash(text);
-              if (prior && actual !== prior.confirmed && actual !== prior.sending) throw new Conflict();
-              if (!prior && actual !== latest) throw new Conflict();
+              // Equal files also cover a manual resolution to a new third version.
               if (actual !== latest) {
+                if (!prior || (actual !== prior.confirmed && actual !== prior.sending)) throw new Conflict();
                 // Record intent first. After a lost reply, compare both versions on
                 // the destination before allowing another guarded write.
                 binding.write({ confirmed: actual, sending: latest });
