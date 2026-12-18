@@ -1,0 +1,60 @@
+import { spawn } from "node:child_process";
+import { spawn as spawnPty } from "node-pty";
+import type { IsolatedShell } from "./terminals";
+import { boundedCommand, checkout, readyShell, type RunCommand } from "./workspace-shell";
+
+// Source-only macOS proof. sandbox-exec is deprecated. Never fall back to
+// using the host's ordinary account when sandbox launch or validation fails.
+const executable = "/usr/bin/sandbox-exec";
+const policy = `
+(version 1)
+(deny default)
+(allow process-fork)
+(allow process-exec (subpath "/bin") (subpath "/usr/bin"))
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read-metadata)
+(allow file-read* (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library")
+  (subpath "/usr/share") (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-read* file-write* (literal "/dev/null") (literal "/dev/tty"))
+(allow file-read* file-write* (subpath (param "ROOT")))
+(deny file-read* file-write* (subpath (param "GIT")) (subpath (param "STATE")))
+(deny file-write-unlink (literal (param "ROOT")))
+`;
+
+function checkHost() {
+  if (process.platform !== "darwin" || !process.getuid?.()) throw new Error("terminal-unavailable");
+}
+
+function options(root: string) {
+  return { cwd: root, env: { PATH: "/usr/bin:/bin", TERM: "xterm-256color",
+    HISTFILE: "/dev/null", HOME: "/var/empty", BASH_SILENCE_DEPRECATION_WARNING: "1" } };
+}
+
+function command(root: string, identity: string, interactive: boolean) {
+  const setup = '[[ $(/usr/bin/stat -f "%d:%i" .) == "$1" ]] || exit 1; ';
+  const start = interactive
+    ? "printf ZEROS_READY; exec /bin/bash --noprofile --norc -i"
+    : "exec /bin/bash --noprofile --norc -s";
+  return ["-D", "ROOT=" + root, "-D", "GIT=" + root + "/.git", "-D", "STATE=" + root + "/.zeros",
+    "-p", policy, "/bin/bash", "--noprofile", "--norc", "-c", setup + start, "workspace", identity];
+}
+
+export function macWorkspaceShell(): IsolatedShell {
+  checkHost();
+  return (root, { cols, rows }, authorized) => {
+    const args = command(root, checkout(root), true);
+    if (!authorized()) throw new Error("terminal-access-changed");
+    return readyShell(spawnPty(executable, args, { ...options(root), cols, rows }));
+  };
+}
+
+export function macWorkspaceCommand(): RunCommand {
+  checkHost();
+  return boundedCommand((root, identity) =>
+    spawn(executable, command(root, identity, false), { ...options(root), detached: true, stdio: "pipe" }),
+  child => {
+    if (child.pid === undefined) return;
+    try { process.kill(-child.pid, "SIGKILL"); } catch { /* close confirms termination */ }
+  });
+}
