@@ -4,10 +4,12 @@ import { agentCli, hostDoctor } from "./engine/host/agent-cli";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
 import { runInternalHost } from "./engine/host/internal-launch";
+import { runInstalledRelay } from "./engine/host/installed-relay";
 
 async function main(args: string[]) {
   const [action, ...options] = args;
   if (action === "host") {
+    if (options[0] === "relay" && options.length === 1) return runInstalledRelay();
     if (options[0] === "doctor") return hostDoctor(options.slice(1));
     if (options[0] === "attach") return runHostAttach(options.slice(1), process);
     return runInternalHost(options);

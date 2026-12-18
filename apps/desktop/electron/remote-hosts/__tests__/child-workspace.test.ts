@@ -194,6 +194,12 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(await resumed.read("git.log", dest, { limit: 1 })).toMatchObject({ result: { commits: [{ subject: "Save changes" }] } });
   expect(await resumed.read("git.branches", dest)).toMatchObject({ ok: true });
   expect(await resumed.read("git.tagList", dest)).toMatchObject({ ok: true });
+  const switchTo = { name: "review/work", expectedHead: sha, expectedTarget: sha };
+  const changeBranch = (input: typeof switchTo) => resumed.operate("git.checkoutBranch", dest, input);
+  expect(await changeBranch({ ...switchTo, expectedHead: "0".repeat(40) })).toMatchObject({ ok: false });
+  expect(await changeBranch({ ...switchTo, expectedTarget: "0".repeat(40) })).toMatchObject({ ok: false });
+  expect(await changeBranch(switchTo)).toMatchObject({ ok: true, result: { name: "review/work", sha } });
+  expect(await resumed.read("workspace.get", dest)).toMatchObject({ result: { branch: "review/work" } });
   const extra = { path: "extra file.txt", text: "from the controller ✓" };
   const added = await resumed.operate("checkout.create", dest, extra);
   expect(added).toMatchObject({ ok: true, result: { path: extra.path, digest: expect.any(String) } });
@@ -227,7 +233,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     expect(await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 })).toMatchObject({ ok: false });
   }
   child.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 17 : 13);
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 18 : 14);
   expect(reports.completions).toBe(1);
   resumed.close();
   await resumed.ended;
@@ -239,7 +245,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(restored.mode).toBe("resynced");
   expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
   restarted.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 17 : 13);
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 18 : 14);
   expect(reports.completions).toBe(1);
   if (shellEnabled) {
     const toolChat = randomUUID();

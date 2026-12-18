@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { TerminalChange, TerminalQuery } from "./terminal-contract";
+import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 
 export interface IsolatedPty {
   ready?: Promise<void>;

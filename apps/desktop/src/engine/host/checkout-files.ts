@@ -4,7 +4,7 @@ import {
 import path from "node:path";
 import { GitError } from "../git/errors";
 import { runGit, runGitRead } from "../git/git-exec";
-import { checkoutPath, CheckoutUncertain, type CheckoutWrite } from "./checkout-contract";
+import { checkoutPath, CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { regularPath, textAt, trackedFiles } from "./checkout";
 
 type FileChange = Extract<CheckoutWrite, { operation: "checkout.create" | "checkout.delete" | "checkout.rename" }>;

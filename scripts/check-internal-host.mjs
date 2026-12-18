@@ -12,7 +12,8 @@ const temp = mkdtempSync(join(realpathSync(tmpdir()), "ih-"));
 const home = join(temp, "home");
 mkdirSync(home);
 const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: temp, TEMP: temp, TMP: temp,
-  ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, APPDATA: join(home, "Roaming"), LOCALAPPDATA: join(home, "Local") }) };
+  ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, ProgramFiles: process.env.ProgramFiles,
+    ProgramW6432: process.env.ProgramW6432, "ProgramFiles(x86)": process.env["ProgramFiles(x86)"], APPDATA: join(home, "Roaming"), LOCALAPPDATA: join(home, "Local") }) };
 const phrase = randomBytes(32).toString("hex");
 const launcher = ["--no-global-search-paths", join(pkg, "zeros.cjs")];
 const args = ["--profile", join(temp, "h")];

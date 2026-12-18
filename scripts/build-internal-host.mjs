@@ -1,6 +1,8 @@
 import { build } from "esbuild";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
@@ -16,7 +18,16 @@ if (!binding) throw Error("Missing native SQLite library");
 const native = readFileSync(binding);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const assets = { "sqlite.node": native };
-if (process.platform !== "win32") {
+if (process.platform === "win32") {
+  const dir = mkdtempSync(join(tmpdir(), "zeros-helper-"));
+  try {
+    const helper = join(dir, "terminal.exe");
+    execFileSync(join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), [
+      "/nologo", "/platform:x64", "/target:exe", "/out:" + helper, "apps/desktop/src/engine/host/windows-terminal.cs",
+    ], { timeout: 30000 });
+    assets["terminal.exe"] = readFileSync(helper);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} else {
   require("node-pty");
   const pty = Object.keys(require.cache).find(file => file.endsWith("pty.node") && file.includes("node-pty"));
   if (!pty) throw Error("Missing native PTY library");

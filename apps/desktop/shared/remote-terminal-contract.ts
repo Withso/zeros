@@ -5,7 +5,7 @@ const selected = z.strictObject({ terminalId });
 const size = z.strictObject({ cols: z.int().min(2).max(500), rows: z.int().min(2).max(200) });
 export const terminalChanges = {
   PTY_CREATE: size,
-  PTY_WRITE: selected.extend({ data: z.string().min(1).max(8192).refine(s => Buffer.from(s).toString() === s) }),
+  PTY_WRITE: selected.extend({ data: z.string().min(1).max(8192).refine(s => !/[\uD800-\uDFFF]/u.test(s)) }),
   PTY_RESIZE: selected.extend(size.shape),
   PTY_KILL: selected,
 };
