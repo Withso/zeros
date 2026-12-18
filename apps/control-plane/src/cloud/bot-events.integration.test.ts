@@ -90,6 +90,15 @@ database("owner activity and verified Bot results", () => {
     const answer = (results: unknown[]) => worker("bot-reply", { ...delivery, chatId, text: "Checked.", results });
     expect((await answer([{ ...session, chatId: randomUUID() }])).ok).toBe(false);
     expect((await answer([{ ...commit, revision: "b".repeat(40) }])).ok).toBe(false);
+    const key = [f.workspace.id, sessionId];
+    const { row } = (await pool.query("SELECT row FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$2", key)).rows[0];
+    const setChat = (patch: object) => pool.query("UPDATE cloud_v2_chats SET row=$3 WHERE workspace_id=$1 AND chat_id=$2",
+      [...key, { ...row, ...patch }]);
+    for (const patch of [{ archived: true }, { kind: "terminal" }]) {
+      await setChat(patch);
+      expect((await answer([session])).status).toBe(404);
+    }
+    await setChat({});
     expect((await answer([commit, session])).status).toBe(200);
     expect((await answer([commit, session])).status).toBe(200);
     expect((await answer([session])).status).toBe(409);
@@ -100,7 +109,12 @@ database("owner activity and verified Bot results", () => {
     expect(await (await open(git.id)).json()).toEqual({ kind: "git", url: "https://github.com/example/project/commit/" + revision });
     expect(await (await open(link.id)).json()).toEqual({ kind: "session", workspaceId: f.workspace.id, chatId: sessionId });
     expect((await open(git.id, f.viewer)).status).toBe(404);
-    await pool.query("UPDATE cloud_v2_chats SET deleted_at=now() WHERE workspace_id=$1 AND chat_id=$2", [f.workspace.id, sessionId]);
+    for (const patch of [{ archived: true }, { kind: "terminal" }]) {
+      await setChat(patch);
+      expect((await open(link.id)).status).toBe(404);
+    }
+    await setChat({});
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=now() WHERE workspace_id=$1 AND chat_id=$2", key);
     expect((await open(link.id)).status).toBe(404);
   });
 });

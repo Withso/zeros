@@ -25,6 +25,7 @@ async function session(tx: Tx, bot: CloudBot, chatId: string) {
     `SELECT w.id AS workspace,w.repository,left(coalesce(nullif(c.row->>'title',''),w.title,w.name),120) AS title
      FROM cloud_v2_workspaces w JOIN cloud_v2_chats c ON c.workspace_id=w.id
      WHERE c.chat_id=$1 AND c.deleted_at IS NULL AND w.creator_user_id=$2 AND ${cloudV2ActorAccess("$2")}
+       AND c.row->>'archived' IS DISTINCT FROM 'true' AND c.row->>'kind' IS DISTINCT FROM 'terminal'
        AND w.org_id=$3 AND w.project_id=$4 AND w.state NOT IN ('deleting','deleted')
        AND w.archived_at IS NULL AND ${CLOUD_V2_LIVE_ACCESS}
        AND EXISTS (SELECT 1 FROM cloud_v2_github_sources s WHERE s.workspace_id=w.id)
