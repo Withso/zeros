@@ -193,7 +193,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     const toolChat = randomUUID();
     expect(await restored.operate("chats.upsert", dest, { chat: { chatId: toolChat } })).toMatchObject({ ok: true });
     const prompt = modelPort
-      ? "Use the workspace run tool exactly once with command cat README.md to read the secret word. Reply with the word alone."
+      ? "Call mcp__workspace__run exactly once with command `cat README.md`. The tool returns JSON with output and exitCode. Reply with only the exact eight characters in output, omitting the newline. /no_think"
       : "Exercise the tool";
     expect(await restored.operate("AGENT_PROMPT", dest, { chatId: toolChat, prompt })).toMatchObject({ ok: true });
     await expect.poll(() => events.some(e => e.kind === "done" && e.chatId === toolChat && e.stopReason === "end_turn"),
