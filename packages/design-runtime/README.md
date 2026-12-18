@@ -268,3 +268,9 @@ operations and cut still use the Local editor only.
 Unmerged index entries pause the affected repository on catalog refresh.
 A checked write also examines the index before publication. The actor resolves
 conflicts in the checkout and retries. Local retains its Git operation controls.
+
+With `direct-design-tools-v2`, a layer can reference both a base style
+record and a set of changed properties. Both indices belong to the exact
+frame reply. The client merges them when needed, and only newly edited
+styles are copied. The table budget stays fixed, and a v1 client continues
+to receive full records.

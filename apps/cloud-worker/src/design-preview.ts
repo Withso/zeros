@@ -18,7 +18,7 @@ import type { FileService } from "./workspace/files";
 export type SheetItem = DesignBatchCaptureRequest["items"][number];
 export interface PreviewHost {
   warm?(): void;
-  inspect?(html: string, viewport: { width: number; height: number }, signal: AbortSignal, tools: boolean):
+  inspect?(html: string, viewport: { width: number; height: number }, signal: AbortSignal, tools: boolean | 2):
     Promise<{ boxes: (DesignLayerBox & { id: string })[]; styleTable?: DesignLayers["styleTable"] }>;
   captureSheet?(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal): Promise<Buffer>;
   capture(html: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension?: number): Promise<Buffer>;
@@ -278,7 +278,7 @@ export class DesignPreviews {
       if (identity.directoryId !== params.directoryId || identity.revision !== params.revision) throw new DesignSourceConflict();
       const prepared = await prepareFrames(files, identity.canvas, params, check, this.cells).prepare(params.frameId);
       const measured = !optionsOnly && this.host.inspect
-        ? await this.host.inspect(prepared.sanitized, prepared.viewport, deadline, !!params.tools) : { boxes: [] };
+        ? await this.host.inspect(prepared.sanitized, prepared.viewport, deadline, params.tools ?? false) : { boxes: [] };
       check();
       return { ...measured, source: prepared.source, instances: prepared.instances };
     });

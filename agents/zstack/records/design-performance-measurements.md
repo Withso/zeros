@@ -466,3 +466,8 @@ subtree and stable IDs after copy, nest, undo and redo. A correct screenshot
 alone cannot establish any of those results. Include an unmerged index entry
 even when the working file has valid HTML, then resolve it and verify the
 draft is still attached to its original frame.
+
+For dense charts, vary each bar's height. Count boxes with full inspector
+coverage as well as response bytes. Identical markup can have distinct used
+sizes. Include the last item in the assertion, keep the table budget fixed
+and verify that changing one selected layer cannot mutate a shared record.

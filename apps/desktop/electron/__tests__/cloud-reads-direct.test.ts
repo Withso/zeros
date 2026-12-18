@@ -790,3 +790,18 @@ it.each([false, true])("gates inspector tools and conflict reads on the connecte
   }
   f.reads.dispose();
 });
+
+it.each([true, 2] as const)("requests only the supported layer encoding (tools=%s)", async tools => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", "direct-design-layout-v1", "direct-design-tools-v1",
+    ...(tools === 2 ? ["direct-design-tools-v2"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design",
+    directoryId: "design_one", frameId: "home", revision: "a".repeat(64) };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.layers.read", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, layout: true, tools } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  f.reads.dispose();
+});

@@ -80,15 +80,16 @@ export class ChromiumPreview implements PreviewHost {
     });
   }
 
-  async inspect(source: string, viewport: { width: number; height: number }, signal: AbortSignal, tools = false) {
+  async inspect(source: string, viewport: { width: number; height: number }, signal: AbortSignal, tools: boolean | 2 = false) {
     const { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } = await import("@zeros/design-runtime/source");
     const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(source), `<style>${DESIGN_SURFACE_STATIC_CSS}</style>`);
     return this.withBrowser(signal, browser => this.withPage(browser, html, viewport, 1, signal, false,
-      page => page.evaluate(async ({ properties, inspector }) => {
+      page => page.evaluate(async ({ properties, inspector, compact }) => {
         await document.fonts.ready;
         const boxes: (DesignLayerBox & { id: string })[] = [];
         const styleTable: NonNullable<DesignLayers["styleTable"]> = [];
         const rows = new Map<string, number>();
+        const bases = new Map<string, number>();
         let remaining = 384 * 1024;
         for (const element of Array.from(document.querySelectorAll("[data-oid]"))) {
           if (boxes.length >= 2048) break;
@@ -107,11 +108,18 @@ export class ChromiumPreview implements PreviewHost {
             if (value && value.length <= 256) computed[key] = value;
           }
           let styleIndex: number | undefined;
+          let styleBase: number | undefined;
           if (inspector) {
             const styles: NonNullable<DesignLayers["styleTable"]>[number] = {};
+            // Repeated cards and chart bars differ mostly in size. Compare
+            // against one full record per tag without chaining references.
+            const group = target.localName;
+            styleBase = compact ? bases.get(group) : undefined;
+            const base = styleBase === undefined ? undefined : styleTable[styleBase];
             for (const key of inspector) {
               const value = css[key];
-              if (value && value.length <= 512 && !/url\s*\(/i.test(value)) styles[key] = value;
+              const safe = value && value.length <= 512 && !/url\s*\(/i.test(value) ? value : "";
+              if (safe !== (base?.[key] ?? "")) styles[key] = safe;
             }
             const signature = JSON.stringify(styles);
             styleIndex = rows.get(signature);
@@ -121,16 +129,18 @@ export class ChromiumPreview implements PreviewHost {
               rows.set(signature, styleIndex);
               styleTable.push(styles);
             }
+            if (compact && !base && styleIndex !== undefined && bases.size < 32)
+              bases.set(group, styleIndex);
           }
           const match = /^(-?\d+)px(?: (-?\d+)px)?$/.exec(css.translate);
           const offset = css.translate === "none" ? { x: 0, y: 0 }
             : match ? { x: Number(match[1]), y: Number(match[2] ?? 0) } : undefined;
           const movable = offset && target === element && css.display !== "inline" && css.transform === "none" &&
             Math.max(Math.abs(offset.x), Math.abs(offset.y)) <= 1_000_000;
-          boxes.push({ id, x, y, width, height, computed, styleIndex, order: Number(css.zIndex) || 0, ...(movable ? { offset } : {}) });
+          boxes.push({ id, x, y, width, height, computed, styleIndex, styleBase, order: Number(css.zIndex) || 0, ...(movable ? { offset } : {}) });
         }
         return { boxes, ...(inspector ? { styleTable } : {}) };
-      }, { properties: DESIGN_LAYER_PROPERTIES, inspector: tools ? DESIGN_RUNTIME_STYLE_PROPERTIES : null })));
+      }, { properties: DESIGN_LAYER_PROPERTIES, compact: tools === 2, inspector: tools ? DESIGN_RUNTIME_STYLE_PROPERTIES : null })));
   }
 
   private rasterize(browser: Browser, html: string, viewport: { width: number; height: number }, scale: number, signal: AbortSignal, sheet = false) {

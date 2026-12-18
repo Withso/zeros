@@ -1,4 +1,4 @@
-import { DESIGN_TOOLS_FEATURE, DESIGN_LAYOUT_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DesignRequestSchema } from "@zeros/protocol/cloud-design";
+import { DESIGN_COMPACT_TOOLS_FEATURE, DESIGN_TOOLS_FEATURE, DESIGN_LAYOUT_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DesignRequestSchema } from "@zeros/protocol/cloud-design";
 import { randomUUID } from "node:crypto";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_GITHUB_PR_OPERATION, DIRECT_READ_REFUSED_CODE, isDirectGithubFrame, isDirectReadFrame,
   READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
@@ -70,7 +70,7 @@ interface Link {
   sheets?: boolean;
   layers?: boolean;
   layout?: boolean;
-  tools?: boolean;
+  tools?: boolean | 2;
   connecting?: Promise<CloudReadDialReply>;
   pending: Map<string, (reply: CloudReadRequestReply) => void>;
   sentAt: Map<string, number>;
@@ -156,12 +156,12 @@ export class DirectReads {
       const params = frame.params as Record<string, unknown>;
       if ((!link.preview || !link.canvas || !link.layers) && (String(frame.op).startsWith("design.layers.") || "layers" in params))
         return relay("invalid");
-      if ("tools" in params && !link.tools) return relay("invalid");
+      if (("tools" in params && !link.tools) || (params.tools === 2 && link.tools !== 2)) return relay("invalid");
       if (frame.op === "design.layers.read" || frame.op === "design.layers.apply") {
         const patch = params.patch as Record<string, unknown> | undefined;
         if ((!link.tools || !link.layout) && (params.tools || patch?.updates || patch?.transfer)) return relay("invalid");
         if (link.layout) return this.send(link, socket, id,
-          { ...frame, params: { ...params, layout: true, ...(link.tools ? { tools: true } : {}) } }, input.keep);
+          { ...frame, params: { ...params, layout: true, ...(link.tools ? { tools: link.tools } : {}) } }, input.keep);
         if (params.layout || patch?.restore || patch?.move || patch?.options) return relay("invalid");
       }
       if (!link.sheets && (frame.op === "design.preview.sheet" || "sheets" in params || params.maxDimension === 32))
@@ -558,14 +558,14 @@ function grantRefusal(error: unknown): { code: string; status?: number } {
   return { code, ...(status !== undefined ? { status } : {}) };
 }
 
-function readyFrame(raw: string, design = false): { instanceId: string; github: boolean; preview: boolean; canvas: boolean; sheets: boolean; layers: boolean; layout: boolean; tools: boolean } | undefined {
+function readyFrame(raw: string, design = false): { instanceId: string; github: boolean; preview: boolean; canvas: boolean; sheets: boolean; layers: boolean; layout: boolean; tools: boolean | 2 } | undefined {
   try {
     const frame = JSON.parse(raw) as { type?: unknown; instanceId?: unknown; capabilities?: unknown };
     if (frame?.type !== "ENGINE_READY" || typeof frame.instanceId !== "string" || !frame.instanceId) return undefined;
     if (design && (!Array.isArray(frame.capabilities) || !frame.capabilities.includes(DIRECT_DESIGN_FEATURE))) return undefined;
     const features = Array.isArray(frame.capabilities) ? frame.capabilities : [];
     return { instanceId: frame.instanceId, canvas: features.includes(DESIGN_CANVAS_FEATURE),
-      tools: features.includes(DESIGN_TOOLS_FEATURE), layout: features.includes(DESIGN_LAYOUT_FEATURE), layers: features.includes(DESIGN_LAYER_FEATURE), sheets: features.includes(DESIGN_SHEET_FEATURE), preview: features.includes(DESIGN_PREVIEW_FEATURE),
+      tools: features.includes(DESIGN_COMPACT_TOOLS_FEATURE) ? 2 : features.includes(DESIGN_TOOLS_FEATURE), layout: features.includes(DESIGN_LAYOUT_FEATURE), layers: features.includes(DESIGN_LAYER_FEATURE), sheets: features.includes(DESIGN_SHEET_FEATURE), preview: features.includes(DESIGN_PREVIEW_FEATURE),
       github: features.includes(DIRECT_GITHUB_CAPABILITY) };
   } catch { return undefined; }
 }

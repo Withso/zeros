@@ -874,3 +874,13 @@ it("lets a plain drag start over the padding band while keeping Option-click for
   expect(container.querySelector("[data-design-inline-spacing-input]")).toBeTruthy();
   expect(vm.layers).toHaveBeenCalledOnce();
 });
+
+it("combines measured style differences on demand and isolates drafts between layers", async () => {
+  const { measuredDesignSelection } = await import("../design-canvas-editing");
+  const doc = { ...measured, styleTable: [{ display: "flex", paddingLeft: "20px" }, { paddingLeft: "10px" }],
+    layers: measured.layers.map(layer => ({ ...layer, box: { ...layer.box, styleBase: 0, styleIndex: 1 } })) };
+  const result = measuredDesignSelection(doc, doc.layers[0]!, { updates: [{ nodeId: "root", styles: { "padding-left": "37px" } }] });
+  expect(result?.details.styles).toEqual({ display: "flex", paddingLeft: "37px" });
+  expect(result?.children[0]?.styles).toEqual({ display: "flex", paddingLeft: "10px" });
+  expect(doc.styleTable[1]?.paddingLeft).toBe("10px");
+});

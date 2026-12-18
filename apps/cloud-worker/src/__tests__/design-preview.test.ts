@@ -402,3 +402,19 @@ it("holds a Design write while the checkout has an unmerged entry", async () => 
   execFileSync("git", ["add", file], { cwd: root });
   expect(await files.replaceDesignText(file, original, "replacement", live)).toBe(true);
 });
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("shares style records for hundreds of distinct bar heights without losing later controls", async () => {
+  const request = await renderRequest();
+  const source = Array.from({ length: 320 }, (_, i) =>
+    '<div data-oid="item-' + i + '" style="height:' + (i + 1) + 'px"></div>').join("");
+  await writeFile(join(directory, "pages/main.html"), source);
+  await previews.dispose();
+  previews = new DesignPreviews(new ChromiumPreview());
+  const result = await previews.inspect(files, { ...request.params, tools: 2 }, live, signal);
+  expect(result.boxes).toHaveLength(320);
+  expect(result.boxes.filter(box => box.styleIndex !== undefined)).toHaveLength(320);
+  const last = result.boxes.at(-1)!;
+  const styles = { ...result.styleTable![last.styleBase!], ...result.styleTable![last.styleIndex!] };
+  expect(styles).toMatchObject({ height: "320px", display: "block" });
+  expect(Buffer.byteLength(JSON.stringify(result.styleTable))).toBeLessThan(100 * 1024);
+});

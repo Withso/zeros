@@ -77,11 +77,19 @@ function measuredLayoutUpdates({ details, children, parent }: DesignCanvasSelect
 
 
 function measuredReader({ revision, styleTable }: DesignLayers, patch: DesignLayerPatch) {
+  const shared = new Map<number, Record<string, string>>();
   return function read(layer: DesignLayer, parent?: DesignRuntimeNodeDetails): DesignRuntimeNodeDetails | undefined {
     const box = layer.box;
     if (!box || box.styleIndex === undefined) return;
-    const row = styleTable?.[box.styleIndex];
+    let row = styleTable?.[box.styleIndex];
     if (!row) return;
+    if (box.styleBase !== undefined) {
+      const base = styleTable?.[box.styleBase];
+      if (!base) return;
+      const key = box.styleBase * 2048 + box.styleIndex;
+      row = shared.get(key) ?? { ...base, ...row };
+      shared.set(key, row);
+    }
     const edited = patch.updates?.find(update => update.nodeId === layer.id);
     const styles: Record<string, string> = edited ? { ...row } : row;
     if (edited) for (const [name, value] of Object.entries(edited.styles)) {

@@ -8,6 +8,7 @@ export const DESIGN_BRIDGE_PROTOCOL = "zeros.worker.design.v1";
 export const DIRECT_DESIGN_FEATURE = "direct-design-v1";
 export const DESIGN_PREVIEW_FEATURE = "direct-design-preview-v1";
 export const DESIGN_CANVAS_FEATURE = "direct-design-canvas-v1";
+export const DESIGN_COMPACT_TOOLS_FEATURE = "direct-design-tools-v2";
 export const DESIGN_TOOLS_FEATURE = "direct-design-tools-v1";
 export const DESIGN_LAYOUT_FEATURE = "direct-design-layout-v1";
 export const DESIGN_LAYER_FEATURE = "direct-design-layers-v1";
@@ -92,6 +93,7 @@ const optionName = z.string().max(32).regex(/^[a-z][a-z0-9-]*$/);
 const optionText = z.string().max(2048).refine(value => !value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value));
 const box = z.object({
   x: coordinate, y: coordinate, width: coordinate.positive(), height: coordinate.positive(),
+  styleBase: z.number().int().min(0).max(2047).optional(),
   styleIndex: z.number().int().min(0).max(2047).optional(),
   computed: styles, offset: move.optional(), order: z.number().int(),
 }).strict();
@@ -131,7 +133,7 @@ export const DesignLayersSchema = z.object({
 }).strict().refine(({ layers }) => new Set(layers.map(layer => layer.id)).size === layers.length);
 export type DesignLayers = z.infer<typeof DesignLayersSchema>;
 export type DesignLayer = DesignLayers["layers"][number];
-const layerTarget = target.extend({ revision, layout: z.literal(true).optional(), tools: z.literal(true).optional() }).strict();
+const layerTarget = target.extend({ revision, layout: z.literal(true).optional(), tools: z.union([z.literal(true), z.literal(2)]).optional() }).strict();
 const request = { type: z.literal("WORKSPACE_REQUEST"), id };
 export const DesignRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...request, op: z.literal("design.preview.catalog"), params: target.pick({ workspaceId: true, repository: true }).extend({ canvas: z.literal(true).optional(), tools: z.literal(true).optional(), layers: z.literal(true).optional(), sheets: z.literal(true).optional() }).strict() }).strict(),
