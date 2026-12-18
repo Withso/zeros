@@ -366,7 +366,7 @@ export class RealHostEnginePort implements HostEnginePort {
       if (request.operation === "checkout.create" || request.operation === "checkout.delete" || request.operation === "checkout.rename") {
         return changeTextFile(proof.path, request,
           () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
-          () => this.stillInPlace(proof) && authorize(), (fd, full) => this.openedAt(fd, full));
+          () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
       }
       let dispatched = false;
       const beforeSpawn = () => {

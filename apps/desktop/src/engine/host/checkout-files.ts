@@ -22,7 +22,7 @@ function vacant(root: string, name: string): boolean {
  * path exists, any failure is uncertain and must not cause an automatic retry.
  */
 export async function changeTextFile(
-  root: string, change: FileChange, current: () => boolean, afterIndexChange: () => boolean,
+  root: string, change: FileChange, current: () => boolean, indexIdentity: () => string | null,
   opened: (fd: number, name: string) => boolean,
 ) {
   const from = change.operation === "checkout.create" ? undefined : change.params;
@@ -50,6 +50,29 @@ export async function changeTextFile(
     const validSource = () => !from || (source !== undefined && opened(source, path.join(root, from.path)) &&
       textAt(source).digest === from.expectedDigest);
     if (!validSource() || !current()) return null;
+    const removeSource = async (validCopy: () => boolean) => {
+      if (!from) throw new CheckoutUncertain();
+      const name = ":(literal)" + from.path;
+      const index = indexIdentity();
+      const safe = () => !!index && indexIdentity() === index && validSource() && validCopy();
+      if (!safe()) throw new CheckoutUncertain();
+      // A new, unstaged file has an intent-to-add placeholder. Remove only that
+      // placeholder. Keep any real staged entry when deleting the working copy.
+      const { stdout } = await runGitRead(root, ["diff", "--no-renames", "--ita-invisible-in-index",
+        "--name-only", "--diff-filter=A", "-z", "--", name]);
+      if (stdout === from.path + "\0") {
+        await runGit(root, ["update-index", "--force-remove", "--", from.path], {
+          timeoutMs: 15_000,
+          beforeSpawn: () => {
+            if (!safe()) throw new CheckoutUncertain();
+            changed = true;
+          },
+        });
+        if (!validCopy() || !validSource() || !indexIdentity()) throw new CheckoutUncertain();
+      } else if (!safe()) throw new CheckoutUncertain();
+      unlinkSync(path.join(root, from.path));
+      changed = true;
+    };
     if (to) {
       const name = path.join(root, to);
       const contents = change.operation === "checkout.create" ? change.params.text : textAt(source!).text;
@@ -67,18 +90,17 @@ export async function changeTextFile(
           if (!validCopy() || !validSource() || !current()) throw new CheckoutUncertain();
         },
       });
-      if (!(await trackedFiles(root, [to])).includes(to) || !validCopy() || !validSource() || !afterIndexChange())
+      if (!(await trackedFiles(root, [to])).includes(to) || !validCopy() || !validSource() || !indexIdentity())
         throw new CheckoutUncertain();
       const { digest } = textAt(fd);
       if (from) {
-        if (digest !== from.expectedDigest || !validSource() || !afterIndexChange()) throw new CheckoutUncertain();
-        unlinkSync(path.join(root, from.path));
+        if (digest !== from.expectedDigest || !validSource() || !indexIdentity()) throw new CheckoutUncertain();
+        await removeSource(validCopy);
       }
       return { path: to, digest };
     }
     if (!from || !validSource() || !current()) return null;
-    unlinkSync(path.join(root, from.path));
-    changed = true;
+    await removeSource(() => true);
     return { path: from.path, digest: from.expectedDigest };
   } catch {
     if (changed) throw new CheckoutUncertain();

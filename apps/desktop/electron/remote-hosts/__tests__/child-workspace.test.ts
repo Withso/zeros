@@ -215,6 +215,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(await resumed.read("checkout.read", dest, { path: to })).toMatchObject({ result: { text: extra.text } });
   expect(await resumed.operate("checkout.delete", dest, { path: to, expectedDigest })).toMatchObject({ ok: true });
   expect(await resumed.read("checkout.read", dest, { path: to })).toMatchObject({ ok: false });
+  expect(await resumed.read("git.hasChanges", dest)).toMatchObject({ ok: true, result: { changed: false } });
   if (shellEnabled) {
     const created = await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
     expect(created.ok).toBe(true);
@@ -265,4 +266,10 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
       expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
     }
   }
+  expect(await restored.operate("checkout.create", dest, extra)).toMatchObject({ ok: true });
+  expect(await restored.operate("git.stage", dest, { paths: [extra.path] })).toMatchObject({ ok: true });
+  expect(await restored.operate("checkout.delete", dest, from)).toMatchObject({ ok: true });
+  expect(await restored.read("git.status", dest)).toMatchObject({ result: {
+    files: expect.arrayContaining([{ path: extra.path, index: "A", worktree: "D" }]),
+  } });
 }, 180_000);
