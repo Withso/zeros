@@ -68,6 +68,11 @@ actor FixtureTransport: ShellTransport {
     /// the day, dated from the real clock so their times read as on the board.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
+    /// `-fixture-working`: the agent run's chat is still at work, as on the Chat board's Working frame: the unit tests
+    /// took 48 s and the UI tests have been running for 2m 14s, timed from the real clock.
+    static let working = ProcessInfo.processInfo.arguments.contains("-fixture-working")
+    static let workingWorkspaceID = "44444444-4444-4444-8444-444444444444"
+    static let workingChatID = "chat-5"
     static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
 
     private nonisolated static func listRows(_ sample: CloudWorkspaceDocument) throws -> [[String: Any]] {
@@ -227,9 +232,10 @@ actor FixtureTransport: ShellTransport {
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
+        let loaded: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
                                                      "chat-7": "FixtureNeedsYou"][key.chatID]
             ?? "FixtureTranscript")
+        let sample = try Self.working && key.chatID == Self.workingChatID ? Self.stillWorking(loaded) : loaded
         func row(_ index: Int) throws -> [String: Any] {
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
@@ -269,6 +275,27 @@ actor FixtureTransport: ShellTransport {
         let history = try history(key)
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
+    }
+
+    /// The run without its lint and answer: the unit tests that finished, then the UI tests still running.
+    private nonisolated static func stillWorking(_ rows: [CloudMessageRow]) throws -> [CloudMessageRow] {
+        guard rows.count >= 2 else { throw ShellError.missingFixture }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        func step(_ id: String, _ fields: [String: Any], at createdAt: Int) throws -> CloudMessageRow {
+            let payload = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+            let row: [String: Any] = ["msgId": id, "kind": "tool", "payload": payload, "createdAt": createdAt]
+            return try JSONDecoder().decode(CloudMessageRow.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        let unit = try step("run-8", ["toolCallId": "run-unit", "toolKind": "execute", "title": "pnpm test:ios",
+                                      "rawInput": ["command": "pnpm test:ios", "description": "Run iOS unit tests"],
+                                      "rawOutput": ["stdout": "✓ ZerosCoreTests  39 passed", "exitCode": 0],
+                                      "status": "completed", "createdAt": now - 182_000, "settledAt": now - 134_000],
+                            at: now - 182_000)
+        let ui = try step("run-9", ["toolCallId": "run-ui", "toolKind": "execute", "title": "pnpm test:ui",
+                                    "rawInput": ["command": "pnpm test:ui", "description": "Run UI tests"],
+                                    "status": "in_progress", "createdAt": now - 134_000],
+                          at: now - 134_000)
+        return Array(rows.dropLast(2)) + [unit, ui]
     }
 
     private func decode<T: Decodable>(_ name: String) throws -> T {

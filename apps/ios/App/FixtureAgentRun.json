@@ -20,7 +20,7 @@
   {
     "msgId": "run-4",
     "kind": "tool",
-    "payload": "{\"toolCallId\": \"run-find\", \"toolKind\": \"execute\", \"title\": \"python3 /tmp/find_mcp.py\", \"rawInput\": {\"command\": \"python3 /tmp/find_mcp.py ~/.claude.json\", \"description\": \"Find MCP declarations\"}, \"rawOutput\": \"computer  ~/.claude.json\\n\", \"status\": \"completed\"}",
+    "payload": "{\"toolCallId\": \"run-find\", \"toolKind\": \"execute\", \"title\": \"python3 /tmp/find_mcp.py\", \"rawInput\": {\"command\": \"python3 /tmp/find_mcp.py ~/.claude.json\", \"description\": \"Find MCP declarations\"}, \"rawOutput\": {\"stdout\": \"computer  ~/.claude.json\\n\", \"exitCode\": 0}, \"status\": \"completed\", \"createdAt\": 1700000006000, \"settledAt\": 1700000007400}",
     "createdAt": 1700000006000
   },
   {
@@ -38,13 +38,13 @@
   {
     "msgId": "run-7",
     "kind": "tool",
-    "payload": "{\"toolCallId\": \"run-edit\", \"toolKind\": \"edit\", \"title\": \"Edit ActivityLead.swift\", \"rawInput\": {\"file_path\": \"apps/ios/App/Design/ActivityLead.swift\"}, \"content\": [{\"type\": \"diff\", \"path\": \"apps/ios/App/Design/ActivityLead.swift\", \"oldText\": \"let a = 1\\nlet style = 2\\nlet c = 3\", \"newText\": \"let a = 1\\nlet c = 3\\nlet d = 4\\nlet e = 5\"}], \"status\": \"completed\"}",
+    "payload": "{\"toolCallId\": \"run-edit\", \"toolKind\": \"edit\", \"title\": \"Edit ActivityLead.swift\", \"rawInput\": {\"file_path\": \"apps/ios/App/Design/ActivityLead.swift\"}, \"content\": [{\"type\": \"diff\", \"path\": \"apps/ios/App/Design/ActivityLead.swift\", \"oldText\": \"let a = 1\\nlet style = 2\\nlet c = 3\", \"newText\": \"let a = 1\\nlet c = 3\\nlet d = 4\\nlet e = 5\"}], \"status\": \"completed\", \"rawOutput\": {\"structuredPatch\": [{\"oldStart\": 56, \"oldLines\": 3, \"newStart\": 56, \"newLines\": 4, \"lines\": [\" let a = 1\", \"-let style = 2\", \" let c = 3\", \"+let d = 4\", \"+let e = 5\"]}]}, \"createdAt\": 1700000012000, \"settledAt\": 1700000012300}",
     "createdAt": 1700000012000
   },
   {
     "msgId": "run-8",
     "kind": "tool",
-    "payload": "{\"toolCallId\": \"run-lint\", \"toolKind\": \"execute\", \"title\": \"pnpm lint\", \"rawInput\": {\"command\": \"pnpm lint\", \"description\": \"Lint\"}, \"rawOutput\": \"error ActivityLead.swift:58 unused variable 'style'\\nexit 1\", \"status\": \"failed\"}",
+    "payload": "{\"toolCallId\": \"run-lint\", \"toolKind\": \"execute\", \"title\": \"pnpm lint\", \"rawInput\": {\"command\": \"pnpm lint\", \"description\": \"Lint\"}, \"rawOutput\": {\"stdout\": \"error  ActivityLead.swift:58 unused variable 'style'\", \"exitCode\": 1}, \"status\": \"failed\", \"createdAt\": 1700000014000, \"settledAt\": 1700000015900}",
     "createdAt": 1700000014000
   },
   {

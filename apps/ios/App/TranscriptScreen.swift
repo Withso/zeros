@@ -17,6 +17,8 @@ struct TranscriptScreen: View {
     /// Asks already brought into view and announced here. A reconnect sends the same ones again; they stay quiet.
     /// The screen is rebuilt for each chat, so this starts empty for every chat.
     @State private var announced: Set<String> = []
+    /// When each live ask was first seen here, for "Waiting for you · 1m": the ask itself carries no time.
+    @State private var askSeen: [String: Date] = [:]
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var expanded: Set<String> = []
@@ -236,6 +238,9 @@ struct TranscriptScreen: View {
 
     private func timeline(_ page: TranscriptPage) -> some View {
         let marks = stopMarks(page)
+        // A running turn's steps show one line at a time, as on the board's Working frame; they fold once it ends.
+        let liveTurn: Set<String> = store.sender.busy
+            ? Set(page.groups.reversed().prefix { !$0.entries.contains(where: \.isUser) }.map(\.id)) : []
         return ScrollView {
             stack(lazy: page.groups.count > 40) {
                 // The saved copy shows at once; this line says it is being brought up to date.
@@ -261,22 +266,42 @@ struct TranscriptScreen: View {
                 // One view per group, so each group is one scroll target under its own id.
                 ForEach(page.groups) { group in
                     VStack(alignment: .leading, spacing: 0) {
-                        if group.entries.count >= 3 {
+                        // Only a turn in Plan mode ends in a plan: the board marks where that turn's work starts.
+                        if page.planModeStarts.contains(group.id) {
+                            LineDivider { Text("Plan mode") }.accessibilityIdentifier("plan-mode")
+                        }
+                        if group.entries.count >= 3 && !liveTurn.contains(group.id) {
                             RunHeader(group: group, open: expandedRuns.contains(group.id)) {
                                 if !expandedRuns.insert(group.id).inserted { expandedRuns.remove(group.id) }
                             }
                             if expandedRuns.contains(group.id) {
-                                ForEach(group.entries) { entry in row(entry, page: page) }.padding(.leading, 12)
+                                // The opened run's steps hang from a rail, as on the board.
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(group.entries) { entry in row(entry, page: page) }
+                                }
+                                .padding(.leading, 18)
+                                .overlay(alignment: .leading) {
+                                    Rectangle().fill(Color("border2")).frame(width: 1).padding(.leading, 5)
+                                        .accessibilityHidden(true)
+                                }
                             }
                         } else {
                             ForEach(group.entries) { entry in row(entry, page: page) }
                         }
-                        ForEach(marks[group.id] ?? [], id: \.self) { StopDivider(date: $0) }
+                        ForEach(marks[group.id] ?? [], id: \.self) { date in
+                            LineDivider { Text("Stopped by you · \(date, format: .dateTime.hour().minute())") }
+                                .accessibilityIdentifier("stopped-by-you")
+                        }
                     }
                 }
                 if let note = store.sender.stopNote { StopNoteLine(note: note) }
                 ForEach(store.asks.asks) { ask in
-                    LiveAskCard(ask: ask, connection: store.asks).id("ask-" + ask.id).padding(.vertical, 6)
+                    VStack(alignment: .leading, spacing: 0) {
+                        LiveAskCard(ask: ask, connection: store.asks).padding(.vertical, 6)
+                        // An approval holds the turn until you answer: the board counts how long it has waited.
+                        if case .approval = ask { WaitingRow(since: askSeen[ask.id] ?? .now) }
+                    }
+                    .id("ask-" + ask.id)
                 }
                 ForEach(outgoing) { bubble($0).id("outgoing-" + $0.id) }
             }
@@ -358,6 +383,9 @@ struct TranscriptScreen: View {
                                            : String(localized: "The agent has a question.")
             AccessibilityNotification.Announcement(words).post()
         }
+        .onChange(of: store.asks.asks.map(\.id), initial: true) { _, ids in
+            for id in ids where askSeen[id] == nil { askSeen[id] = .now }
+        }
         // Your own new message always brings the chat to its end; one leaving the list once delivered does not.
         .onChange(of: outgoing.count) { old, new in
             if new > old, !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
@@ -406,7 +434,8 @@ struct TranscriptScreen: View {
     private func row(_ entry: TranscriptEntry, page: TranscriptPage) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy,
-                          plan: page.parkedPlan == entry.id && canAnswer ? planActions : nil)
+                          plan: page.parkedPlan == entry.id && canAnswer ? planActions : nil,
+                          live: store.sender.busy, tail: entry.id == page.groups.last?.entries.last?.id)
                 .padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
             if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
@@ -532,6 +561,10 @@ private struct TranscriptRow: View {
     /// Set on the one plan you can answer from here.
     var plan: PlanActions?
     var ancestors: Set<String> = []
+    /// The chat's turn is running: a step not yet settled is running now.
+    var live = false
+    /// The newest row on the page: a thought there, in a live turn, is still being thought.
+    var tail = false
     @State private var showingPrevious = false
     @State private var selecting = false
 
@@ -557,22 +590,26 @@ private struct TranscriptRow: View {
                 .sheet(isPresented: $selecting) { SelectTextSheet(text: plainText(markdown: text.full)) }
             if text.truncated { truncation(text.full) }
         case .tool(let tool):
-            disclosure(entry.id, expanded: $expanded) { ToolRow(face: tool.face) }
+            disclosure(entry.id, expanded: $expanded) { ToolRow(face: tool.face, id: entry.id, live: live) }
                 .accessibilityIdentifier("tool-" + entry.id)
             if expanded.contains(entry.id) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if tool.detail.truncated { truncation(tool.fullOutput, output: true) }
-                    if !tool.detail.visible.isEmpty {
-                        Text(verbatim: tool.detail.visible).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary)
-                            .textSelection(.enabled).lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(ZerosColor.surface, in: .rect(cornerRadius: 10))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .strokeBorder(tool.face.failed ? Color("red-text").opacity(0.5) : Color("border2"))
-                            }
+                    // An edit opens to its diff and a command to its output, as on the board's "Steps opened".
+                    if let diff = tool.diff, !tool.face.failed {
+                        DiffBox(face: tool.face, diff: diff)
+                    } else if let command = tool.command {
+                        CommandBox(command: command, output: tool.output, face: tool.face)
+                        if tool.output.truncated { truncation(tool.fullOutput, output: true) }
+                    } else {
+                        if tool.detail.truncated { truncation(tool.fullOutput, output: true) }
+                        if !tool.detail.visible.isEmpty {
+                            Text(verbatim: tool.detail.visible).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary)
+                                .textSelection(.enabled).lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .stepBox(failed: tool.face.failed)
+                        }
                     }
                     if let children = page.children[tool.callID] { nested(children) }
                 }
@@ -586,8 +623,14 @@ private struct TranscriptRow: View {
         case .thinking(let text):
             if let text {
                 disclosure(entry.id, expanded: $expanded) {
-                    ToolRow(face: ToolFace(icon: .thinking, label: String(localized: "Thinking"),
-                                           target: ToolFace.oneLine(text.visible, limit: 80)))
+                    if live && tail && entry.duration == nil {
+                        LiveThought(id: entry.id, text: text)
+                    } else if let duration = entry.duration.flatMap(runDuration) {
+                        ToolRow(face: ToolFace(icon: .thinking, label: String(localized: "Thought for \(duration)")))
+                    } else {
+                        ToolRow(face: ToolFace(icon: .thinking, label: String(localized: "Thinking"),
+                                               target: ToolFace.oneLine(text.visible, limit: 80)))
+                    }
                 }
                 if expanded.contains(entry.id) {
                     literal(text).font(.subheadline).foregroundStyle(ZerosColor.secondary).padding(.bottom, 6)
@@ -684,7 +727,7 @@ private struct TranscriptRow: View {
             ForEach(entries) { child in
                 if child.id != entry.id && !ancestors.contains(child.id) {
                     TranscriptRow(entry: child, page: page, expanded: $expanded, copy: copy,
-                                  ancestors: ancestors.union([entry.id]))
+                                  ancestors: ancestors.union([entry.id]), live: live)
                 }
             }
         }
@@ -692,18 +735,30 @@ private struct TranscriptRow: View {
     }
 }
 
-/// One tool row: icon, what it did, the target, then its result, on one line, as the Mac draws it.
+/// One tool row: icon, what it did, the target, then its result, on one line, as the Mac draws it. A step still
+/// running in a live turn swaps its icon for the Run stream and counts its time, as on the Chat board.
 private struct ToolRow: View {
     let face: ToolFace
+    /// The row's id, which seeds its Run stream.
+    var id = ""
+    /// The turn is running, so a step that hasn't settled is running now.
+    var live = false
+
+    private var running: Bool { live && face.running }
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(face.icon.rawValue).font(.subheadline)
-                .foregroundStyle(face.failed ? Color("red-text") : ZerosColor.secondary)
-                .frame(width: 20)
-                .accessibilityHidden(true)
-            Text(face.label).font(.subheadline).foregroundStyle(face.failed ? Color("red-text") : ZerosColor.ink)
-                .lineLimit(1).layoutPriority(1)
+            Group {
+                if running {
+                    PuzzleGlyph(seed: id, working: true, style: .stream)
+                } else {
+                    Image(face.icon.rawValue).font(.subheadline)
+                        .foregroundStyle(face.failed ? Color("red-text") : ZerosColor.secondary)
+                }
+            }
+            .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
+            label
             if let target = face.target {
                 if face.targetIsFile {
                     FileTag(name: target)
@@ -714,19 +769,299 @@ private struct ToolRow: View {
                 }
             }
             Spacer(minLength: 4)
-            if let added = face.added, let removed = face.removed {
-                HStack(spacing: 4) {
-                    Text(verbatim: "+\(added)").foregroundStyle(ZerosColor.additionText)
-                    Text(verbatim: "−\(removed)").foregroundStyle(ZerosColor.deletionText)
-                }
-                .font(ZerosType.toolTarget).fixedSize()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("\(added) lines added, \(removed) removed"))
-            } else if let trailing = face.trailing {
-                Text(verbatim: trailing).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary).fixedSize()
+            if let added = face.added, let removed = face.removed, !face.failed {
+                DiffCounts(added: added, removed: removed)
+            } else if running, let startedAt = face.startedAt {
+                ElapsedTime(since: startedAt)
+            } else if let result = face.result {
+                Text(verbatim: result).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary).fixedSize()
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// Settled steps read quietly, a running one in full ink with the board's shimmer, a failed one in red.
+    @ViewBuilder private var label: some View {
+        let text = Text(face.title).font(.subheadline).lineLimit(1)
+        if face.failed {
+            text.foregroundStyle(Color("red-text")).layoutPriority(1)
+        } else if running {
+            text.fontWeight(.medium).modifier(Shimmer()).layoutPriority(1)
+        } else {
+            text.foregroundStyle(ZerosColor.secondary).layoutPriority(1)
+        }
+    }
+}
+
+/// "+6 −2" in the diff colours, read out as words.
+private struct DiffCounts: View {
+    let added: Int
+    let removed: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(verbatim: "+\(added)").foregroundStyle(ZerosColor.additionText)
+            Text(verbatim: "−\(removed)").foregroundStyle(ZerosColor.deletionText)
+        }
+        .font(ZerosType.toolTarget).fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("\(added) lines added, \(removed) removed"))
+    }
+}
+
+/// A running step's time, counting up each second: "48s", "2m 14s".
+private struct ElapsedTime: View {
+    /// When the step started, in milliseconds since 1970.
+    let since: Int
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let elapsed = Int((context.date.timeIntervalSince1970 * 1000).rounded(.down)) - since
+            // A phone clock a little behind the server's still counts from one second.
+            Text(verbatim: runDuration(milliseconds: max(elapsed, 1000)) ?? "1s")
+        }
+        .font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary).fixedSize()
+    }
+}
+
+/// The Chat board's shimmer on a running step: quiet words with a light passing over them every 2.2 s. It moves only
+/// when the Run stream beside it may (on screen, in the foreground, without Reduce Motion or Low Power); otherwise the
+/// words stay still, in full ink.
+private struct Shimmer: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    private var moving: Bool {
+        MotionGate.allows(visible: visible, surface: true, foreground: phase == .active, reduced: reduced, lowPower: lowPower)
+    }
+
+    func body(content: Content) -> some View {
+        Group {
+            if moving {
+                TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                    let cycle = 2.2
+                    let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) / cycle
+                    // The light crosses from before the first letter to past the last.
+                    let center = -0.3 + 1.6 * progress
+                    content.foregroundStyle(LinearGradient(
+                        stops: [.init(color: ZerosColor.secondary, location: 0.4), .init(color: ZerosColor.ink, location: 0.5),
+                                .init(color: ZerosColor.secondary, location: 0.6)],
+                        startPoint: UnitPoint(x: center - 1, y: 0.5), endPoint: UnitPoint(x: center + 1, y: 0.5)))
+                }
+            } else {
+                content.foregroundStyle(ZerosColor.ink)
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+    }
+}
+
+/// A thought still being thought: the Run stream, then "Thinking · " and its opening words, as on the Chat board.
+private struct LiveThought: View {
+    let id: String
+    let text: TranscriptText
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            PuzzleGlyph(seed: id, working: true, style: .stream)
+                .frame(width: 20, height: 20)
+                .accessibilityHidden(true)
+            Text("\(Text("Thinking").foregroundStyle(ZerosColor.ink)) · \(ToolFace.oneLine(text.visible, limit: 160))")
+                .font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// How long an approval has waited for you, under its card: "Waiting for you · 1m".
+private struct WaitingRow: View {
+    let since: Date
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image("lucide-hourglass").font(.subheadline).foregroundStyle(Color("orange-text"))
+                .frame(width: 20, height: 20).accessibilityHidden(true)
+            Text("Waiting for you").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            Spacer(minLength: 4)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(verbatim: Self.waited(context.date.timeIntervalSince(since)))
+            }
+            .font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary).fixedSize()
+        }
+        .frame(minHeight: 32)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("waiting-for-you")
+    }
+
+    /// Seconds for the first minute, then whole minutes and hours, as the board's "1m".
+    static func waited(_ interval: TimeInterval) -> String {
+        let seconds = max(0, Int(interval))
+        if seconds < 60 { return "\(seconds)s" }
+        if seconds < 3600 { return "\(seconds / 60)m" }
+        return "\(seconds / 3600)h"
+    }
+}
+
+/// An opened edit, as on the board's "Steps opened": the file and its counts, then each changed line on its tint,
+/// with the file's line numbers where the provider gave them.
+private struct DiffBox: View {
+    let face: ToolFace
+    let diff: ToolDiff
+
+    private var numbered: Bool { diff.lines.contains { $0.number != nil } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if let file = face.target, face.targetIsFile { FileTag(name: file) }
+                Spacer(minLength: 4)
+                if let added = face.added, let removed = face.removed { DiffCounts(added: added, removed: removed) }
+            }
+            .padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 7)
+            Rectangle().fill(Color("border2")).frame(height: 0.5)
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(diff.lines.enumerated()), id: \.offset) { _, line in DiffLineRow(line: line, numbered: numbered) }
+                }
+                .padding(.vertical, 6)
+            }
+            .scrollIndicators(.hidden)
+            if diff.more > 0 {
+                Text("\(diff.more) more changed lines").font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .padding(.horizontal, 12).padding(.bottom, 8)
+            }
+        }
+        .clipShape(.rect(cornerRadius: 12))
+        .stepBox(failed: false)
+        .accessibilityIdentifier("step-diff")
+    }
+}
+
+private struct DiffLineRow: View {
+    let line: ToolDiff.Line
+    let numbered: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if numbered {
+                Text(verbatim: line.number.map(String.init) ?? "")
+                    .foregroundStyle(ZerosColor.secondary)
+                    .frame(minWidth: 30, alignment: .trailing).padding(.trailing, 8)
+            }
+            switch line.change {
+            case .gap:
+                Text(verbatim: "⋯").foregroundStyle(ZerosColor.secondary).padding(.leading, 12)
+            case .context, .removed, .added:
+                Text(verbatim: marker).foregroundStyle(markerColor).frame(width: 12, alignment: .leading)
+                    .padding(.leading, numbered ? 0 : 12)
+                Text(verbatim: line.text.isEmpty ? " " : line.text)
+                    .foregroundStyle(line.change == .context ? ZerosColor.secondary : ZerosColor.ink)
+                    .fixedSize()
+                    .padding(.trailing, 12)
+            }
+        }
+        .font(ZerosType.code)
+        .padding(.vertical, 1)
+        // The tint runs past the line to the box's edge; the box clips it.
+        .background(alignment: .leading) { tint.frame(width: 4000) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(spoken))
+    }
+
+    private var marker: String {
+        switch line.change {
+        case .removed: "-"
+        case .added: "+"
+        case .context, .gap: ""
+        }
+    }
+
+    private var markerColor: Color { line.change == .removed ? ZerosColor.deletionText : ZerosColor.additionText }
+
+    private var tint: Color {
+        switch line.change {
+        case .removed: ZerosColor.deletionText.opacity(0.13)
+        case .added: ZerosColor.additionText.opacity(0.13)
+        case .context, .gap: .clear
+        }
+    }
+
+    private var spoken: String {
+        switch line.change {
+        case .removed: String(localized: "Removed: \(line.text)")
+        case .added: String(localized: "Added: \(line.text)")
+        case .context: line.text
+        case .gap: String(localized: "Lines not shown")
+        }
+    }
+}
+
+/// An opened command, as on the board's "Steps opened": the command as typed, what it printed, and how it ended. A
+/// failed one shows what it printed, on a red edge.
+private struct CommandBox: View {
+    let command: TranscriptText
+    let output: TranscriptText
+    let face: ToolFace
+
+    private var ending: String? {
+        let parts = [face.exitCode.map { String(localized: "exit \($0)") }, face.duration].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            VStack(alignment: .leading, spacing: 2) {
+                if !face.failed {
+                    Text("\(Text(verbatim: "$").foregroundStyle(ZerosColor.secondary)) \(command.visible)")
+                }
+                if !output.visible.isEmpty { Text(Self.marked(output.visible)) }
+                if !face.failed, let ending { Text(verbatim: ending).foregroundStyle(ZerosColor.secondary) }
+            }
+            .font(ZerosType.code).foregroundStyle(ZerosColor.ink)
+            .textSelection(.enabled)
+            .fixedSize()
+            .padding(.horizontal, 12).padding(.vertical, 10)
+        }
+        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .stepBox(failed: face.failed)
+        .accessibilityIdentifier("step-output")
+    }
+
+    /// The output with the board's marks: a line's leading "error" in red, a leading ✓ in green and ✗ in red.
+    static func marked(_ text: String) -> AttributedString {
+        var result = AttributedString()
+        for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            if index > 0 { result.append(AttributedString("\n")) }
+            var piece = AttributedString(String(line))
+            let word = line.prefix { !$0.isWhitespace }
+            let color: Color? = switch word.trimmingCharacters(in: CharacterSet(charactersIn: ":")).lowercased() {
+            case "error", "✗", "✘": ZerosColor.deletionText
+            case "✓", "✔": ZerosColor.additionText
+            default: nil
+            }
+            if let color, let range = piece.range(of: String(word)) { piece[range].foregroundColor = color }
+            result.append(piece)
+        }
+        return result
+    }
+}
+
+private extension View {
+    /// The quiet box an opened step sits in, with a red edge when the step failed.
+    func stepBox(failed: Bool) -> some View {
+        background(Color("bg3"), in: .rect(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(failed ? Color("red-text").opacity(0.5) : Color("border2"), lineWidth: failed ? 1 : 0.5)
+            }
     }
 }
 
@@ -761,9 +1096,12 @@ private struct RunHeader: View {
     let toggle: () -> Void
 
     private var summary: String {
-        let sentence = runSummary(group.entries.compactMap { $0.tool?.face })
-        let times = group.entries.compactMap(\.createdAt)
-        guard let first = times.min(), let last = times.max(), let duration = runDuration(milliseconds: last - first) else {
+        let faces = group.entries.compactMap { $0.tool?.face }
+        let sentence = runSummary(faces)
+        // From the first step's start to the last step's end, where the steps say when they settled.
+        let starts = group.entries.compactMap(\.createdAt)
+        let ends = starts + faces.compactMap(\.settledAt)
+        guard let first = starts.min(), let last = ends.max(), let duration = runDuration(milliseconds: last - first) else {
             return sentence
         }
         return sentence + " · " + duration
@@ -793,7 +1131,8 @@ private func disclosure<Label: View>(_ id: String, expanded: Binding<Set<String>
     } label: {
         HStack(spacing: 6) {
             label()
-            Image(expanded.wrappedValue.contains(id) ? "lucide-chevron-up" : "lucide-chevron-down")
+            // Closed points right and open points down, as on the Chat board.
+            Image(expanded.wrappedValue.contains(id) ? "lucide-chevron-down" : "lucide-chevron-right")
                 .font(.caption).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
         }
         .frame(minHeight: 44).contentShape(.rect)
@@ -1032,14 +1371,15 @@ private struct HistoryLine: View {
     }
 }
 
-/// Where a Stop from this phone landed: "Stopped by you · 9:41" between two hairlines, as on the Send board.
-private struct StopDivider: View {
-    let date: Date
+/// A centred line between two hairlines, as the boards mark a moment in the chat: "Stopped by you · 9:41",
+/// "Plan mode".
+private struct LineDivider<Words: View>: View {
+    @ViewBuilder let words: () -> Words
 
     var body: some View {
         HStack(spacing: 10) {
             Rectangle().fill(Color("border2")).frame(height: 0.5)
-            Text("Stopped by you · \(date, format: .dateTime.hour().minute())")
+            words()
                 .font(.footnote).foregroundStyle(ZerosColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.center)
@@ -1048,7 +1388,6 @@ private struct StopDivider: View {
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("stopped-by-you")
     }
 }
 

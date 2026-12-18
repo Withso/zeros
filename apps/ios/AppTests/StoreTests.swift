@@ -561,7 +561,7 @@ struct StoreTests {
             ("error_notice", #"{"severity":"warning","message":"Retry later","rawMessage":"omit"}"#, "Retry later"),
             ("error_notice", #"{"severity":"error","message":"Stop","display":"quiet"}"#, ""),
             ("question", #"{"questions":[{"prompt":"Which file?","answer":{"freeText":"omit"}}]}"#, "Which file?"),
-            ("mode_switch", #"{"from":"build","to":"plan","reason":"Review","private":"omit"}"#, "Mode: build → plan\nReview"),
+            ("mode_switch", #"{"from":"build","to":"plan","reason":"Review","private":"omit"}"#, "Switched to Plan mode\nReview"),
             ("subagent", #"{"marker":"end","parentToolId":"p","summary":"omit"}"#, ""),
             ("tool", #"{"title":"Read","toolCallId":"r","private":"omit"}"#, "Read"),
             ("unknown", #"{"rawPayload":"omit"}"#, unsupported),

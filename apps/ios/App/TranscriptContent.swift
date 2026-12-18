@@ -33,6 +33,12 @@ nonisolated struct TranscriptTool: Equatable, Sendable {
     let fullOutput: String
     /// The row as the Mac draws it.
     let face: ToolFace
+    /// A command as typed, for the opened step: "$ pnpm test:ios".
+    var command: TranscriptText?
+    /// What the step printed, without its input.
+    var output = TranscriptText("")
+    /// An edit's changed lines, for the opened step.
+    var diff: ToolDiff?
 }
 
 /// A plan the agent wrote in Plan mode, waiting for approval while `pending`. A plan the workspace set aside (its
@@ -65,6 +71,8 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
     let content: Content
     /// When the row was stored, in milliseconds; nil when unknown.
     var createdAt: Int?
+    /// How long a thought took, in milliseconds: the provider's own figure, else the time until the agent's next step.
+    var duration: Int?
 
     init(id: String, kind: String, payload: String, createdAt: Int? = nil, markdown: (String, String) -> [MarkdownBlock]) {
         self.id = id
@@ -80,6 +88,7 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
             return
         }
         if kind == "thinking" || (kind == "text" && f["role"] == .string("thought")) {
+            duration = f["durationMs"]?.milliseconds
             if f["redacted"] == .bool(true) { content = .thinking(nil) }
             else if let text = f["text"]?.string { content = .thinking(.init(text)) }
             else { content = .unsupported }
@@ -111,11 +120,17 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
             let output = [f["rawOutput"]?.toolText, f["content"]?.toolText].compactMap { $0 }.joined(separator: "\n")
             let detail = TranscriptText([input, output].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
             let preview = TranscriptText(detail.visible, limit: 200).visible.prefix { !$0.isNewline }
+            let fields = f["rawInput"]?.objectValue ?? [:]
+            let kind = f["toolKind"]?.string
+            let command = kind == "execute" ? ToolFace.command(fields["command"] ?? fields["cmd"] ?? fields["script"]) : nil
             content = .tool(.init(callID: callID, mergeKey: f["mergeKey"]?.string,
                                   title: TranscriptText(title, limit: 200).visible,
-                                  kind: f["toolKind"]?.string.map { TranscriptText($0, limit: 40).visible },
+                                  kind: kind.map { TranscriptText($0, limit: 40).visible },
                                   detail: detail, preview: String(preview), fullOutput: output.isEmpty ? detail.full : output,
-                                  face: ToolFace(fields: f)))
+                                  face: ToolFace(fields: f),
+                                  command: command.map { TranscriptText($0, limit: 4 * 1024) },
+                                  output: TranscriptText(output),
+                                  diff: kind == "edit" ? ToolDiff.of(f, input: fields) : nil))
         case "question":
             guard case let .array(questions) = f["questions"] else { content = .unsupported; return }
             let prompts = questions.compactMap { question -> String? in
@@ -128,8 +143,8 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
                   ["warning", "error"].contains(severity) else { content = .unsupported; return }
             content = .notice(.init(message), error: severity == "error")
         case "mode_switch":
-            guard let from = f["from"]?.string, let to = f["to"]?.string else { content = .unsupported; return }
-            content = .mode(String(localized: "Mode: \(TranscriptText(from, limit: 200).visible) → \(TranscriptText(to, limit: 200).visible)"),
+            guard f["from"]?.string != nil, let to = f["to"]?.string else { content = .unsupported; return }
+            content = .mode(Self.switchedTo(mode: TranscriptText(to, limit: 200).visible),
                             f["reason"]?.string.flatMap { $0.isEmpty ? nil : TranscriptText($0) })
         case "subagent":
             content = parent != nil && (f["marker"] == .string("start") || f["marker"] == .string("end")) ? .hidden : .unsupported
@@ -138,6 +153,24 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
     }
 
     var tool: TranscriptTool? { if case .tool(let tool) = content { tool } else { nil } }
+
+    var isThought: Bool { if case .thinking = content { true } else { false } }
+
+    /// A message you wrote, which starts a turn.
+    var isUser: Bool { if case .user = content { true } else { false } }
+
+    /// "Switched to Plan mode", with the mode by the name the composer gives it.
+    nonisolated static func switchedTo(mode: String) -> String {
+        switch mode {
+        case "plan": String(localized: "Switched to Plan mode")
+        case "bypass", "bypassPermissions", "danger", "full-access", "agent":
+            String(localized: "Switched to Full access")
+        case "default", "ask": String(localized: "Switched to Ask")
+        case "acceptEdits", "accept-edits": String(localized: "Switched to Accept edits")
+        case "auto": String(localized: "Switched to Auto")
+        default: String(localized: "Switched to \(mode)")
+        }
+    }
 
     var copyText: String {
         switch content {
@@ -227,6 +260,14 @@ nonisolated struct TranscriptPage: Sendable {
             entries.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt,
                                          markdown: markdown)))
         }
+        // A thought without the provider's own figure lasted until the agent's next step: "Thought for 8s".
+        for index in entries.indices where entries[index].1.isThought && entries[index].1.duration == nil {
+            let thought = entries[index].1
+            guard let start = thought.createdAt,
+                  let next = entries[(index + 1)...].first(where: { $0.1.parent == thought.parent })?.1.createdAt,
+                  next > start else { continue }
+            entries[index].1.duration = next - start
+        }
         struct MergeSlot: Hashable { let parent: String?; let key: String }
         var latest: [MergeSlot: String] = [:]
         for (_, entry) in entries {
@@ -256,6 +297,31 @@ nonisolated struct TranscriptPage: Sendable {
         footers = Self.footers(unfolded)
         parkedPlan = Self.parkedPlan(groups.flatMap(\.entries))
         asksQuestion = Self.asksQuestion(groups.flatMap(\.entries))
+        planModeStarts = Self.planModeStarts(groups)
+    }
+
+    /// The groups a "Plan mode" divider sits above, as on the Chat board: the agent's first step in each turn that
+    /// ended in a plan. Plan mode itself isn't written into the transcript, but only a turn in Plan mode ends in one.
+    private(set) var planModeStarts: Set<String> = []
+
+    nonisolated static func planModeStarts(_ groups: [TranscriptGroup]) -> Set<String> {
+        var starts: Set<String> = []
+        var turnStart: String?
+        var marked = false
+        for group in groups {
+            if group.entries.contains(where: \.isUser) {
+                turnStart = nil
+                marked = false
+                continue
+            }
+            if turnStart == nil { turnStart = group.id }
+            if !marked, group.entries.contains(where: { if case .plan = $0.content { true } else { false } }),
+               let turnStart {
+                starts.insert(turnStart)
+                marked = true
+            }
+        }
+        return starts
     }
 
     /// The chat's newest row is a question from the agent: open the live connection to answer it.
@@ -332,7 +398,7 @@ nonisolated struct TranscriptPage: Sendable {
         for turn in turns {
             guard case .assistant(let text, _) = turn.answer.content else { continue }
             var parts: [String] = []
-            if let start = turn.start, let end = turn.answer.createdAt, let duration = runDuration(milliseconds: end - start) {
+            if let start = turn.start, let end = turn.answer.createdAt, let duration = workedDuration(milliseconds: end - start) {
                 parts.append(String(localized: "Worked for \(duration)"))
             }
             if turn.tools > 0 {

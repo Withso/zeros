@@ -138,6 +138,9 @@ final class ScreenTourTests: XCTestCase {
         for _ in 0..<6 where !(run.isHittable && run.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
         shoot(app, "chat-02-top")
         run.tap()
+        // An edit opens to its diff, as on the board's Steps opened.
+        let edit = app.buttons["tool-run-7"]
+        if edit.waitForExistence(timeout: 5) { edit.tap() }
         shoot(app, "chat-03-steps-opened")
         let lint = app.buttons["tool-run-8"]
         if lint.waitForExistence(timeout: 5) {
@@ -198,6 +201,21 @@ final class ScreenTourTests: XCTestCase {
         if app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20) {
             shoot(app, "chat-16-finished")
         }
+    }
+
+    /// The Chat board's Working frame: the turn's steps unfolded, the live one with the Run stream and its time.
+    @MainActor func testWorking() {
+        let app = launch(["-fixture-working"])
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        let chat = app.buttons["List every MCP server and where it is declared"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        chat.tap()
+        XCTAssertTrue(app.buttons["tool-run-9"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        shoot(app, "chat-20-working")
     }
 
     @MainActor func testNewActivity() {

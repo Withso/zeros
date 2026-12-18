@@ -34,7 +34,8 @@ private func fields(_ json: String) -> [String: CloudJSONValue] {
     let search = ToolFace(fields: fields(#"{"toolKind":"search","title":"grep","rawInput":{"pattern":"PuzzleGlyph("}}"#))
     #expect(search.label == "Search" && search.target == "\"PuzzleGlyph(\"")
     let failed = ToolFace(fields: fields(#"{"toolKind":"execute","title":"pnpm lint","rawInput":{"command":"pnpm lint","description":"Lint"},"status":"failed"}"#))
-    #expect(failed.failed && failed.icon == .failed)
+    // A failed step keeps its own icon; the row says it failed, in red.
+    #expect(failed.failed && failed.icon == .terminal && failed.title == "Lint failed")
     let other = ToolFace(fields: fields(#"{"title":"TodoWrite\nmore"}"#))
     #expect(other.label == "TodoWrite …")
 }

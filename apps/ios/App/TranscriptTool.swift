@@ -7,8 +7,8 @@ nonisolated struct ToolFace: Equatable, Sendable {
     enum Icon: String, Sendable {
         case read = "z-tool-read", edit = "z-tool-edit", terminal = "z-tool-terminal", search = "z-tool-search"
         case list = "lucide-folder", web = "lucide-globe", fetch = "z-tool-fetch", agent = "z-tool-subagent"
-        case mcp = "z-tool-mcp", skill = "lucide-sparkles", mode = "lucide-arrow-left-right", wait = "lucide-hourglass"
-        case thinking = "z-tool-thinking", image = "lucide-image", other = "lucide-wrench", failed = "lucide-circle-x"
+        case mcp = "z-tool-mcp", skill = "lucide-sparkles", mode = "lucide-shield", wait = "lucide-hourglass"
+        case thinking = "z-tool-thinking", image = "lucide-image", other = "lucide-wrench"
     }
 
     /// What a folded run counts the row as: "Explored 4 files, ran 2 commands".
@@ -26,13 +26,21 @@ nonisolated struct ToolFace: Equatable, Sendable {
     let trailing: String?
     let added: Int?
     let removed: Int?
+    /// The step failed: its row says "<label> failed" in red, with the exit code when the command gave one.
     let failed: Bool
     let activity: Activity
+    /// Pending or in progress. Only a live turn draws it running: an interrupted turn leaves rows that never settle.
+    var running = false
+    /// When the call started and when it first settled, in milliseconds since 1970, where the row says.
+    var startedAt: Int?
+    var settledAt: Int?
+    /// The exit code the command reported, if any.
+    var exitCode: Int?
 
     init(icon: Icon, label: String, target: String? = nil, targetIsFile: Bool = false, path: String? = nil,
          targetIsCode: Bool = false, trailing: String? = nil, added: Int? = nil, removed: Int? = nil,
          failed: Bool = false, activity: Activity = .other) {
-        self.icon = failed ? .failed : icon
+        self.icon = icon
         self.label = label
         self.target = target.flatMap { $0.isEmpty ? nil : $0 }
         self.targetIsFile = targetIsFile
@@ -127,6 +135,34 @@ nonisolated struct ToolFace: Equatable, Sendable {
         default:
             self.init(icon: .other, label: described ?? String(localized: "Tool"), failed: failed)
         }
+        running = ["pending", "in_progress"].contains(f["status"]?.text ?? "")
+        startedAt = f["createdAt"]?.milliseconds
+        settledAt = f["settledAt"]?.milliseconds
+        exitCode = Self.exitCode(f["rawOutput"])
+    }
+
+    /// What the row says: "Lint failed" for a step that failed, as on the Chat board.
+    var title: String { failed ? String(localized: "\(label) failed") : label }
+
+    /// How long a finished command or agent took: "48s", "1m 02s". Other steps show what they found instead.
+    var duration: String? {
+        guard !running, !failed, icon == .terminal || icon == .agent, let startedAt, let settledAt else { return nil }
+        return runDuration(milliseconds: settledAt - startedAt)
+    }
+
+    /// The row's result on the right: "exit 1" for a command that failed, else its count or how long it took.
+    var result: String? {
+        if failed { return exitCode.flatMap { $0 == 0 ? nil : "exit \($0)" } }
+        return trailing ?? duration
+    }
+
+    /// The exit code in a command's output: at its top, or inside the `value`, `success` or `result.value` envelope a
+    /// provider wraps it in, as the Mac reads it.
+    static func exitCode(_ output: CloudJSONValue?) -> Int? {
+        guard let outer = output?.objectValue else { return nil }
+        let inner = [outer, outer["value"]?.objectValue, outer["success"]?.objectValue,
+                     outer["result"]?.objectValue?["value"]?.objectValue]
+        return inner.lazy.compactMap { $0?["exitCode"]?.integer }.first
     }
 
     static func placeholder(_ title: String) -> Bool {
@@ -237,15 +273,43 @@ nonisolated func runSummary(_ faces: [ToolFace]) -> String {
     return sentence.prefix(1).uppercased() + sentence.dropFirst()
 }
 
-/// How long a run took, shown after its summary: "12s", "1m 40s". Nothing under a second.
+/// How long a step or a run took, as on the Chat board: "12s", "1m 02s", "1h 05m". Nothing under a second.
 nonisolated func runDuration(milliseconds: Int) -> String? {
     let seconds = milliseconds / 1000
     guard seconds > 0 else { return nil }
-    return seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
+    if seconds < 60 { return "\(seconds)s" }
+    if seconds < 3600 { return "\(seconds / 60)m " + String(format: "%02ds", seconds % 60) }
+    return "\(seconds / 3600)h " + String(format: "%02dm", seconds / 60 % 60)
+}
+
+/// How long a whole turn worked, for its footer: "12s", "6m", "1h 5m", as on the Chat board.
+nonisolated func workedDuration(milliseconds: Int) -> String? {
+    let seconds = milliseconds / 1000
+    guard seconds > 0 else { return nil }
+    if seconds < 60 { return "\(seconds)s" }
+    if seconds < 3600 { return "\(seconds / 60)m" }
+    let minutes = seconds / 60 % 60
+    return minutes == 0 ? "\(seconds / 3600)h" : "\(seconds / 3600)h \(minutes)m"
 }
 
 extension CloudJSONValue {
     nonisolated var text: String? { if case .string(let text) = self { text } else { nil } }
+    /// A whole number, written as an integer or as a number with no fraction.
+    nonisolated var integer: Int? {
+        switch self {
+        case .integer(let value): return Int(exactly: value)
+        case .number(let value): return value.rounded() == value ? Int(exactly: value) : nil
+        default: return nil
+        }
+    }
+    /// A time in milliseconds since 1970, as the transcript stores it.
+    nonisolated var milliseconds: Int? {
+        switch self {
+        case .integer(let value): return Int(exactly: value)
+        case .number(let value): return value.isFinite ? Int(value.rounded(.down)) : nil
+        default: return nil
+        }
+    }
     nonisolated var objectValue: [String: CloudJSONValue]? { if case .object(let object) = self { object } else { nil } }
     /// Text from content blocks, `[{type: "text", text}]` or `[{type: "content", content: {type: "text", text}}]`.
     nonisolated var blockText: String? {
