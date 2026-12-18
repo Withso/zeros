@@ -188,7 +188,6 @@ Wait for the event of kind `done`, then:
 {"id":6,"op":"read","operation":"messages.window","destination":{"workspace":"<workspaceId>"},"params":{"chatId":"<chatId>"}}
 {"id":7,"op":"disconnect"}
 {"id":8,"op":"reconnect"}
-{"op":"quit"}
 ```
 
 - A question takes `"text":"…"` in place of `"decision"`. An `AGENT_CANCEL` operation stops a turn.
@@ -208,9 +207,9 @@ To review the tracked checkout, use these commands in the connected session befo
 {"op":"read","operation":"git.status","destination":{"workspace":"<workspaceId>"}}
 ```
 
-File reads and writes require a single tracked UTF-8 file of at most 96 KiB. A stale digest refuses the save. Stage and unstage take explicit paths and require Edit. Status covers tracked files. A local commit requires the separate `commit-local` grant, a configured host repository author and the `expectedIndexFingerprint` from the reviewed status. The host stays offline.
+File reads and writes require a single tracked UTF-8 file of at most 96 KiB. A stale digest refuses the save. Stage and unstage take explicit paths and require Edit. Status covers tracked files. A local commit requires the separate `commit-local` grant, a configured host repository author and the reviewed status. Copy `git.status`’s `indexFingerprint` into the commit request’s `expectedIndexFingerprint`. The host stays offline.
 
-After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
+To close this session, send `{"op":"quit"}`. After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
 
 To prove refusal without Edit:
 

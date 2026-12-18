@@ -23,14 +23,15 @@ export function textAt(fd: number) {
   return { digest: digest(buffer), text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer) };
 }
 
-export function regularPath(root: string, relative: string): boolean {
+export function regularPath(root: string, relative: string, allowMissing = false): boolean {
   if (!checkoutPath.safeParse(relative).success) return false;
   let current = root;
   const parts = relative.split("/");
   for (const [i, part] of parts.entries()) {
     current = path.join(current, part);
     const stat = lstatSync(current, { throwIfNoEntry: false });
-    if (!stat || (i === parts.length - 1 ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) return false;
+    if (!stat) return allowMissing;
+    if (i === parts.length - 1 ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()) return false;
   }
   return realpathSync(current) === current;
 }
@@ -43,6 +44,28 @@ export async function trackedFiles(root: string, paths: string[] = []) {
     if (match && !match[1]!.includes("\uFFFD") && checkoutPath.safeParse(match[1]).success) entries.push(match[1]!);
   }
   return entries;
+}
+
+/** A staged deletion has left the index. Require an exact regular file
+ * from HEAD in that case. In particular a directory must never expand to
+ * its descendants when unstaging an explicit path. */
+export async function stageArguments(root: string, paths: string[], stage: boolean) {
+  const tracked = new Set(await trackedFiles(root, paths));
+  const specs = paths.map(file => `:(literal)${file}`);
+  if (stage) return paths.every(file => tracked.has(file)) ? ["add", "-u", "--", ...specs] : null;
+
+  const head = (await runGitRead(root, ["rev-parse", "--verify", "HEAD"], options)).stdout.trim();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return null;
+  const { stdout } = await runGitRead(root, ["ls-tree", "-z", head, "--", ...specs], options);
+  for (const row of stdout.split("\0").filter(Boolean)) {
+    const match = /^100(?:644|755) blob [0-9a-f]+\t(.+)$/s.exec(row);
+    if (!match || !paths.includes(match[1]!)) return null;
+    tracked.add(match[1]!);
+  }
+  if (!paths.every(file => tracked.has(file))) return null;
+  const { stdout: index } = await runGitRead(root, ["ls-files", "-z", "--", ...specs], options);
+  if (index.split("\0").some(file => file && !paths.includes(file))) return null;
+  return ["restore", "--staged", "--source=" + head, "--", ...specs];
 }
 
 export async function readCheckout(
@@ -70,13 +93,15 @@ export async function readCheckout(
     }
     case "git.hasChanges":
     case "git.status": {
+      const fingerprint = request.operation === "git.status" ? await gitIndexFingerprint(root) : null;
       const changes = await read("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=all");
       if (request.operation === "git.hasChanges") return { changed: changes !== "" };
       const rows = changes.split("\0").filter(Boolean);
       const files = rows.slice(0, MAX_ENTRIES).map(row => ({
         path: row.slice(3), index: row[0], worktree: row[1],
       }));
-      return { indexFingerprint: await gitIndexFingerprint(root), files, truncated: files.length < rows.length };
+      if (!fingerprint || fingerprint !== await gitIndexFingerprint(root)) throw new Error("Changed index");
+      return { indexFingerprint: fingerprint, files, truncated: files.length < rows.length };
     }
     case "git.log": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "./checkout-contract";
-import { readCheckout, regularPath, textAt, trackedFiles } from "./checkout";
+import { readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
 import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { runGit, runGitRead } from "../git/git-exec";
@@ -338,12 +338,12 @@ export class RealHostEnginePort implements HostEnginePort {
           return await commit({ workspaceId: nativeWorkspaceId, ...request.params }, beforeSpawn);
         }
         const { paths } = request.params;
-        const tracked = new Set(await trackedFiles(proof.path, paths));
-        if (!paths.every(file => tracked.has(file) && regularPath(proof.path, file))) return null;
-        const args = request.operation === "git.stage" ? ["add"] : ["restore", "--staged", "--source=HEAD"];
-        await runGit(proof.path, [...args, "--", ...paths.map(file => `:(literal)${file}`)], {
+        const args = await stageArguments(proof.path, paths, request.operation === "git.stage");
+        const eligible = () => paths.every(file => regularPath(proof.path, file, true));
+        if (!args || !eligible()) return null;
+        await runGit(proof.path, args, {
           beforeSpawn: () => {
-            if (!paths.every(file => regularPath(proof.path, file))) throw new HostEnginePortError("Files changed.");
+            if (!eligible()) throw new HostEnginePortError("Files changed.");
             beforeSpawn();
           },
           timeoutMs: 15_000,

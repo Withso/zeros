@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { fenceWorkspaceDesignDirectoryIfPresent } from "../../git/design-mode";
+import { gitIndexFingerprint } from "../../git/index-fingerprint";
 import { getWorkspaceById } from "../../git/state";
 import { RealHostEnginePort } from "../engine-port";
 import { HostRepositories } from "../repositories";
@@ -12,6 +13,7 @@ import { openHostProfile } from "../start";
 import { createPrivateWindowsProfile } from "../windows-profile";
 
 vi.mock("../../git/design-mode", { spy: true });
+vi.mock("../../git/index-fingerprint", { spy: true });
 
 it("revalidates a private host checkout through creation, a fixture edit and diff", async () => {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), "hw-"));
@@ -71,6 +73,18 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
   expect(await port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "git.status", params: {} }))
     .toMatchObject({ files: [{ path: "README.md", index: " ", worktree: "M" }] });
 
+  const status = () => port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "git.status", params: {} });
+  vi.mocked(gitIndexFingerprint).mockResolvedValueOnce("a".repeat(64));
+  await expect(status()).rejects.toThrow("Changed index");
+  unlinkSync(filename);
+  const paths = ["README.md"];
+  expect(await port.changeCheckout(nativeWorkspaceId, repositoryId, { operation: "git.stage", params: { paths } }, authorize))
+    .toEqual({ paths });
+  expect(await status()).toMatchObject({ files: [{ path: paths[0], index: "D", worktree: " " }] });
+  expect(await port.changeCheckout(nativeWorkspaceId, repositoryId, { operation: "git.unstage", params: { paths } }, authorize))
+    .toEqual({ paths });
+  expect(await status()).toMatchObject({ files: [{ path: paths[0], index: " ", worktree: "D" }] });
+  writeFileSync(filename, file.text);
   const outside = join(folder, "outside");
   writeFileSync(outside, file.text);
   for (const link of (process.platform === "win32" ? [linkSync] : [linkSync, symlinkSync])) {
