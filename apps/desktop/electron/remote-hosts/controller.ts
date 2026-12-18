@@ -1,3 +1,4 @@
+import { checkoutReadResults, checkoutWriteResults } from "../../src/engine/host/checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -343,6 +344,7 @@ export type RemoteHostSnapshot = z.infer<typeof SnapshotResultSchema>;
 
 /** The results of the operations this controller sends, as the host's adapter returns them. */
 const OPERATION_RESULTS = {
+  ...checkoutWriteResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
@@ -353,6 +355,7 @@ const isOperationName = (name: string): name is RemoteOperationName => Object.ha
 
 /** The results of the reads this controller sends. */
 const READ_RESULTS = {
+  ...checkoutReadResults,
   "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
   "workspace.get": WorkspaceRowSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
@@ -1456,7 +1459,7 @@ export function remoteLocalRefusal(input: {
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return "repository-not-granted";
   if (!allowed.includes(capability)) return "capability-not-granted";
-  if (capability === "run-agent" && !allowed.includes("read")) return "capability-not-granted";
+  if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
 }
 
@@ -1475,6 +1478,15 @@ function paramsAdmitted(operation: string, params: unknown): boolean {
 function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown): boolean {
   const asked = params as { chatId?: unknown; chat?: { chatId?: unknown } };
   switch (operation) {
+    case "checkout.read":
+    case "checkout.write": {
+      const file = result as { path: string; digest: string; text?: string };
+      const wanted = params as { path: string; text?: string };
+      return file.path === wanted.path && file.digest === sha256(file.text ?? wanted.text!);
+    }
+    case "git.stage":
+    case "git.unstage":
+      return isDeepStrictEqual((result as { paths: string[] }).paths, (params as { paths: string[] }).paths);
     case "workspace.get":
       return destination?.kind === "workspace" && (result as { workspaceId: string }).workspaceId === destination.workspaceId;
     case "messages.window":

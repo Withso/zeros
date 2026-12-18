@@ -1,0 +1,124 @@
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { runGitRead } from "../git/git-exec";
+import { gitIndexFingerprint } from "../git/index-fingerprint";
+import { checkoutPath, MAX_ENTRIES, MAX_TEXT_BYTES, type CheckoutRead } from "./checkout-contract";
+
+const options = { timeoutMs: 10_000, maxBufferBytes: 4 * 1024 * 1024 };
+const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+export function textAt(fd: number) {
+  const before = fstatSync(fd, { bigint: true });
+  if (!before.isFile() || before.nlink !== 1n || before.size > MAX_TEXT_BYTES) throw new Error("Unavailable file");
+  const buffer = Buffer.alloc(Number(before.size));
+  for (let offset = 0; offset < buffer.length;) {
+    const count = readSync(fd, buffer, offset, buffer.length - offset, offset);
+    if (!count) throw new Error("Short read");
+    offset += count;
+  }
+  const after = fstatSync(fd, { bigint: true });
+  if (before.size !== after.size || before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs || buffer.includes(0))
+    throw new Error("Unavailable file");
+  return { digest: digest(buffer), text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer) };
+}
+
+export function regularPath(root: string, relative: string, allowMissing = false): boolean {
+  if (!checkoutPath.safeParse(relative).success) return false;
+  let current = root;
+  const parts = relative.split("/");
+  for (const [i, part] of parts.entries()) {
+    current = path.join(current, part);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return allowMissing;
+    if (i === parts.length - 1 ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()) return false;
+  }
+  return realpathSync(current) === current;
+}
+
+export async function trackedFiles(root: string, paths: string[] = []) {
+  const { stdout } = await runGitRead(root, ["ls-files", "--stage", "-z", "--", ...paths.map(p => `:(literal)${p}`)], options);
+  const entries: string[] = [];
+  for (const record of stdout.split("\0")) {
+    const match = /^100(?:644|755) [0-9a-f]+ 0\t(.+)$/s.exec(record);
+    if (match && !match[1]!.includes("\uFFFD") && checkoutPath.safeParse(match[1]).success) entries.push(match[1]!);
+  }
+  return entries;
+}
+
+/** A staged deletion has left the index. Require an exact regular file
+ * from HEAD in that case. In particular a directory must never expand to
+ * its descendants when unstaging an explicit path. */
+export async function stageArguments(root: string, paths: string[], stage: boolean) {
+  const tracked = new Set(await trackedFiles(root, paths));
+  const specs = paths.map(file => `:(literal)${file}`);
+  if (stage) return paths.every(file => tracked.has(file)) ? ["add", "-u", "--", ...specs] : null;
+
+  const head = (await runGitRead(root, ["rev-parse", "--verify", "HEAD"], options)).stdout.trim();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return null;
+  const { stdout } = await runGitRead(root, ["ls-tree", "-z", head, "--", ...specs], options);
+  for (const row of stdout.split("\0").filter(Boolean)) {
+    const match = /^100(?:644|755) blob [0-9a-f]+\t(.+)$/s.exec(row);
+    if (!match || !paths.includes(match[1]!)) return null;
+    tracked.add(match[1]!);
+  }
+  if (!paths.every(file => tracked.has(file))) return null;
+  const { stdout: index } = await runGitRead(root, ["ls-files", "-z", "--", ...specs], options);
+  if (index.split("\0").some(file => file && !paths.includes(file))) return null;
+  return ["restore", "--staged", "--source=" + head, "--", ...specs];
+}
+
+export async function readCheckout(
+  root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
+) {
+  const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
+  switch (request.operation) {
+    case "checkout.list": {
+      const { offset = 0, limit = MAX_ENTRIES } = request.params;
+      const files = await trackedFiles(root);
+      return { paths: files.slice(offset, offset + limit), truncated: files.length > offset + limit };
+    }
+    case "checkout.read": {
+      const relative = request.params.path;
+      if (!(await trackedFiles(root, [relative])).includes(relative) || !current() || !regularPath(root, relative))
+        throw new Error("Unavailable file");
+      const full = path.join(root, relative);
+      const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        if (!opened(fd, full)) throw new Error("Unavailable file");
+        const file = textAt(fd);
+        if (!opened(fd, full) || !current()) throw new Error("Changed file");
+        return { path: relative, ...file };
+      } finally { closeSync(fd); }
+    }
+    case "git.hasChanges":
+    case "git.status": {
+      const fingerprint = request.operation === "git.status" ? await gitIndexFingerprint(root) : null;
+      const changes = await read("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=all");
+      if (request.operation === "git.hasChanges") return { changed: changes !== "" };
+      const rows = changes.split("\0").filter(Boolean);
+      const files = rows.slice(0, MAX_ENTRIES).map(row => ({
+        path: row.slice(3), index: row[0], worktree: row[1],
+      }));
+      if (!fingerprint || fingerprint !== await gitIndexFingerprint(root)) throw new Error("Changed index");
+      return { indexFingerprint: fingerprint, files, truncated: files.length < rows.length };
+    }
+    case "git.log": {
+      const { offset = 0, limit = MAX_ENTRIES } = request.params;
+      const raw = await read("log", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%s",
+        "--max-count=" + (limit + 1), "--skip=" + offset, "HEAD", "--");
+      const fields = raw.split("\0");
+      const commits = [];
+      for (let i = 0; i + 1 < fields.length && i < 2 * limit; i += 2)
+        commits.push({ sha: fields[i], subject: fields[i + 1]!.slice(0, 1024) });
+      return { commits, truncated: fields.length > 2 * limit + 1 };
+    }
+    case "git.tagList":
+    case "git.branches": {
+      const refs = await read("for-each-ref", "--count=" + (MAX_ENTRIES + 1), "--sort=refname", "--format=%(refname:strip=2)",
+        request.operation === "git.tagList" ? "refs/tags/" : "refs/heads/");
+      const names = refs.split("\n").filter(Boolean);
+      return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
+    }
+  }
+}

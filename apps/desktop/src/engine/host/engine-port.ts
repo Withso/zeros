@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
-import { runGitRead } from "../git/git-exec";
+import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "./checkout-contract";
+import { readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
+import { commit } from "../git/ops";
+import { withWorkspaceGitMutation } from "../git/mutation-lock";
+import { runGit, runGitRead } from "../git/git-exec";
 import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
@@ -297,6 +301,62 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.stillOwned(proof) ? read : null;
   }
 
+  async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead) {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    if (!proof) return null;
+    const index = worktreeIndexIdentity(proof);
+    const current = () => !!index && this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index;
+    if (!current()) return null;
+    const result = await readCheckout(proof.path, request, current, (fd, full) => this.openedAt(fd, full));
+    return this.stillOwned(proof) && current() ? result : null;
+  }
+
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean) {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    if (!proof) return null;
+    return withWorkspaceGitMutation(proof.path, async () => {
+      if (!this.stillOwned(proof) || !authorize()) return null;
+      if (request.operation === "checkout.write") {
+        const { path: name, expectedDigest, text } = request.params;
+        const outcome = await this.containedWrite(nativeWorkspaceId, repositoryId, name, text,
+          () => this.stillOwned(proof), authorize, expectedDigest);
+        if (outcome === "uncertain") throw new CheckoutUncertain();
+        if (outcome !== "written") return null;
+        return { path: name, digest: createHash("sha256").update(text).digest("hex") };
+      }
+
+      const index = worktreeIndexIdentity(proof);
+      if (!index) return null;
+      let dispatched = false;
+      const beforeSpawn = () => {
+        if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !authorize())
+          throw new HostEnginePortError("Checkout or access changed.");
+        dispatched = true;
+      };
+      try {
+        if (request.operation === "git.commit") {
+          return await commit({ workspaceId: nativeWorkspaceId, ...request.params }, beforeSpawn);
+        }
+        const { paths } = request.params;
+        const args = await stageArguments(proof.path, paths, request.operation === "git.stage");
+        const eligible = () => paths.every(file => regularPath(proof.path, file, true));
+        if (!args || !eligible()) return null;
+        await runGit(proof.path, args, {
+          beforeSpawn: () => {
+            if (!eligible()) throw new HostEnginePortError("Files changed.");
+            beforeSpawn();
+          },
+          timeoutMs: 15_000,
+        });
+        return { paths };
+      } catch (error) {
+        // Even a failed reply after update-ref may represent a published commit.
+        if (dispatched) throw new CheckoutUncertain();
+        throw error;
+      }
+    });
+  }
+
   private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView> {
     const base = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
     const { stdout: numstat } = await runGitRead(checkout, [...base, "--numstat", "-z", "HEAD", "--"], { maxBufferBytes: 4 * 1024 * 1024 });
@@ -389,7 +449,7 @@ export class RealHostEnginePort implements HostEnginePort {
    */
   private async containedWrite(
     nativeWorkspaceId: string, repositoryId: string, relative: string, content: string,
-    verify: () => boolean, authorize: () => boolean,
+    verify: () => boolean, authorize: () => boolean, expectedDigest?: string,
   ): Promise<HostFixtureWriteOutcome> {
     if (!containedRelativePath(relative)) return "refused";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
@@ -398,8 +458,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const index = worktreeIndexIdentity(proof);
     if (!index) return "refused";
     try {
-      const { stdout } = await runGitRead(root, ["-c", "core.quotePath=false", "ls-files", "-z", "--error-unmatch", "--", `:(literal)${relative}`]);
-      if (stdout !== `${relative}\0`) return "refused";
+      if (!(await trackedFiles(root, [relative])).includes(relative)) return "refused";
     } catch {
       return "refused";
     }
@@ -407,7 +466,8 @@ export class RealHostEnginePort implements HostEnginePort {
     const full = path.join(root, relative);
     let fd: number;
     try {
-      fd = openSync(full, fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+      if (!regularPath(root, relative)) return "refused";
+      fd = openSync(full, (expectedDigest ? fsConstants.O_RDWR : fsConstants.O_WRONLY) | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     } catch {
       return "refused";
     }
@@ -416,6 +476,7 @@ export class RealHostEnginePort implements HostEnginePort {
       if (!verify() || !this.stillOwned(proof)) return "refused";
       // The final checks: none runs Git, and the grant and clock are read last.
       if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !this.openedAt(fd, full)) return "refused";
+      if (expectedDigest && textAt(fd).digest !== expectedDigest) return "refused";
       if (!authorize()) return "refused";
       const bytes = Buffer.from(content, "utf8");
       try {
@@ -465,7 +526,7 @@ function sameCheckout(proof: CheckoutProof, again: CheckoutProof | null): boolea
 function worktreeIndexIdentity(proof: CheckoutProof): string | null {
   try {
     const stat = lstatSync(path.join(proof.admin, "index"), { bigint: true });
-    if (!stat.isFile()) return null;
+    if (!stat.isFile() || stat.nlink !== 1n) return null;
     return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
   } catch {
     return null;

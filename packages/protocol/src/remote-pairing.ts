@@ -43,7 +43,7 @@ const implemented = (value: number) => REMOTE_DEVICE_KEY_VERSIONS.includes(value
  * is per repository, not per workspace or per controller.
  */
 export const REMOTE_READ_SCOPE_NOTICE =
-  'Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.';
+  'Read access includes all existing and future remote workspaces, tracked files, Git history, conversations and diffs in this repository, including those created by other paired devices.';
 /** An introduction larger than this is not answered. Hosts enforce it from the frame header, before buffering the body. */
 export const MAX_REMOTE_INTRODUCTION_BYTES = 1024;
 /** How long a connection may take to send its introduction. */

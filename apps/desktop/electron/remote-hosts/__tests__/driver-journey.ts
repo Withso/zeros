@@ -126,7 +126,7 @@ export async function initAndPair(input: DriverJourneyInput, extra: Partial<Driv
   expect(paired.host.grant.repositories).toEqual({ web: ["read", "create-workspace", "run-agent", "edit"] });
   // Beside the capabilities, what Read covers.
   expect(paired.readScope).toBe(
-    "Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.",
+    "Read access includes all existing and future remote workspaces, tracked files, Git history, conversations and diffs in this repository, including those created by other paired devices.",
   );
   const hostId = paired.host.hostId;
   expect(hostId).toBe(input.host.identity.hostId);

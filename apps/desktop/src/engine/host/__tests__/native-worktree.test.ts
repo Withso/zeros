@@ -1,16 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, readFileSync, unlinkSync, symlinkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { fenceWorkspaceDesignDirectoryIfPresent } from "../../git/design-mode";
+import { gitIndexFingerprint } from "../../git/index-fingerprint";
+import { getWorkspaceById } from "../../git/state";
 import { RealHostEnginePort } from "../engine-port";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 import { createPrivateWindowsProfile } from "../windows-profile";
 
 vi.mock("../../git/design-mode", { spy: true });
+vi.mock("../../git/index-fingerprint", { spy: true });
 
 it("revalidates a private host checkout through creation, a fixture edit and diff", async () => {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), "hw-"));
@@ -52,4 +55,48 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
   expect(await port.diff(nativeWorkspaceId, repositoryId, { maxFiles: 5, maxBytes: 8192 })).toMatchObject({
     files: [{ path: "README.md" }],
   });
+  const filename = join(getWorkspaceById(nativeWorkspaceId)!.path, "README.md");
+  const read = () => port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "checkout.read", params: { path: "README.md" } });
+  const file = await read();
+  if (!file || !("digest" in file)) throw new Error("missing file");
+  const write = (allowed: () => boolean) => port.changeCheckout(nativeWorkspaceId, repositoryId, {
+    operation: "checkout.write", params: { path: "README.md", text: "new", expectedDigest: file.digest },
+  }, allowed);
+  let checks = 0;
+  expect(await write(() => ++checks === 1)).toBeNull();
+  expect(readFileSync(filename, "utf8")).toBe(file.text);
+  checks = 0;
+  await expect(port.changeCheckout(nativeWorkspaceId, repositoryId, {
+    operation: "git.stage", params: { paths: ["README.md"] },
+  }, () => ++checks === 1)).rejects.toThrow();
+  expect(checks).toBe(2);
+  expect(await port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "git.status", params: {} }))
+    .toMatchObject({ files: [{ path: "README.md", index: " ", worktree: "M" }] });
+
+  const status = () => port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "git.status", params: {} });
+  vi.mocked(gitIndexFingerprint).mockResolvedValueOnce("a".repeat(64));
+  await expect(status()).rejects.toThrow("Changed index");
+  unlinkSync(filename);
+  const paths = ["README.md"];
+  expect(await port.changeCheckout(nativeWorkspaceId, repositoryId, { operation: "git.stage", params: { paths } }, authorize))
+    .toEqual({ paths });
+  expect(await status()).toMatchObject({ files: [{ path: paths[0], index: "D", worktree: " " }] });
+  expect(await port.changeCheckout(nativeWorkspaceId, repositoryId, { operation: "git.unstage", params: { paths } }, authorize))
+    .toEqual({ paths });
+  expect(await status()).toMatchObject({ files: [{ path: paths[0], index: " ", worktree: "D" }] });
+  writeFileSync(filename, file.text);
+  const outside = join(folder, "outside");
+  writeFileSync(outside, file.text);
+  for (const link of (process.platform === "win32" ? [linkSync] : [linkSync, symlinkSync])) {
+    unlinkSync(filename);
+    link(outside, filename);
+    await expect(read()).rejects.toThrow("Unavailable file");
+    expect(await write(authorize)).toBeNull();
+    expect(readFileSync(outside, "utf8")).toBe(file.text);
+  }
+  unlinkSync(filename);
+  for (const bytes of [Buffer.from([0xff]), Buffer.from([0]), Buffer.alloc(96 * 1024 + 1, 65)]) {
+    writeFileSync(filename, bytes);
+    await expect(read()).rejects.toThrow();
+  }
 }, 60_000);

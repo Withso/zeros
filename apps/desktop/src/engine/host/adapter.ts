@@ -23,6 +23,10 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import {
+  checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CheckoutUncertain,
+  type CheckoutRead, type CheckoutWrite,
+} from "./checkout-contract";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
 import {
@@ -67,6 +71,8 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
+  readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
+  changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean): Promise<unknown>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
@@ -454,7 +460,7 @@ export class HostAdapter {
         result: await this.execute(request.operationId, request.operation, checked.data, target, session, workspaceId, capability) as RemoteOperationOutcome["result"],
       };
     } catch (error) {
-      if (error instanceof OutcomeUnknown) {
+      if (error instanceof OutcomeUnknown || error instanceof CheckoutUncertain) {
         await this.deps.ledger.settle(request.operationId, "unknown", this.now());
         return refuse("outcome-unknown");
       }
@@ -516,10 +522,11 @@ export class HostAdapter {
     const { principal, operation, destination, params } = parsed.data;
     if (!samePrincipal(principal, session)) return refuse("identity-changed");
     if (!isRead(operation)) return refuse(remoteOperationCapability(operation) ? "not-available" : "unknown-operation");
-    if (!HOST_READ_PARAMS[operation].safeParse(params ?? {}).success) return refuse("invalid-params");
+    const checked = HOST_READ_PARAMS[operation].safeParse(params === undefined ? {} : params);
+    if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
     try {
-      return await this.readChecked(session, operation, destination, params ?? {});
+      return await this.readChecked(session, operation, destination, checked.data);
     } catch {
       return hostFailed();
     }
@@ -1052,6 +1059,15 @@ export class HostAdapter {
       if (!after.ok) return refuse(after.reason);
       return view ? { ok: true, result: workspaceResult(binding.workspaceId, view, binding.repositoryId) } : refuse("unknown-workspace");
     }
+    if (Object.hasOwn(checkoutReads, operation)) {
+      if (!this.deps.port.readCheckout) return refuse("not-available");
+      const request = { operation, params } as CheckoutRead;
+      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request);
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      const result = checkoutReadResults[request.operation].safeParse(value);
+      return result.success ? { ok: true, result: result.data } : hostFailed();
+    }
     if (operation === "git.diff") {
       const diff = await this.deps.port.diff(binding.nativeWorkspaceId, binding.repositoryId, HOST_DIFF_LIMITS);
       const after = this.recheck(session, "read", target, binding.workspaceId);
@@ -1188,6 +1204,17 @@ export class HostAdapter {
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
 
+    if (Object.hasOwn(checkoutWrites, operation)) {
+      const request = { operation, params } as CheckoutWrite;
+      this.assertAccess(session, "read", target, workspaceId);
+      const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
+        this.finalCheck(session, "read", target, workspaceId).ok;
+      const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize);
+      if (result == null) throw new HostFailure("host-operation-failed");
+      const verified = checkoutWriteResults[request.operation].safeParse(result);
+      if (!verified.success) throw new CheckoutUncertain();
+      return verified.data;
+    }
     if (operation === "chats.upsert") {
       const { chat } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.upsert"]>;
       // Before and after the write: a snapshot collecting across it collects again.
