@@ -643,6 +643,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   folder,
   snapshot,
   loading,
+  error,
   refresh,
   active,
   allowPassiveSelection,

@@ -150,7 +150,9 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     if (rest !== undefined) clearTimeout(rest);
     rest = undefined;
     if (!drag && state.camera && size.width && size.height) {
-      const items = scene.demand(state.camera, size, state.selection, ratio, !!readSheet);
+      const priority = opening && !state.selection.length && scene.frames.length
+        ? [scene.frames[0]!.file] : state.selection;
+      const items = scene.demand(state.camera, size, priority, ratio, !!readSheet);
       pictures.demand(items, generation, {
         opening, nearby: readSheet ? scene.nearby(state.camera, size, items) : [],
       });

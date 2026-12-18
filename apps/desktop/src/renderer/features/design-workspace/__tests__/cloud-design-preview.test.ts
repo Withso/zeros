@@ -249,3 +249,17 @@ it("aborts cold work on document hide and only resumes when the window is visibl
   act(() => { document.dispatchEvent(new Event("visibilitychange")); });
   expect(vm.catalog).toHaveBeenCalledTimes(2);
 });
+
+it("paints the opening frame that anchors a dense page before its neighbours", () => {
+  const canvas = document.createElement("canvas");
+  Object.defineProperties(canvas, {
+    clientWidth: { value: 772 }, clientHeight: { value: 874 }, getContext: { value: () => null },
+  });
+  const scene = new DesignScene(Array.from({length: 1000}, (_, n) => ({
+    file: String(n), title: String(n), x: n % 32 * 1540, y: Math.floor(n / 32) * 1420, z: n, width: 1440, height: 1320,
+  })));
+  const read = vi.fn().mockImplementation(() => new Promise(() => {}));
+  const driver = attachDesignScene(canvas, scene, { selection: [], tool: "select" }, read, vi.fn(), vi.fn());
+  try { expect(read.mock.calls[0]![0].file).toBe("0"); }
+  finally { driver.dispose(); }
+});

@@ -80,7 +80,7 @@ export class DesignScenePictures {
     this.deferred = undefined;
     // Read the overview concurrently with opening detail. An early Fit All
     // must see its revision hints before dispatching the first cold batch.
-    if (this.encoded?.loading && items.some(item => item.edge <= 64)) {
+    if (this.encoded?.loading && (view?.opening || items.some(item => item.edge <= 64))) {
       this.pause();
       const token = this.deferred = {};
       void this.encoded.ready?.then(() => {
