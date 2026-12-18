@@ -23,6 +23,8 @@ async function start({ folder, token, roomId, roomKey }: Setup) {
   });
   git("init", "-b", "main");
   writeFileSync(join(repo, "README.md"), "fixture\n");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "test@example.invalid");
   git("add", "README.md");
   git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture");
   const link = new RelayChildLink(process);
@@ -52,7 +54,7 @@ async function start({ folder, token, roomId, roomKey }: Setup) {
         const offer = ingress.authority.review();
         if (offer?.state === "connected" && offer.confirmed && offer.controllerKey === msg.controllerKey && msg.code) {
           ingress.authority.approve(offer.pairingId, msg.code, {
-            repositories: { web: ["read", "run-agent", "edit", "create-workspace"] },
+            repositories: { web: ["read", "run-agent", "edit", "commit-local", "create-workspace"] },
           });
           return;
         }

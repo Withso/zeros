@@ -105,7 +105,39 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     { decision: "allow" })).ok).toBe(true);
   await expect.poll(() => events.map(e => e.kind), { timeout: 8000 }).toContain("done");
   expect(await resumed.read("git.diff", dest)).toMatchObject({ ok: true, result: { files: [{ path: "README.md" }] } });
+  expect(await resumed.read("checkout.list", dest)).toMatchObject({ ok: true, result: { paths: ["README.md"] } });
+  const file = await resumed.read("checkout.read", dest, { path: "README.md" });
+  expect(file).toMatchObject({ ok: true, result: { path: "README.md", text: expect.stringContaining("Zeros fixture") } });
+  const { digest } = file.result as { digest: string };
+  const save = { path: "README.md", text: "Edited from the controller.\n", expectedDigest: digest };
+  expect(await resumed.operate("checkout.write", dest, save)).toMatchObject({ ok: true });
+  expect(await resumed.operate("checkout.write", dest, { ...save, text: "stale" })).toMatchObject({ ok: false });
+  expect(await resumed.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
+  const status = async () => {
+    const result = await resumed.read("git.status", dest);
+    expect(result.ok).toBe(true);
+    return result.result as { indexFingerprint: string; files: unknown[] };
+  };
+  const changed = await status();
+  expect(changed.files).toEqual([{ path: save.path, index: " ", worktree: "M" }]);
+  const paths = [save.path];
+  const stage = async () => resumed.operate("git.stage", dest, { paths });
+  expect(await stage()).toMatchObject({ ok: true });
+  const staged = await status();
+  expect(staged.files).toEqual([{ path: save.path, index: "M", worktree: " " }]);
+  expect(await resumed.operate("git.unstage", dest, { paths })).toMatchObject({ ok: true });
+  expect((await status()).files).toEqual(changed.files);
+  expect(await stage()).toMatchObject({ ok: true });
+  const commit = (expectedIndexFingerprint: string) => resumed.operate("git.commit", dest, {
+    message: "Save changes", expectedIndexFingerprint,
+  });
+  expect(await commit(changed.indexFingerprint)).toMatchObject({ ok: false });
+  expect(await commit(staged.indexFingerprint)).toMatchObject({ ok: true, result: { sha: expect.any(String) } });
+  expect(await resumed.read("git.hasChanges", dest)).toMatchObject({ ok: true, result: { changed: false } });
+  expect(await resumed.read("git.log", dest, { limit: 1 })).toMatchObject({ result: { commits: [{ subject: "Save changes" }] } });
+  expect(await resumed.read("git.branches", dest)).toMatchObject({ ok: true });
+  expect(await resumed.read("git.tagList", dest)).toMatchObject({ ok: true });
   child.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(3);
+  await expect.poll(() => reports.receipts).toBe(8);
   expect(reports.completions).toBe(1);
 }, 60_000);

@@ -603,7 +603,7 @@ describe("zeros host pairing review and repositories", () => {
     // What Read covers is said right after the capability list, before any repository's capabilities are chosen.
     const listed = approved.seen.findIndex(line => line.startsWith("Capabilities: "));
     expect(approved.seen[listed + 1]).toBe(
-      "Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.",
+      "Read access includes all existing and future remote workspaces, tracked files, Git history, conversations and diffs in this repository, including those created by other paired devices.",
     );
     expect(approved.seen[listed + 2]).toMatch(/^Capabilities for web /);
     expect(await pairing.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved", grant: { repositories: { web: ["read", "run-agent"] } } } });

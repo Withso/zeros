@@ -1,3 +1,4 @@
+import { checkoutReads, checkoutWrites } from "./checkout-contract";
 import { z } from "zod";
 
 /**
@@ -39,6 +40,7 @@ const HostAgentSchema = z.enum(["fixture"]);
 const EmptyParams = z.object({}).strict();
 
 export const HOST_OPERATION_PARAMS = {
+  ...checkoutWrites,
   "workspace.create": z.object({
     baseBranch: branchName.optional(),
     prompt: text(32_000).optional(),
@@ -58,6 +60,7 @@ export const HOST_OPERATION_PARAMS = {
 } as const;
 
 export const HOST_READ_PARAMS = {
+  ...checkoutReads,
   "workspace.get": EmptyParams,
   "workspace.list": EmptyParams,
   "chats.list": EmptyParams,
