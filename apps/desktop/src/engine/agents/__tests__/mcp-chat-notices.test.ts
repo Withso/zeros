@@ -160,11 +160,17 @@ describe("noteMcpToolFailure for script tools", () => {
       "",
       'Failed call: zeros-gateway.Linear__list_issues({})',
       'Error: MCP tool "query" on server "Sentry" failed: MCP error -32001: Request timed out',
+      // Through a Zeros per-server route (mcp_gateway_all on), as the Mac pass saw it.
+      'Error: MCP tool "whoami" on server "fixture-http" failed: MCP error -32603: Zeros could not reach this MCP server. Check its settings, then try again.',
+      // Straight to the server (flag off).
+      'Error: MCP tool "whoami" on server "fixture-cmd" failed: ECONNREFUSED',
     ].join("\n");
     expect(noteMcpToolFailure("chat-1", openCodeScript(text))).toBe(true);
     expect(listPendingMcpChatNotices("chat-1")).toEqual(expect.arrayContaining([
       expect.objectContaining({ serverKey: "Linear", reason: "sign-in-needed" }),
       expect.objectContaining({ serverKey: "Sentry", reason: "failed" }),
+      expect.objectContaining({ serverKey: "fixture-http", reason: "failed" }),
+      expect.objectContaining({ serverKey: "fixture-cmd", reason: "failed" }),
     ]));
     // Once per server per chat.
     expect(noteMcpToolFailure("chat-1", openCodeScript(text))).toBe(false);

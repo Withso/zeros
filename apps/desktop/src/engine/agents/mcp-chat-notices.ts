@@ -29,7 +29,7 @@ const MISSING_TOOL = /unknown tool|no such tool/i;
 /** The server, not the tool's own answer, failed: a closed or refused
  * connection, a timeout or a 5xx. A tool that ran and returned an error (an
  * issue not found, bad arguments) is the agent's business, not a notice. */
-const SERVER_FAILED = /MCP error -3200[01]\b|connection closed|not connected|ECONNREFUSED|ECONNRESET|fetch failed|timed? ?out|HTTP 5\d\d|could not start|server (?:is )?unavailable|is unavailable right now/i;
+const SERVER_FAILED = /MCP error -3200[01]\b|connection closed|not connected|ECONNREFUSED|ECONNRESET|fetch failed|timed? ?out|HTTP 5\d\d|could not start|server (?:is )?unavailable|is unavailable right now|could not reach this MCP server/i;
 
 export function classifyMcpToolFailure(text: string): FailureKind | null {
   if (SIGN_IN.test(text)) return "sign-in";
