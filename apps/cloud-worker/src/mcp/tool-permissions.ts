@@ -5,7 +5,8 @@ import { mcpServerOrigin, mcpToolAskTitle } from "@zeros/protocol/mcp-tool-ask";
 
 export type McpToolMode = "off" | "ask" | "allow";
 /** What the gateway asks the chat about before an Ask tool runs. */
-export interface McpToolApprovalRequest { serverId: string; server: string; tool: string; readOnly: boolean; arguments: Record<string, unknown>; /** The server's URL; the card shows only its origin, for the logo. */ url?: string }
+export interface McpToolApprovalRequest { serverId: string; server: string; tool: string; readOnly: boolean; arguments: Record<string, unknown>; /** The server's URL; the card shows only its origin, for the logo. */ url?: string;
+  /** The person's account on the server, by its address or label (mcp-tool-account-v1), for "· as ada@acme.example". */ account?: string }
 export type McpToolDecision = "allow" | "deny" | "expired";
 
 const strictness: Record<McpToolMode, number> = { allow: 0, ask: 1, off: 2 };
@@ -38,6 +39,8 @@ function modeIn(permissions: McpToolPermissions, tool: string, readOnly: boolean
  * (AgentInteractions.allowPending), so a tool set to Ask asks every time. */
 export function mcpToolPermissionRequest(request: McpToolApprovalRequest, executionId: string): RequestPermissionRequest {
   const origin = mcpServerOrigin(request.url);
+  // "· as ada@acme.example" (Cust-MCP-Chat #1), bounded as Local's card is.
+  const account = request.account?.trim().slice(0, 128).trim() || undefined;
   return {
     sessionId: executionId, executionId,
     toolCall: { toolCallId: `mcp-ask:${randomUUID()}`, title: request.tool, kind: "other", status: "pending", rawInput: request.arguments },
@@ -45,7 +48,7 @@ export function mcpToolPermissionRequest(request: McpToolApprovalRequest, execut
     title: mcpToolAskTitle(request.server, request.tool),
     contextItems: [request.tool, request.readOnly ? "Read-only" : "Can make changes"],
     useOptionNames: true, allowLocalPolicies: false,
-    mcpTool: { server: request.server, tool: request.tool, readOnly: request.readOnly, ...(origin ? { origin } : {}) },
+    mcpTool: { server: request.server, tool: request.tool, readOnly: request.readOnly, ...(origin ? { origin } : {}), ...(account ? { account } : {}) },
   };
 }
 

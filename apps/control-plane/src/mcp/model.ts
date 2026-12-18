@@ -265,10 +265,17 @@ export function foldMemberToolPermissions(servers: readonly RuntimeMcpServer[], 
  * the member's rules folded in (Ask stays in `disabled_tools`, as McpStore
  * delivers cloud servers) when it applies only `tool_permissions`; and only
  * what `disabled_tools` can carry when it applies neither. */
-export function workerRuntimeMcpServers(servers: readonly RuntimeMcpServer[], features: { toolPermissions: boolean; memberToolRules: boolean }): RuntimeMcpServer[] {
-  if (features.toolPermissions && features.memberToolRules) return servers.slice();
-  const folded = foldMemberToolPermissions(servers, { prompts: false });
+export function workerRuntimeMcpServers(servers: readonly RuntimeMcpServer[], features: { toolPermissions: boolean; memberToolRules: boolean; account?: boolean }): RuntimeMcpServer[] {
+  // mcp-tool-account-v1: an older worker parses runtime servers strictly, so it never gets `account`.
+  const named = features.account ? servers.slice() : servers.map(withoutMcpAccount);
+  if (features.toolPermissions && features.memberToolRules) return named;
+  const folded = foldMemberToolPermissions(named, { prompts: false });
   return features.toolPermissions ? folded : legacyRuntimeMcpServers(folded);
+}
+function withoutMcpAccount(server: RuntimeMcpServer): RuntimeMcpServer {
+  if (!("account" in server)) return server;
+  const { account: _account, ...rest } = server;
+  return rest as RuntimeMcpServer;
 }
 /** Rows without `tool_permissions` convert on read, never by an UPDATE: any
  * `organization_extensions` UPDATE ends active cloud turns. Every tool not

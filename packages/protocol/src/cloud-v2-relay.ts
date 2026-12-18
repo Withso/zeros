@@ -305,8 +305,11 @@ export const McpToolPermissionsSchema = z.object({
 export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
 /** `member_tool_permissions` (U9): the delivering person's own stricter rules for an organization server, beside the
  * admin's `tool_permissions`. The runtime applies the stricter of the two modes for each tool, Off over Ask over Allow. */
+/** `account` (mcp-tool-account-v1): the delivering person's account on the server, by its address or label, for the chat's
+ * Ask card ("· as ada@acme.example"). Display only: never a token, never used to choose a credential. */
+export const McpAccountNameSchema = z.string().min(1).max(128).refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
 const mcpIdentity = { id: z.uuid(), name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional(),
-  member_tool_permissions: McpToolPermissionsSchema.optional() };
+  member_tool_permissions: McpToolPermissionsSchema.optional(), account: McpAccountNameSchema.optional() };
 /** Private delivery only. These values must never enter history or diagnostics. */
 export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
   z.object({ ...mcpIdentity, transport: z.literal("stdio"), command: z.string().min(1).max(4096),
@@ -515,6 +518,9 @@ export const MCP_TOOL_PERMISSIONS_WORKER_FEATURE = "mcp-tool-permissions-v1";
  * the stricter mode winning for each tool. Without it the control plane folds them into `tool_permissions` and
  * `disabled_tools`, never looser. */
 export const MCP_MEMBER_TOOL_RULES_WORKER_FEATURE = "mcp-member-tool-rules-v1";
+/** mcp-tool-account-v1: the worker parses each server's `account` and names it on the chat's Ask card. Without it the
+ * control plane leaves `account` out. */
+export const MCP_TOOL_ACCOUNT_WORKER_FEATURE = "mcp-tool-account-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),

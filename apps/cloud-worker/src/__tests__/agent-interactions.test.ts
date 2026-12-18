@@ -312,8 +312,8 @@ it("asks the chat for an MCP tool set to Ask and keeps asking after a switch to 
   const agents = (f.worker as unknown as { agents: Agents }).agents;
   const routes = (agents as unknown as { routes: Map<string, { mcpExecutionId?: string }> }).routes;
   const mcpExecutionId = [...routes.values()].find(route => route.mcpExecutionId)!.mcpExecutionId!;
-  const ask = () => agents.mcpApproval(mcpExecutionId, { serverId: "11111111-1111-4111-8111-111111111111", server: "Linear", tool: "create_issue",
-    readOnly: false, arguments: { title: "Bug" }, url: "https://mcp.linear.app/mcp/key-in-path" }, new AbortController().signal);
+  const ask = (account?: string) => agents.mcpApproval(mcpExecutionId, { serverId: "11111111-1111-4111-8111-111111111111", server: "Linear", tool: "create_issue",
+    readOnly: false, arguments: { title: "Bug" }, url: "https://mcp.linear.app/mcp/key-in-path", ...(account ? { account } : {}) }, new AbortController().signal);
   let decided = false;
   const first = ask().then(value => { decided = true; return value; });
   await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
@@ -324,6 +324,7 @@ it("asks the chat for an MCP tool set to Ask and keeps asking after a switch to 
     contextItems: ["create_issue", "Can make changes"], toolCall: { title: "create_issue", kind: "other", rawInput: { title: "Bug" } },
     options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
   expect(JSON.stringify(frame.request)).not.toContain("key-in-path");
+  expect(frame.request.mcpTool).not.toHaveProperty("account");
   const answer = (permissionId: string, optionId: string) => f.relay.request(CLIENT_A, browserFrame("AGENT_PERMISSION_RESPONSE", {
     chatId: "chat", executionId: f.executionId, permissionId, response: { outcome: { outcome: "selected", optionId } } }));
   await f.relay.request(CLIENT_A, browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", sessionId: f.executionId,
@@ -332,9 +333,12 @@ it("asks the chat for an MCP tool set to Ask and keeps asking after a switch to 
   expect(decided).toBe(false);
   await answer(frame.permissionId, "allow_once");
   expect(await first).toBe("allow");
-  const second = ask();
+  // mcp-tool-account-v1: the card names the account the call runs as, like Local's.
+  const second = ask("ada@acme.example");
   await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(2);
-  await answer((f.relay.bridge("AGENT_PERMISSION_REQUEST")[1].frame as typeof frame).permissionId, "deny");
+  const named = f.relay.bridge("AGENT_PERMISSION_REQUEST")[1].frame as typeof frame;
+  expect(named.request.mcpTool).toEqual({ server: "Linear", tool: "create_issue", readOnly: false, origin: "https://mcp.linear.app", account: "ada@acme.example" });
+  await answer(named.permissionId, "deny");
   expect(await second).toBe("deny");
   expect(await agents.mcpApproval("22222222-2222-4222-8222-222222222222", { serverId: "11111111-1111-4111-8111-111111111111", server: "Linear",
     tool: "create_issue", readOnly: false, arguments: {} }, new AbortController().signal)).toBe("deny");

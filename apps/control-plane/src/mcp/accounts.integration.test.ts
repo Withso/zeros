@@ -15,7 +15,7 @@ import { McpStore } from "./store.js";
 import { McpOAuth } from "./oauth.js";
 import { createMcpRoutes } from "./routes.js";
 import { openMcpMaterial, sealMcpMaterial } from "./envelope.js";
-import { mcpAccountIdentity } from "./accounts.js";
+import { mcpAccountIdentity, mcpAccountName } from "./accounts.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const service = { name: "service", transport: "http" as const, url: "https://mcp.example.test/mcp", auth: "oauth" as const };
@@ -30,6 +30,18 @@ describe("mcpAccountIdentity", () => {
     expect(mcpAccountIdentity({ id_token: "not-a-jwt" })).toBeNull();
     expect(mcpAccountIdentity({})).toBeNull();
     expect(mcpAccountIdentity(undefined)).toBeNull();
+  });
+});
+
+describe("mcpAccountName", () => {
+  it("names an account for the Ask card by its address, else its label, at most 128 long and without control characters", () => {
+    expect(mcpAccountName({ identity: "ada@acme.example", label: "Work" })).toBe("ada@acme.example");
+    expect(mcpAccountName({ identity: null, label: "Work" })).toBe("Work");
+    expect(mcpAccountName({ identity: " \u0007 ", label: " Work\n " })).toBe("Work");
+    expect(mcpAccountName({ identity: null, label: null })).toBeUndefined();
+    expect(mcpAccountName({ identity: "x".repeat(512), label: null })).toBe("x".repeat(128));
+    // Cut at a whole character: a pair never splits.
+    expect(mcpAccountName({ identity: `${"x".repeat(127)}\u{1F600}`, label: null })).toBe("x".repeat(127));
   });
 });
 
