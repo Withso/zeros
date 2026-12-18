@@ -6,8 +6,12 @@ import { it, expect, onTestFinished, vi } from "vitest";
 import { runCliAccount } from "../../../cli-account";
 
 const preview = "zd-1234abcd/12345678abcd";
+// The real Windows vault inspects each ACL in a separate PowerShell process.
+if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000 });
+
 function setup() {
-  const home = mkdtempSync(join(realpathSync(tmpdir()), "cli-test-"));
+  // Windows TEMP can be an 8.3 alias. Give the CLI the physical path it requires.
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-test-"));
   onTestFinished(() => rmSync(home, { force: true, recursive: true }));
   const lines: string[] = [];
   const times: number[] = [];
@@ -105,7 +109,7 @@ it("retains the local login on a failed logout and never follows redirects with 
   expect(await run("logout")).toBe(0);
 });
 
-it("connects one explicitly named Cloud workspace under the verified login and releases its passive device", async () => {
+it.each(["once", "continuous"])("connects one explicitly named Cloud workspace and releases its passive device (%s)", async mode => {
   const { run, deps, lines, home, account, session } = setup();
   expect(await run("login")).toBe(0);
   const { runCloudCli } = await import("../../../cli-cloud");
@@ -115,10 +119,13 @@ it("connects one explicitly named Cloud workspace under the verified login and r
   const workspace = randomUUID(), folder = join(home, "copy");
   const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
   const grant = { url: "https://worker.example.test/", portAuth: "synthetic-auth-value", grant: "v1.payload.signature", expiresAt: new Date(60000).toISOString() };
-  const text = "synthetic host contents", bytes = Buffer.from(text);
-  const entry = { path: "readme.txt", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), mode: 420, mtimeMs: 1 };
+  const text = "synthetic host contents";
+  const stop = new AbortController();
+  let round = 0;
   const requests: string[] = [];
   const dial = vi.fn(() => {
+    const bytes = Buffer.from(text + ++round);
+    const entry = { path: "readme.txt", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), mode: 420, mtimeMs: 1 };
     const events = new EventEmitter();
     queueMicrotask(() => events.emit("open"));
     return Object.assign(events, {
@@ -150,12 +157,17 @@ it("connects one explicitly named Cloud workspace under the verified login and r
   for (const bad of [[...args, "--once"], [...args.slice(0, 2), "../escape", ...args.slice(3)], ["connect", "--cloud", workspace, "--preview", preview]])
     expect(await runCloudCli(bad, { ...deps, dial })).toBe(2);
   expect(deps.send).not.toHaveBeenCalled();
-  expect(await runCloudCli(args, { ...deps, dial })).toBe(0);
-  expect(requests).toEqual(["sync.snapshot", "sync.read"]);
-  expect(readFileSync(join(folder, entry.path), "utf8")).toBe(text);
+  const once = mode === "once";
+  const file = join(folder, "readme.txt");
+  expect(await runCloudCli(once ? args : args.slice(0, -1), { ...deps, dial, signal: stop.signal, wait: async () => {
+    expect(readFileSync(file, "utf8")).toBe(text + round);
+    if (round >= 2) stop.abort();
+  } })).toBe(0);
+  expect(requests).toEqual(once ? ["sync.snapshot", "sync.read"] : ["sync.snapshot", "sync.read", "sync.snapshot", "sync.read"]);
+  expect(readFileSync(file, "utf8")).toBe(text + (once ? 1 : 2));
   const calls = deps.send.mock.calls;
-  expect(calls.map(([url]) => url.split("/").at(-1))).toEqual(["me", "device", "grant", "disconnect"]);
-  expect(JSON.parse(String(calls[3]![1].body))).toEqual({ requestId: JSON.parse(String(calls[1]![1].body)).requestId });
+  expect(calls.map(([url]) => url.split("/").at(-1))).toEqual(["me", "device", "grant", ...(once ? [] : ["grant"]), "disconnect"]);
+  expect(JSON.parse(String(calls.at(-1)![1].body))).toEqual({ requestId: JSON.parse(String(calls[1]![1].body)).requestId });
   expect(lines.join(" ")).not.toContain(grant.portAuth);
   expect(lines.join(" ")).not.toContain(text);
   expect(lines.join(" ")).not.toContain(session.accessToken);
@@ -190,6 +202,7 @@ it.each(["denied", "expired", "malformed", "abort", "lost-ack", "busy"])("releas
   const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", output, "--once"],
     { ...deps, dial, signal: stop.signal });
   expect(code).toBe(kind === "abort" ? 0 : 1);
+  expect(calls).toContain("device");
   expect(calls.filter(step => step === "disconnect")).toHaveLength(kind === "busy" ? 0 : 1);
   expect(existsSync(output)).toBe(false);
   expect(dial).not.toHaveBeenCalled();

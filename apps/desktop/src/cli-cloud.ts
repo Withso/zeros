@@ -89,13 +89,16 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     let engine: SyncEngine | undefined;
     let ready = false;
     for (;;) {
-      let connected = true;
-      active = await DirectSyncConnection.connect({ grant: async () => {
+      // Keep renewals and close notifications local to their own socket.
+      // The engine lives across pulls and must see the current connection.
+      let connection: DirectSyncConnection | undefined;
+      connection = await DirectSyncConnection.connect({ grant: async () => {
         try { return await grant(); }
-        catch (error) { active?.close(); throw error; }
+        catch (error) { connection?.close(); throw error; }
       }, renewMs: 30_000, dial: deps.dial ?? dial }, {
-        hint() {}, closed() { connected = false; },
+        hint() {}, closed() { if (active === connection) active = undefined; },
       });
+      active = connection;
       signal.throwIfAborted();
       if (!engine) {
         requireNewFolder(folder);
@@ -104,11 +107,11 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         root = lstatSync(folder, { bigint: true });
         if (!current()) throw new MirrorError("Cloud mirror folder changed.");
         engine = await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device.deviceId },
-          { signal, isCurrent: () => connected && current() });
+          { signal, isCurrent: () => !!active && current() });
       }
-      const result = await engine.pull(active);
-      if (!connected || !current()) throw new MirrorError("Cloud mirror interrupted.");
-      active.close();
+      const result = await engine.pull(connection);
+      if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.");
+      connection.close();
       active = undefined;
       if (result.state !== "in_sync" || result.problems.length || result.skipped.length || (result.git && result.git !== "ok"))
         throw new MirrorError("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
@@ -117,7 +120,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         ready = true;
       }
       if (once) break;
-      await sleep(30_000, undefined, { signal });
+      if (deps.wait) await deps.wait(30_000);
+      else await sleep(30_000, undefined, { signal });
     }
     return 0;
   } catch (error) {
