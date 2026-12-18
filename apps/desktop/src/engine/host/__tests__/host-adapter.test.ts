@@ -258,7 +258,8 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "chats.list", "chats.upsert", "checkout.list", "checkout.read", "checkout.write",
+      "AGENT_CANCEL", "AGENT_PROMPT", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "chats.list", "chats.upsert", "checkout.list", "checkout.read", "checkout.write",
       "git.branches", "git.commit", "git.diff", "git.hasChanges", "git.log", "git.stage", "git.status", "git.tagList",
       "git.unstage", "messages.window",
       "workspace.create", "workspace.get", "workspace.list",

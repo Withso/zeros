@@ -1,0 +1,116 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { HostTerminals, type HostTerminalScope, type IsolatedPty } from "../terminals";
+import { linuxWorkspaceShell } from "../linux-workspace-shell";
+
+function scope(): HostTerminalScope {
+  return { controllerId: randomUUID(), grantEpoch: 1, workspaceId: randomUUID(), bindingGeneration: 1 };
+}
+
+it("isolates output and control by controller, grant and binding and stops on lost authority", async () => {
+  let emit!: (output: string) => void;
+  let ended!: () => void;
+  const pty: IsolatedPty = {
+    write: vi.fn(), resize: vi.fn(), kill: vi.fn(() => ended()),
+    onData: callback => { emit = callback; }, onExit: callback => { ended = callback; },
+  };
+  const pool = new HostTerminals(() => pty);
+  onTestFinished(() => pool.stop());
+  let allowed = true;
+  const owner = scope();
+  const { terminalId } = await pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => allowed);
+  emit("secret");
+  expect(pool.list(owner, { terminalId })).toMatchObject({ output: "secret", next: 6, gap: false });
+  for (const other of [scope(), { ...owner, bindingGeneration: 2 }, { ...owner, grantEpoch: 2 },
+    { ...owner, controllerId: randomUUID() }, { ...owner, workspaceId: randomUUID() }]) {
+    expect(pool.list(other, {})).toEqual({ terminals: [] });
+    expect(() => pool.list(other, { terminalId })).toThrow();
+    expect(() => pool.control(other, { operation: "PTY_WRITE", params: { terminalId, data: "no" } })).toThrow();
+    expect(() => pool.control(other, { operation: "PTY_KILL", params: { terminalId } })).toThrow();
+  }
+  expect(pty.write).not.toHaveBeenCalled();
+  expect(pty.kill).not.toHaveBeenCalled();
+  emit("a".repeat(300_000));
+  expect(pool.list(owner, { terminalId, after: 6 })).toMatchObject({ gap: true });
+  allowed = false;
+  emit("withheld");
+  expect(pty.kill).toHaveBeenCalledTimes(1);
+  expect(pool.list(owner, {})).toEqual({ terminals: [] });
+});
+
+const binary = process.env.ZEROS_TEST_BWRAP;
+it.skipIf(!binary || process.platform !== "linux")("runs a real interactive Linux shell with only the granted checkout writable", async () => {
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "zt-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const root = join(folder, "checkout");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(root);
+  writeFileSync(join(root, ".git"), "gitdir: private");
+  writeFileSync(join(folder, "outside"), "sentinel");
+  const pool = new HostTerminals(linuxWorkspaceShell(binary!));
+  onTestFinished(() => pool.stop());
+  const owner = scope();
+  let active = true;
+  const { terminalId } = await pool.open(owner, root, { cols: 80, rows: 24 }, () => active);
+  const write = (data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data } });
+  const output = () => pool.list(owner, { terminalId }).output;
+  await expect.poll(output).toContain("bash-");
+  write(`test ! -r '${folder}/outside' && test ! -s .git && test -z "$SSH_AUTH_SOCK" && test ! -e /proc/1 && echo $((5*11)) > hello\r`);
+  await expect.poll(() => { try { return readFileSync(join(root, "hello"), "utf8"); } catch { return ""; } }).toBe("55\n");
+  pool.control(owner, { operation: "PTY_RESIZE", params: { terminalId, cols: 115, rows: 36 } });
+  await expect.poll(() => { write("stty size\r"); return output(); }).toContain("36 115");
+  write("sleep 60\r");
+  await expect.poll(output).toContain("sleep 60");
+  write("\x03");
+  write("echo $((151*17))\r");
+  await expect.poll(output).toContain("2567");
+  active = false;
+  await expect.poll(() => pool.list(owner, {})).toEqual({ terminals: [] });
+  await pool.stop();
+  expect(readFileSync(join(folder, "outside"), "utf8")).toBe("sentinel");
+  expect(readFileSync(join(root, ".git"), "utf8")).toBe("gitdir: private");
+}, 15_000);
+
+it.skipIf(!binary || process.platform !== "linux")("runs agent commands without a human PTY, host credentials or fallback and cancels on revoked access", async () => {
+  const { linuxWorkspaceCommand } = await import("../linux-workspace-shell");
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "agent-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, ".git"), "gitdir: private");
+  const run = linuxWorkspaceCommand(binary!);
+  const stop = new AbortController();
+  const ok = () => true;
+  expect(await run(root, 'test -c .git && test ! -s .git && test -z "$SSH_AUTH_SOCK" && echo $((3+4)) > result && cat result', stop.signal, ok))
+    .toEqual({ exitCode: 0, output: "7\n" });
+  await expect(run(root, "echo forbidden > result", stop.signal, () => false)).rejects.toThrow();
+  expect(readFileSync(join(root, "result"), "utf8")).toBe("7\n");
+  let allowed = true;
+  const pending = run(root, "echo started > result; sleep 30; echo late > result", stop.signal, () => allowed);
+  await expect.poll(() => readFileSync(join(root, "result"), "utf8")).toBe("started\n");
+  allowed = false;
+  await expect(pending).rejects.toThrow();
+  expect(readFileSync(join(root, "result"), "utf8")).toBe("started\n");
+  stop.abort();
+  await expect(run(root, "exit 0", stop.signal, ok)).rejects.toThrow();
+}, 15_000);
+
+it("does not hand out a terminal before isolation succeeds or if it closes during launch", async () => {
+  let exited!: () => void;
+  let fail!: () => void;
+  const launched = new Promise<void>((_, reject) => { fail = () => reject(new Error("not isolated")); });
+  const pty: IsolatedPty = {
+    ready: launched, write: vi.fn(), resize: vi.fn(), kill: vi.fn(() => exited()),
+    onData: vi.fn(), onExit: callback => { exited = callback; },
+  };
+  const pool = new HostTerminals(() => pty);
+  onTestFinished(() => pool.stop());
+  const owner = scope();
+  const pending = pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => true);
+  expect(pool.list(owner, {})).toEqual({ terminals: [] });
+  fail();
+  await expect(pending).rejects.toThrow();
+  expect(pty.kill).toHaveBeenCalled();
+  expect(pool.list(owner, {})).toEqual({ terminals: [] });
+});

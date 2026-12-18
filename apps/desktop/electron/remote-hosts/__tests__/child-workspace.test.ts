@@ -34,12 +34,13 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   const roomKey = keys.roomKey;
   const slot = await rehearsal(origin, run).reserveFor(0, roomKey.publicKey);
   const { roomId } = slot;
+  const bwrap = process.platform === "linux" ? process.env.ZEROS_TEST_BWRAP : undefined;
   const reports: Record<string, unknown> = {};
   let finish: (() => Promise<void>) | undefined;
   onTestFinished(async () => {
     try { await finish?.(); } finally { expect((await slot.remove()).status).toBe(204); }
   });
-  const runHost = async (mode: "provision" | "resume") => {
+  const runHost = async (mode: "provision" | "resume", agentOwner?: import("@zeros/protocol/remote-host").RemotePrincipal) => {
     const { roomKey, unlock } = mode === "provision" ? keys : await hostLaunchKeys(profile, mode);
     const token = randomToken(32);
     const child = fork(join(__dirname, "../../../src/engine/transport/__tests__/relay-workspace-host.ts"), [], {
@@ -64,7 +65,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     child.on("message", message => {
       if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
     });
-    child.send({ token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode }, () => unlock.fill(0));
+    child.send({ agentOwner, bwrap, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode }, () => unlock.fill(0));
     await expect.poll(() => reports.ready, { timeout: 15_000 }).toBe(true);
     const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
       staging: { origin, signer: hostKey }, signal: stop.signal };
@@ -150,17 +151,44 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(await resumed.read("git.log", dest, { limit: 1 })).toMatchObject({ result: { commits: [{ subject: "Save changes" }] } });
   expect(await resumed.read("git.branches", dest)).toMatchObject({ ok: true });
   expect(await resumed.read("git.tagList", dest)).toMatchObject({ ok: true });
+  if (bwrap) {
+    const created = await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
+    expect(created.ok).toBe(true);
+    const { terminalId } = created.result as { terminalId: string };
+    const output = async () => {
+      const read = await resumed.read("PTY_LIST", dest, { terminalId });
+      return (read.result as { output?: string } | undefined)?.output;
+    };
+    await expect.poll(output).toContain("bash-");
+    expect(await resumed.operate("PTY_WRITE", dest, { terminalId, data: "cat README.md\r" })).toMatchObject({ ok: true });
+    await expect.poll(output).toContain(save.text.trim());
+    expect(await resumed.operate("PTY_RESIZE", dest, { terminalId, cols: 100, rows: 32 })).toMatchObject({ ok: true });
+    expect(await resumed.operate("PTY_KILL", dest, { terminalId })).toMatchObject({ ok: true });
+    expect(await resumed.read("PTY_LIST", dest)).toMatchObject({ result: { terminals: [] } });
+  } else {
+    expect(await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 })).toMatchObject({ ok: false });
+  }
   child.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(8);
+  await expect.poll(() => reports.receipts).toBe(bwrap ? 12 : 8);
   expect(reports.completions).toBe(1);
   resumed.close();
   await resumed.ended;
   await finish!();
-  const restarted = await runHost("resume");
+  if (!paired.ok) throw new Error("pairing failed");
+  const { profileId, controllerId, grant } = paired.host;
+  const restarted = await runHost("resume", bwrap ? { hostId, profileId, controllerId, grantEpoch: grant.grantEpoch } : undefined);
   const restored = await connect();
   expect(restored.mode).toBe("resynced");
   expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
   restarted.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(8);
+  await expect.poll(() => reports.receipts).toBe(bwrap ? 12 : 8);
   expect(reports.completions).toBe(1);
+  if (bwrap) {
+    const toolChat = randomUUID();
+    expect(await restored.operate("chats.upsert", dest, { chat: { chatId: toolChat } })).toMatchObject({ ok: true });
+    expect(await restored.operate("AGENT_PROMPT", dest, { chatId: toolChat, prompt: "Exercise the tool" })).toMatchObject({ ok: true });
+    await expect.poll(() => events.some(e => e.kind === "text" && e.chatId === toolChat && e.text === "tool-check\n"),
+      { timeout: 8000 }).toBe(true);
+    expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
+  }
 }, 90_000);
