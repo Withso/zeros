@@ -353,6 +353,8 @@ final class ScreenTourTests: XCTestCase {
         if app.buttons["Load more"].waitForExistence(timeout: 10) { app.buttons["Load more"].tap() }
         _ = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5)
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        // Home comes back with the pop animation; on a slow runner its button isn't there yet.
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 10))
         app.buttons["New Workspace"].tap()
         let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5))

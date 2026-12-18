@@ -96,7 +96,7 @@ struct TranscriptScreen: View {
             Spacer(minLength: 0)
             if let pullRequest { pullRequestBar(pullRequest) }
             // In the stack, not a safe-area inset over the timeline, so the timeline ends where the composer starts.
-            ChatComposerArea(store: store, workspaces: workspaces)
+            ChatComposerArea(store: store, workspaces: workspaces, waitingOn: waitingOn)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(ZerosColor.canvas)
@@ -197,6 +197,13 @@ struct TranscriptScreen: View {
         } else {
             VStack(alignment: .leading, spacing: 14, content: content)
         }
+    }
+
+    /// What the chat is waiting on you for, which the composer's placeholder names as on the Chat board.
+    private var waitingOn: ComposerWaitingOn? {
+        if !store.asks.asks.isEmpty { return .reply }
+        if store.transcript.value?.parkedPlan != nil { return .plan }
+        return nil
     }
 
     private func timeline(_ page: TranscriptPage) -> some View {
@@ -870,7 +877,7 @@ private struct PlanCard: View {
     let copy: (String) -> Void
 
     var body: some View {
-        NeedsYouCard(icon: "lucide-list-todo", title: "Plan", waiting: review.pending) {
+        NeedsYouCard(icon: "lucide-list-todo", title: "Plan", waiting: review.pending, badge: "Review") {
             TranscriptMarkdown(blocks: review.blocks, copy: copy)
             if review.text.truncated {
                 Text("Plan truncated").font(.footnote).foregroundStyle(ZerosColor.secondary)

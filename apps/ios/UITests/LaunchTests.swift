@@ -371,7 +371,9 @@ final class LaunchTests: XCTestCase {
         session.tap()
         let card = app.descendants(matching: .any)["plan-card"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Needs you"].exists)
+        // As on the Chat board: the plan card says Review, and the composer offers to change the plan.
+        XCTAssertTrue(app.staticTexts["Review"].exists)
+        XCTAssertEqual(app.descendants(matching: .any)["composer"].firstMatch.placeholderValue, "Change the plan…")
         XCTAssertTrue(app.buttons["Edit plan"].exists)
         let approve = app.buttons["Approve and build"]
         XCTAssertTrue(approve.isEnabled)
@@ -396,6 +398,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Deletes the old runner, then runs the parity tests."].exists)
         XCTAssertTrue(app.buttons["Deny"].exists)
         XCTAssertTrue(app.buttons["Allow for this chat"].exists)
+        XCTAssertEqual(app.descendants(matching: .any)["composer"].firstMatch.placeholderValue, "Reply to the agent…")
         // On a slow runner the chat is still settling at its end when the card appears; an audit taken then fails
         // Contrast on whatever text is sliding under the View PR chip and the card's quieter lines.
         waitUntilStill(approval)
@@ -619,6 +622,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Files"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         XCTAssertTrue(app.buttons["Photos"].waitForNonExistence(timeout: 5))
+        // The menu's fade-out still dims the tiles for a moment after it leaves; an audit then fails their contrast.
+        waitUntilStill(attachment("notes"))
         // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts; here only the
         // composer area is judged for it, as in the send test.
         let transcript = CGRect(x: 0, y: 0, width: app.frame.width, height: photo.frame.minY - 20)
@@ -638,9 +643,12 @@ final class LaunchTests: XCTestCase {
     /// skipped too.
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null) throws {
         let bar = app.navigationBars.firstMatch
-        let underBar = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY) : .null
+        // Rows scrolled up past the top of the screen sit at negative y and still reach the audit; they are under
+        // the bar too, so both areas reach up from far above the screen.
+        let above: CGFloat = -10_000
+        let underBar = bar.exists ? CGRect(x: 0, y: above, width: app.frame.width, height: bar.frame.maxY - above) : .null
         // The bar's scroll edge effect fades a little further down than the bar itself.
-        let faded = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY + 32) : .null
+        let faded = bar.exists ? CGRect(x: 0, y: above, width: app.frame.width, height: bar.frame.maxY + 32 - above) : .null
         let skipped = other.union(underBar)
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
             guard let element = issue.element else { return false }
