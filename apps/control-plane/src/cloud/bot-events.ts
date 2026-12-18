@@ -39,13 +39,19 @@ export class CloudBotEvents {
     return withSystemTx(this.pool, async tx => {
       await checkUser(tx, user);
       await authorizeCloudBotOwner(tx, org, user.id, false);
+      // A failed request and a lost machine both read as failed. Include the
+      // recovery inputs so an open conversation can switch actions immediately.
       const row = (await tx.query<{ workspace: string | null }>(`SELECT b.revision,b.lifecycle,${botActivitySql},
           coalesce(b.parent_workspace_id,t.workspace_id) AS workspace,t.id,t.replied_at,p.state,p.cancel_requested,
+          w.state AS machine,w.error_code,w.running_at IS NOT NULL AS ran,w.stopped_at IS NOT NULL AS stopped,
+          w.boat_sandbox_id IS NOT NULL AS provisioned,w.checkpoint_object IS NOT NULL AS backed_up,
           (SELECT jsonb_agg(jsonb_build_array(q.id,q.revision,q.editing) ORDER BY q.position)
            FROM cloud_v2_bot_queue q WHERE q.bot_id=b.id AND q.message IS NOT NULL) AS queue
         FROM cloud_v2_bots b
         LEFT JOIN LATERAL (SELECT id,workspace_id,replied_at FROM cloud_v2_bot_turns
           WHERE bot_id=b.id ORDER BY ordinal DESC LIMIT 1) t ON true
+        LEFT JOIN cloud_v2_workspaces w ON w.id=coalesce(b.parent_workspace_id,t.workspace_id)
+          AND w.bot_parent->>'id'=b.id::text AND w.creator_user_id=b.owner_user_id AND w.org_id=b.org_id
         LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
         WHERE b.id=$1 AND b.org_id=$2 AND b.owner_user_id=$3`, [id, org, user.id])).rows[0];
       if (!row) throw new HttpError(404, "not_found", "Bot not found");

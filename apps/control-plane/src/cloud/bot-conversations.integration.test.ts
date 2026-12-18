@@ -198,6 +198,17 @@ database("private Bot conversations", () => {
     expect((await parent())[0].state).toBe("running");
   });
 
+  it("updates the activity cursor when an unanswered turn is followed by machine loss", async () => {
+    const { id, finish } = await running();
+    expect((await finish("failed")).status).toBe(200);
+    const cursor = async () => (await (await f.call(root() + "/events")).json()).cursor;
+    const before = await cursor();
+    expect(before).toMatch(/^[a-f0-9]{64}$/);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='sandbox_missing' WHERE id=$1", [id]);
+    expect(await history()).toMatchObject({ activity: "failed", recovery: "replace" });
+    expect(await cursor()).not.toEqual(before);
+  });
+
   it("offers recovery only for an eligible failure while active", async () => {
     const { id } = await running();
     await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='github_access_required',
