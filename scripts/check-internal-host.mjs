@@ -87,10 +87,11 @@ try {
   mkdirSync(broken);
   const { cpSync } = await import("node:fs");
   cpSync(pkg, broken, { recursive: true });
-  appendFileSync(join(broken, "host.cjs"), "\n");
+  const managed = process.argv[3] === "--managed";
+  appendFileSync(join(broken, managed ? "build-2" : ".", "host.cjs"), "\n");
   const tampered = spawnSync(process.execPath, [join(broken, "zeros.cjs"), "--help"], { env, cwd: temp, encoding: "utf8" });
   assert.equal(tampered.status, 1);
-  assert.match(tampered.stderr, /damaged host/);
+  assert.match(tampered.stderr, managed ? /Internal host unavailable/ : /damaged host/);
   console.log("Portable CLI checks passed on", process.platform, process.platform === "win32" ? "(provisioning and integrity only)" : "(including restart)");
 } finally {
   rmSync(temp, { recursive: true, force: true });
