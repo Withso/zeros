@@ -45,7 +45,7 @@ internal static class WorkspaceTerminal {
     static extern int GetAppContainerFolderPath(string sid, out P folder);
     [DllImport(Security)] static extern P FreeSid(P sid);
     [DllImport(Security, SetLastError=true)] static extern bool OpenProcessToken(P process, int access, out P token);
-    [DllImport(Security, SetLastError=true)] static extern bool GetTokenInformation(P token, int type, out P value, int size, out int length);
+    [DllImport(Security, SetLastError=true)] static extern bool GetTokenInformation(P token, int type, P value, int size, out int length);
     [DllImport(Security)] static extern bool EqualSid(P left, P right);
     [DllImport(Kernel, SetLastError=true)] static extern bool CreatePipe(out P read, out P write, P sa, int size);
     [DllImport(Kernel)] static extern int CreatePseudoConsole(int size, P read, P write, int flags, out P console);
@@ -78,7 +78,7 @@ internal static class WorkspaceTerminal {
     }
     // Only the installation's fresh package SID gets this temporary ACE.
     // Never grant the account, all packages, or everyone additional rights.
-    static void Access(string root, SecurityIdentifier sid, bool add) {
+    static void Access(string root, SecurityIdentifier sid, string original, bool add) {
         var file = Path.Combine(root, ".git");
         var dir = Directory.GetAccessControl(root);
         var metadata = File.GetAccessControl(file);
@@ -86,6 +86,8 @@ internal static class WorkspaceTerminal {
         var grant = new FileSystemAccessRule(sid, FileSystemRights.Modify,
             InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit, PropagationFlags.None, AccessControlType.Allow);
         if (add) {
+            // AppContainer must never inherit the worktree grant on .git.
+            metadata.SetAccessRuleProtection(true, true);
             metadata.AddAccessRule(deny);
             File.SetAccessControl(file, metadata);
             dir.AddAccessRule(grant);
@@ -93,7 +95,7 @@ internal static class WorkspaceTerminal {
         } else {
             dir.RemoveAccessRuleSpecific(grant);
             Directory.SetAccessControl(root, dir);
-            metadata.RemoveAccessRuleSpecific(deny);
+            metadata.SetSecurityDescriptorSddlForm(original, AccessControlSections.Access);
             File.SetAccessControl(file, metadata);
         }
     }
@@ -101,7 +103,10 @@ internal static class WorkspaceTerminal {
         P input = P.Zero, write = P.Zero, output = P.Zero, read = P.Zero, console = P.Zero;
         P job = P.Zero, sid = P.Zero, token = P.Zero, env = P.Zero, cap = P.Zero;
         var name = "Zeros.Workspace." + Guid.NewGuid().ToString("N");
-        var startup = new Startup { cb = Marshal.SizeOf(typeof(Startup)) };
+        // Explicit null standard handles keep ConPTY separate from the
+        // launcher's private command pipe on Windows Server.
+        var startup = new Startup { cb = Marshal.SizeOf(typeof(Startup)), flags = 0x100 };
+        var original = File.GetAccessControl(Path.Combine(root, ".git")).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
         var child = new ProcessInfo();
         SecurityIdentifier package = null;
         bool attrs = false;
@@ -115,7 +120,7 @@ internal static class WorkspaceTerminal {
             Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name, name, name, P.Zero, 0, out sid));
             package = new SecurityIdentifier(sid);
             stage = 2;
-            Access(root, package, true);
+            Access(root, package, original, true);
             stage = 3;
             Check(CreatePipe(out input, out write, P.Zero, 0));
             Check(CreatePipe(out read, out output, P.Zero, 0));
@@ -155,10 +160,16 @@ internal static class WorkspaceTerminal {
             stage = 6;
             Check(AssignProcessToJobObject(job, child.process));
             Check(OpenProcessToken(child.process, 8, out token));
-            P actual;
-            int returned;
-            Check(GetTokenInformation(token, 31, out actual, P.Size, out returned));
-            Check(actual != P.Zero && EqualSid(actual, sid));
+            int lengthNeeded;
+            GetTokenInformation(token, 31, P.Zero, 0, out lengthNeeded);
+            Check(lengthNeeded > P.Size && lengthNeeded <= 1024);
+            P info = Marshal.AllocHGlobal(lengthNeeded);
+            try {
+                int returned;
+                Check(GetTokenInformation(token, 31, info, lengthNeeded, out returned));
+                P actual = Marshal.ReadIntPtr(info);
+                Check(actual != P.Zero && EqualSid(actual, sid));
+            } finally { Marshal.FreeHGlobal(info); }
             stage = 7;
             var source = new FileStream(new SafeFileHandle(read, false), FileAccess.Read);
             var sink = new FileStream(new SafeFileHandle(write, false), FileAccess.Write);
@@ -199,7 +210,7 @@ internal static class WorkspaceTerminal {
             Marshal.FreeHGlobal(startup.attributes); Marshal.FreeHGlobal(env);
             Marshal.FreeHGlobal(cap);
             try {
-                if (package != null) Access(root, package, false);
+                if (package != null) Access(root, package, original, false);
             } finally {
                 if (sid != P.Zero) { FreeSid(sid); Marshal.ThrowExceptionForHR(DeleteAppContainerProfile(name)); }
             }
@@ -213,9 +224,13 @@ internal static class WorkspaceTerminal {
             // The harness owns this disposable folder. Never change the ACL of
             // an existing user checkout, even if the helper is run directly.
             var work = new DirectoryInfo(root);
-            if (work.Name != "work tree" || work.Parent == null || work.Parent.Name != "private" ||
-                work.Parent.Parent == null || !work.Parent.Parent.Name.StartsWith("win-shell-") ||
-                !work.Parent.GetAccessControl().AreAccessRulesProtected ||
+            var owner = work.Parent;
+            if (work.Name != "work tree") {
+                while (owner != null && owner.Name != "workspaces") owner = owner.Parent;
+                if (owner != null) owner = owner.Parent;
+            }
+            if (owner == null || owner.Name != "private" || owner.Parent == null ||
+                !owner.Parent.Name.StartsWith("win-shell-") || !owner.GetAccessControl().AreAccessRulesProtected ||
                 (File.GetAttributes(Path.Combine(root, ".git")) & FileAttributes.ReparsePoint) != 0) return 2;
             for (var dir = new DirectoryInfo(root); dir != null; dir = dir.Parent)
                 if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return 2;
