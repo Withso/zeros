@@ -259,8 +259,35 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       await expect.poll(messages).toMatchObject({ entries: [{}, {}, {}, {}, {}, { stopReason: "cancelled" }] });
       expect(verified).toEqual([true]);
     }
-    await next.admin("revoke", { controllerId: approval.controllerId });
-    expect(await restored.session.ended).toMatchObject({ state: "access-revoked" });
+    let last = next;
+    let session = restored.session;
+    if (process.env.ZEROS_TEST_RETIRED_WORKSPACE === "1") {
+      const manage = (...args: string[]) => execFileSync(process.execPath, [
+        "--no-global-search-paths", join(pkg, "zeros.cjs"), "host", "workspaces", ...args, "--profile", root,
+      ], { cwd: dir, env, encoding: "utf8", timeout: 60_000, stdio: "pipe" });
+      const retire = () => manage("retire", dest.workspaceId, "--generation", "1");
+      expect(retire).toThrow();
+      expect((await session.read("workspace.get", dest)).ok).toBe(true);
+      client.shutdown();
+      await cleanup!();
+      cleanup = undefined;
+      expect(JSON.parse(manage("list")).workspaces).toEqual([
+        { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: false },
+      ]);
+      const worktrees = () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repo, env, encoding: "utf8" });
+      const before = worktrees();
+      expect(retire()).toContain("retained");
+      expect(worktrees()).toBe(before);
+      last = await start("resume");
+      client = controller();
+      const fresh = await client.connect(hostId);
+      if (!fresh.ok) throw Error(fresh.reading.state);
+      session = fresh.session;
+      expect(await session.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [] } });
+      expect((await session.read("checkout.read", dest, { path: "sample.txt" })).ok).toBe(false);
+    }
+    await last.admin("revoke", { controllerId: approval.controllerId });
+    expect(await session.ended).toMatchObject({ state: "access-revoked" });
   } finally {
     client?.shutdown();
     try { await cleanup?.(); } finally {

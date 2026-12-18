@@ -563,6 +563,33 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'host keys are retained'); END;
     `,
   },
+  {
+    version: 13,
+    name: "retired remote workspace bindings",
+    sql: `
+      CREATE TABLE remote_workspace_retirements (
+        workspace_id TEXT PRIMARY KEY REFERENCES remote_workspace_bindings(workspace_id),
+        retired_at INTEGER NOT NULL
+      ) STRICT, WITHOUT ROWID;
+      CREATE VIEW active_remote_workspace_bindings AS
+        SELECT b.* FROM remote_workspace_bindings b WHERE NOT EXISTS
+          (SELECT 1 FROM remote_workspace_retirements r WHERE r.workspace_id = b.workspace_id);
+      CREATE TRIGGER retirement_once BEFORE INSERT ON remote_workspace_retirements
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_retirements WHERE workspace_id = NEW.workspace_id)
+          OR NOT EXISTS (SELECT 1 FROM remote_workspace_bindings WHERE workspace_id = NEW.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Only an active workspace can be retired'); END;
+      CREATE TRIGGER retirement_fixed BEFORE UPDATE ON remote_workspace_retirements
+        BEGIN SELECT RAISE(ABORT, 'Retirement is permanent'); END;
+      CREATE TRIGGER retirement_kept BEFORE DELETE ON remote_workspace_retirements
+        BEGIN SELECT RAISE(ABORT, 'Retirement is permanent'); END;
+      CREATE TRIGGER retired_binding_fixed BEFORE UPDATE ON remote_workspace_bindings
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_retirements WHERE workspace_id = OLD.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Retired bindings are fixed'); END;
+      CREATE TRIGGER retired_binding_kept BEFORE DELETE ON remote_workspace_bindings
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_retirements WHERE workspace_id = OLD.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Retired bindings are retained'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

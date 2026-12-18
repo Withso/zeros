@@ -140,16 +140,43 @@ export class HostWorkspaceBindings {
     ).run(this.now(), operationId).changes > 0);
   }
 
+  /** Preserve both IDs and the reservation so recovery cannot recreate or rebind the workspace. */
+  retire(expected: RemoteWorkspaceBinding): boolean {
+    const b = RemoteWorkspaceBindingSchema.parse(expected);
+    return withImmediate(this.db, () => this.db.prepare(`
+      INSERT INTO remote_workspace_retirements (workspace_id, retired_at)
+      SELECT b.workspace_id, ? FROM remote_workspace_bindings b
+      WHERE b.workspace_id = ? AND b.generation = ? AND b.host_id = ? AND b.profile_id = ?
+        AND b.repository_id = ? AND b.native_workspace_id = ?
+        AND NOT EXISTS (SELECT 1 FROM remote_workspace_retirements r WHERE r.workspace_id = b.workspace_id)
+    `).run(this.now(), b.workspaceId, b.generation, b.hostId, b.profileId, b.repositoryId, b.nativeWorkspaceId).changes === 1);
+  }
+
+  /** Offline owner view only. Never include native identifiers or transcript content. */
+  inventory(hostId: string, profileId: string) {
+    const rows = this.db.prepare(`
+      SELECT b.*, r.retired_at FROM remote_workspace_bindings b
+      LEFT JOIN remote_workspace_retirements r ON b.workspace_id = r.workspace_id
+      WHERE b.host_id = ? AND b.profile_id = ? ORDER BY b.workspace_id
+    `).all(hostId, profileId) as Array<BindingRow & { retired_at: number | null }>;
+    return rows.map(row => {
+      const binding = bindingOf(row);
+      if (!binding) throw new WorkspaceBindingConflictError("Invalid workspace binding.");
+      const { workspaceId, repositoryId, generation } = binding;
+      return { workspaceId, repositoryId, generation, retired: row.retired_at !== null };
+    });
+  }
+
   /** Unreadable rows read as absent, which the acceptance boundary refuses. */
   get(workspaceId: string): RemoteWorkspaceBinding | undefined {
-    const row = this.db.prepare("SELECT * FROM remote_workspace_bindings WHERE workspace_id = ?").get(workspaceId) as BindingRow | undefined;
+    const row = this.db.prepare("SELECT * FROM active_remote_workspace_bindings WHERE workspace_id = ?").get(workspaceId) as BindingRow | undefined;
     return row ? bindingOf(row) : undefined;
   }
 
   /** Every readable binding of one host profile; unreadable rows are skipped. */
   list(hostId: string, profileId: string): RemoteWorkspaceBinding[] {
     const rows = this.db.prepare(
-      "SELECT * FROM remote_workspace_bindings WHERE host_id = ? AND profile_id = ? ORDER BY workspace_id",
+      "SELECT * FROM active_remote_workspace_bindings WHERE host_id = ? AND profile_id = ? ORDER BY workspace_id",
     ).all(hostId, profileId) as BindingRow[];
     return rows.map(bindingOf).filter((binding): binding is RemoteWorkspaceBinding => binding !== undefined);
   }
