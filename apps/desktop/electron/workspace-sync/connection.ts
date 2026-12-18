@@ -31,6 +31,8 @@ export interface SyncSocket {
   on(event: "unexpected-response", listener: (request: unknown, response: { statusCode?: number }) => void): unknown;
 }
 export interface DirectDeps {
+  /** Cancel a pending handshake. Once open, the caller owns the socket. */
+  signal?: AbortSignal;
   /** A fresh single-use grant from the control plane (D+H); throws SyncConnectError. */
   grant(): Promise<SyncGrantReply>;
   dial(url: string, protocol: string, headers: Record<string, string>): SyncSocket;
@@ -53,18 +55,32 @@ export class DirectSyncConnection implements SyncSource {
   private readonly waiting: Array<() => void> = [];
   private batch = false;
   private multiHave = false;
-  private constructor(private readonly ws: SyncSocket, private readonly hint: () => void, private readonly ended: () => void) {}
+  private constructor(private readonly ws: SyncSocket, private readonly hint: () => void, private readonly ended: (detail: string) => void) {}
 
-  static async connect(deps: DirectDeps, handlers: { hint(): void; closed(): void }): Promise<DirectSyncConnection> {
+  static async connect(deps: DirectDeps, handlers: { hint(): void; closed(detail: string): void }): Promise<DirectSyncConnection> {
+    deps.signal?.throwIfAborted();
     const first = await deps.grant();
+    deps.signal?.throwIfAborted();
     const url = new URL(first.url); url.protocol = "wss:"; url.pathname = SYNC_BRIDGE_PATH;
     const ws = deps.dial(url.toString(), SYNC_BRIDGE_PROTOCOL, { Cookie: `_port_auth=${first.portAuth}`, "X-Zeros-Worker-Auth": first.grant });
     await new Promise<void>((resolve, reject) => {
-      let status: number | undefined;
-      const timer = setTimeout(() => { ws.terminate(); reject(new SyncConnectError("unavailable", "dial_timeout")); }, 20_000);
-      ws.on("open", () => { clearTimeout(timer); resolve(); });
-      ws.on("unexpected-response", (_request, response) => { status = response.statusCode; });
-      ws.on("error", () => { clearTimeout(timer); reject(new SyncConnectError("unavailable", status ? `dial_${status}` : "dial_error")); });
+      const cleanup = () => {
+        clearTimeout(timer);
+        deps.signal?.removeEventListener("abort", cancel);
+      };
+      const cancel = () => { cleanup(); reject(deps.signal?.reason); ws.terminate(); };
+      const timer = setTimeout(() => { cleanup(); reject(new SyncConnectError("unavailable", "dial_timeout")); ws.terminate(); }, 20_000);
+      ws.on("open", () => { cleanup(); resolve(); });
+      // Handling this event makes ws leave the HTTP response to us. A denied
+      // upgrade must not turn into a retryable timeout.
+      ws.on("unexpected-response", (_request, response) => {
+        cleanup();
+        reject(new SyncConnectError("unavailable", `dial_${response.statusCode ?? "refused"}`));
+        ws.terminate();
+      });
+      ws.on("error", () => { cleanup(); reject(new SyncConnectError("unavailable", "dial_error")); });
+      if (deps.signal?.aborted) cancel();
+      else deps.signal?.addEventListener("abort", cancel, { once: true });
     });
     const connection = new DirectSyncConnection(ws, handlers.hint, handlers.closed);
     ws.on("message", (data, binary) => { if (!binary) connection.receive(String(data)); });
@@ -134,6 +150,6 @@ export class DirectSyncConnection implements SyncSource {
     this.pending.clear();
     // Waiting requests then fail fast in send() (closed).
     for (const resume of this.waiting.splice(0)) resume();
-    this.ended();
+    this.ended(detail);
   }
 }

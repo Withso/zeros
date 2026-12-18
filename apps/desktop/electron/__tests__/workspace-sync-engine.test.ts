@@ -522,3 +522,20 @@ describe("connected device access during a pull", () => {
     expect(await readdir(root)).toEqual([".zeros-sync"]);
   });
 });
+
+it("keeps the last saved cursor when a pull cannot publish its new state", async () => {
+  const { root } = await sandbox();
+  const engine = await open(root);
+  const data = cloud();
+  await engine.pull(data.source);
+  const file = join(root, ".zeros-sync", "state.json");
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  data.replies.push({ epoch: EPOCH, seq: 4, full: [] });
+  await expect(engine.pull(data.source)).rejects.toThrow();
+  await rmdir(file);
+  await rename(file + ".saved", file);
+  const snapshot = vi.fn(data.source.snapshot);
+  await engine.pull({ ...data.source, snapshot });
+  expect(snapshot.mock.calls[0]?.[0]).toEqual({ epoch: EPOCH, seq: 0 });
+});
