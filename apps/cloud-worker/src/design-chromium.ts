@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import type { Browser } from "playwright-core";
-import { DESIGN_LIMITS } from "@zeros/protocol/cloud-design";
+import type { Browser, Page } from "playwright-core";
+import { DESIGN_LIMITS, DESIGN_LAYER_PROPERTIES, type DesignLayerBox } from "@zeros/protocol/cloud-design";
 import { DESIGN_SURFACE_STATIC_CSS } from "@zeros/protocol/design-surface";
 import { designCaptureSheetDocument, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
 import type { PreviewHost, SheetItem } from "./design-preview";
@@ -55,7 +55,7 @@ export class ChromiumPreview implements PreviewHost {
     return this.withBrowser(signal, browser => this.rasterize(browser, html, { width: sheet.width, height: sheet.height }, 1, signal, true));
   }
 
-  private async withBrowser(signal: AbortSignal, run: (browser: Browser) => Promise<Buffer>) {
+  private async withBrowser<T>(signal: AbortSignal, run: (browser: Browser) => Promise<T>) {
     signal.throwIfAborted();
     clearTimeout(this.idle);
     const browser = await this.open();
@@ -80,7 +80,47 @@ export class ChromiumPreview implements PreviewHost {
     });
   }
 
-  private async rasterize(browser: Browser, html: string, viewport: { width: number; height: number }, scale: number, signal: AbortSignal, sheet = false) {
+  async inspect(source: string, viewport: { width: number; height: number }, signal: AbortSignal) {
+    const { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } = await import("@zeros/design-runtime/source");
+    const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(source), `<style>${DESIGN_SURFACE_STATIC_CSS}</style>`);
+    return this.withBrowser(signal, browser => this.withPage(browser, html, viewport, 1, signal, false,
+      page => page.evaluate(async properties => {
+        await document.fonts.ready;
+        const boxes: (DesignLayerBox & { id: string })[] = [];
+        for (const element of Array.from(document.querySelectorAll("[data-oid]"))) {
+          if (boxes.length >= 2048) break;
+          const id = element.getAttribute("data-oid")!;
+          if (!id || id.length > 256) continue;
+          const host = getComputedStyle(element);
+          const target = host.display === "contents" && element.hasAttribute("data-zd-instance") ? element.firstElementChild : element;
+          if (!target) continue;
+          const css = getComputedStyle(target);
+          const { x, y, width, height } = target.getBoundingClientRect();
+          if (width <= 0 || height <= 0 || css.visibility !== "visible" || css.pointerEvents === "none" ||
+              Math.max(Math.abs(x), Math.abs(y), width, height) > 1_000_000) continue;
+          const computed: DesignLayerBox["computed"] = {};
+          for (const key of properties) {
+            const value = css.getPropertyValue(key);
+            if (value && value.length <= 256) computed[key] = value;
+          }
+          const match = /^(-?\d+)px(?: (-?\d+)px)?$/.exec(css.translate);
+          const offset = css.translate === "none" ? { x: 0, y: 0 }
+            : match ? { x: Number(match[1]), y: Number(match[2] ?? 0) } : undefined;
+          const movable = offset && target === element && css.display !== "inline" && css.transform === "none" &&
+            Math.max(Math.abs(offset.x), Math.abs(offset.y)) <= 1_000_000;
+          boxes.push({ id, x, y, width, height, computed, order: Number(css.zIndex) || 0, ...(movable ? { offset } : {}) });
+        }
+        return boxes;
+      }, DESIGN_LAYER_PROPERTIES)));
+  }
+
+  private rasterize(browser: Browser, html: string, viewport: { width: number; height: number }, scale: number, signal: AbortSignal, sheet = false) {
+    return this.withPage(browser, html, viewport, scale, signal, sheet,
+      page => page.screenshot({ type: "png", animations: "disabled", timeout: 4000 }));
+  }
+
+  private async withPage<T>(browser: Browser, html: string, viewport: { width: number; height: number },
+    scale: number, signal: AbortSignal, sheet: boolean, read: (page: Page) => Promise<T>) {
     signal.throwIfAborted();
     const context = await browser.newContext({
       viewport, deviceScaleFactor: scale, javaScriptEnabled: false, serviceWorkers: "block",
@@ -98,7 +138,7 @@ export class ChromiumPreview implements PreviewHost {
       });
       const page = await context.newPage();
       await page.goto(ORIGIN, { timeout: 4000 });
-      return await page.screenshot({ type: "png", animations: "disabled", timeout: 4000 });
+      return await read(page);
     } finally {
       signal.removeEventListener("abort", cancel);
       await context.close().catch(() => {});

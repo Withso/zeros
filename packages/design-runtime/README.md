@@ -225,3 +225,26 @@ It has no timer and adds no control-plane calls.
 Large frame pickers search the full catalog but mount only a small window of
 rows. Filtering and keyboard navigation are local. These optimizations leave
 Local's existing frame residency, tile caches and editing pipeline in place.
+
+### Measured layer editing
+
+With `direct-design-layout-v1`, the desktop requests measurements only for
+the frame in Edit mode. The worker prepares the same registered HTML, styles
+and components used for preview. Its offline Chromium context measures boxes
+and nine computed properties. Authored JavaScript remains disabled. The
+desktop picks a visible box in the active frame and draws a selection outline
+at the current camera scale. Rectangles approximate overlapping, clipped or
+transformed shapes. Layers without boxes remain available in the layer list.
+
+Dragging a supported box previews its offset locally. Save writes the CSS
+translate value together with the other pending changes. The Component group
+edits declared scalar attributes of the selected instance. An empty override
+resets it to the inherited value. Slot structure, easing curves, generated
+children and changes to a component definition through an instance are excluded.
+
+History belongs to one editing session. Each successful change returns an
+opaque reference to an exact inverse in the VM. The editor keeps up to 24
+steps. A worker retains at most 64 inverses and 4 MiB of source string data.
+Expired or conflicting inverses require a reload. History is never written
+to the project, control plane or database. A worker without measurements
+continues to support the operations it advertises.

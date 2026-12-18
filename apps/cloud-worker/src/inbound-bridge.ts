@@ -1,4 +1,4 @@
-import { DESIGN_LAYER_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE } from "@zeros/protocol/cloud-design";
+import { DESIGN_LAYOUT_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE } from "@zeros/protocol/cloud-design";
 import { DesignSession, type DesignHandler } from "./design";
 import { randomUUID } from "node:crypto";
 import { CLOUD_WORKER_FEATURES } from "./worker-features";
@@ -320,7 +320,7 @@ export class InboundBridge {
       if (sync.ctx && contexts) stopEnded = contexts.ended(sync.ctx, () => socket.close(4001));
       // Design never opens a general workspace client or enters the relay dispatch table.
       if (kind === "design") {
-        void this.write(socket, { type: "ENGINE_READY", instanceId: this.options.bootId, capabilities: [DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_LAYER_FEATURE] });
+        void this.write(socket, { type: "ENGINE_READY", instanceId: this.options.bootId, capabilities: [DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_LAYOUT_FEATURE] });
         return true;
       }
       opened = true;

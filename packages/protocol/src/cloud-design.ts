@@ -6,6 +6,7 @@ export const DESIGN_BRIDGE_PROTOCOL = "zeros.worker.design.v1";
 export const DIRECT_DESIGN_FEATURE = "direct-design-v1";
 export const DESIGN_PREVIEW_FEATURE = "direct-design-preview-v1";
 export const DESIGN_CANVAS_FEATURE = "direct-design-canvas-v1";
+export const DESIGN_LAYOUT_FEATURE = "direct-design-layout-v1";
 export const DESIGN_LAYER_FEATURE = "direct-design-layers-v1";
 export const DESIGN_SHEET_FEATURE = "direct-design-sheet-v1";
 export const designSheetLimit = (edge: number) => edge <= 128 ? 24 : edge === 384 ? 6 : 1;
@@ -80,25 +81,38 @@ export function validLayerValue(name: DesignLayerProperty, value: string): boole
   if (name === "font-weight") return /^(?:[1-9]00|normal|bold)$/.test(value);
   return /^(?:0|(?:0|[1-9]\d{0,3})(?:\.\d+)?(?:px|em|rem|%))$/.test(value);
 }
+const move = z.object({ x: coordinate.int(), y: coordinate.int() }).strict();
+const optionName = z.string().max(32).regex(/^[a-z][a-z0-9-]*$/);
+const optionText = z.string().max(2048).refine(value => !value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value));
+const box = z.object({
+  x: coordinate, y: coordinate, width: coordinate.positive(), height: coordinate.positive(),
+  computed: styles, offset: move.optional(), order: z.number().int(),
+}).strict();
+export type DesignLayerBox = z.infer<typeof box>;
 export const DesignLayerPatchSchema = z.object({
+  restore: id.optional(),
+  move: move.optional(),
+  options: z.record(optionName, optionText.nullable()).refine(value => Object.keys(value).length <= 32).optional(),
   text: layerText.optional(),
   styles: z.partialRecord(property, z.string().max(64).nullable()).optional(),
 }).strict().refine(patch => {
   const changes = Object.entries(patch.styles ?? {});
-  return (patch.text !== undefined || changes.length > 0) &&
+  if (patch.restore) return Object.keys(patch).length === 1;
+  return (patch.text !== undefined || changes.length > 0 || !!patch.move || !!Object.keys(patch.options ?? {}).length) &&
     changes.every(([key, value]) => value === null || validLayerValue(key as DesignLayerProperty, value));
 });
 export type DesignLayerPatch = z.infer<typeof DesignLayerPatchSchema>;
 export const DesignLayersSchema = z.object({
-  revision,
+  revision, restore: id.optional(),
   layers: z.array(z.object({
     id: nodeId, tag: z.string().min(1).max(128), title, depth: z.number().int().min(0).max(64),
-    text: layerText.optional(), styles,
+    text: layerText.optional(), styles, box: box.optional(),
+    options: z.array(z.object({ name: optionName, value: optionText, fallback: optionText, overridden: z.boolean() }).strict()).max(32).optional(),
   }).strict()).max(2048),
 }).strict().refine(({ layers }) => new Set(layers.map(layer => layer.id)).size === layers.length);
 export type DesignLayers = z.infer<typeof DesignLayersSchema>;
 export type DesignLayer = DesignLayers["layers"][number];
-const layerTarget = target.extend({ revision }).strict();
+const layerTarget = target.extend({ revision, layout: z.literal(true).optional() }).strict();
 const request = { type: z.literal("WORKSPACE_REQUEST"), id };
 export const DesignRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...request, op: z.literal("design.preview.catalog"), params: target.pick({ workspaceId: true, repository: true }).extend({ canvas: z.literal(true).optional(), layers: z.literal(true).optional(), sheets: z.literal(true).optional() }).strict() }).strict(),

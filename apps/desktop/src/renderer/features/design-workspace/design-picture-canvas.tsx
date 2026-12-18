@@ -87,6 +87,12 @@ export function DesignPictureCanvas({
   useLayoutEffect(() => {
     state.current.lockSelection = editor.blocked;
   }, [editor.blocked]);
+  useLayoutEffect(() => {
+    const previous = state.current.editing;
+    state.current.editing = editor.canvas;
+    if (previous?.layer !== editor.canvas?.layer || previous?.move !== editor.canvas?.move)
+      driver.current?.requestPaint();
+  });
   const previousCamera = useRef<SceneView["camera"]>();
   useLayoutEffect(() => {
     if (!editor.editing || !state.current.camera) return;
@@ -116,6 +122,7 @@ export function DesignPictureCanvas({
         cameraZoom: status.zoom,
         actions: (
           <>
+            {editor.history}
             {editable && frame && (
               <DesignToolbarButton label={editor.editing ? "Finish editing" : "Edit frame"}
                 pressed={editor.editing} disabled={!active || editor.blocked || (!editor.editing && catalogError)}

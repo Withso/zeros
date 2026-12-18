@@ -1,12 +1,15 @@
-import { DesignSourceStore, type DesignFileHost } from "./source-store";
+import { randomUUID } from "node:crypto";
+import { componentInheritedValues, parseComponentOptionValue, readComponentDeclaration } from "@zeros/design-core/component-options";
+import type { DesignFrameInstances } from "@zeros/protocol/design-catalog";
+import { DesignSourceConflict, DesignSourceStore, type DesignFileHost } from "./source-store";
 import { parse } from "parse5";
 import postcss from "postcss";
-import { designNodeElements, healDesignHtmlIdentities, identifyDesignHtmlNodes, mutateDesignNodeTextSource } from "@zeros/design-web/html";
+import { designNodeElements, healDesignHtmlIdentities, identifyDesignHtmlNodes, mutateDesignNodeAttributeSource, mutateDesignNodeTextSource } from "@zeros/design-web/html";
 import { mutateDesignNodeStyles } from "@zeros/design-web/css";
 import { createDesignWebDocumentState } from "@zeros/design-web/revision";
 import {
   DESIGN_LAYER_PROPERTIES, DESIGN_LIMITS, DesignLayerPatchSchema, DesignLayersSchema,
-  type DesignLayer, type DesignLayerRequest, type DesignLayerPatch, type DesignLayerProperty, type DesignLayers,
+  type DesignLayer, type DesignLayerBox, type DesignLayerRequest, type DesignLayerPatch, type DesignLayerProperty, type DesignLayers,
 } from "@zeros/protocol/cloud-design";
 
 function inlineStyles(css: string | undefined) {
@@ -52,36 +55,111 @@ function readLayerDocument(source: string, revision: string): DesignLayers {
   return result;
 }
 
-function editLayerDocument(source: string, before: DesignLayers, nodeId: string, patch: DesignLayerPatch) {
+interface Inspection {
+  source: string;
+  boxes: (DesignLayerBox & { id: string })[];
+  instances?: DesignFrameInstances;
+}
+
+function instanceOptions(instances: DesignFrameInstances | undefined, layer: DesignLayer) {
+  const host = instances?.hosts[layer.id];
+  const component = host && instances?.components[host.component];
+  if (!host || !component || component.exceeds || layer.tag !== "zd-" + host.component) return [];
+  const { declaration, problems } = readComponentDeclaration(component.elements.map(element => ({ ...element, offset: 0 })));
+  if (problems.some(problem => problem.severity === "error")) return [];
+  const inherited = componentInheritedValues(declaration, host.attributes["zd-variant"]);
+  return declaration.options.filter(option => option.kind !== "slot" && option.kind !== "easing").map(option => {
+    const fallback = String(inherited.get(option.name) ?? option.default);
+    const overridden = Object.hasOwn(host.attributes, option.name);
+    return { option, name: option.name, fallback, overridden, value: overridden ? host.attributes[option.name]! : fallback };
+  }).slice(0, 32);
+}
+
+function editLayerDocument(source: string, before: DesignLayers, nodeId: string, patch: DesignLayerPatch, instances?: DesignFrameInstances) {
   const layer = before.layers.find(item => item.id === nodeId);
   if (!layer || (patch.text !== undefined && layer.text === undefined)) throw new Error("Unsupported layer edit.");
-  DesignLayerPatchSchema.parse(patch);
   let next = healDesignHtmlIdentities(source, { native: true, only: new Set([nodeId]) }).source;
   if (patch.text !== undefined) next = mutateDesignNodeTextSource(next, nodeId, patch.text);
-  if (patch.styles && Object.keys(patch.styles).length) {
+  if (patch.options) {
+    const declared = instanceOptions(instances, layer);
+    for (const [name, value] of Object.entries(patch.options)) {
+      const field = declared.find(item => item.name === name);
+      if (!field || (value !== null && !parseComponentOptionValue(field.option, value).ok)) throw new Error("Invalid component option.");
+      next = mutateDesignNodeAttributeSource(next, nodeId, name, value);
+    }
+  }
+  if (patch.move || Object.keys(patch.styles ?? {}).length) {
+    const translate = patch.move && `${patch.move.x}px ${patch.move.y}px`;
     const entryFile = "frame.html";
     const state = createDesignWebDocumentState({ documentId: "frame", entryFile, files: { [entryFile]: next } });
-    next = mutateDesignNodeStyles(state, { nodeId, styles: patch.styles, scope: "inline" }).files[entryFile]!;
+    next = mutateDesignNodeStyles(state, { nodeId, styles: { ...patch.styles, ...(translate ? { translate } : {}) }, scope: "inline" }).files[entryFile]!;
   }
   return next;
 }
 
-/** Keep parsing out of the source transport and its lightweight consumers. */
+type Inverse = { source: string; revision: string; nodeId: string; canvas: string };
+
+/** Keep exact inverses in the VM. A token can only reverse its own change at
+ * the expected workspace, file and canvas revision, including after a reconnect. */
 export class DesignLayerStore extends DesignSourceStore {
-  layers(host: DesignFileHost, request: DesignLayerRequest, live: () => boolean): Promise<DesignLayers> {
-    return this.access(host, request.params, live, (current, snapshot) => {
+  private readonly history = new Map<string, Inverse>();
+  private retained = 0;
+
+  async layers(host: DesignFileHost, request: DesignLayerRequest, live: () => boolean,
+    inspect?: (optionsOnly: boolean) => Promise<Inspection>): Promise<DesignLayers> {
+    const { params } = request;
+    const edit = request.op === "design.layers.apply" ? request.params : undefined;
+    if (edit) {
+      DesignLayerPatchSchema.parse(edit.patch);
+      if (!params.layout && (edit.patch.move || edit.patch.restore || edit.patch.options)) throw new Error("Layout required.");
+    }
+    const declared = edit?.patch.options && inspect ? await inspect(true) : undefined;
+    let inverse: Inverse | undefined;
+    let published = "";
+    const result = await this.access<DesignLayers>(host, params, live, (current, snapshot) => {
+      published = current.source;
       const before = readLayerDocument(current.source, current.revision);
-      if (request.op === "design.layers.read") return { result: before };
-      const { nodeId, patch } = request.params;
-      const source = editLayerDocument(current.source, before, nodeId, patch);
+      if (!edit) return { result: before };
+      const { nodeId, patch } = edit;
+      if (declared && declared.source !== current.source) throw new DesignSourceConflict();
+      const restore = patch.restore ? this.history.get(patch.restore) : undefined;
+      if (patch.restore && (!restore || restore.revision !== current.revision || restore.nodeId !== nodeId ||
+          restore.canvas !== params.revision)) throw new DesignSourceConflict();
+      const source = restore?.source ?? editLayerDocument(current.source, before, nodeId, patch, declared?.instances);
       const result = readLayerDocument(source, snapshot(source).revision);
-      // Validate the result before publishing. An attribute or text operation
-      // must never move an identity, erase descendants or change the tree.
       if (result.layers.length !== before.layers.length ||
           result.layers.some((item, i) => item.id !== before.layers[i]?.id || item.depth !== before.layers[i]?.depth) ||
           (patch.text !== undefined && result.layers.find(item => item.id === nodeId)?.text !== patch.text))
         throw new Error("Edit changed layer structure.");
+      if (params.layout && source !== current.source) {
+        inverse = { source: current.source, revision: result.revision, canvas: params.revision, nodeId };
+      }
+      published = source;
       return { result, source };
     });
+    if (inverse) {
+      result.restore = randomUUID();
+      this.history.set(result.restore, inverse);
+      this.retained += inverse.source.length * 2;
+      while (this.history.size > 64 || this.retained > 4 * 1024 * 1024) {
+        const [key, record] = this.history.entries().next().value!;
+        this.history.delete(key);
+        this.retained -= record.source.length * 2;
+      }
+    }
+    if (!params.layout || !inspect || !live()) return result;
+    // Measurement is optional. A renderer failure after publication must
+    // never turn an acknowledged save into a retryable write.
+    const measured = await inspect(false).catch(() => undefined);
+    if (!measured || measured.source !== published || !live()) return result;
+    const boxes = new Map(measured.boxes.map(({ id, ...box }) => [id, box]));
+    const layers = result.layers.map(layer => {
+      const options = instanceOptions(measured.instances, layer).map(({ name, fallback, value, overridden }) =>
+        ({ name, fallback, value, overridden }));
+      return { ...layer, box: boxes.get(layer.id), ...(options.length ? { options } : {}) };
+    });
+    const enriched = DesignLayersSchema.safeParse({ ...result, layers });
+    return enriched.success && Buffer.byteLength(JSON.stringify(enriched.data)) <= DESIGN_LIMITS.bytes - 1024
+      ? enriched.data : result;
   }
 }

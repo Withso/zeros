@@ -11,13 +11,14 @@ import { MAX_DESIGN_TEXT_BYTES } from "@zeros/design-runtime/render-budget";
 import { DesignSourceConflict } from "@zeros/design-runtime/source-store";
 import { layoutDesignCaptureSheets, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
 import type { DesignBatchCaptureRequest } from "@zeros/protocol/design-capture";
-import { DESIGN_LIMITS, type DesignPreviewSheet, type DesignSheetTarget, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewRequest } from "@zeros/protocol/cloud-design";
+import { DESIGN_LIMITS, type DesignLayerRequest, type DesignLayerBox, type DesignPreviewSheet, type DesignSheetTarget, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewRequest } from "@zeros/protocol/cloud-design";
 import { sanitizeDesignDirectoryName } from "@zeros/protocol/design-path";
 import type { FileService } from "./workspace/files";
 
 export type SheetItem = DesignBatchCaptureRequest["items"][number];
 export interface PreviewHost {
   warm?(): void;
+  inspect?(html: string, viewport: { width: number; height: number }, signal: AbortSignal): Promise<(DesignLayerBox & { id: string })[]>;
   captureSheet?(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal): Promise<Buffer>;
   capture(html: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension?: number): Promise<Buffer>;
   dispose(): Promise<void>;
@@ -165,7 +166,7 @@ function prepareFrames(files: FileService, canvas: string, target: {
         return sheets;
       },
     });
-    const { sanitized, surfaceCost } = await runtime.prepare(file, source, viewport);
+    const { sanitized, surfaceCost, instances } = await runtime.prepare(file, source, viewport);
     check();
     if (!surfaceCost || surfaceCost.imageBytes > 64 * 1024 * 1024 || surfaceCost.nodes > 50_000) throw new Error("Frame exceeds preview budget.");
     const version = digest(JSON.stringify([workspaceId, repository, directory, directoryId, revision, frameId, viewport, ...(maxDimension ? [maxDimension] : [])]) + sanitized);
@@ -177,7 +178,7 @@ function prepareFrames(files: FileService, canvas: string, target: {
       if (cells.size >= 1024) cells.delete(cells.keys().next().value!);
       cells.set(key, { version, design: design.used, repository: stylesheets.used });
     }
-    return { viewport, sanitized, surfaceCost, version };
+    return { viewport, sanitized, surfaceCost, version, source, instances };
   };
   return { prepare, inputs, repo, unchanged };
 }
@@ -270,8 +271,20 @@ export class DesignPreviews {
   constructor(private readonly host: PreviewHost,
     private readonly underPressure = designPreviewUnderPressure) {}
 
-  async run(files: FileService, request: DesignPreviewRequest, live: () => boolean, signal: AbortSignal):
-    Promise<DesignPreviewCatalog | DesignPreviewSheet | DesignPreviewImage | { revision: string; unchanged: true }> {
+  inspect(files: FileService, params: DesignLayerRequest["params"], live: () => boolean, signal: AbortSignal, optionsOnly = false) {
+    return this.schedule(live, signal, false, async (check, deadline) => {
+      const identity = await registration(files, params.directory);
+      if (identity.directoryId !== params.directoryId || identity.revision !== params.revision) throw new DesignSourceConflict();
+      const prepared = await prepareFrames(files, identity.canvas, params, check, this.cells).prepare(params.frameId);
+      const boxes = !optionsOnly && this.host.inspect
+        ? await this.host.inspect(prepared.sanitized, prepared.viewport, deadline) : [];
+      check();
+      return { boxes, source: prepared.source, instances: prepared.instances };
+    });
+  }
+
+  private async schedule<T>(live: () => boolean, signal: AbortSignal, small: boolean,
+    run: (check: () => void, deadline: AbortSignal, acquireCapture: () => Promise<void>) => Promise<T>) {
     if (this.pending >= DESIGN_LIMITS.pending) throw new Error("Design busy.");
     this.pending++;
     const deadline = AbortSignal.any([signal, this.stop.signal, AbortSignal.timeout(DESIGN_LIMITS.timeoutMs - 1000)]);
@@ -279,7 +292,6 @@ export class DesignPreviews {
     const previous = this.preparation;
     let finishPreparation!: () => void;
     this.preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
-    let small = request.op === "design.preview.sheet" && request.params.maxDimension <= 64;
     let finishCapture: (() => void) | undefined;
     const acquireCapture = async () => {
       if (!small) return;
@@ -293,6 +305,18 @@ export class DesignPreviews {
       if (small && this.underPressure()) small = false;
       if (!small) await this.capture;
       check();
+      return await run(check, deadline, acquireCapture);
+    } finally {
+      finishCapture?.();
+      finishPreparation();
+      this.pending--;
+    }
+  }
+
+  async run(files: FileService, request: DesignPreviewRequest, live: () => boolean, signal: AbortSignal):
+    Promise<DesignPreviewCatalog | DesignPreviewSheet | DesignPreviewImage | { revision: string; unchanged: true }> {
+    const small = request.op === "design.preview.sheet" && request.params.maxDimension <= 64;
+    return this.schedule(live, signal, small, async (check, deadline, acquireCapture) => {
       if (request.op === "design.preview.catalog") {
         const result = await catalog(files, check, request.params.canvas === true);
         if (request.params.sheets && this.host.captureSheet) result.sheets = true;
@@ -349,11 +373,7 @@ export class DesignPreviews {
       this.pictures.put(key, { revision: version, png, design: inputs.dependencies, repository: repo.dependencies },
         inputs.dependencies.metadataBytes + repo.dependencies.metadataBytes);
       return { revision: version, png };
-    } finally {
-      finishCapture?.();
-      finishPreparation();
-      this.pending--;
-    }
+    });
   }
 
   async dispose() {

@@ -29,6 +29,9 @@ function fixture(initial = html) {
   const store = new DesignLayerStore();
   return {
     read: () => store.layers(host, read, () => true),
+    edit: (expectedRevision: string, nodeId: string, patch: unknown) =>
+      store.layers(host, { ...base, op: "design.layers.apply", params: { ...params, layout: true, expectedRevision, nodeId,
+        patch: patch as import("@zeros/protocol/cloud-design").DesignLayerPatch } }, () => true),
     apply: (expectedRevision: string, nodeId: string, live = () => true) =>
       store.layers(host, { ...base, op: "design.layers.apply", params: { ...params, expectedRevision, nodeId,
         patch: { text: "Buy <now> & save", styles: { color: "#123456", "font-size": "24px" } } } }, live),
@@ -92,4 +95,32 @@ it("bounds the editable tree and never exposes raw HTML or discards a child comm
   await expect(f.apply(result.revision, result.layers[1]!.id)).rejects.toThrow();
   await expect(fixture("<div>".repeat(70) + "too deep" + "</div>".repeat(70)).read()).rejects.toThrow();
   await expect(fixture("<i></i>".repeat(2050)).read()).rejects.toThrow();
+});
+
+it("moves a layer and restores exact authored source through revision-checked undo and redo", async () => {
+  const f = fixture();
+  const doc = await f.read();
+  const nodeId = doc.layers[1]!.id;
+  const moved = await f.edit(doc.revision, nodeId, { move: { x: 12, y: -7 } });
+  expect(f.source()).toContain("12px -7px");
+  const saved = f.source();
+  expect(moved.restore).toBeTruthy();
+  await expect(f.edit(moved.revision, "root", { restore: moved.restore })).rejects.toThrow();
+  const undo = await f.edit(moved.revision, nodeId, { restore: moved.restore });
+  expect(f.source()).toBe(html);
+  const redo = await f.edit(undo.revision, nodeId, { restore: undo.restore });
+  expect(f.source()).toBe(saved);
+  f.change();
+  await expect(f.edit(redo.revision, nodeId, { restore: redo.restore })).rejects.toBeInstanceOf(DesignSourceConflict);
+  expect(f.replace).toHaveBeenCalledTimes(3);
+});
+
+it("rejects mixed history operations, invalid movement and undeclared instance attributes", async () => {
+  const f = fixture();
+  const doc = await f.read();
+  for (const patch of [{ restore: randomUUID(), text: "replace" }, { move: { x: 1e8, y: 1 } },
+    { options: { onclick: "bad" } }, { options: { label: "bad" } }]) {
+    await expect(f.edit(doc.revision, "root", patch)).rejects.toThrow();
+  }
+  expect(f.replace).not.toHaveBeenCalled();
 });

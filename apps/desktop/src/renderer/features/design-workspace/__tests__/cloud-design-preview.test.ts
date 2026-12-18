@@ -677,3 +677,31 @@ it("uses the inspector save shortcut once and scopes it to the current draft", a
   expect(event.defaultPrevented).toBe(true);
   expect(vm.layers).toHaveBeenCalledTimes(2);
 });
+
+it("selects and drags a measured nested layer without sending pointer events, then undoes and redoes a save", async () => {
+  const box = { x: 0, y: 0, width: 2048, height: 2048, order: 0, offset: { x: 2, y: 3 }, computed: { "font-size": "22px" } };
+  const doc = { ...layerDoc, layers: layerDoc.layers.map(layer => ({ ...layer, box })) };
+  vm.layers.mockResolvedValueOnce(doc);
+  await selectPlacedFrame();
+  await act(async () => control("Edit frame").click());
+  const canvas = container.querySelector("canvas")!;
+  function pointer(type: string, clientX: number) {
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX, clientY: 300 })); });
+  }
+  pointer("pointerdown", 400);
+  pointer("pointermove", 423);
+  pointer("pointerup", 423);
+  expect((control("Text content") as HTMLTextAreaElement).value).toBe("Original");
+  expect(container.textContent).toContain("22px");
+  expect(vm.layers).toHaveBeenCalledOnce();
+  const first = crypto.randomUUID(), second = crypto.randomUUID();
+  vm.layers.mockResolvedValueOnce({ ...doc, revision: "c".repeat(64), restore: first });
+  await act(async () => control("Save changes").click());
+  expect(vm.layers.mock.calls[1]?.[3]).toMatchObject({ nodeId: "heading", patch: { move: { x: expect.any(Number), y: 3 } } });
+  vm.layers.mockResolvedValueOnce({ ...doc, restore: second });
+  await act(async () => control("Undo edit").click());
+  expect(vm.layers.mock.calls[2]?.[3]).toMatchObject({ expectedRevision: "c".repeat(64), patch: { restore: first } });
+  vm.layers.mockResolvedValueOnce({ ...doc, restore: crypto.randomUUID() });
+  await act(async () => control("Redo edit").click());
+  expect(vm.layers.mock.calls[3]?.[3]).toMatchObject({ expectedRevision: doc.revision, patch: { restore: second } });
+});

@@ -750,3 +750,23 @@ it.each([false, true])("negotiates layer editing separately from viewing (layers
   }
   f.reads.dispose();
 });
+
+it.each([false, true])("only opts into measured layer responses with a compatible VM (layout=%s)", async layout => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", ...(layout ? ["direct-design-layout-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo", directory: "Design",
+    directoryId: "design_one", frameId: "home", revision: "a".repeat(64) };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.layers.read", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, ...(layout ? { layout: true } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  if (!layout) {
+    const edit = { ...frame, op: "design.layers.apply", params: { ...params, nodeId: "heading",
+      expectedRevision: "b".repeat(64), patch: { move: { x: 7, y: 3 } } } };
+    expect(await f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame: edit })).toEqual({ relay: "invalid" });
+    expect(socket.requests()).toHaveLength(1);
+  }
+  f.reads.dispose();
+});

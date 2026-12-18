@@ -451,3 +451,8 @@ Check both new and old socket capabilities. In a large page replay count
 layer reads during viewing, apply operations during typing and after save,
 and individual recaptures. Race the save against a second writer and a lost
 reply, then verify the file on disk and what the inspector retains.
+
+Measure native Local and hosted Dev separately. For a measured Cloud frame,
+check the layer offset at a fractional camera scale and count writes over
+the whole drag. Wait for an enabled redo control after undo, then compare
+the source byte for byte. Both history buttons may already be mounted.

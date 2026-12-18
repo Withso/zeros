@@ -1,3 +1,4 @@
+import type { DesignLayer, DesignLayers } from "@zeros/protocol/cloud-design";
 import { SceneSheetCache } from "./design-scene-cache";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
@@ -16,7 +17,17 @@ const DENSE_PAGE_THRESHOLD = 64;
 const MAX_CANVAS_PIXELS = 4_000_000;
 type Point = { x: number; y: number };
 type Tool = "select" | "hand";
-type Drag = { id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
+type LayerSelection = {
+  frameId: string;
+  document: DesignLayers;
+  layer?: DesignLayer;
+  move?: Point;
+  select(nodeId: string, move?: Point): void;
+  historyKey(event: KeyboardEvent): void;
+};
+type LayerDrag = { layer: DesignLayer; document: DesignLayers; start?: Point; move?: Point };
+
+type Drag = { layer?: LayerDrag; id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
 
 export interface SceneView {
   camera?: DesignViewport;
@@ -24,6 +35,7 @@ export interface SceneView {
   selection: string[];
   tool: Tool;
   lockSelection?: boolean;
+  editing?: LayerSelection;
 }
 
 export interface SceneStatus {
@@ -75,7 +87,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     // The complete page already fits in this backing store. Move only the
     // painted content, leaving the event target fixed. Never slide clipped
     // frames, a hover label or a marquee into the viewport.
-    if (overview?.zoom === zoom && (rest !== undefined || drag?.pan) && !hovered && !marquee) {
+    if (!state.editing && overview?.zoom === zoom && (rest !== undefined || drag?.pan) && !hovered && !marquee) {
       canvas.style.objectPosition = `${panX - overview.panX}px ${panY - overview.panY}px`;
       return;
     }
@@ -112,7 +124,19 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
         context.fillText(frame.title || frame.file, x, y - 7, width);
       }
     }
-    overview = complete ? { ...view } : undefined;
+    const editing = state.editing;
+    const activeFrame = editing && scene.byFile.get(editing.frameId);
+    const box = (drag?.layer?.layer ?? editing?.layer)?.box;
+    if (box && activeFrame) {
+      const move = drag?.layer ? drag.layer.move ?? drag.layer.start : editing?.move;
+      const x = box.x + (move && box.offset ? move.x - box.offset.x : 0);
+      const y = box.y + (move && box.offset ? move.y - box.offset.y : 0);
+      context.strokeStyle = palette.selection;
+      context.lineWidth = 2;
+      context.strokeRect(panX + (activeFrame.x + x) * zoom, panY + (activeFrame.y + y) * zoom,
+        box.width * zoom, box.height * zoom);
+    }
+    overview = complete && !editing ? { ...view } : undefined;
     if (hovered) {
       // At overview scale a label inside each frame would be illegible.
       const title = hovered.title || hovered.file;
@@ -256,13 +280,36 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   canvas.addEventListener("pointerdown", event => {
     revealCanvas();
     if (drag || !state.camera || event.button > 1) return;
-    if (state.lockSelection && !space && state.tool !== "hand" && event.button !== 1) return;
+    const pan = space || state.tool === "hand" || event.button === 1;
+    const start = point(event);
+    let layer: LayerDrag | undefined;
+    const editing = state.editing;
+    if (!pan && editing) {
+      const hit = scenePoint(state.camera, start);
+      const frame = scene.hit(hit);
+      if (frame?.file === editing.frameId) {
+        let selected: DesignLayer | undefined;
+        for (const candidate of editing.document.layers) {
+          const box = candidate.box;
+          if (!box || (state.lockSelection && candidate !== editing.layer)) continue;
+          const move = candidate === editing.layer && editing.move;
+          const x = hit.x - frame.x - box.x - (move && box.offset ? move.x - box.offset.x : 0);
+          const y = hit.y - frame.y - box.y - (move && box.offset ? move.y - box.offset.y : 0);
+          if (x >= 0 && y >= 0 && x < box.width && y < box.height && (!selected?.box || box.order >= selected.box.order))
+            selected = candidate;
+        }
+        if (!selected) return;
+        layer = { layer: selected, document: editing.document,
+          start: selected === editing.layer && editing.move ? editing.move : selected.box?.offset };
+      }
+    }
+    if (state.lockSelection && !pan && !layer) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
     hover();
     canvas.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, start: point(event), clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
-      pan: space || state.tool === "hand" || event.button === 1, additive: event.shiftKey || event.metaKey || event.ctrlKey };
+    drag = { id: event.pointerId, start, layer, clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
+      pan, additive: event.shiftKey || event.metaKey || event.ctrlKey };
     cursor();
   }, options);
   canvas.addEventListener("pointermove", event => {
@@ -276,11 +323,19 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     if (!drag.moved && Math.hypot(dx, dy) < 3) return;
     drag.moved = true;
     if (drag.pan) move(panDesignViewport(drag.view, dx, dy));
+    else if (drag.layer) {
+      const origin = drag.layer.start;
+      if (origin) drag.layer.move = { x: origin.x + Math.round(dx / drag.view.zoom), y: origin.y + Math.round(dy / drag.view.zoom) };
+      requestPaint();
+    }
     else { marquee = rectangle(drag.start, { x: drag.start.x + dx, y: drag.start.y + dy }); requestPaint(); }
   }, options);
   canvas.addEventListener("pointerup", event => {
     if (!drag || drag.id !== event.pointerId) return;
-    if (!drag.pan && !state.lockSelection) {
+    if (drag.layer) {
+      if (state.editing?.document === drag.layer.document)
+        state.editing.select(drag.layer.layer.id, drag.layer.move);
+    } else if (!drag.pan && !state.lockSelection) {
       const previous = drag.additive ? state.selection : [];
       const start = scenePoint(drag.view, drag.start);
       if (drag.moved) state.selection = scene.select(rectangle(start, scenePoint(drag.view, point(event))), previous);
@@ -292,11 +347,13 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     }
     cancelDrag();
   }, options);
+  canvas.addEventListener("pointercancel", () => { if (drag) cancelDrag(); }, options);
   canvas.addEventListener("lostpointercapture", () => { if (drag) cancelDrag(); }, options);
   canvas.addEventListener("dblclick", event => {
     if (state.tool === "select" && state.camera && scene.hit(scenePoint(state.camera, point(event)))) actions.zoomToSelection();
   }, options);
   canvas.addEventListener("keydown", event => {
+    state.editing?.historyKey(event);
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     const shortcut = designCameraShortcut(event);
     switch (shortcut ?? event.code) {
@@ -327,6 +384,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   cursor();
   return {
     actions,
+    requestPaint,
     setTool(tool: Tool) { state.tool = tool; cursor(); canvas.focus({ preventScroll: true }); requestPaint(); },
     restoreCamera(view: DesignViewport) {
       hovered = undefined;

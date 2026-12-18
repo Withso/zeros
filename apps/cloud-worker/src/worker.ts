@@ -330,7 +330,8 @@ export class CloudWorker {
         if (frame.op === "design.preview.catalog" || frame.op === "design.preview.render" || frame.op === "design.preview.sheet")
           return await this.previews.run(service.files, frame, live, signal);
         if (frame.op === "design.layers.read" || frame.op === "design.layers.apply")
-          return await this.designSources.layers(designFiles(service, live), frame, live);
+          return await this.designSources.layers(designFiles(service, live), frame, live,
+            optionsOnly => this.previews.inspect(service.files, frame.params, live, signal, optionsOnly));
         return await this.designSources.run(designFiles(service, live), frame, live);
       } finally {
         if (writing) this.activeMutations--;

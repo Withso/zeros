@@ -356,3 +356,36 @@ it("overlaps initial browser startup with the first placed catalog only, never r
   expect(warm).toHaveBeenCalledOnce();
   expect(capture).not.toHaveBeenCalled();
 });
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("measures authored nested boxes and computed styles in the sandbox without executing authored scripts", async () => {
+  const request = await renderRequest();
+  await writeFile(join(directory, "pages/main.html"), '<style>body{margin:0}p{margin:0;font-size:22px}</style><main><p data-oid="heading">Title</p></main><script>document.body.remove()</script>');
+  await previews.dispose();
+  previews = new DesignPreviews(new ChromiumPreview());
+  const info = await previews.inspect(files, request.params, live, signal);
+  expect(info.boxes.find(item => item.id === "heading")).toMatchObject({
+    x: 0, y: 0, width: 240, computed: { "font-size": "22px" },
+  });
+  expect(info.boxes).toHaveLength(2);
+});
+
+it("exposes declared component controls and changes only the requested instance", async () => {
+  const { DesignLayerStore } = await import("@zeros/design-runtime/layer-document");
+  const { designFiles } = await import("../design");
+  const store = new DesignLayerStore();
+  const request = await renderRequest();
+  const target = { ...request.params, layout: true } as const;
+  const source = '<template data-zd-options><zd-option name="label" type="text" default="Card"></zd-option></template><div>{{ label }}</div>';
+  await writeFile(join(directory, "pages/card.html"), source);
+  const host = designFiles({ files }, live);
+  const inspect = (optionsOnly: boolean) => previews.inspect(files, target, live, signal, optionsOnly);
+  const doc = await store.layers(host, { ...base, op: "design.layers.read", params: target }, live, inspect);
+  const card = doc.layers[0]!;
+  expect(card.options).toEqual([{ name: "label", value: "Card", fallback: "Card", overridden: false }]);
+  const apply = (options: Record<string, string>) => store.layers(host, { ...base, op: "design.layers.apply",
+    params: { ...target, nodeId: card.id, expectedRevision: doc.revision, patch: { options } } }, live, inspect);
+  await expect(apply({ hidden: "true" })).rejects.toThrow();
+  const result = await apply({ label: "Changed" });
+  expect(result.layers[0]?.options?.[0]?.value).toBe("Changed");
+  expect(await files.readDesignText("nested/Design/pages/card.html")).toBe(source);
+});
