@@ -57,7 +57,7 @@ database("private Cloud Bot identity", () => {
     const reopened = new CloudBots(pool);
     expect(await reopened.get(org, member, first.id)).toEqual(first);
     expect(await reopened.list(org, member)).toEqual([{
-      id: first.id, name: input.name, avatar, revision: 1, updatedAt: first.updatedAt,
+      id: first.id, name: input.name, avatar, revision: 1, updatedAt: first.updatedAt, lifecycle: "active", activity: "idle",
     }]);
     expect((await pool.query("SELECT 1 FROM cloud_v2_workspaces")).rowCount).toBe(0);
     await expect(bots.create(org, member, key, { ...input, fast: false }, project))

@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
 import type { CloudPromptPollBoot } from "./prompt-signals.js";
-import { BotReplySchema, type CloudBotConversations } from "./bot-conversations.js";
+import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "./bot-conversations.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
@@ -56,7 +56,7 @@ import { cachedWorkerSession, knownDigest, workerSessionBounds, workerSessionKey
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
-  botConversations?: Pick<CloudBotConversations, "reply" | "assignment">;
+  botConversations?: Pick<CloudBotConversations, "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
   providerStop?: Pick<ProviderStopCheck, "afterWake">;
@@ -373,19 +373,20 @@ export function turnEventsOffered(deps: Pick<CloudV2WorkerRouteDeps, "store" | "
 /** Each event in its own savepoint, answered as its own route would: a refusal (4xx) rolls back only that event; anything
  * else fails the batch, which the worker replays whole (every event is idempotent). */
 async function applyTurnEvents(deps: CloudV2WorkerRouteDeps, tx: Tx, auth: { token: string; bootId: string }, events: readonly CloudV2TurnEvent[],
-  features: ReadonlySet<string>) {
+  features: ReadonlySet<string>, completed: BotCompletion[]) {
   const results: Array<{ ok: true; value: Record<string, unknown> } | { ok: false; status: number; code?: string }> = [];
   for (const event of events) {
     await tx.query("SAVEPOINT turn_event");
     try {
-      let value: Record<string, unknown>;
-      if (event.t === "outcome") value = await deps.store.prompts!.outcomeIn(tx, auth.token, auth.bootId, event.outcome, features.has(SHARED_TURN_FOLLOW_UPS_FEATURE));
+      let value: Record<string, unknown>, bot: BotCompletion | undefined;
+      if (event.t === "outcome") value = await deps.store.prompts!.outcomeIn(tx, auth.token, auth.bootId, event.outcome, features.has(SHARED_TURN_FOLLOW_UPS_FEATURE), value => { bot = value; });
       else {
         if (!deps.execution) throw new HttpError(404, "not_found", "Not found");
         if (!features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
         value = await deps.execution.retiredIn(tx, auth, event.contextId, event.retired);
       }
       await tx.query("RELEASE SAVEPOINT turn_event");
+      if (bot) completed.push(bot);
       results.push({ ok: true, value });
     } catch (error) {
       if (!(error instanceof HttpError) || error.status < 400 || error.status >= 500) throw error;
@@ -746,8 +747,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       }
       const events = input.events ?? [];
       if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+      const completed: BotCompletion[] = [];
       const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
-        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features) : undefined));
+        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features, completed) : undefined));
+      for (const bot of completed) await deps.botConversations?.advance(bot);
       return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
     } finally { historyBatches.delete(slot); }
   });
@@ -1169,8 +1172,11 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/outcome`, async c => {
       const auth = credentials(c);
-      return c.json(await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema),
-        workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE)));
+      let completed: BotCompletion | undefined;
+      const result = await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema),
+        workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE), bot => { completed = bot; });
+      if (completed) await deps.botConversations?.advance(completed);
+      return c.json(result);
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/stop-ack`, async c => {
       const auth = credentials(c);
