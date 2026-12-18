@@ -622,6 +622,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Files"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         XCTAssertTrue(app.buttons["Photos"].waitForNonExistence(timeout: 5))
+        // The menu's fade-out still dims the tiles for a moment after it leaves; an audit then fails their contrast.
+        waitUntilStill(attachment("notes"))
         // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts; here only the
         // composer area is judged for it, as in the send test.
         let transcript = CGRect(x: 0, y: 0, width: app.frame.width, height: photo.frame.minY - 20)
