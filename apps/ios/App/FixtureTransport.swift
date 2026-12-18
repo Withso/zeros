@@ -79,6 +79,11 @@ actor FixtureTransport: ShellTransport {
     /// waits for you, one has a pull request open, one sleeps, one failed and one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
+    /// `-fixture-slow-create`: a new workspace takes 20 s to make, as on the New workspace board's Creating frame.
+    static let slowCreate = ProcessInfo.processInfo.arguments.contains("-fixture-slow-create")
+    /// `-fixture-create-unreachable`: the first try to make a workspace gets no answer, as on the board's Couldn't
+    /// create frame; Retry makes it.
+    static let createUnreachable = ProcessInfo.processInfo.arguments.contains("-fixture-create-unreachable")
     /// `-fixture-working`: the agent run's chat is still at work, as on the Chat board's Working frame: the unit tests
     /// took 48 s and the UI tests have been running for 2m 14s, timed from the real clock.
     static let working = ProcessInfo.processInfo.arguments.contains("-fixture-working")
@@ -124,6 +129,7 @@ actor FixtureTransport: ShellTransport {
     /// Workspaces made by createWorkspace, newest first, by key.
     private var created: [[String: Any]] = []
     private var createKeys: [String: String] = [:]
+    private var createTries = 0
 
     func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
         guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
@@ -131,10 +137,13 @@ actor FixtureTransport: ShellTransport {
         return [.init(name: "trunk", isDefault: true), .init(name: "release/2.0", isDefault: false)]
     }
 
-    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) throws
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
         guard owner.account == Self.account, owner.organizationID == organizationID,
               request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
+        createTries += 1
+        if Self.slowCreate { try await Task.sleep(for: .seconds(20)) }
+        if Self.createUnreachable && createTries == 1 { throw URLError(.notConnectedToInternet) }
         if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
             return try decode(["workspace": row])
         }

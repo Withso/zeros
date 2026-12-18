@@ -20,6 +20,8 @@ nonisolated enum HomeList: Hashable, Codable {
 
 nonisolated enum Route: Hashable, Codable {
     case createWorkspace(OrganizationKey)
+    /// A new workspace's session while the workspace is made (Decision 8).
+    case creating(OrganizationKey)
     case list(OrganizationKey, HomeList)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
@@ -309,7 +311,7 @@ final class OrganizationStores {
     func authorizes(_ route: Route) -> Bool {
         guard valid else { return false }
         switch route {
-        case .createWorkspace(let owner): return owner == key
+        case .createWorkspace(let owner), .creating(let owner): return owner == key
         case .list(let owner, _): return owner == key
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)

@@ -552,14 +552,22 @@ struct StateGlyph: View {
 /// as the Mac does for a repository without one.
 struct RepositoryLogo: View {
     let repository: String
-    @ScaledMetric(relativeTo: .caption) private var side = 20.0
+    @ScaledMetric private var side: Double
+    /// The large tile at the top of a new workspace's session, as on the New workspace board.
+    private var large: Bool
+
+    init(repository: String, side: Double = 20) {
+        self.repository = repository
+        large = side > 28
+        _side = ScaledMetric(wrappedValue: side, relativeTo: side > 28 ? .title3 : .caption)
+    }
 
     var body: some View {
         Text(verbatim: repository.repositoryName.first.map { String($0).lowercased() } ?? "·")
-            .font(.system(.caption, design: .rounded, weight: .semibold))
+            .font(.system(large ? .title3 : .caption, design: .rounded, weight: .semibold))
             .foregroundStyle(ZerosColor.canvas)
             .frame(width: side, height: side)
-            .background(ZerosColor.ink, in: .rect(cornerRadius: 5))
+            .background(ZerosColor.ink, in: .rect(cornerRadius: large ? 8 : 5))
             .accessibilityHidden(true)
     }
 }

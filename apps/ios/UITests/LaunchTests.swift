@@ -236,6 +236,51 @@ final class LaunchTests: XCTestCase {
             .contains("Plan the next change"), false)
     }
 
+    /// The New workspace board's Creating and Couldn't create frames (Decision 8): sending opens the session at once,
+    /// with the message in its card. When no answer comes, it stays there with Retry, which makes the workspace and
+    /// turns the screen into its session.
+    @MainActor
+    func testANewWorkspacesMessageWaitsInItsSessionUntilTheWorkspaceIsMade() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-create-unreachable")
+        app.launch()
+        let start = app.buttons["New Workspace"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        app.buttons["repository-chip"].tap()
+        let project = app.buttons["repo-example/project"]
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        project.tap()
+        expect(app.buttons["branch-chip"], label: "trunk")
+        type("Plan the next change", into: entry)
+        app.buttons["create-workspace"].tap()
+        let place = app.descendants(matching: .any)["pending-start"].firstMatch
+        XCTAssertTrue(place.waitForExistence(timeout: 10))
+        XCTAssertTrue(place.label.contains("New workspace in project"), place.label)
+        expect(app.buttons["pending-title"], label: "Untitled session")
+        let card = app.buttons["pending-card"]
+        expect(card, label: "Workspace not created", timeout: 10)
+        let retry = app.buttons["retry-create"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        waitUntilStill(card)
+        try auditNamingIssues(app)
+        // Nothing is lost: the message waits in the card, where Edit would put it back in the composer.
+        card.tap()
+        let edit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "edit-pending-")).firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Plan the next change"))
+            .firstMatch.exists)
+        retry.tap()
+        let switcher = app.buttons["session-switcher"]
+        XCTAssertTrue(switcher.waitForExistence(timeout: 10))
+        expect(switcher, label: "Untitled session")
+        XCTAssertFalse(place.exists)
+        backButton(app).tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
+    }
+
     @MainActor
     func testTeamOwnedLinksRetainOnlyAuthorizedHistory() throws {
         let app = fixtureApp()

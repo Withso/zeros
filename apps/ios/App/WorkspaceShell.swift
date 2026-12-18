@@ -40,10 +40,19 @@ struct WorkspaceShell: View {
                 if scope.authorizes(route) {
                     switch route {
                     case .createWorkspace:
-                        WorkspaceCreator(scope: scope) { chat in
+                        WorkspaceCreator(scope: scope) { next in
                             // Only from the screen that asked: leaving it meanwhile keeps you where you went.
-                            guard path.last == .createWorkspace(scope.key), scope.authorizes(.chat(chat)) else { return false }
-                            path[path.count - 1] = .chat(chat)
+                            guard path.last == .createWorkspace(scope.key), scope.authorizes(next) else { return false }
+                            path[path.count - 1] = next
+                            return true
+                        }
+                    case .creating:
+                        PendingSession(scope: scope) { chat in
+                            guard path.last == .creating(scope.key), scope.authorizes(.chat(chat)) else { return false }
+                            // The session takes the waiting screen's place where it stands, as one screen.
+                            var swap = Transaction()
+                            swap.disablesAnimations = true
+                            withTransaction(swap) { path[path.count - 1] = .chat(chat) }
                             return true
                         }
                     case .list(_, let list):
@@ -113,10 +122,10 @@ struct WorkspaceShell: View {
             }
             // As on the board: the composer rises over Home or a list, and sending opens the new session underneath.
             .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
-                WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { chat in
-                    guard creating, scope.authorizes(.chat(chat)) else { return false }
+                WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
+                    guard creating, scope.authorizes(next) else { return false }
                     creating = false
-                    path.append(.chat(chat))
+                    path.append(next)
                     return true
                 }
                 .presentationDragIndicator(.visible)
@@ -127,6 +136,20 @@ struct WorkspaceShell: View {
             sheet = nil
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
+        }
+        // The waiting session's screen is shown while its route is in the path: a camera or picker over it is not
+        // leaving it. Gone, what never reached a session goes back to the New workspace composer.
+        .onChange(of: path) { old, new in
+            let waiting = Route.creating(scope.key)
+            guard old.contains(waiting), !new.contains(waiting) else { return }
+            scope.newWorkspace.pendingShown = false
+            scope.newWorkspace.leftPending()
+        }
+        // A shell made again starts with an empty path, which no change reports.
+        .onAppear {
+            guard !path.contains(.creating(scope.key)) else { return }
+            scope.newWorkspace.pendingShown = false
+            scope.newWorkspace.leftPending()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -256,7 +279,7 @@ private struct VisibleRead: Equatable {
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
         case .chat: await chat?.open()
         case .list(_, let list): await scope.workspaces.openList(list)
-        case .createWorkspace: break
+        case .createWorkspace, .creating: break
         }
     }
 

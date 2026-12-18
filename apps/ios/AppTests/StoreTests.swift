@@ -589,6 +589,93 @@ struct StoreTests {
         #expect(try await cache.createIntent(second.key.account, organizationID: second.key.organizationID).key == nil)
     }
 
+    /// The New workspace board's Creating and Couldn't create frames (Decision 8): the session's screen shows at once,
+    /// and its messages wait in the card until the workspace exists.
+    @Test func aNewWorkspacesSessionShowsAtOnceAndKeepsItsMessagesUntilItIsMade() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let notes = listing.repositories?.first(where: { $0.repository == "example/notes" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.pendingShown = true
+        draft.choose(notes)
+        draft.text = "Tidy the notes"
+        #expect(draft.send(in: scope, agentName: "Claude Code"))
+        #expect(draft.creating && !draft.canCreate && draft.text.isEmpty)
+        #expect(draft.pending?.agentName == "Claude Code" && draft.pending?.messages.map(\.text) == ["Tidy the notes"])
+        // What you write meanwhile joins the card, after it.
+        draft.text = "Then the README"
+        draft.queue(in: scope)
+        #expect(draft.pending?.messages.map(\.text) == ["Tidy the notes", "Then the README"] && draft.text.isEmpty)
+
+        // The fixture refuses the notes workspace's first answer: the screen keeps both messages, with Retry.
+        #expect(await draft.attempt?.value == nil)
+        #expect(draft.pending?.failure == .refused("github_authorization_changed") && !draft.creating)
+        #expect(draft.pending?.messages.count == 2 && draft.failure == nil && draft.text.isEmpty)
+        // Edit puts a message back in the composer; once the card holds none, its failure goes with it.
+        let waiting = try #require(draft.pending?.messages)
+        draft.edit(waiting[0].id)
+        #expect(draft.text == "Tidy the notes" && draft.pending?.messages.map(\.id) == [waiting[1].id])
+        draft.remove(waiting[1].id)
+        #expect(draft.pending?.messages.isEmpty == true && draft.pending?.failure == nil)
+
+        // Sending again tries the same create: it finds the workspace the refused answer made, not a second.
+        draft.queue(in: scope)
+        #expect(draft.creating && draft.text.isEmpty)
+        let chat = try #require(await draft.attempt?.value)
+        #expect(chat.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000001")
+        #expect(draft.opened == chat && draft.pending?.made == true && !draft.creating)
+        let store = try #require(scope.chats.store(for: chat))
+        let queued = (store.sender.queue.delivered.map { [$0.text] } ?? []) + store.sender.queue.entries.map(\.text)
+        #expect(queued == ["Tidy the notes"])
+        // Its screen turns into the session, then lets it go: nothing comes back to the New workspace composer.
+        draft.leftPending()
+        #expect(draft.pending == nil && draft.failure == nil && draft.text.isEmpty && draft.canQueue == false)
+    }
+
+    @Test func leavingTheWaitingSessionHandsItsMessagesBackToTheComposer() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let notes = listing.repositories?.first(where: { $0.repository == "example/notes" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(notes)
+        draft.pendingShown = true
+        draft.text = "Tidy the notes"
+        #expect(draft.send(in: scope))
+        // Leaving while the workspace is made lets the try carry on…
+        draft.pendingShown = false
+        draft.leftPending()
+        #expect(draft.creating && draft.pending != nil && draft.text.isEmpty)
+        // …and when it isn't made, with nobody looking, the message and why come back to the composer.
+        #expect(await draft.attempt?.value == nil)
+        #expect(draft.pending == nil && draft.text == "Tidy the notes")
+        #expect(draft.failure == .refused("github_authorization_changed") && draft.canCreate)
+
+        // A try that failed in front of you waits there; leaving then hands back what it held, ahead of what you
+        // wrote under it since. Another base branch is another create, which the fixture refuses once too.
+        draft.branch = "drafts"
+        draft.pendingShown = true
+        #expect(draft.send(in: scope) && draft.failure == nil)
+        #expect(await draft.attempt?.value == nil)
+        #expect(draft.pending?.failure == .refused("github_authorization_changed") && draft.failure == nil)
+        draft.text = "Also the README"
+        draft.pendingShown = false
+        draft.leftPending()
+        #expect(draft.pending == nil && draft.text == "Tidy the notes\n\nAlso the README")
+        #expect(draft.failure == .refused("github_authorization_changed"))
+    }
+
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
         let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),

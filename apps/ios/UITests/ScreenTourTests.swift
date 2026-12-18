@@ -521,6 +521,32 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
+    /// The New workspace board's Creating and Couldn't create frames: the session opens at once, its message waiting
+    /// in the card.
+    @MainActor func testNewWorkspaceWhileItIsMade() {
+        for (argument, name) in [("-fixture-slow-create", "new-06-creating"), ("-fixture-create-unreachable", "new-07-not-created")] {
+            let app = launch([argument])
+            let start = app.buttons["New Workspace"]
+            XCTAssertTrue(start.waitForExistence(timeout: 10))
+            start.tap()
+            let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout: 5))
+            app.buttons["repository-chip"].tap()
+            if app.buttons["repo-example/project"].waitForExistence(timeout: 10) { app.buttons["repo-example/project"].tap() }
+            _ = app.buttons["branch-chip"].waitForExistence(timeout: 5)
+            type("Run the parity tests again and fix what fails", into: entry)
+            app.buttons["create-workspace"].tap()
+            let card = app.buttons["pending-card"]
+            _ = card.waitForExistence(timeout: 10)
+            // As on the board, the card is open on the message that wasn't sent.
+            if argument == "-fixture-create-unreachable", app.buttons["retry-create"].waitForExistence(timeout: 10) {
+                card.tap()
+            }
+            shoot(app, name, settled: card)
+            app.terminate()
+        }
+    }
+
     @MainActor func testAccessScreens() {
         let unconfigured = XCUIApplication()
         unconfigured.launch()
