@@ -98,6 +98,44 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     expect(upstream).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves unrelated preview routes and their rate limits alone", async () => {
+    const routes = createRemoteProviderRoutes({ pool, keys, requireOwnerSession: true });
+    const app = new Hono();
+    app.route("/", routes.owner);
+    app.route("/", routes.host);
+    app.get("/v1/me", c => c.text("unrelated"));
+    expect(await (await app.request("/v1/me")).text()).toBe("unrelated");
+  });
+
+  it("requires the authorizing owner session as well as a signed turn in a Dev preview", async () => {
+    const w = await setup();
+    const send = vi.fn(async () => Response.json({ type: "message", role: "assistant",
+      model: w.approval.model, stop_reason: "end_turn", content: [{ type: "text", text: "reply" }] }));
+    const routes = createRemoteProviderRoutes({ pool, keys, send, requireOwnerSession: true });
+    const post = (actor: typeof w.owner | undefined, method: string, body: unknown) => {
+      const app = new Hono();
+      if (actor) app.use("*", async (c, next) => { c.set("user", actor as never); await next(); });
+      app.route("/", routes.owner);
+      app.route("/", routes.host);
+      return app.request("/v1/remote-agent/" + method, {
+        method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" },
+      });
+    };
+    const issued = await post(w.owner, "approve", { ...w.approval, consent: "remote-provider-text" });
+    const grant = await issued.json() as { id: string; consentId: string };
+    expect(grant.id).toBeTruthy();
+    const signed = w.request(grant.id);
+    for (const actor of [undefined, { ...w.owner, id: randomUUID() }, { ...w.owner, authentication: {
+      ...w.owner.authentication, sessionId: randomUUID(),
+    } }]) expect((await post(actor, "turn", signed)).status).toBe(403);
+    expect((await post(w.owner, "turn", { ...signed, prompt: "substituted" })).status).toBe(403);
+    expect(send).not.toHaveBeenCalled();
+    expect(await (await post(w.owner, "turn", signed)).json()).toEqual({ ok: true, text: "reply" });
+    expect((await post(w.owner, "revoke", { consentId: grant.consentId })).ok).toBe(true);
+    expect((await post(w.owner, "turn", w.request(grant.id))).status).toBe(403);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it("does not issue a paid model grant for an SDK-only login", async () => {
     const w = await setup("cursor");
     const send = vi.fn();

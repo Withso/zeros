@@ -446,3 +446,40 @@ it("resumes only engine-authored metadata if the last pull stops before vault co
     expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + 2);
   } finally { interrupted.mockRestore(); }
 }, 60_000);
+
+it("uses an explicit Cloud consent and sends signed text only through the current CLI login", async () => {
+  const { grantCloudText } = await import("../cloud-text");
+  const { generateDeviceKey } = await import("../device-keys");
+  const { deps, run, session, account } = setup();
+  expect(await run("login")).toBe(0);
+  const { signer } = generateDeviceKey();
+  const scope = { hostId: randomUUID(), profileId: randomUUID(), controllerId: randomUUID(), grantEpoch: 3, repositoryId: "repo" };
+  const choice = { consent: "remote-provider-text", organizationId: randomUUID(), credentialId: randomUUID(),
+    credentialRevision: 1, connectionRevision: 1, hostKey: signer.publicKey, scope, provider: "claude", model: "claude-haiku-4-5" };
+  const calls: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    expect(init.credentials).toBe("omit");
+    expect(init.redirect).toBe("error");
+    expect(new Headers(init.headers).get("authorization") === "Bearer " + session.accessToken).toBe(true);
+    calls.push(url.split("/").at(-1)!);
+    if (url.endsWith("/approve")) return Response.json({ id: randomUUID(), consentId: randomUUID(), expiresAt: 50000 });
+    return Response.json(url.endsWith("/turn") ? { ok: true, text: "done" } : { ok: true });
+  });
+  const code = await runCliAccount(["whoami", "--preview", preview], deps, async identity => {
+    await expect(grantCloudText(identity, { ...choice, consent: "remote-text" }, () => 100)).rejects.toThrow();
+    const consent = await grantCloudText(identity, choice, () => 100);
+    expect(JSON.stringify(consent.grant)).not.toContain(session.accessToken);
+    expect(JSON.stringify(consent.grant)).not.toContain(choice.credentialId);
+    const request = { ...scope, grantId: consent.grant.grantId, provider: "claude", model: choice.model,
+      turnId: randomUUID(), prompt: "test", signature: signer.sign(Buffer.from("synthetic")) };
+    const signal = AbortSignal.timeout(10000);
+    await expect(consent.turn({ ...request, controllerId: randomUUID() }, signal)).rejects.toThrow();
+    expect(await consent.turn(request, signal)).toEqual({ ok: true, text: "done" });
+    await consent.revoke();
+    await expect(consent.turn(request, signal)).rejects.toThrow();
+    return 0;
+  });
+  expect(code).toBe(0);
+  expect(calls).toEqual(["approve", "turn", "revoke"]);
+});

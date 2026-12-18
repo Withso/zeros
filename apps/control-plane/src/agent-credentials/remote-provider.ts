@@ -66,7 +66,7 @@ export async function runRemoteProvider({ material, model, prompt, signal }: Tur
   }
 }
 
-/** Unmounted. Only the trusted server composition can choose the network transport. */
-export function createRemoteProviderRoutes({ pool, keys, send }: Pick<Dependencies, "pool" | "keys"> & { send?: Send }) {
-  return createRemoteAgentRoutes({ pool, keys, provider: { supports, maxPromptBytes }, run: input => runRemoteProvider(input, send) });
+/** Only the trusted server composition can choose the network transport. */
+export function createRemoteProviderRoutes({ pool, keys, send, requireOwnerSession }: Pick<Dependencies, "pool" | "keys"> & { send?: Send; requireOwnerSession?: boolean }) {
+  return createRemoteAgentRoutes({ pool, keys, provider: { supports, maxPromptBytes }, run: input => runRemoteProvider(input, send) }, requireOwnerSession);
 }

@@ -12,6 +12,7 @@ import { configureCloudPersonal, configureCloudTeamOwnership } from "./db-contex
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
+import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
 import { createAuthMiddleware } from "./auth.js";
 import type { SignInVerdicts } from "./sign-in-verdicts.js";
 import type { SessionVerdicts } from "./session-verdicts.js";
@@ -457,6 +458,15 @@ export function createApp(
   for (const { path, bucket } of feedbackRoutes) {
     app.use(path, rateLimit(bucket, 5, 60_000));
     app.use(path, feedbackBodyLimit);
+  }
+
+  if (config.development && "kind" in config.development && config.development.kind === "preview") {
+    const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
+    if (keys) {
+      const remote = createRemoteProviderRoutes({ pool, keys, requireOwnerSession: true });
+      app.route("/", remote.owner);
+      app.route("/", remote.host);
+    }
   }
 
   app.route("/", createFeedbackRoutes(config.feedback));
