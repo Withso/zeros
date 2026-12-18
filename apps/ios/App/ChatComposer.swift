@@ -5,9 +5,15 @@ import ZerosCore
 
 /// The bottom of a chat: the queue card, a Stop notice when one is needed, and the composer. A chat you can only read
 /// shows one quiet line instead.
+/// A card in the chat that waits on you: a live question or approval, or a set-aside plan.
+enum ComposerWaitingOn {
+    case reply, plan
+}
+
 struct ChatComposerArea: View {
     let store: ChatStore
     let workspaces: WorkspaceStore
+    var waitingOn: ComposerWaitingOn? = nil
     @State private var sendFailed = false
     @State private var tooLarge = false
     @State private var voice = VoiceInput()
@@ -75,7 +81,7 @@ struct ChatComposerArea: View {
                         VoiceBar(voice: voice, send: sendSpoken)
                             .transition(.opacity)
                     } else {
-                        ChatComposer(store: store, agentOptions: agentOptions, canSend: !noAgent, send: send,
+                        ChatComposer(store: store, agentOptions: agentOptions, canSend: !noAgent, waitingOn: waitingOn, send: send,
                                      dictate: { Task { await voice.start() } }) {
                             await workspaces.loadAgentOptions(key, again: true)
                         }
@@ -169,6 +175,7 @@ private struct ChatComposer: View {
     @Bindable var store: ChatStore
     let agentOptions: AgentOptionsRead?
     let canSend: Bool
+    let waitingOn: ComposerWaitingOn?
     let send: () -> Void
     let dictate: () -> Void
     let refreshAgents: () async -> Void
@@ -188,9 +195,16 @@ private struct ChatComposer: View {
     /// Something to send: text, or a photo or file that is ready.
     private var hasContent: Bool { hasText || store.attachments.contains { $0.ready != nil } }
 
+    /// As on the boards: a card that waits on you names what to write, a running turn queues what you write, and
+    /// messages still on their way take the next one after them.
     private var placeholder: LocalizedStringKey {
-        if !sender.queue.entries.isEmpty { return "Add to queue…" }
+        switch waitingOn {
+        case .reply: return "Reply to the agent…"
+        case .plan: return "Change the plan…"
+        case nil: break
+        }
         if sender.busy { return "Queue a message…" }
+        if !sender.queue.entries.isEmpty { return "Add to queue…" }
         return "Follow up…"
     }
 

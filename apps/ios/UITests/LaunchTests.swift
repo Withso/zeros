@@ -371,7 +371,9 @@ final class LaunchTests: XCTestCase {
         session.tap()
         let card = app.descendants(matching: .any)["plan-card"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Needs you"].exists)
+        // As on the Chat board: the plan card says Review, and the composer offers to change the plan.
+        XCTAssertTrue(app.staticTexts["Review"].exists)
+        XCTAssertEqual(app.descendants(matching: .any)["composer"].firstMatch.placeholderValue, "Change the plan…")
         XCTAssertTrue(app.buttons["Edit plan"].exists)
         let approve = app.buttons["Approve and build"]
         XCTAssertTrue(approve.isEnabled)
@@ -396,6 +398,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Deletes the old runner, then runs the parity tests."].exists)
         XCTAssertTrue(app.buttons["Deny"].exists)
         XCTAssertTrue(app.buttons["Allow for this chat"].exists)
+        XCTAssertEqual(app.descendants(matching: .any)["composer"].firstMatch.placeholderValue, "Reply to the agent…")
         // On a slow runner the chat is still settling at its end when the card appears; an audit taken then fails
         // Contrast on whatever text is sliding under the View PR chip and the card's quieter lines.
         waitUntilStill(approval)
