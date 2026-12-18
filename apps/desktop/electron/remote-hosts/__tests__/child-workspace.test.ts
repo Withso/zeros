@@ -1,6 +1,9 @@
-import { fork } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+import { startInstalledHost } from "../host-install";
+import { releaseFixture } from "./installation-fixtures";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,33 +49,45 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   onTestFinished(async () => {
     try { await finish?.(); } finally { expect((await slot.remove()).status).toBe(204); }
   });
+  // Sign the bundled engine with a fresh test key. The harness supplies
+  // trusted native modules from this checkout separately, as a package would.
+  const load = createRequire(import.meta.url);
+  const bundleHost = await build({
+    entryPoints: [join(__dirname, "../../../src/engine/transport/__tests__/relay-workspace-host.ts")],
+    bundle: true, platform: "node", format: "cjs", target: "node22", write: false,
+    define: { "import.meta.url": "entryUrl" },
+    banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
+    plugins: [{ name: "host-modules", setup(builder) {
+      builder.onResolve({ filter: /^(better-sqlite3|node-pty|@anthropic-ai\/claude-agent-sdk)$/ },
+        ({ path }) => ({ path: load.resolve(path), external: true }));
+    } }],
+  });
+  const installer = releaseFixture(bundleHost.outputFiles[0]!.text, 1, "staging");
   const runHost = async (mode: "provision" | "resume", agentOwner?: import("@zeros/protocol/remote-host").RemotePrincipal) => {
     const { roomKey, unlock } = mode === "provision" ? keys : await hostLaunchKeys(profile, mode);
     const token = randomToken(32);
-    const child = fork(join(__dirname, "../../../src/engine/transport/__tests__/relay-workspace-host.ts"), [], {
-      execArgv: ["--import", "tsx"], serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"],
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: folder, USERPROFILE: folder, TMPDIR: folder },
-    });
-    const exit = once(child, "exit");
-    const link = new RelayChildLink(child);
     const stop = new AbortController();
+    for (const k of Object.keys(reports)) delete reports[k];
+    const initialize = (child: ChildProcess) => {
+      child.on("message", message => {
+        if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
+      });
+      child.send({ modelPort, agentOwner, bwrap, macShell, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode },
+        () => unlock.fill(0));
+    };
+    const host = await startInstalledHost({ ...installer, root: join(folder, "runtime"), environment: "staging",
+      signal: stop.signal, current: () => true, initialize });
+    const { child } = host;
+    const link = new RelayChildLink(child);
     const connection: { current?: RelayConnector } = {};
     finish = async () => {
       stop.abort();
       await connection.current?.ended;
-      if (child.connected) child.disconnect();
-      const timer = setTimeout(() => child.kill(), 5000);
-      const [code] = await exit;
-      clearTimeout(timer);
+      const code = await host.stop();
       link.close();
       expect(code).toBe(0);
     };
-    for (const k of Object.keys(reports)) delete reports[k];
-    child.on("message", message => {
-      if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
-    });
-    child.send({ modelPort, agentOwner, bwrap, macShell, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode }, () => unlock.fill(0));
-    await expect.poll(() => reports.ready, { timeout: 15_000 }).toBe(true);
+    expect(installer.download).toHaveBeenCalledTimes(1);
     const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
       staging: { origin, signer: hostKey }, signal: stop.signal };
     if (mode === "provision") await registerDevRoom(options, slot.ticket);
