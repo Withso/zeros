@@ -145,7 +145,7 @@ export async function runInstalledRelay() {
     process.off("message", receive);
     link.close();
     await active;
-    if (options.agent?.provider === "cursor") options.agent.credential.fill(0);
+    if (options.agent && "credential" in options.agent) options.agent.credential.fill(0);
     await service.stop();
   }
 }
