@@ -471,3 +471,14 @@ For dense charts, vary each bar's height. Count boxes with full inspector
 coverage as well as response bytes. Identical markup can have distinct used
 sizes. Include the last item in the assertion, keep the table budget fixed
 and verify that changing one selected layer cannot mutate a shared record.
+
+## Multi-layer editing and frame changes
+
+Test a copy between registered frames that have overlapping layer IDs.
+Select two siblings and check that moving both preserves their different
+initial offsets, mixed fields stay mixed until edited, and one save updates
+both. After a paste, switch away and back before undo. Compare both HTML
+files byte for byte and retry after an independent change to each. Include a
+relative image, a local stylesheet and a component tied to the source frame.
+Count calls at the direct bridge. A pointer sample or text keystroke should
+never send a write.

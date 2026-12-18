@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { ChevronDown, Hand, MousePointer2, SlidersHorizontal } from "lucide-react";
+import { Frame, Square, Type, ChevronDown, Hand, MousePointer2, SlidersHorizontal } from "lucide-react";
 import { cn } from "../../shared/ui/cn";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
@@ -63,6 +63,53 @@ export function DesignPageMenu({
         {children}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+export type DesignDrawingTool = "frame" | "rectangle" | "text";
+
+export function DesignDrawingTools({ activeTool, activateTool, disabled, creatingFrame = false }: {
+  activeTool: string;
+  activateTool(tool: DesignDrawingTool): void;
+  disabled: boolean;
+  creatingFrame?: boolean;
+}) {
+  return (
+    <>
+      <DesignToolbarButton
+        label="Frame tool"
+        tooltip={creatingFrame ? "Creating frame…" : "Frame"}
+        shortcut="F"
+        tooltipSide="top"
+        tool
+        pressed={activeTool === "frame"}
+        disabled={disabled || creatingFrame}
+        aria-keyshortcuts="F"
+        onClick={() => activateTool("frame")}
+      >
+        <Frame />
+      </DesignToolbarButton>
+      <DesignToolbarButton
+        label="Text tool"
+        tooltip="Text"
+        shortcut="T"
+        tooltipSide="top"
+        tool
+        pressed={activeTool === "text"}
+        disabled={disabled}
+        aria-keyshortcuts="T"
+        onClick={() => activateTool("text")}
+      >
+        <Type />
+      </DesignToolbarButton>
+      <DesignToolbarButton
+        label="Rectangle tool" tooltip="Rectangle" shortcut="R" tooltipSide="top" tool
+        pressed={activeTool === "rectangle"} disabled={disabled || creatingFrame} aria-keyshortcuts="R"
+        onClick={() => activateTool("rectangle")}
+      >
+        <Square />
+      </DesignToolbarButton>
+    </>
   );
 }
 

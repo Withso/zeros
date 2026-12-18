@@ -1,3 +1,4 @@
+import { requireContainer, structureEdit } from "./layer-structure";
 import { randomUUID } from "node:crypto";
 import { componentInheritedValues, parseComponentOptionValue, readComponentDeclaration } from "@zeros/design-core/component-options";
 import type { DesignFrameInstances } from "@zeros/protocol/design-catalog";
@@ -87,9 +88,7 @@ function editLayerDocument(source: string, before: DesignLayers, nodeId: string,
   if (!layer || (patch.text !== undefined && layer.text === undefined)) throw new Error("Unsupported layer edit.");
   if (patch.transfer) {
     const { parentId, duplicate, beforeId, styles } = patch.transfer;
-    const parent = before.layers.find(item => item.id === parentId);
-    if (!parent || !/^(?:div|section|main|article|header|footer|aside|nav|form|figure|fieldset|li|address|blockquote)$/.test(parent.tag))
-      throw new Error("Select a container.");
+    requireContainer(before, parentId);
     const transfer = (html: string) => mutateDesignNodeMoveSource(
       duplicate ? mutateDesignNodeDuplicateSource(html, nodeId, duplicate) : html,
       duplicate ?? nodeId, parentId, beforeId ?? null);
@@ -134,13 +133,14 @@ export class DesignLayerStore extends DesignSourceStore {
     const edit = request.op === "design.layers.apply" ? request.params : undefined;
     if (edit) {
       DesignLayerPatchSchema.parse(edit.patch);
+      if (edit.patch.structure && (params.tools !== 3 || !params.layout)) throw new Error("Structure editing unavailable.");
       if ((edit.patch.transfer || edit.patch.updates) && (!params.tools || !params.layout)) throw new Error("Canvas tools required.");
       if (!params.layout && (edit.patch.move || edit.patch.restore || edit.patch.options)) throw new Error("Layout required.");
     }
     const declared = edit?.patch.options && inspect ? await inspect(true) : undefined;
     let inverse: Inverse | undefined;
     let published = "";
-    const result = await this.access<DesignLayers>(host, params, live, (current, snapshot) => {
+    const result = await this.access<DesignLayers>(host, params, live, async (current, snapshot, file) => {
       published = current.source;
       const before = readLayerDocument(current.source, current.revision);
       if (!edit) return { result: before };
@@ -149,9 +149,25 @@ export class DesignLayerStore extends DesignSourceStore {
       const restore = patch.restore ? this.history.get(patch.restore) : undefined;
       if (patch.restore && (!restore || restore.revision !== current.revision || restore.nodeId !== nodeId ||
           restore.canvas !== params.revision)) throw new DesignSourceConflict();
-      const source = restore?.source ?? editLayerDocument(current.source, before, nodeId, patch, declared?.instances);
+      const action = patch.structure;
+      let from;
+      if (action?.kind === "paste") {
+        const { workspaceId, directory, directoryId, repository, revision } = params;
+        const { frameId, revision: expected } = action.from;
+        // Resolve a second registered frame under the same owner while this
+        // destination holds the write queue. No client-supplied paths or HTML.
+        const origin = frameId === params.frameId ? { ...current, file } : await this.access(host,
+          { workspaceId, directory, directoryId, repository, revision, frameId }, live, (result, _, file) => ({ result: { ...result, file } }));
+        if (origin.revision !== expected) throw new DesignSourceConflict();
+        from = { file: origin.file, source: origin.source, document: frameId === params.frameId ? before : readLayerDocument(origin.source, expected) };
+      }
+      const change = action && structureEdit({ file, source: current.source, document: before }, nodeId, action, from);
+      let source = change?.source ?? restore?.source ?? editLayerDocument(current.source, before, nodeId, patch, declared?.instances);
+      if (action?.kind === "insert" && action.positionParent)
+        source = applyInlineStyles(source, nodeId, { position: "relative" });
       const result = readLayerDocument(source, snapshot(source).revision);
-      if (patch.transfer) {
+      if (change) change.validate(result);
+      else if (patch.transfer) {
         const { parentId, duplicate } = patch.transfer;
         const index = before.layers.findIndex(item => item.id === nodeId);
         const root = before.layers[index]!;
@@ -184,6 +200,7 @@ export class DesignLayerStore extends DesignSourceStore {
         this.retained -= record.source.length * 2;
       }
     }
+    if (params.tools === 3 && params.layout) result.structure = true;
     if (!params.layout || !inspect || !live()) return result;
     // Measurement is optional. A renderer failure after publication must
     // never turn an acknowledged save into a retryable write.

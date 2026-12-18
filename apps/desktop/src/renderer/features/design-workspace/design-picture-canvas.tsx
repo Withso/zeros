@@ -8,7 +8,7 @@ import { DesignCanvasSurface } from "./design-canvas-surface";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { DesignOpeningFrame } from "./design-opening-frame";
 import { DesignFramePicker, DesignFrameList } from "./design-frame-picker";
-import { DesignCanvasTools } from "./design-canvas-controls";
+import { DesignCanvasTools, DesignDrawingTools } from "./design-canvas-controls";
 import { DesignSceneInspector } from "./design-scene-inspector";
 import { DesignToolbarButton } from "./design-inspector-kit";
 import { DesignScene } from "./design-scene";
@@ -96,7 +96,11 @@ export function DesignPictureCanvas({
   useLayoutEffect(() => {
     const previous = state.current.editing;
     state.current.editing = editor.canvas;
-    if (previous?.layer !== editor.canvas?.layer || previous?.move !== editor.canvas?.move || previous?.rect !== editor.canvas?.rect)
+    if (!editor.canvas?.draw && state.current.tool !== "select" && state.current.tool !== "hand") {
+      state.current.tool = "select";
+      driver.current?.requestPaint();
+    }
+    if (previous?.typing !== editor.canvas?.typing || previous?.selectedLayers !== editor.canvas?.selectedLayers || previous?.layer !== editor.canvas?.layer || previous?.move !== editor.canvas?.move || previous?.rect !== editor.canvas?.rect)
       driver.current?.requestPaint();
   });
   const previousCamera = useRef<SceneView["camera"]>();
@@ -170,6 +174,11 @@ export function DesignPictureCanvas({
         <canvas ref={element} onCopy={editor.copy} onPaste={editor.paste} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
           style={{ backgroundColor: "var(--design-canvas-bg)" }} tabIndex={active ? 0 : -1}
           aria-label={page.title + ", " + page.frames.length + " frames. Use the frame picker to navigate."} />
+        {editor.inlineText && (
+          <div ref={node => { state.current.textHost = node; }} className="pointer-events-none absolute left-0 top-0 origin-top-left">
+            {editor.inlineText}
+          </div>
+        )}
         {editor.measured && editor.editingClient && frame && (
           <div ref={node => { state.current.measurements = node; }} data-design-layout-owner={editor.measured.details.oid}
             className="pointer-events-none absolute left-0 top-0 origin-top-left"
@@ -185,6 +194,8 @@ export function DesignPictureCanvas({
         )}
         {active && (
           <DesignCanvasTools activeTool={status.tool} activateTool={tool => driver.current?.setTool(tool)} disabled={!active}>
+            {editor.structure && <DesignDrawingTools activeTool={status.tool}
+              disabled={!editor.canvas?.draw} activateTool={tool => driver.current?.setTool(tool)} />}
             <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
             <DesignToolbarButton label="Fit all frames" shortcut="⇧1" tooltipSide="top"
               onClick={() => actions.current?.zoomToFit()}><Maximize /></DesignToolbarButton>

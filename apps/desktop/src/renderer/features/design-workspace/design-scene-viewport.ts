@@ -1,4 +1,6 @@
 import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
+import type { DesignDrawingTool } from "./design-canvas-controls";
+import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { measuredDesignDrop } from "./design-canvas-editing";
 import type { DesignLayer, DesignLayerPatch, DesignLayers } from "@zeros/protocol/cloud-design";
 import { SceneSheetCache } from "./design-scene-cache";
@@ -18,24 +20,31 @@ const CAMERA_REST_MS = 150;
 const DENSE_PAGE_THRESHOLD = 64;
 const MAX_CANVAS_PIXELS = 4_000_000;
 type Point = { x: number; y: number };
-type Tool = "select" | "hand";
+type Tool = "select" | "hand" | DesignDrawingTool;
 type LayerSelection = {
   frameId: string;
   document: DesignLayers;
   layer?: DesignLayer;
   rect?: DesignCanvasRect;
   move?: Point;
-  select(nodeId: string, move?: Point): void;
+  selectedLayers?: DesignLayer[];
+  typing?: boolean;
+  delta?: Point;
+  moveGroup?(delta: Point): void;
+  select(nodeId: string, move?: Point, additive?: boolean): void;
+  draw?(hit: DesignLayer, tool: DesignDrawingTool, start: Point, end?: Point): void;
   historyKey(event: KeyboardEvent): void;
   nest(input: NonNullable<DesignLayerPatch["transfer"]> & { nodeId: string }): void;
 };
 type LayerDrag = {
+  group?: boolean;
   layer: DesignLayer; document: DesignLayers; start?: Point; move?: Point;
   resolve?: ReturnType<typeof measuredDesignDrop>;
   drop?: ReturnType<NonNullable<ReturnType<typeof measuredDesignDrop>>>;
 };
 
-type Drag = { layer?: LayerDrag; id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
+type Drawing = { layer: DesignLayer; document: DesignLayers; tool: DesignDrawingTool; frame: SceneFrame };
+type Drag = { drawing?: Drawing; layer?: LayerDrag; id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
 
 export interface SceneView {
   camera?: DesignViewport;
@@ -45,6 +54,7 @@ export interface SceneView {
   lockSelection?: boolean;
   editing?: LayerSelection;
   measurements?: HTMLDivElement | null;
+  textHost?: HTMLDivElement | null;
 }
 
 export interface SceneStatus {
@@ -136,7 +146,17 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     const editing = state.editing;
     const activeFrame = editing && scene.byFile.get(editing.frameId);
     const box = (drag?.layer?.layer ?? editing?.layer)?.box;
-    if (box && activeFrame) {
+    if (activeFrame && state.textHost) {
+      state.textHost.style.transform = `translate(${panX + activeFrame.x * zoom}px, ${panY + activeFrame.y * zoom}px) scale(${zoom})`;
+      state.textHost.style.setProperty("--design-canvas-inverse-zoom", String(1 / zoom));
+    } else if (activeFrame && editing?.selectedLayers?.length && (!drag?.layer || drag.layer.group)) {
+      const delta = drag?.layer?.move ?? editing.delta;
+      context.strokeStyle = palette.selection;
+      context.lineWidth = 2;
+      for (const { box } of editing.selectedLayers) if (box)
+        context.strokeRect(panX + (activeFrame.x + box.x + (delta?.x ?? 0)) * zoom, panY + (activeFrame.y + box.y + (delta?.y ?? 0)) * zoom,
+          box.width * zoom, box.height * zoom);
+    } else if (box && activeFrame) {
       const move = drag?.layer ? drag.layer.move ?? drag.layer.start : editing?.move;
       const x = box.x + (move && box.offset ? move.x - box.offset.x : 0);
       const y = box.y + (move && box.offset ? move.y - box.offset.y : 0);
@@ -285,7 +305,19 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     move(wheelDesignViewport(state.camera, event, size, wheelBounds));
   });
 
-  function cursor() { if (space || state.tool === "hand") hover(); canvas.style.cursor = drag?.pan ? "grabbing" : space || state.tool === "hand" ? "grab" : "default"; }
+  function cursor() {
+    if (space || state.tool !== "select") hover();
+    canvas.style.cursor = drag?.pan ? "grabbing" : space || state.tool === "hand" ? "grab"
+      : state.tool === "select" ? "default" : "crosshair";
+  }
+
+  function setTool(tool: Tool) {
+    state.tool = tool;
+    cursor();
+    canvas.focus({ preventScroll: true });
+    if (state.camera) report(state.camera.zoom, previous?.failed ?? false);
+    requestPaint();
+  }
   function cancelDrag() {
     const id = drag?.id;
     drag = undefined;
@@ -305,8 +337,13 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     if (drag || !state.camera || event.button > 1) return;
     const pan = space || state.tool === "hand" || event.button === 1;
     const start = point(event);
+    let drawing: Drawing | undefined;
     let layer: LayerDrag | undefined;
     const editing = state.editing;
+    if (!pan && editing?.typing) {
+      canvas.focus({ preventScroll: true });
+      return;
+    }
     if (!pan && editing) {
       const hit = scenePoint(state.camera, start);
       const frame = scene.hit(hit);
@@ -321,17 +358,31 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
           if (x >= 0 && y >= 0 && x < box.width && y < box.height && (!selected?.box || box.order >= selected.box.order))
             selected = candidate;
         }
+        if (editing.moveGroup && !event.shiftKey && state.tool === "select") {
+          const member = editing.selectedLayers?.find(({ box }) => {
+            const x = hit.x - frame.x - (editing.delta?.x ?? 0);
+            const y = hit.y - frame.y - (editing.delta?.y ?? 0);
+            return box && x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
+          });
+          if (member) {
+            selected = member;
+            layer = { layer: member, document: editing.document, group: true, start: editing.delta ?? { x: 0, y: 0 } };
+          }
+        }
         if (!selected) return;
-        layer = { layer: selected, document: editing.document,
+        if (editing.draw && state.tool !== "select" && state.tool !== "hand")
+          drawing = { layer: selected, document: editing.document, tool: state.tool, frame };
+        else if (!layer) layer = { layer: selected, document: editing.document,
           start: selected === editing.layer && editing.move ? editing.move : selected.box?.offset };
       }
     }
+    if (!pan && state.tool !== "select" && !drawing) return;
     if (state.lockSelection && !pan && !layer) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
     hover();
     canvas.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, start, layer, clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
+    drag = { id: event.pointerId, start, layer, drawing, clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
       pan, additive: event.shiftKey || event.metaKey || event.ctrlKey };
     cursor();
   }
@@ -340,7 +391,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     const target = event.target;
     if (!(target instanceof Element) || !state.measurements?.contains(target)) return;
     const pan = space || state.tool === "hand" || event.button === 1;
-    if (!pan && (!target.hasAttribute("data-design-padding-band") || event.altKey)) return;
+    if (!pan && state.tool === "select" && (!target.hasAttribute("data-design-padding-band") || event.altKey)) return;
     // Spacing handles sit above the picture. Plain presses on the band and
     // hand gestures belong to the canvas, even when a handle was hit first.
     event.stopPropagation();
@@ -355,7 +406,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     if (!drag || drag.id !== event.pointerId) return;
     const dx = event.clientX - drag.clientX, dy = event.clientY - drag.clientY;
     if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-    if (!drag.moved && drag.layer && !state.lockSelection && drag.layer.start)
+    if (!drag.moved && drag.layer && !drag.layer.group && !state.lockSelection && drag.layer.start)
       drag.layer.resolve = measuredDesignDrop(drag.layer.document, drag.layer.layer.id, drag.view.zoom);
     drag.moved = true;
     if (drag.pan) move(panDesignViewport(drag.view, dx, dy));
@@ -376,12 +427,23 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }, options);
   canvas.addEventListener("pointerup", event => {
     if (!drag || drag.id !== event.pointerId) return;
-    if (drag.layer) {
+    if (drag.drawing) {
+      const { document, frame, layer, tool } = drag.drawing;
+      if (state.editing?.document === document && state.editing.draw && state.tool === tool) {
+        const toFrame = (pt: Point) => {
+          const world = scenePoint(drag!.view, pt);
+          return { x: world.x - frame.x, y: world.y - frame.y };
+        };
+        state.editing.draw(layer, tool, toFrame(drag.start), drag.moved ? toFrame(point(event)) : undefined);
+      }
+      state.tool = "select";
+    } else if (drag.layer) {
       if (state.editing?.document === drag.layer.document) {
         const drop = drag.layer.drop;
-        if (drop && !event.metaKey && !event.ctrlKey && !state.lockSelection) {
+        if (drag.layer.group && drag.layer.move) state.editing.moveGroup?.(drag.layer.move);
+        else if (drop && !event.metaKey && !event.ctrlKey && !state.lockSelection) {
           state.editing.nest({ nodeId: drag.layer.layer.id, parentId: drop.parentId, beforeId: drop.beforeId, styles: drop.styles });
-        } else state.editing.select(drag.layer.layer.id, drag.layer.move);
+        } else state.editing.select(drag.layer.layer.id, drag.layer.move, event.shiftKey && !drag.moved);
       }
     } else if (!drag.pan && !state.lockSelection) {
       const previous = drag.additive ? state.selection : [];
@@ -409,11 +471,21 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     }
     state.editing?.historyKey(event);
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (state.editing?.draw && !event.shiftKey && !drag) {
+      const tool = matchesShortcutLetter(event, "f") ? "frame" : matchesShortcutLetter(event, "t") ? "text"
+        : matchesShortcutLetter(event, "r") ? "rectangle" : undefined;
+      if (tool) {
+        setTool(tool);
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+    }
     const shortcut = designCameraShortcut(event);
     switch (shortcut ?? event.code) {
       case "Space": space = true; cursor(); break;
       case "Escape":
-        if (state.tool === "hand") state.tool = "select";
+        if (state.tool !== "select") state.tool = "select";
         else if (!state.lockSelection) state.selection = [];
         cancelDrag();
         break;
@@ -439,7 +511,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   return {
     actions,
     requestPaint,
-    setTool(tool: Tool) { state.tool = tool; cursor(); canvas.focus({ preventScroll: true }); requestPaint(); },
+    setTool,
     restoreCamera(view: DesignViewport) {
       hovered = undefined;
       state.camera = view;

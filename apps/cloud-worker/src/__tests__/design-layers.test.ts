@@ -180,3 +180,111 @@ it("moves a child before a sibling and publishes its placement in the same check
   await f.edit(moved.revision, "tile", { restore: moved.restore });
   expect(f.source()).toBe(original);
 });
+
+function twoFrames() {
+  const store = new DesignLayerStore();
+  const layout = JSON.parse(canvas);
+  layout.pages[0].frames.push("other");
+  layout.frames.other = { ...layout.frames.home, source: "page/other.html" };
+  const contents = JSON.stringify(layout);
+  const files: Record<string, string> = {
+    "Design/meta/design.toml": 'format = "zeros-design"\nversion = 3\nid = "design_test"\ncanvas = "canvas.json"\n',
+    "Design/meta/canvas.json": contents,
+    "Design/page/home.html": '<main data-oid="root"><div data-oid="a"><b data-oid="kid">Child</b></div><div data-oid="b">Second</div></main>',
+    "Design/page/other.html": '<main data-oid="root"><aside data-oid="a"></aside></main>',
+  };
+  const host = {
+    read: async (path: string) => files[path]!,
+    replace: vi.fn(async (path: string, expected: string, source: string) => {
+      if (files[path] !== expected) return false;
+      files[path] = source;
+      return true;
+    }),
+  };
+  const request = async (frameId: string, expectedRevision?: string, patch?: unknown, nodeId = "root") => {
+    const target = { ...params, frameId, revision: createHash("sha256").update(contents).digest("hex"), layout: true, tools: 3 };
+    const parsed = DesignRequestSchema.parse(expectedRevision
+      ? { ...base, op: "design.layers.apply", params: { ...target, nodeId, expectedRevision, patch } }
+      : { ...base, op: "design.layers.read", params: target });
+    if (parsed.op !== "design.layers.apply" && parsed.op !== "design.layers.read") throw Error();
+    return store.layers(host, parsed, () => true);
+  };
+  return { files, request, replace: host.replace };
+}
+
+it("copies multiple subtrees across checked frames and undoes a single destination write", async () => {
+  const { request, files, replace } = twoFrames();
+  const original = { ...files };
+  const from = await request("home"), to = await request("other");
+  expect(from.structure).toBe(true);
+  const ids = ["a", "b"].map(nodeId => ({ nodeId, duplicate: "copy-" + randomUUID() }));
+  const patch = { structure: { kind: "paste", items: ids, from: { frameId: "home", revision: from.revision } } };
+  const pasted = await request("other", to.revision, patch);
+  expect(pasted.layers.map(item => item.depth)).toEqual([0, 1, 1, 2, 1]);
+  expect(pasted.layers[3]?.id).not.toBe("kid");
+  expect(pasted.layers[3]?.text).toBe("Child");
+  expect(replace).toHaveBeenCalledTimes(1);
+  expect(files["Design/page/home.html"]).toBe(original["Design/page/home.html"]);
+  const undo = await request("other", pasted.revision, { restore: pasted.restore });
+  expect(files).toEqual(original);
+  const redo = await request("other", undo.revision, { restore: undo.restore });
+  expect(redo.revision).toBe(pasted.revision);
+  files["Design/page/home.html"] += "<!-- agent -->";
+  await expect(request("other", redo.revision, patch)).rejects.toBeInstanceOf(DesignSourceConflict);
+  expect(replace).toHaveBeenCalledTimes(3);
+});
+
+it("inserts a nested layer and handles duplicate and delete as checked selections", async () => {
+  const { request, files, replace } = twoFrames();
+  const original = await request("home");
+  const insert = { kind: "insert", id: "text-abc", style: "margin:0;white-space:pre-wrap;", text: "Daily <report>" };
+  const created = await request("home", original.revision, { structure: insert }, "a");
+  expect(created.layers[3]).toMatchObject({ id: insert.id, text: insert.text, depth: 2 });
+  expect(files["Design/page/home.html"]).toContain("Daily &lt;report&gt;");
+  const saved = files["Design/page/home.html"];
+  const items = ["a", "b"].map(nodeId => ({ nodeId, duplicate: "copy-" + randomUUID() }));
+  const doubled = await request("home", created.revision, { structure: { kind: "duplicate", items } }, "a");
+  expect(doubled.layers).toHaveLength(9);
+  const deleted = await request("home", doubled.revision, { structure: { kind: "delete", ids: items.map(i => i.duplicate) } }, items[0]!.duplicate);
+  expect(deleted.layers).toEqual(created.layers);
+  expect(files["Design/page/home.html"]).toBe(saved);
+  for (const structure of [{ ...insert, style: 'color:red;" onclick="bad' }, { kind: "delete", ids: ["root"] },
+    { kind: "delete", ids: ["a", "kid"] }, { kind: "delete", ids: ["a", "a"] },
+    { kind: "duplicate", items: [items[0], items[0]] }]) {
+    await expect(request("home", deleted.revision, { structure }, "a")).rejects.toThrow();
+  }
+  expect(replace).toHaveBeenCalledTimes(3);
+});
+
+it("carries a frame's local style dependencies once and preserves relative assets on paste", async () => {
+  const { request, files, replace } = twoFrames();
+  files["Design/page/home.html"] = '<link rel="stylesheet" href="../styles.css"><style>.tag{display:block}</style>' +
+    '<main data-oid="root"><div data-oid="tag" class="tag"><img src="../assets/cat.png"></div></main>';
+  const origin = await request("home");
+  const target = await request("other");
+  const copy = () => ({ structure: { kind: "paste", items: [{ nodeId: "tag", duplicate: "copy-" + randomUUID() }],
+    from: { frameId: "home", revision: origin.revision } } });
+  const first = await request("other", target.revision, copy());
+  await request("other", first.revision, copy());
+  expect(files["Design/page/other.html"]?.match(/styles\.css/g)).toHaveLength(1);
+  expect(files["Design/page/other.html"]?.match(/\.tag\{display:block\}/g)).toHaveLength(1);
+  expect(files["Design/page/other.html"]?.match(/\.\.\/assets\/cat.png/g)).toHaveLength(2);
+  expect(replace).toHaveBeenCalledTimes(2);
+});
+
+it("refuses to copy frame-bound components or unsafe dependencies into another document", async () => {
+  for (const [head, child] of [
+    ["", "<zd-chip></zd-chip>"],
+    ['<link rel="stylesheet" href="https://example.test/foreign.css">', "<div></div>"],
+    ["", '<img src="pic.png" onerror="bad()">'],
+  ]) {
+    const { request, files, replace } = twoFrames();
+    files["Design/page/home.html"] = head + '<main data-oid="root"><section data-oid="card">' + child + "</section></main>";
+    const origin = await request("home");
+    const target = await request("other");
+    await expect(request("other", target.revision, { structure: { kind: "paste",
+      items: [{ nodeId: "card", duplicate: "copy-" + randomUUID() }],
+      from: { frameId: "home", revision: origin.revision } } })).rejects.toThrow();
+    expect(replace).not.toHaveBeenCalled();
+  }
+});

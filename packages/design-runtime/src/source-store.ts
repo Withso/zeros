@@ -39,7 +39,7 @@ export class DesignSourceStore {
     host: DesignFileHost,
     target: DesignSourceRequest["params"] | DesignLayerRequest["params"],
     live: () => boolean,
-    apply: (current: DesignSource, snapshot: (text: string) => DesignSource) => { result: T; source?: string },
+    apply: (current: DesignSource, snapshot: (text: string) => DesignSource, file: string) => { result: T; source?: string } | Promise<{ result: T; source?: string }>,
   ): Promise<T> {
     const run = async () => {
       if (!live()) throw new Error("Design session ended.");
@@ -51,7 +51,7 @@ export class DesignSourceStore {
       const snapshot = (text: string) => ({ source: text, revision: createHash("sha256").update(identity).update(text).digest("hex") });
       const current = snapshot(source);
       if ("expectedRevision" in target && target.expectedRevision !== current.revision) throw new DesignSourceConflict();
-      const edit = apply(current, snapshot);
+      const edit = await apply(current, snapshot, path.slice(target.directory.length + 1));
       if (edit.source === undefined) return edit.result;
       if (!("expectedRevision" in target) || await resolveFrame(host, target) !== path) throw new DesignSourceConflict();
       if (!live()) throw new Error("Design session ended.");

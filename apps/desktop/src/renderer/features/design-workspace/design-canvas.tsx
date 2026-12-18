@@ -1,5 +1,5 @@
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
-import { DesignCanvasTools } from "./design-canvas-controls";
+import { DesignCanvasTools, DesignDrawingTools } from "./design-canvas-controls";
 import { LocalDesignOpening } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
@@ -23,7 +23,6 @@ import {
   Diamond,
   Frame,
   Image as ImageIcon,
-  Square,
   StickyNote,
   Sparkles,
   SwatchBook,
@@ -10143,39 +10142,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             </Toolbar>
           ) : null}
         >
-          <DesignToolbarButton
-            label="Frame tool"
-            tooltip={creatingFrame ? "Creating frame…" : "Frame"}
-            shortcut="F"
-            tooltipSide="top"
-            tool
-            pressed={activeTool === "frame"}
-            disabled={!workspaceId || creatingFrame}
-            aria-keyshortcuts="F"
-            onClick={() => activateTool("frame")}
-          >
-            <Frame />
-          </DesignToolbarButton>
-          <DesignToolbarButton
-            label="Text tool"
-            tooltip="Text"
-            shortcut="T"
-            tooltipSide="top"
-            tool
-            pressed={activeTool === "text"}
-            disabled={!workspaceId}
-            aria-keyshortcuts="T"
-            onClick={() => activateTool("text")}
-          >
-            <Type />
-          </DesignToolbarButton>
-          <DesignToolbarButton
-            label="Rectangle tool" tooltip="Rectangle" shortcut="R" tooltipSide="top" tool
-            pressed={activeTool === "rectangle"} disabled={!workspaceId || creatingFrame} aria-keyshortcuts="R"
-            onClick={() => activateTool("rectangle")}
-          >
-            <Square />
-          </DesignToolbarButton>
+          <DesignDrawingTools activeTool={activeTool} activateTool={activateTool}
+            disabled={!workspaceId} creatingFrame={creatingFrame} />
           {/* Notes and live pages are canvas items. Where they can't be
               written the tools stay, inert, and their tooltip says why. */}
           <DesignToolbarButton

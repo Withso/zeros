@@ -1,6 +1,10 @@
 import type { DesignStyleClient } from "./design-workspace-client";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
-import type { DesignLayer, DesignLayerPatch, DesignLayers } from "@zeros/protocol/cloud-design";
+import type { NewInlineTextEdit } from "./design-inline-text-editor";
+import type { DesignDrawingTool } from "./design-canvas-controls";
+import { canInsertDesignFrame, designFrameInsertion } from "./design-frame-insertion";
+import { createDesignTextStyle, designNewTextTypography, designTextInsertionPlacement } from "./design-text-editing";
+import type { DesignStructure, DesignLayer, DesignLayerPatch, DesignLayers } from "@zeros/protocol/cloud-design";
 import { designAutoLayoutUpdates, designInferredAutoLayoutFlow, designRelativeSizeStyles, designSizingStyles } from "./design-auto-layout-values";
 import { designLayoutChildUpdates, isDesignLayoutChildAction, type DesignLayoutChildAction } from "./design-layout-children";
 import { createDesignLayoutDropResolver, designLayoutDropSourceStyles } from "./design-layout-drag";
@@ -54,27 +58,24 @@ export function measuredDesignSelection(document: DesignLayers, selected: Design
   return { details, children, parent: parent ?? null };
 }
 
-export function measuredStyleClient(selection: DesignCanvasSelection, stage: (updates: DesignStyleChanges) => Promise<void>): DesignStyleClient {
+export function measuredStyleClient(selections: DesignCanvasSelection[], stage: (updates: DesignStyleChanges) => Promise<void>): DesignStyleClient {
+  const details = selections.map(item => item.details);
   return {
-    onCommitStyles: styles => stage(new Map([[selection.details.oid, styles]])),
-    onLayoutAction: async action => stage(measuredLayoutUpdates(selection, action)),
+    onCommitStyles: (styles, perNode) => stage(new Map(details.map(({ oid }) => [oid, perNode?.(oid) ?? styles]))),
+    onLayoutAction: async action => {
+      if (action.type === "auto-layout" || isDesignLayoutChildAction(action)) {
+        if (details.some(item => item.childrenLayout?.truncated)) throw new Error("This layout needs measurements for all its children.");
+        return stage(designContainerUpdates(details, selections.flatMap(item => item.children), action));
+      }
+      if (action.type === "sizing") {
+        return stage(new Map(selections.map(({ details, parent }) => [details.oid, action.mode === "relative"
+          ? designRelativeSizeStyles(details, parent, action.axis)
+          : designSizingStyles(details, action.axis, action.mode)])));
+      }
+      return stage(designLayoutActionUpdates(details, action));
+    },
   };
 }
-
-function measuredLayoutUpdates({ details, children, parent }: DesignCanvasSelection, action: DesignLayoutAction) {
-  if (action.type === "auto-layout" || isDesignLayoutChildAction(action)) {
-    if (details.childrenLayout?.truncated) throw new Error("This layout needs measurements for all its children.");
-    return designContainerUpdates([details], children, action);
-  }
-  if (action.type === "sizing") {
-    const styles = action.mode === "relative"
-      ? designRelativeSizeStyles(details, parent, action.axis)
-      : designSizingStyles(details, action.axis, action.mode);
-    return new Map([[details.oid, styles]]);
-  }
-  return designLayoutActionUpdates([details], action);
-}
-
 
 function measuredReader({ revision, styleTable }: DesignLayers, patch: DesignLayerPatch) {
   const shared = new Map<number, Record<string, string>>();
@@ -142,4 +143,39 @@ export function measuredDesignDrop(document: DesignLayers, nodeId: string, zoom:
     return { parentId: drop.parentId, beforeId: drop.beforeId,
       ...(Object.keys(styles).length ? { styles } : {}), rect: target.rect };
   };
+}
+
+type Point = { x: number; y: number };
+
+export function measuredDesignInsertion(document: DesignLayers, hit: DesignLayer, tool: DesignDrawingTool, start: Point, end?: Point) {
+  const read = measuredReader(document, {});
+  const ancestors: DesignLayer[] = [];
+  for (const layer of document.layers) {
+    ancestors.length = layer.depth;
+    ancestors.push(layer);
+    if (layer === hit) break;
+  }
+  for (const layer of ancestors.reverse()) {
+    const parent = read(layer);
+    if (!parent || !canInsertDesignFrame(parent)) continue;
+    const styles = parent.styles;
+    const left = parent.rect.x + (parseFloat(styles.borderLeftWidth ?? "") || 0);
+    const top = parent.rect.y + (parseFloat(styles.borderTopWidth ?? "") || 0);
+    parent.childCoordinateSpace = [1, 0, 0, 1, left, top];
+    const id = tool + "-" + crypto.randomUUID();
+    const { insert, parentStyles, bounds } = designFrameInsertion(parent, id, start, end);
+    const text = tool === "text" ? {
+      nodeId: id, x: bounds.x, y: bounds.y,
+      ...(end ? { width: bounds.width, height: bounds.height } : {}),
+      placement: designTextInsertionPlacement(parent), typography: designNewTextTypography(styles, undefined),
+    } : undefined;
+    const style = text ? createDesignTextStyle({ ...text, text: "" }) : insert.style;
+    const structure: DesignStructure = { kind: "insert", id, style, ...(parentStyles ? { positionParent: true } : {}) };
+    return { nodeId: parent.oid, structure, selection: [id], text: text && {
+      ...text, id, kind: "new", owner: "frame", status: "editing", initialText: "", sourceVersion: document.revision,
+      parentNodeId: parent.oid, parentNeedsPosition: !!parentStyles, inheritedStyles: styles,
+      frame: null, previousFrame: null, previousNodeId: null, previousNodeIds: [],
+      canvasX: Math.min(start.x, end?.x ?? start.x), canvasY: Math.min(start.y, end?.y ?? start.y),
+    } satisfies NewInlineTextEdit };
+  }
 }

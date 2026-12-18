@@ -791,10 +791,10 @@ it.each([false, true])("gates inspector tools and conflict reads on the connecte
   f.reads.dispose();
 });
 
-it.each([true, 2] as const)("requests only the supported layer encoding (tools=%s)", async tools => {
+it.each([true, 2, 3] as const)("requests only the supported layer encoding (tools=%s)", async tools => {
   const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
     "direct-design-canvas-v1", "direct-design-layers-v1", "direct-design-layout-v1", "direct-design-tools-v1",
-    ...(tools === 2 ? ["direct-design-tools-v2"] : [])] });
+    ...(tools === 3 ? ["direct-design-tools-v2", "direct-design-tools-v3"] : tools === 2 ? ["direct-design-tools-v2"] : [])] });
   const socket = await opened(f);
   const params = { workspaceId: W, repository: "user/repo", directory: "Design",
     directoryId: "design_one", frameId: "home", revision: "a".repeat(64) };

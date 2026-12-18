@@ -1,5 +1,6 @@
 import { DESIGN_RUNTIME_DOCUMENT_BODY_ID } from "@zeros/protocol/design-runtime";
-import { escapeAttribute, escapeText, insertDesignHeadMarkup } from "./source";
+import { escapeAttribute, escapeText } from "./source";
+import { carryDesignStyles } from "@zeros/design-runtime/layer-relocation";
 import { FRAME_SEED, TEXT_FRAME_SEED } from "./document-seeds";
 import { readDesignStyleSourceCatalog } from "./style-sources";
 import { captureDesignDependencies } from "./dependency-read-set";
@@ -1355,36 +1356,8 @@ export async function transferDesignNode(
           input.beforeId,
         );
       source = withPositionedParent(source, destination.file, input.parentId, input.parentStyles);
-      // Keep local stylesheet dependencies when a detached frame is put back.
-      // They remain relative to the same Design directory.
-      const dependencies = linkedComponentCopy ? [] : elementRecords(sourceDocument)
-        .filter(
-          ({ element }) =>
-            element.tagName === "style" ||
-            (element.tagName === "link" &&
-              element.attrs.some(
-                (attribute) =>
-                  attribute.name === "rel" && attribute.value === "stylesheet",
-              )),
-        )
-        .flatMap(({ element }) => {
-          const location = element.sourceCodeLocation;
-          if (
-            !location ||
-            (location.startOffset >= span.startOffset &&
-              location.endOffset <= span.endOffset)
-          )
-            return [];
-          const content = rebaseDesignHtmlReferences(
-            fromSource.slice(location.startOffset, location.endOffset),
-            sourceFile,
-            destination!.file,
-            { strict: true },
-          );
-          return source.includes(content) ? [] : [content];
-        });
-      if (dependencies.length)
-        source = insertDesignHeadMarkup(source, dependencies.join("\n"));
+      if (!linkedComponentCopy)
+        source = carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], source, destination.file);
       after = { ...destination, source };
     } else {
       const base = "frame";

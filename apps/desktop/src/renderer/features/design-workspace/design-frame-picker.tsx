@@ -10,7 +10,7 @@ interface FramePickerProps {
   label?: string;
   items: readonly { id: string; title: string; depth?: number; tag?: string }[];
   value: string;
-  onChange: (id: string) => void;
+  onChange: (id: string, additive?: boolean) => void;
 }
 
 const ROW_HEIGHT = 28;
@@ -22,6 +22,7 @@ export function DesignFrameList({ items, value, onChange, embedded, layers }: Fr
   embedded?: boolean;
   layers?: boolean;
 }) {
+  const choose = (id: string, shift: boolean) => layers && shift ? onChange(id, true) : onChange(id);
   const search = layers ? "Search layers" : "Search frames";
   const id = useId();
   const viewport = useRef<HTMLDivElement>(null);
@@ -93,7 +94,7 @@ export function DesignFrameList({ items, value, onChange, embedded, layers }: Fr
           }
           if (event.key === "Enter") {
             event.preventDefault();
-            onChange(matches[current]!.id);
+            choose(matches[current]!.id, event.shiftKey);
             return;
           }
           const next = event.key === "ArrowDown" ? current + 1 : event.key === "ArrowUp" ? current - 1
@@ -118,7 +119,7 @@ export function DesignFrameList({ items, value, onChange, embedded, layers }: Fr
                 className={current === index ? "bg-selected-bg" : undefined}
                 onMouseDown={event => event.preventDefault()} onClick={event => {
                   if (branch && (event.target as Element).closest("[data-layer-disclosure]")) toggle(item.id, index);
-                  else onChange(item.id);
+                  else choose(item.id, event.shiftKey);
                 }}>
                 {layers && (
                   <span className="text-fg3 flex shrink-0 items-center gap-1 [&>svg]:size-3.5" style={{ marginInlineStart: Math.min(depth, 8) * 12 }}>

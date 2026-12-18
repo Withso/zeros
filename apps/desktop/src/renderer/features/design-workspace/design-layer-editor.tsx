@@ -1,26 +1,40 @@
 import { Redo2, Undo2 } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  DesignLayerPatchSchema, validLayerValue, type DesignLayer, type DesignLayerPatch, type DesignLayerProperty, type DesignLayers,
+  DesignLayerPatchSchema, validLayerValue, type DesignStructure, type DesignLayer, type DesignLayerPatch, type DesignLayerProperty, type DesignLayers,
 } from "@zeros/protocol/cloud-design";
 import { Button, Input, Textarea } from "../../shared/ui/primitives";
 import { InspectorEditField, InspectorStyleField } from "./design-inspector";
 import { DesignStyleEditor } from "./design-style-editor";
-import { measuredDesignSelection, measuredStyleClient, type DesignStyleChanges } from "./design-canvas-editing";
+import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
+import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
+import { designFieldMixed } from "./design-style-mixed";
+import { designNudgeStep } from "./design-movement-geometry";
+import { toggleDesignTarget } from "./design-selected-targets";
+import type { DesignDrawingTool } from "./design-canvas-controls";
+import { measuredDesignInsertion, measuredDesignSelection, measuredStyleClient, type DesignStyleChanges } from "./design-canvas-editing";
 import { designPasteParent, matchesDesignClipboardToken, writeDesignClipboardToken } from "./design-clipboard";
 import { canInsertDesignFrame } from "./design-frame-insertion";
 import { DesignToolbarButton, InspectorGroup, InspectorSection } from "./design-inspector-kit";
+import { DesignInlineTextEditor, type NewInlineTextEdit } from "./design-inline-text-editor";
 import { DesignComputedCssEditor } from "./design-computed-css-editor";
 import { DesignBaseCssContext } from "./design-inspector-tabs";
 import { DesignFrameList } from "./design-frame-picker";
 import type { DesignPreviewClient, PreviewRevision } from "./design-preview-client";
 
+type Point = { x: number; y: number };
 type Target = PreviewRevision & { frameId: string };
-type HistoryEntry = { nodeId: string; restore: string };
+type HistoryEntry = { nodeId: string; restore: string; selection: string[] };
+type StructureChange = { nodeId: string; structure: DesignStructure; selection: string[] };
+type FrameHistory = { revision: string; canvas: string; undo?: HistoryEntry[]; redo?: HistoryEntry[] };
+type LayerCopy = { token: string; ids: string[]; frameId: string; revision: string; canvas: string; structure: boolean };
 type Transfer = NonNullable<DesignLayerPatch["transfer"]> & { nodeId: string };
 type Step = "undo" | "redo";
 type Session = {
   code?: boolean;
+  selection?: string[];
+  delta?: Point;
+  typing?: { edit: NewInlineTextEdit; change: StructureChange };
   undo?: HistoryEntry[];
   redo?: HistoryEntry[];
   target: Target;
@@ -123,14 +137,20 @@ function LayerFields({ layer, patch, disabled, update, children }: {
 export function useLayerEditor(workspaceId: string, client: DesignPreviewClient, active: boolean, target: Target | undefined,
   showLayers: (visible: boolean) => void, refresh: () => void) {
   const [session, setSession] = useState<Session>();
-  const clipboard = useRef<{ token: string; nodeId: string; revision: string }>();
+  const clipboard = useRef<LayerCopy>();
+  const histories = useRef(new Map<string, FrameHistory>());
   const pending = useRef<AbortController>();
+  const draft = useRef("");
   const saveButton = useRef<HTMLButtonElement>(null);
   const key = target && JSON.stringify([target.directory, target.directoryId, target.frameId]);
   const current = session && target && session.target.frameId === target.frameId ? session : undefined;
   useLayoutEffect(() => {
-    setSession(undefined);
+    histories.current.clear();
     clipboard.current = undefined;
+  }, [client]);
+  useLayoutEffect(() => {
+    setSession(undefined);
+    if (!clipboard.current?.structure) clipboard.current = undefined;
     return () => {
       pending.current?.abort();
       pending.current = undefined;
@@ -145,12 +165,13 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
       ? { ...previous, status: "uncertain" } : undefined);
   }, [active]);
 
-  const run = async (saving: boolean, step?: Step, transfer?: Transfer) => {
+  const selection = current?.selection ?? (current?.nodeId ? [current.nodeId] : []);
+  const run = async (saving: boolean, step?: Step, transfer?: Transfer, change?: StructureChange) => {
     if (!active || !target || pending.current) return;
     const entry = step && current?.[step]?.at(-1);
     if (step && !entry) return;
-    const nodeId = transfer?.nodeId ?? entry?.nodeId ?? current?.nodeId;
-    const patch = transfer ? { transfer: { parentId: transfer.parentId, duplicate: transfer.duplicate,
+    const nodeId = change?.nodeId ?? transfer?.nodeId ?? entry?.nodeId ?? current?.nodeId;
+    const patch = change ? { structure: change.structure } : transfer ? { transfer: { parentId: transfer.parentId, duplicate: transfer.duplicate,
       beforeId: transfer.beforeId, styles: transfer.styles } }
       : entry ? { restore: entry.restore } : current?.patch;
     if (saving && (!current?.document || !nodeId || current.status !== "ready" ||
@@ -164,17 +185,32 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
         ? { nodeId, expectedRevision: current.document.revision, patch } : undefined);
       if (controller.signal.aborted) return;
       const next: Session = { target: base.target, document, patch: {}, status: "ready" };
+      const frameId = base.target.frameId;
+      const cached = histories.current.get(frameId);
+      if (!saving && document.structure && cached?.revision === document.revision && cached.canvas === base.target.revision) {
+        next.undo = cached.undo;
+        next.redo = cached.redo;
+      }
       if (saving && current && nodeId) {
-        next.nodeId = transfer?.duplicate ?? nodeId;
-        next.code = current.code;
-        if (transfer?.duplicate && clipboard.current?.nodeId === nodeId && clipboard.current.revision === current.document?.revision)
-          clipboard.current.revision = document.revision;
+        const selected = change?.selection ?? entry?.selection ?? (transfer ? [transfer.duplicate ?? nodeId] : selection);
+        const available = new Set(document.layers.map(item => item.id));
+        next.selection = selected.filter(id => available.has(id));
+        next.nodeId = next.selection[0];
+        next.code = current.code && next.selection.length === 1;
+        const clip = clipboard.current;
+        if (clip?.frameId === frameId && clip.revision === current.document?.revision &&
+            (transfer?.duplicate || change?.structure.kind === "paste")) clip.revision = document.revision;
         if (document.restore) {
-          const inverse = { nodeId, restore: document.restore };
+          const inverse = { nodeId, restore: document.restore, selection };
           const undo = current.undo ?? [], redo = current.redo ?? [];
           next.undo = step === "undo" ? undo.slice(0, -1) : [...undo, inverse].slice(-24);
           next.redo = step === "undo" ? [...redo, inverse] : step === "redo" ? redo.slice(0, -1) : [];
         }
+      }
+      histories.current.delete(frameId);
+      if (document.structure && (next.undo?.length || next.redo?.length)) {
+        histories.current.set(frameId, { revision: document.revision, canvas: base.target.revision, undo: next.undo, redo: next.redo });
+        if (histories.current.size > 16) histories.current.delete(histories.current.keys().next().value!);
       }
       setSession(next);
       if (saving) refresh();
@@ -193,9 +229,9 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
   const measured = useMemo(() => layer && current?.document
     ? measuredDesignSelection(current.document, layer, { updates }) : undefined, [layer, current?.document, updates]);
   const saving = current?.status === "saving";
-  const dirty = !!current && (current.patch.text !== undefined || !!current.patch.move || !!current.patch.updates?.length ||
+  const dirty = !!current && (!!current.typing || current.patch.text !== undefined || !!current.patch.move || !!current.patch.updates?.length ||
     !!Object.keys(current.patch.styles ?? {}).length || !!Object.keys(current.patch.options ?? {}).length);
-  const valid = !dirty || DesignLayerPatchSchema.safeParse(current?.patch).success;
+  const valid = !dirty || !!current?.typing || DesignLayerPatchSchema.safeParse(current?.patch).success;
   const error = current?.status === "conflict" ? "The frame changed. Reloading discards your edits."
     : current?.status === "uncertain" ? "Save unconfirmed. Reload to check the file."
     : current?.status === "failed" ? "Couldn’t load layers." : null;
@@ -214,14 +250,20 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
     event.stopPropagation();
     if (!event.repeat) void run(true, step);
   };
-  const select = (nodeId: string, move?: { x: number; y: number }) => {
-    if (!current || current.status !== "ready" || saving || (dirty && current.nodeId !== nodeId)) return;
+  const select = (nodeId: string, move?: { x: number; y: number }, additive = false) => {
+    if (!current || current.status !== "ready" || saving || (dirty && (selection.length > 1 || current.nodeId !== nodeId))) return;
     const patch = current.nodeId === nodeId ? current.patch : {};
-    setSession({ ...current, nodeId, patch: move ? { ...patch, move } : patch });
+    const frame = current.target.frameId;
+    const ids = additive && !dirty && current.document?.structure
+      ? toggleDesignTarget(selection.map(id => ({ frame, nodeId: id })), { frame, nodeId }).map(item => item.nodeId!)
+      : [nodeId];
+    if (ids.length > DESIGN_SELECTION_NODE_LIMIT) return;
+    setSession({ ...current, selection: ids, nodeId: ids[0], code: ids.length === 1 && current.code,
+      patch: move ? { ...patch, move } : patch });
     showLayers(false);
   };
   const stage = async (changes: DesignStyleChanges) => {
-    if (!active || !current || current.status !== "ready") return;
+    if (!active || !current || current.typing || current.status !== "ready") return;
     setSession(previous => {
       if (previous?.document !== current.document || previous?.nodeId !== current.nodeId || previous?.status !== "ready")
         return previous;
@@ -231,32 +273,159 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
       return { ...previous, patch: { ...previous.patch, updates: Array.from(updates, ([nodeId, styles]) => ({ nodeId, styles })) } };
     });
   };
-  const editing = measured && measuredStyleClient(measured, stage);
   const canTransfer = active && !dirty && !saving && !error && !!measured;
+  const multiple = selection.length > 1;
+  const selectedLayers = useMemo(() => {
+    if (!multiple || !current?.document) return [];
+    const selected = new Set(current.selection);
+    return current.document.layers.filter(item => selected.has(item.id));
+  }, [current?.document, current?.selection, multiple]);
+  const measurements = useMemo(() => {
+    if (!measured || !current?.document) return [];
+    return [measured, ...selectedLayers.flatMap(item => {
+      if (item === layer) return [];
+      const result = measuredDesignSelection(current.document!, item, { updates });
+      return result ? [result] : [];
+    })];
+  }, [measured, current?.document, selectedLayers, layer, updates]);
+  const details = useMemo(() => measurements.map(item => item.details), [measurements]);
+  const editing = measured && measurements.length === selection.length && measuredStyleClient(measurements, stage);
+  const roots = useMemo(() => {
+    if (!current?.document || !layer || !layer.depth) return [];
+    if (!multiple) return [layer];
+    const roots: DesignLayer[] = [];
+    let ancestorDepth = Infinity;
+    const selected = new Set(current.selection);
+    for (const item of current.document.layers) {
+      if (item.depth <= ancestorDepth) ancestorDepth = Infinity;
+      if (ancestorDepth !== Infinity || !selected.has(item.id)) continue;
+      if (!item.depth) return [];
+      roots.push(item);
+      ancestorDepth = item.depth;
+    }
+    return roots;
+  }, [layer, multiple, current?.selection, current?.document]);
+  const copyable = () => canTransfer ? roots.map(item => item.id) : [];
+  const moveGroup = multiple && roots.length && roots.every(item => item.box?.offset) ? (delta: Point) => {
+    setSession(previous => {
+      if (!previous || !current || previous.document !== current.document || previous.selection !== current.selection || previous.status !== "ready")
+        return previous;
+      const changes = new Map(previous.patch.updates?.map(item => [item.nodeId, item.styles]));
+      for (const item of roots) {
+        const origin = item.box!.offset!;
+        const styles = { ...changes.get(item.id) };
+        if (delta.x || delta.y) styles.translate = (origin.x + delta.x) + "px " + (origin.y + delta.y) + "px";
+        else delete styles.translate;
+        if (Object.keys(styles).length) changes.set(item.id, styles);
+        else changes.delete(item.id);
+      }
+      const updates = Array.from(changes, ([nodeId, styles]) => ({ nodeId, styles }));
+      return { ...previous, delta, patch: { ...previous.patch, updates: updates.length ? updates : undefined } };
+    });
+  } : undefined;
+  const copies = (ids: string[]) => ids.map(nodeId => ({ nodeId, duplicate: "copy-" + crypto.randomUUID() }));
+  const submit = (change: StructureChange) => void run(true, undefined, undefined, change);
+  const structure = !!current?.document?.structure && !!current.document.styleTable;
+  const command = (kind: "delete" | "duplicate") => {
+    const ids = copyable();
+    if (!ids.length) return;
+    const items = copies(ids);
+    submit({ nodeId: ids[0]!, structure: kind === "delete" ? { kind, ids } : { kind, items },
+      selection: kind === "delete" ? [] : items.map(item => item.duplicate) });
+  };
+  const typing = current?.typing;
+  const finishText = () => {
+    if (!active || !typing || typing.change.structure.kind !== "insert" || current?.status !== "ready") return;
+    if (!draft.current.trim()) {
+      setSession({ ...current, typing: undefined });
+      return;
+    }
+    submit({ ...typing.change, structure: { ...typing.change.structure, text: draft.current } });
+  };
+  const stylePanel = current && layer && measured && editing ? (
+    <DesignStyleEditor
+      details={measured.details} layoutParents={details} selectionCount={selection.length}
+      active={active} disabled={saving || !!error} {...editing}
+      renderField={(label, property, value, options) => {
+        const mixed = options?.mixed || (multiple && designFieldMixed(details, selection.length, property, options));
+        return (
+          <InspectorStyleField key={property} workspaceId={workspaceId} frame={current.target.frameId}
+            nodeId={layer.id} label={label} property={property} value={mixed ? "" : value} computedValue={value}
+            selection={details} options={mixed ? { ...options, mixed } : options} details={measured.details}
+            active={active} disabled={saving || !!error} applied={Object.hasOwn(layer.styles, property)} {...editing} />
+        );
+      }} />
+  ) : null;
   return {
-    details: measured?.details,
+    structure,
+    details: multiple ? undefined : measured?.details,
     code: !!measured && !!current?.code,
     setCode: (code: boolean) => setSession(previous => previous && previous.code !== code ? { ...previous, code } : previous),
-    measured: active && !saving && !error ? measured : undefined,
+    inlineText: active && typing && !saving && !error && (
+      <DesignInlineTextEditor edit={{ ...typing.edit, initialText: draft.current }} details={null}
+        onMounted={() => {}} onDraft={(_, value) => { draft.current = value; }}
+        onCommit={finishText} onEscape={finishText} />
+    ),
+    measured: active && !typing && !saving && !error && !multiple ? measured : undefined,
     editingClient: editing,
     copy(event: React.ClipboardEvent) {
       if (!canTransfer || !layer || !current?.document || !measured?.parent || event.defaultPrevented || window.getSelection()?.toString()) return;
       const token = crypto.randomUUID();
-      clipboard.current = { token, nodeId: layer.id, revision: current.document.revision };
+      const ids = copyable();
+      if (!ids.length) return;
+      clipboard.current = { token, ids, frameId: current.target.frameId, canvas: current.target.revision,
+        revision: current.document.revision, structure };
       writeDesignClipboardToken(event.clipboardData, token);
       event.preventDefault();
     },
     paste(event: React.ClipboardEvent) {
       const clip = clipboard.current;
-      if (!clip || !measured || !canTransfer || event.defaultPrevented || clip.revision !== current?.document?.revision ||
-          !matchesDesignClipboardToken(event.clipboardData, clip.token)) return;
-      const parentId = designPasteParent(measured.details, layer?.id === clip.nodeId, canInsertDesignFrame(measured.details));
+      if (!clip || !measured || !current?.document || !canTransfer || event.defaultPrevented ||
+          clip.canvas !== current.target.revision || !matchesDesignClipboardToken(event.clipboardData, clip.token)) return;
+      const same = clip.frameId === current.target.frameId;
+      if (same ? clip.revision !== current.document.revision : !structure || !clip.structure) return;
+      const parentId = designPasteParent(measured.details, same && clip.ids.includes(layer!.id), canInsertDesignFrame(measured.details));
       if (!parentId) return;
       event.preventDefault();
-      void run(true, undefined, { nodeId: clip.nodeId, parentId, duplicate: "copy-" + crypto.randomUUID() });
+      const items = copies(clip.ids);
+      if (same && items.length === 1) void run(true, undefined, { ...items[0]!, parentId });
+      else if (structure) submit({ nodeId: parentId, selection: items.map(item => item.duplicate),
+        structure: { kind: "paste", items, from: { frameId: clip.frameId, revision: clip.revision } } });
     },
     canvas: current?.status === "ready" && current.document ? {
-      frameId: current.target.frameId, document: current.document, layer, rect: measured?.details.rect, move: current.patch.move, select, historyKey,
+      frameId: current.target.frameId, document: current.document, layer, rect: measured?.details.rect, move: current.patch.move, select,
+      selectedLayers, delta: current.delta, moveGroup, typing: !!typing,
+      historyKey(event: KeyboardEvent) {
+        historyKey(event);
+        if (!structure || !active || event.defaultPrevented || event.isComposing) return;
+        if (!event.altKey && !event.ctrlKey && !event.metaKey && layer?.depth && layer.box?.offset &&
+            (!multiple || moveGroup) && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+          const step = designNudgeStep(event.shiftKey);
+          const origin = multiple ? current.delta ?? { x: 0, y: 0 } : current.patch.move ?? layer.box.offset;
+          const x = origin.x + (event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0);
+          const y = origin.y + (event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0);
+          event.preventDefault();
+          event.stopPropagation();
+          if (moveGroup) moveGroup({ x, y });
+          else select(layer.id, { x, y });
+          return;
+        }
+        if (!canTransfer) return;
+        const action = resolveDesignSelectionShortcut(event, false, !!layer);
+        if (action === "duplicate" || action === "delete") {
+          event.preventDefault();
+          event.stopPropagation();
+          command(action);
+        }
+      },
+      draw: structure && !dirty ? (hit: DesignLayer, tool: DesignDrawingTool, start: Point, end?: Point) => {
+        const change = measuredDesignInsertion(current.document!, hit, tool, start, end);
+        if (!change) return;
+        if (!change.text) return submit(change);
+        draft.current = "";
+        const { text, ...insertion } = change;
+        setSession({ ...current, typing: { edit: { ...text, frame: current.target.frameId }, change: insertion } });
+      } : undefined,
       nest: (input: Transfer) => { if (!dirty) void run(true, undefined, input); },
     } : undefined,
     history: (!!current?.undo?.length || !!current?.redo?.length) && (
@@ -271,7 +440,7 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
     close() {
       pending.current?.abort();
       pending.current = undefined;
-      clipboard.current = undefined;
+      if (!clipboard.current?.structure) clipboard.current = undefined;
       setSession(undefined);
       showLayers(false);
     },
@@ -280,7 +449,7 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
         {recovery || (current.status === "loading" ? <span role="status" className="text-fg2 text-xs">Loading layers…</span>
           : current.document?.layers.length ? (
             <DesignFrameList embedded layers items={current.document.layers} value={current.nodeId ?? ""}
-              onChange={nodeId => select(nodeId)} />
+              onChange={(nodeId, additive) => select(nodeId, undefined, additive)} />
           ) : <span className="text-fg2 text-xs">No editable layers</span>)}
       </div>
     ),
@@ -303,7 +472,7 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
           });
         }}>
         {recovery}
-        {layer ? (
+        {typing ? (error && <Textarea readOnly aria-label="Unsaved text" value={draft.current} />) : layer ? (
           <>
             {measured && editing && current.code ? (
               <div className="flex min-h-0 flex-1 flex-col" data-design-style-panel-css-mode="">
@@ -313,23 +482,26 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
               </div>
             ) : (
             <div className="min-h-0 flex-1 overflow-auto">
+            {multiple ? (
+              <>
+                <InspectorSection title={selection.length + " selected"}>
+                  <div className="flex gap-2">
+                    <Button variant="secondary" disabled={!canTransfer || !roots.length} onClick={() => command("duplicate")}>Duplicate</Button>
+                    <Button variant="secondary" disabled={!canTransfer || !roots.length} onClick={() => command("delete")}>Delete</Button>
+                  </div>
+                </InspectorSection>
+                {stylePanel}
+              </>
+            ) : (
+            <>
             {!measured && <div className="px-3 pt-2 text-xs font-medium">{layer.title}</div>}
             <LayerFields key={JSON.stringify([current.document?.revision, layer.id])}
               layer={layer} patch={current.patch} disabled={saving || !!error}
               update={patch => setSession({ ...current, patch })}>
-              {measured && editing && <DesignStyleEditor
-                details={measured.details}
-                layoutParents={[measured.details]}
-                active={active}
-                disabled={saving || !!error}
-                {...editing}
-                renderField={(label, property, value, options) => (
-                  <InspectorStyleField key={property} workspaceId={workspaceId} frame={current.target.frameId}
-                    nodeId={layer.id} label={label} property={property} value={value} computedValue={value}
-                    options={options} details={measured.details} active={active} disabled={saving || !!error}
-                    applied={Object.hasOwn(layer.styles, property)} {...editing} />
-                )} />}
+              {stylePanel}
             </LayerFields>
+            </>
+            )}
             </div>
             )}
             {!valid && <span role="alert" className="text-red-text text-xs">Check the style values.</span>}

@@ -519,20 +519,21 @@ const layerDoc = { revision: "b".repeat(64), layers: [
   { id: "heading", tag: "h1", depth: 1, title: "Title", text: "Original", styles: { color: "transparent" } },
 ] };
 
-async function selectPlacedFrame(editable = true) {
+async function selectPlacedFrame(editable = true, two = false) {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(600);
   const dir = scene.directories[0]!, page = dir.pages[0]!;
   vm.catalog.mockResolvedValue({ ...(editable ? { layers: true } : {}), directories: [{ ...dir, pages: [
-    { ...page, frames: [{ ...page.frames[0]!, placement: { x: 0, y: 0, z: 0 } }] },
+    { ...page, frames: [{ ...page.frames[0]!, placement: { x: 0, y: 0, z: 0 } },
+      ...(two ? [{ ...page.frames[0]!, id: "two", title: "Second", placement: { x: 900, y: 0, z: 0 } }] : [])] },
   ] }] });
   vm.preview.mockImplementation(() => new Promise(() => {}));
   await render();
   const canvas = container.querySelector("canvas")!;
   Object.assign(canvas, { setPointerCapture() {}, hasPointerCapture: () => false });
   for (const type of ["pointerdown", "pointerup"]) {
-    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 400, clientY: 300 })); });
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: two ? 220 : 400, clientY: 300 })); });
   }
   expect(vm.layers).not.toHaveBeenCalled();
 }
@@ -899,4 +900,153 @@ it("combines measured style differences on demand and isolates drafts between la
   expect(result?.details.styles).toEqual({ display: "flex", paddingLeft: "37px" });
   expect(result?.children[0]?.styles).toEqual({ display: "flex", paddingLeft: "10px" });
   expect(doc.styleTable[1]?.paddingLeft).toBe("10px");
+});
+
+const editableDoc = { ...measured, structure: true, layers: [...measured.layers,
+  { ...measured.layers[1]!, id: "subtitle", title: "Caption", box: { ...measured.layers[1]!.box, y: 100 } }] };
+
+async function pickEditableLayer(term: string, shiftKey = false) {
+  if (!control("Search layers")) {
+    const tab = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(item => item.textContent === "Layers")!;
+    await act(async () => { tab.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true })); tab.click(); });
+  }
+  const search = control("Search layers");
+  act(() => { search.focus(); changeField(search, term); });
+  act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true })); });
+}
+
+it("draws with the existing frame, text and rectangle tools inside a measured frame", async () => {
+  vm.layers.mockResolvedValueOnce(editableDoc);
+  await selectPlacedFrame();
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Container");
+  const canvas = container.querySelector("canvas")!;
+  for (const name of ["Frame", "Text", "Rectangle"]) {
+    const button = control(name + " tool");
+    expect(button).toBeTruthy();
+    act(() => button.click());
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    vm.layers.mockResolvedValueOnce({ ...editableDoc, restore: crypto.randomUUID() });
+    const before = vm.layers.mock.calls.length;
+    act(() => {
+      canvas.dispatchEvent(new MouseEvent("pointerdown", { clientX: 380, clientY: 300 }));
+      canvas.dispatchEvent(new MouseEvent("pointermove", { clientX: 420, clientY: 340 }));
+    });
+    expect(vm.layers.mock.calls).toHaveLength(before);
+    await act(async () => { canvas.dispatchEvent(new MouseEvent("pointerup", { clientX: 420, clientY: 340 })); });
+    if (name === "Text") {
+      expect(vm.layers.mock.calls).toHaveLength(before);
+      const editor = control("New canvas text");
+      expect(editor).toBeTruthy();
+      editor.innerText = "Daily <report>";
+      act(() => { editor.dispatchEvent(new Event("input", { bubbles: true })); });
+      await act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); });
+    }
+    expect(vm.layers.mock.calls[before]?.[3]).toMatchObject({ nodeId: "root", patch: { structure: {
+      kind: "insert", id: expect.stringMatching(new RegExp("^" + name.toLowerCase() + "-")),
+      ...(name === "Text" ? { text: "Daily <report>" } : {}),
+    } } });
+  }
+});
+
+it("duplicates a Shift selection in one edit and retains its exact history across reopening", async () => {
+  vm.layers.mockResolvedValueOnce(editableDoc);
+  await selectPlacedFrame();
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  await pickEditableLayer("Caption", true);
+  expect(container.textContent).toContain("2 selected");
+  const after = { ...editableDoc, revision: "d".repeat(64), restore: crypto.randomUUID() };
+  vm.layers.mockResolvedValueOnce(after);
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown",
+    { key: "d", metaKey: true, bubbles: true, cancelable: true })); });
+  expect(vm.layers.mock.calls[1]?.[3].patch.structure).toMatchObject({
+    kind: "duplicate", items: [{ nodeId: "heading" }, { nodeId: "subtitle" }],
+  });
+  await act(async () => control("Finish editing").click());
+  vm.layers.mockResolvedValueOnce({ ...after, restore: undefined });
+  await act(async () => control("Edit frame").click());
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, restore: crypto.randomUUID() });
+  await act(async () => control("Undo edit").click());
+  expect(vm.layers.mock.calls[3]?.[3].patch).toEqual({ restore: after.restore });
+  expect(control("Redo edit")).toBeTruthy();
+  await act(async () => control("Finish editing").click());
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, revision: "e".repeat(64) });
+  await act(async () => control("Edit frame").click());
+  expect(control("Redo edit")).toBeNull();
+});
+
+it("uses the shared inspector to save every selected layer together and keeps their values mixed until edited", async () => {
+  const doc = { ...editableDoc, styleTable: [...editableDoc.styleTable, { ...editableDoc.styleTable[1], opacity: "0.4" }],
+    layers: editableDoc.layers.map(item => item.id === "subtitle" ? { ...item, box: { ...item.box, styleIndex: 2 } } : item) };
+  vm.layers.mockResolvedValueOnce(doc);
+  await selectPlacedFrame();
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  await pickEditableLayer("Caption", true);
+  expect(control("Text content")).toBeNull();
+  const opacity = control("Opacity") as HTMLInputElement;
+  expect(opacity).toBeTruthy();
+  expect(opacity.placeholder).toBe("Mixed");
+  act(() => { opacity.focus(); changeField(opacity, "75"); });
+  await act(async () => opacity.blur());
+  expect(vm.layers).toHaveBeenCalledTimes(1);
+  vm.layers.mockResolvedValueOnce({ ...doc, restore: crypto.randomUUID() });
+  await act(async () => control("Save changes").click());
+  expect(vm.layers.mock.calls[1]?.[3].patch.updates).toEqual(expect.arrayContaining([
+    { nodeId: "heading", styles: { opacity: "0.75" } }, { nodeId: "subtitle", styles: { opacity: "0.75" } },
+  ]));
+  expect(container.textContent).toContain("2 selected");
+});
+
+it("pastes into another registered frame using only its source IDs and exact revision", async () => {
+  vm.layers.mockResolvedValueOnce(editableDoc);
+  await selectPlacedFrame(true, true);
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  const data = new Map<string, string>();
+  const send = async (type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: (k: string) => data.get(k), setData: (k: string, v: string) => data.set(k, v) } });
+    await act(async () => { document.activeElement!.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  expect(await send("copy")).toBe(true);
+  await act(async () => control("Finish editing").click());
+  const canvas = container.querySelector("canvas")!;
+  for (const type of ["pointerdown", "pointerup"])
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 580, clientY: 300 })); });
+  const second = { ...editableDoc, revision: "f".repeat(64) };
+  vm.layers.mockResolvedValueOnce(second);
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Container");
+  vm.layers.mockResolvedValueOnce({ ...second, restore: crypto.randomUUID() });
+  expect(await send("paste")).toBe(true);
+  expect(vm.layers.mock.calls[2]?.[1]).toMatchObject({ frameId: "two" });
+  expect(vm.layers.mock.calls[2]?.[3]).toEqual({ nodeId: "root", expectedRevision: second.revision, patch: {
+    structure: { kind: "paste", from: { frameId: "one", revision: editableDoc.revision },
+      items: [{ nodeId: "heading", duplicate: expect.stringMatching(/^copy-/) }] },
+  } });
+});
+
+it("nudges a selection from its own offsets and publishes just one update on save", async () => {
+  const doc = { ...editableDoc, layers: editableDoc.layers.map(layer => layer.id === "subtitle"
+    ? { ...layer, box: { ...layer.box, offset: { x: 5, y: -2 } } } : layer) };
+  vm.layers.mockResolvedValueOnce(doc);
+  await selectPlacedFrame();
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  await pickEditableLayer("Caption", true);
+  const nudge = (key: string, shiftKey = false) => act(() => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, shiftKey, bubbles: true, cancelable: true }));
+  });
+  nudge("ArrowRight", true);
+  nudge("ArrowUp");
+  expect(vm.layers).toHaveBeenCalledOnce();
+  expect(control("Save changes").hasAttribute("disabled")).toBe(false);
+  vm.layers.mockResolvedValueOnce({ ...doc, restore: crypto.randomUUID() });
+  await act(async () => control("Save changes").click());
+  expect(vm.layers.mock.calls[1]?.[3].patch.updates).toEqual(expect.arrayContaining([
+    { nodeId: "heading", styles: { translate: "10px -1px" } }, { nodeId: "subtitle", styles: { translate: "15px -3px" } },
+  ]));
 });

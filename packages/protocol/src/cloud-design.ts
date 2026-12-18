@@ -8,6 +8,7 @@ export const DESIGN_BRIDGE_PROTOCOL = "zeros.worker.design.v1";
 export const DIRECT_DESIGN_FEATURE = "direct-design-v1";
 export const DESIGN_PREVIEW_FEATURE = "direct-design-preview-v1";
 export const DESIGN_CANVAS_FEATURE = "direct-design-canvas-v1";
+export const DESIGN_STRUCTURE_FEATURE = "direct-design-tools-v3";
 export const DESIGN_COMPACT_TOOLS_FEATURE = "direct-design-tools-v2";
 export const DESIGN_TOOLS_FEATURE = "direct-design-tools-v1";
 export const DESIGN_LAYOUT_FEATURE = "direct-design-layout-v1";
@@ -106,7 +107,20 @@ const declaration = z.string().min(1).max(2048)
   .refine(value => !/[;{}\\\x00]|url\s*\(|@import|expression\s*\(/i.test(value));
 const editStyles = z.record(z.string().refine(key => inspectorProperties.has(key)), declaration.nullable())
   .refine(value => Object.keys(value).length > 0 && Object.keys(value).length <= 64);
+const copies = z.array(z.object({ nodeId, duplicate: z.string().regex(/^copy-[a-f0-9-]{36}$/) }).strict())
+  .min(1).max(32).refine(items => new Set(items.map(item => item.nodeId)).size === items.length &&
+    new Set(items.map(item => item.duplicate)).size === items.length);
+const structure = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("paste"), items: copies, from: z.object({ frameId: key, revision }).strict() }).strict(),
+  z.object({ kind: z.literal("duplicate"), items: copies }).strict(),
+  z.object({ kind: z.literal("delete"), ids: z.array(nodeId).min(1).max(32).refine(ids => new Set(ids).size === ids.length) }).strict(),
+  z.object({ kind: z.literal("insert"), id: z.string().regex(/^(?:text|frame|rectangle)-[a-f0-9-]{1,64}$/),
+    style: z.string().min(1).max(2048).regex(/^[a-zA-Z0-9:;.,%# _-]+$/),
+    text: layerText.min(1).max(10_000).optional(), positionParent: z.literal(true).optional() }).strict(),
+]);
+export type DesignStructure = z.infer<typeof structure>;
 export const DesignLayerPatchSchema = z.object({
+  structure: structure.optional(),
   transfer: z.object({ parentId: nodeId, beforeId: nodeId.nullable().optional(), styles: editStyles.optional(), duplicate: z.string().regex(/^copy-[a-f0-9-]{36}$/).optional() }).strict().optional(),
   updates: z.array(z.object({ nodeId, styles: editStyles }).strict()).min(1).max(64)
     .refine(items => new Set(items.map(item => item.nodeId)).size === items.length).optional(),
@@ -117,13 +131,13 @@ export const DesignLayerPatchSchema = z.object({
   styles: z.partialRecord(property, z.string().max(64).nullable()).optional(),
 }).strict().refine(patch => {
   const changes = Object.entries(patch.styles ?? {});
-  if (patch.restore || patch.transfer) return Object.keys(patch).length === 1;
+  if (patch.restore || patch.transfer || patch.structure) return Object.keys(patch).length === 1;
   return (!!patch.updates || patch.text !== undefined || changes.length > 0 || !!patch.move || !!Object.keys(patch.options ?? {}).length) &&
     changes.every(([key, value]) => value === null || validLayerValue(key as DesignLayerProperty, value));
 });
 export type DesignLayerPatch = z.infer<typeof DesignLayerPatchSchema>;
 export const DesignLayersSchema = z.object({
-  revision, restore: id.optional(),
+  revision, restore: id.optional(), structure: z.literal(true).optional(),
   styleTable: z.array(z.partialRecord(z.enum(DESIGN_RUNTIME_STYLE_PROPERTIES), z.string().max(512))).max(2048).optional(),
   layers: z.array(z.object({
     id: nodeId, tag: z.string().min(1).max(128), title, depth: z.number().int().min(0).max(64),
@@ -133,7 +147,7 @@ export const DesignLayersSchema = z.object({
 }).strict().refine(({ layers }) => new Set(layers.map(layer => layer.id)).size === layers.length);
 export type DesignLayers = z.infer<typeof DesignLayersSchema>;
 export type DesignLayer = DesignLayers["layers"][number];
-const layerTarget = target.extend({ revision, layout: z.literal(true).optional(), tools: z.union([z.literal(true), z.literal(2)]).optional() }).strict();
+const layerTarget = target.extend({ revision, layout: z.literal(true).optional(), tools: z.union([z.literal(true), z.literal(2), z.literal(3)]).optional() }).strict();
 const request = { type: z.literal("WORKSPACE_REQUEST"), id };
 export const DesignRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...request, op: z.literal("design.preview.catalog"), params: target.pick({ workspaceId: true, repository: true }).extend({ canvas: z.literal(true).optional(), tools: z.literal(true).optional(), layers: z.literal(true).optional(), sheets: z.literal(true).optional() }).strict() }).strict(),

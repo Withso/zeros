@@ -242,9 +242,8 @@ edits declared scalar attributes of the selected instance. An empty override
 resets it to the inherited value. Slot structure, easing curves, generated
 children and changes to a component definition through an instance are excluded.
 
-History belongs to one editing session. Each successful change returns an
-opaque reference to an exact inverse in the VM. The editor keeps up to 24
-steps. A worker retains at most 64 inverses and 4 MiB of source string data.
+Each change returns an opaque reference to an exact inverse in the VM.
+The editor keeps up to 24 steps per frame. A worker retains at most 64 inverses and 4 MiB of source string data.
 Expired or conflicting inverses require a reload. History is never written
 to the project, control plane or database. A worker without measurements
 continues to support the operations it advertises.
@@ -262,8 +261,8 @@ outside the table retain the previous property fields.
 VM inspector changes are staged for Save changes. A paste or a drop into
 another container in the same HTML file is a single revision-checked edit.
 Clipboard data contains only an opaque token. The source stays in its checkout.
-A replaced editor cannot reuse a token. Cross-file transfers, multi-frame
-operations and cut still use the Local editor only.
+Replacing the page or workspace retires its clipboard. Cut and moving a
+layer between files remain Local features.
 
 Unmerged index entries pause the affected repository on catalog refresh.
 A checked write also examines the index before publication. The actor resolves
@@ -274,3 +273,27 @@ record and a set of changed properties. Both indices belong to the exact
 frame reply. The client merges them when needed, and only newly edited
 styles are copied. The table budget stays fixed, and a v1 client continues
 to receive full records.
+
+### Nested editing and history
+
+With `direct-design-tools-v3`, the active frame also supports Frame, Text
+and Rectangle. These tools insert child layers into an existing registered
+HTML frame. The client uses the same placement and editing controls as Local.
+Drawing commits once on release. New text stays in the inline editor until
+committed. Shift selects up to 32 layers. The inspector shows mixed values.
+Arrow keys and drags stage changes until Save. Duplicate and Delete each
+use a single checked write and history step.
+
+Copy a layer or selection, switch frames on the same page, choose Edit frame,
+select a destination and paste. The VM looks up both registered frame IDs in
+the same repository and Design directory. It checks both source revisions
+and the canvas revision, assigns new IDs and writes only the destination.
+The destination cascade applies. Local stylesheet dependencies and asset
+references follow the source. A component tied to the source frame must
+be detached first. A changed source requires a fresh copy.
+
+Returning to a frame on that page restores its undo and redo tokens if both
+revisions still match. The desktop retains tokens for up to 16 frames within
+the mounted page. The VM's shared inverse budget still applies. A retired
+token cannot overwrite a changed file. Older workers keep their previous
+editor and clipboard scope.
