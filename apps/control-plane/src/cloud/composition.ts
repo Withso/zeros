@@ -38,6 +38,8 @@ import { CloudV2SharedBaseResolver, CloudV2SharedBases, CloudV2SharedBaseSweeper
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks } from "./ready-copies.js";
 import { CloudV2ReadyCopySecrets } from "./ready-copy-secrets.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
+import { CloudBots } from "./bots.js";
+import { readBotAgents } from "./bot-options.js";
 import { CloudProjects, migrateProjects } from "./projects.js";
 import { organizationCloneToken, organizationSubmoduleRepository } from "./organization-github.js";
 import { readSubmoduleLevel } from "./submodules.js";
@@ -610,6 +612,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.asyncCreate !== false ? { asyncCreate: () => Date.now() >= asyncCreateFrom } : {}),
     installedRepositories: organizationId => store.installedRepositories(organizationId),
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
+    ...(projects && v2.botsEnabled ? { bots: {
+      store: new CloudBots(pool),
+      getProject: (org: string, user: string, id: string) => projects.get(org, user, id),
+      authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
+        github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }),
+      options: (org: string, user: string) => readBotAgents(pool, org, user),
+    } } : {}),
     ...(projects && readyCopies ? { projectSubmodules } : {}),
     ...(readyCopies ? { readyCopies: { status: (organizationId: string, viewer?: string | null) => readyCopies.status(organizationId, viewer ?? null),
       failures: (organizationId: string) => readyCopies.failureSummaries(organizationId, new Date()),

@@ -289,6 +289,15 @@ it("uses only a dedicated public canary key on Alpha and never accepts the worke
   for (const channel of ["production"]) expect(() => loadConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: channel, CLOUD_V2_RUNTIME_CANARY_CONFIG: policy(canary) })).toThrow("Alpha-only");
   expect(() => loadConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: "development", CLOUD_V2_RUNTIME_CANARY_CONFIG: policy(canary) })).toThrow("Alpha-only");
 });
+it("opts in to Bot identity only on project-enabled Cloud deployments", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key, CLOUD_V2_READY_COPIES_ENABLED: "true" };
+  expect(loadConfig(base).cloudV2?.botsEnabled).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "true" }).cloudV2?.botsEnabled).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "true", CLOUD_V2_READY_COPIES_ENABLED: "false" }).cloudV2?.botsEnabled).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "maybe" })).toThrow("CLOUD_V2_BOTS_ENABLED");
+});
+
 it("reads the release's previous runtime pin only when it is a distinct published digest", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

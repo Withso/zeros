@@ -12,12 +12,13 @@ describe("standalone control-plane provider catalog", () => {
   });
   it("mirrors the desktop picker's labels, effort defaults, live-only rows and default models", () => {
     const catalog = JSON.parse(readFileSync(new URL("../../../../catalogs/models-v1.json", import.meta.url), "utf8"));
-    type Row = { value: string; label: string; effortLevels?: string[]; defaultEffort?: string; liveRequired?: boolean };
+    type Row = { value: string; label: string; effortLevels?: string[]; defaultEffort?: string; liveRequired?: boolean; supportsFast?: boolean };
     expect(cloudAgentPickerCatalog()).toEqual(Object.entries(catalog.families).map(([agent, models]) => ({ agent,
       defaultModel: catalog.defaultFavorites[agent], aliases: catalog.aliases?.[agent] ?? {},
       models: (models as Row[]).map(model => ({ id: model.value, label: model.label,
         ...(model.effortLevels?.length ? { effortLevels: model.effortLevels } : {}),
         ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+        ...(model.supportsFast ? { supportsFast: true } : {}),
         ...(model.liveRequired ? { liveRequired: true } : {}) })),
     })));
   });

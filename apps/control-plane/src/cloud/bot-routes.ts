@@ -1,0 +1,90 @@
+import { createHash } from "node:crypto";
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { z } from "zod";
+import { HttpError } from "../authz.js";
+import { rateLimit } from "../ratelimit.js";
+import { CloudBotCreateSchema, cloudBotRequestKey, CloudBotUpdateSchema, type CloudBot, type CloudBots } from "./bots.js";
+import type { BotAgent } from "./bot-options.js";
+import type { CloudProject } from "./projects.js";
+
+type Target = { repository: string; repositoryId: string };
+export type BotRouteDeps = {
+  store: Pick<CloudBots, "create" | "list" | "get" | "update">;
+  getProject(organizationId: string, userId: string, projectId: string): Promise<CloudProject>;
+  authorize(organizationId: string, userId: string, targets: readonly Target[]): Promise<void>;
+  options(organizationId: string, userId: string): Promise<BotAgent[]>;
+};
+
+const uuid = z.uuid().toLowerCase();
+const createSchema = CloudBotCreateSchema.extend({ projectRevision: z.string().regex(/^[a-f0-9]{64}$/) });
+function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new HttpError(400, "invalid_request", "Invalid Bot request");
+  return result.data;
+}
+
+// Bind the project displayed in the picker to the selection, even when a project is edited before Submit.
+function projectRevision(project: CloudProject): string {
+  return createHash("sha256").update(JSON.stringify([project.organizationId, project.id, project.updatedAt,
+    project.repositories.map(r => [r.repositoryId, r.repository, r.defaultBranch, r.fetchSubmodules])])).digest("hex");
+}
+
+function profile(bot: CloudBot) {
+  const { repositories: _repositories, ...visible } = bot;
+  return visible;
+}
+
+export function createBotRoutes(deps: BotRouteDeps): Hono {
+  const app = new Hono();
+  const root = "/v1/cloud-v2/organizations/:org/bots";
+  const read = rateLimit("cloud-bots-read", 120, 60_000);
+  const write = rateLimit("cloud-bots-write", 30, 60_000);
+  const limit = bodyLimit({ maxSize: 256 * 1024 });
+  app.use(`${root}/*`, async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
+
+  async function choices(org: string, user: string, projectId: string, expected?: string) {
+    const project = await deps.getProject(org, user, projectId);
+    const revision = projectRevision(project);
+    if (expected && expected !== revision)
+      throw new HttpError(409, "project_changed", "Review the project's current repositories before creating the Bot.");
+    const repositories = project.repositories.map(({ repository, repositoryId }) => ({ repository, repositoryId }));
+    if (!repositories.length) throw new HttpError(409, "empty_project", "Choose a project with repositories.");
+    await deps.authorize(org, user, repositories);
+    const agents = await deps.options(org, user);
+    return { project, options: { projectId, projectRevision: revision, repositories, agents } };
+  }
+
+  app.get(root, read, async c => {
+    const bots = await deps.store.list(parse(uuid, c.req.param("org")), c.get("user").id);
+    return c.json({ bots: bots.map(({ id, name, avatar, revision, updatedAt }) => ({ id, name, avatar, revision, updatedAt })) });
+  });
+
+  app.get(`${root}/options`, read, async c => {
+    const { options } = await choices(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.query("projectId")));
+    return c.json(options);
+  });
+
+  app.post(root, write, limit, async c => {
+    const org = parse(uuid, c.req.param("org")), user = c.get("user").id;
+    const key = parse(cloudBotRequestKey, c.req.header("Idempotency-Key"));
+    const { projectRevision, ...input } = parse(createSchema, await c.req.json().catch(() => null));
+    const { project, options } = await choices(org, user, input.projectId, projectRevision);
+    const model = options.agents.find(a => a.id === input.agent)?.models.find(m => m.id === input.model);
+    if (!model || (input.effort !== null && !model.effortLevels.includes(input.effort)) || (input.fast && !model.supportsFast))
+      throw new HttpError(422, "bot_model_unavailable", "Choose an available agent and model configuration.");
+    return c.json({ bot: profile(await deps.store.create(org, user, key, input, project)) }, 201);
+  });
+
+  app.get(`${root}/:id`, read, async c => {
+    const bot = await deps.store.get(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.param("id")));
+    return c.json({ bot: profile(bot) });
+  });
+
+  app.patch(`${root}/:id`, write, limit, async c => {
+    const input = parse(CloudBotUpdateSchema, await c.req.json().catch(() => null));
+    const bot = await deps.store.update(parse(uuid, c.req.param("org")), c.get("user").id, parse(uuid, c.req.param("id")), input);
+    return c.json({ bot: profile(bot) });
+  });
+  return app;
+}
