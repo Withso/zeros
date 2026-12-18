@@ -212,6 +212,7 @@ import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
+import { useBotsAvailable } from "../features/bots/bots-page";
 
 // --- CONSTANTS ---
 
@@ -974,9 +975,11 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   const peeking = sidebarPeekShown(useSidebarPeekPhase());
   // The list can peek wherever it is not on screen, except over Settings'
   // own section nav.
-  const canPeek = activePage !== "settings" && !docked;
+  // Bots fills the column with its own list, as Settings does with its nav.
+  const canPeek = activePage !== "settings" && activePage !== "bots" && !docked;
+  const botsAvailable = useBotsAvailable();
   const railPage: RailPage =
-    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "settings"
+    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "bots" || effectiveActivePage === "settings"
       ? effectiveActivePage
       : effectiveActivePage === "create" ? null : "workspaces";
   const profileSession: ProfileSession | null = isLocalDevelopment()
@@ -1283,6 +1286,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
           workspacesAttention={workspacesAttention}
           onHome={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" })}
           onCustomize={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" })}
+          onBots={botsAvailable ? () => dispatch({ type: "SET_ACTIVE_PAGE", page: "bots" }) : undefined}
           onCreate={handleCreateWorkspace}
           workspacesOpen={peeking}
           workspacesTooltip={!peeking}
@@ -1293,7 +1297,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
           onWorkspaces={() => {
             // The sidebar belongs to Workspaces: dock or fold it where the
             // page has it, else go back to the workspace tab last on screen.
-            const listPage = sidebarAvailable && activePage !== "settings";
+            const listPage = sidebarAvailable && activePage !== "settings" && activePage !== "bots";
             if (listPage && dockSidebarPeek()) return;
             closeSidebarPeek({ instant: true });
             if (listPage) toggleSidebarCollapsed();

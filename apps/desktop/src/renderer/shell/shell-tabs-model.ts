@@ -246,6 +246,7 @@ function validDestination(value: unknown): ShellTabDestination | null {
   switch (record.kind) {
     case "dashboard":
     case "customize":
+    case "bots":
     case "settings":
       return { kind: record.kind };
     case "create":

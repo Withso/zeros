@@ -107,6 +107,7 @@ export type WorkspacePage =
   | "settings"
   | "dashboard"
   | "customize"
+  | "bots"
   | "repo";
 /** Home's durable destinations. Create shares the Home shell/sidebar but has
  * its own top-bar destination and does not replace the Home button's memory. */

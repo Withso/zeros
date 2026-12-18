@@ -125,6 +125,7 @@ import { useProjects } from "./state/use-projects";
 import { SettingsPage } from "./features/settings/settings-page";
 import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
+import { BotsPage, BotsSidebarSlot } from "./features/bots/bots-page";
 import { RepoPage } from "./features/repositories/repo-page";
 import { usePublishRepositoryIconProjects, useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
 import { onMenuHelp, onProjectChanged } from "./platform/app";
@@ -958,6 +959,7 @@ function MainShellBody({
     activePage === "create" ||
     activePage === "dashboard" ||
     activePage === "customize" ||
+    activePage === "bots" ||
     activePage === "settings" ||
     activePage === "repo";
   // The repo page's target, validated against the live project list — a
@@ -973,6 +975,8 @@ function MainShellBody({
         ? "settings"
         : activePage === "customize"
           ? "customize"
+          : activePage === "bots"
+            ? "bots"
           : activeRepoProject
             ? "repo"
             : "dashboard"
@@ -1007,6 +1011,8 @@ function MainShellBody({
   // Settings fills the sidebar column with its own section nav.
   const sidebarCollapsed = useSidebarCollapsed();
   const settingsActive = activeHomePageId === "settings";
+  // Bots shows its own list in the sidebar column, in its own slot.
+  const botsActive = activeHomePageId === "bots";
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
   // takes the width from the rail.
   const sidebarAvailable = activeHomePageId !== "dashboard" && activeHomePageId !== "customize";
@@ -1026,7 +1032,10 @@ function MainShellBody({
           opening Settings (which shows its own section nav in its place) only
           hides it. */}
       <ShellFrame
-        sidebar={<AppSidebar hidden={settingsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />}
+        sidebar={<>
+          <AppSidebar hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />
+          <BotsSidebarSlot active={botsActive} />
+        </>}
         sidebarNavActive={settingsActive}
         sidebarAvailable={sidebarAvailable}
         tabStrip={<ShellTabStrip />}
@@ -1120,6 +1129,20 @@ function MainShellBody({
                     <CustomizePage
                       surfaceActive={activeHomePageId === "customize"}
                     />
+                  </div>
+                )}
+                {homePageIdsToRender.includes("bots") && (
+                  <div
+                    {...(!botsActive ? { inert: "" } : {})}
+                    className={[
+                      "absolute inset-0 flex min-h-0 min-w-0",
+                      botsActive
+                        ? "pointer-events-auto visible"
+                        : "pointer-events-none invisible",
+                    ].join(" ")}
+                    aria-hidden={!botsActive}
+                  >
+                    <BotsPage active={botsActive} />
                   </div>
                 )}
                 {homePageIdsToRender.includes("settings") && (

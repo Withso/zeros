@@ -13,7 +13,7 @@
 // that has one, and returns to the last workspace tab from one that does not.
 
 import { forwardRef, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { House, Plus, Search, Settings } from "lucide-react";
+import { Bot, House, Plus, Search, Settings } from "lucide-react";
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { cn } from "../shared/ui/cn";
@@ -49,7 +49,7 @@ export function WorkspacesIcon({ className }: { className?: string }) {
   );
 }
 
-export type RailPage = "dashboard" | "customize" | "workspaces" | "settings" | null;
+export type RailPage = "dashboard" | "customize" | "workspaces" | "bots" | "settings" | null;
 
 interface RailItemProps {
   label: string;
@@ -151,6 +151,7 @@ export function ShellRail({
   onWorkspaces,
   onWorkspacesPointerEnter,
   onWorkspacesPointerLeave,
+  onBots,
   onSearch,
   onSettings,
 }: {
@@ -173,6 +174,8 @@ export function ShellRail({
   onWorkspaces: () => void;
   onWorkspacesPointerEnter?: () => void;
   onWorkspacesPointerLeave?: () => void;
+  /** Present only where this organization offers Bots. */
+  onBots?: () => void;
   onSearch: () => void;
   onSettings: () => void;
 }) {
@@ -220,6 +223,11 @@ export function ShellRail({
         >
           <WorkspacesIcon />
         </RailItem>
+        {onBots && (
+          <RailItem {...item} label="Bots" selected={page === "bots"} onClick={onBots} data-rail-bots="">
+            <Bot strokeWidth={1.5} />
+          </RailItem>
+        )}
         <RailItem {...item} label="Search" shortcut="⌘K" keyshortcuts="Meta+K" onClick={onSearch} data-sidebar-search="">
           <Search strokeWidth={1.5} />
         </RailItem>
