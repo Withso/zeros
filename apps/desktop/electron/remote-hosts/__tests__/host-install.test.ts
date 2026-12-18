@@ -232,3 +232,32 @@ it("bounds restarts and never retries a failed first start", async () => {
   })).rejects.toThrow();
   expect(initialize).toHaveBeenCalledTimes(1);
 }, installTimeout);
+
+it("never resumes a replaced installation with identical signed bytes or recreates a missing installation", async () => {
+  const { superviseInstalledHost } = await import("../host-install");
+  const { renameSync, existsSync } = await import("node:fs");
+  for (const replace of [true, false]) {
+    const { options, root, temp } = fixture();
+    const children: import("node:child_process").ChildProcess[] = [];
+    const service = await superviseInstalledHost({
+      ...options, initialize(child) { children.push(child); if (children.length > 1) child.kill("SIGKILL"); },
+    });
+    try {
+      const file = readdirSync(root).find(entry => entry.endsWith(".cjs"))!;
+      children[0]!.kill("SIGKILL");
+      await new Promise(resolve => children[0]!.once("exit", resolve));
+      renameSync(root, join(temp, "original"));
+      if (replace) {
+        if (process.platform === "win32") {
+          const { createPrivateWindowsProfile } = await import("../../../src/engine/host/windows-profile");
+          createPrivateWindowsProfile(root);
+        } else mkdirSync(root, { mode: 0o700 });
+        writeFileSync(join(root, file), boot, { mode: 0o600 });
+      }
+      expect(await service.ended).toBe("restart-failed");
+      expect(children).toHaveLength(1);
+      expect(existsSync(root)).toBe(replace);
+      expect(options.download).toHaveBeenCalledTimes(1);
+    } finally { await service.stop(); }
+  }
+}, installTimeout);

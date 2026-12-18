@@ -106,7 +106,9 @@ async function fetchRelease(download: Options["download"], signal: AbortSignal, 
 
 type Ownership = Pick<Options, "root" | "environment" | "current" | "signal">;
 
-function lockRuntime({ root, signal, current }: Ownership, create: boolean) {
+type RuntimeIdentity = { dev: bigint; ino: bigint };
+
+function lockRuntime({ root, signal, current }: Ownership, create: boolean, expected?: RuntimeIdentity) {
   const layout = hostProfileLayout(root);
   const live = () => {
     try { return !signal.aborted && current(); } catch { return false; }
@@ -127,6 +129,7 @@ function lockRuntime({ root, signal, current }: Ownership, create: boolean) {
     assertHostProfilePathsSafe(layout);
   }
   const identity = lstatSync(root, { bigint: true });
+  if (expected && (identity.dev !== expected.dev || identity.ino !== expected.ino)) throw unavailable();
   if (!windows && (identity.mode & 0o077n)) throw unavailable();
   const owned = () => {
     const dir = lstatSync(root, { bigint: true });
@@ -134,12 +137,13 @@ function lockRuntime({ root, signal, current }: Ownership, create: boolean) {
     requireLive();
   };
   const lock = acquireHostProfileLock({ ...layout, lockFile: join(root, "install.lock") });
-  return { lock, owned, live };
+  return { lock, owned, live, identity };
 }
 
 const releaseName = (release: Release) => release.environment + "-" + release.version + "-" + release.sha256 + ".cjs";
 
 interface Prepared {
+  identity: RuntimeIdentity;
   file: string;
   releaseLock(): void;
   live(): boolean;
@@ -148,10 +152,10 @@ interface Prepared {
 }
 
 // Keep the final signature and ownership checks in the same turn as fork.
-async function prepareHost<T>(options: Options, consume: (ready: Prepared) => T) {
+async function prepareHost<T>(options: Options, consume: (ready: Prepared) => T, expected?: RuntimeIdentity) {
   const release = authenticate(options);
   const { root, download, signal } = options;
-  const { lock, owned, live } = lockRuntime(options, true);
+  const { lock, owned, live, identity } = lockRuntime(options, !expected, expected);
   const name = releaseName(release);
   const file = join(root, name);
   try {
@@ -174,7 +178,7 @@ async function prepareHost<T>(options: Options, consume: (ready: Prepared) => T)
     }
     verifyFile(root, file, release);
     owned();
-    return consume({ file, releaseLock: lock.release, live, installed: !entries.includes(name), version: release.version });
+    return consume({ file, identity, releaseLock: lock.release, live, installed: !entries.includes(name), version: release.version });
   } catch (error) {
     lock.release();
     throw error;
@@ -220,14 +224,19 @@ export function uninstallHostReleases(options: Ownership, manifests: readonly Pi
 /** Keep the installation locked through child exit and never grant
  * the child the parent's login. */
 export async function startInstalledHost(options: Options) {
+  return launchInstalledHost(options);
+}
+
+function launchInstalledHost(options: Options, installation?: { identity?: RuntimeIdentity }) {
   const { root, signal, initialize } = options;
-  return prepareHost(options, ({ file, live, releaseLock }) => {
+  return prepareHost(options, ({ file, live, releaseLock, identity }) => {
+    if (installation) installation.identity ??= identity;
     const child = fork(file, [], {
       execArgv: [], cwd: root, serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"],
       env: { HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
     });
     return supervise(child, signal, live, releaseLock, initialize);
-  });
+  }, installation?.identity);
 }
 
 async function supervise(child: ChildProcess, signal: AbortSignal, live: () => boolean,
@@ -291,6 +300,8 @@ export async function superviseInstalledHost(options: SupervisorOptions) {
   const stop = new AbortController();
   const signal = AbortSignal.any([owner, stop.signal]);
   const release = authenticate(options);
+  // A restart may reuse only the folder we locked on the first start.
+  const installation: { identity?: RuntimeIdentity } = {};
   let generation = 0;
   let withdrawn = false;
   function authorized() {
@@ -303,11 +314,11 @@ export async function superviseInstalledHost(options: SupervisorOptions) {
   }
   async function launch() {
     const mode = generation ? "resume" : "initial";
-    const host = await startInstalledHost({
+    const host = await launchInstalledHost({
       ...source, signal, release, current: authorized,
       download: generation ? async () => { throw unavailable(); } : source.download,
       initialize: child => initialize(child, mode),
-    });
+    }, installation);
     generation++;
     return host;
   }
