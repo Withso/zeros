@@ -116,7 +116,7 @@ final class NativeAccount {
             case is CancellationError: break
             case AuthFailure.clientDisabled: phase = .serverDisabled
             case AuthFailure.upgradeRequired(let minimum): phase = .upgradeRequired(minimum)
-            case AuthFailure.providerDenied: notice = "Sign-in was cancelled or refused"
+            case AuthFailure.providerDenied: notice = "Sign-in didn’t finish. Try again."
             case AuthFailure.missingCallback: notice = "Sign-in isn't available yet"
             case AuthFailure.timeout: notice = "Sign-in timed out. Try again."
             default: notice = "Couldn’t sign in. Try again."
@@ -185,87 +185,80 @@ struct NativeAccountView: View {
     }
 }
 
-/// The first screen: the app's name, one line on what it is, and one way in.
+/// The first screen, as on the Access board: the app icon, its name, one line, and one way in.
 struct SignInScreen: View {
     let account: NativeAccount
     @State private var browser = NativeAuthBrowser()
+    @State private var online = true
 
     var body: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Text(AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros")
-                .font(.largeTitle.weight(.bold))
-            Text("Your agents, on your phone.")
-                .font(.title3)
-            Spacer()
-            VStack(spacing: 12) {
-                switch account.phase {
-                case .unavailable:
-                    Text("Sign-in isn't available in this build")
-                case .serverDisabled:
-                    Text("Sign-in isn't available yet")
-                case .restoring, .signedIn, .upgradeRequired:
-                    ProgressView()
-                case .retry:
-                    Text("Couldn’t check your account.")
-                    Button { Task { await account.restore() } } label: {
-                        Text("Try again").foregroundStyle(.black).frame(maxWidth: .infinity)
-                    }
-                        .buttonStyle(.glassProminent)
-                        .controlSize(.large)
-                    Button("Sign out") { Task { await account.logout(.current) } }
-                case .signedOut:
-                    Button { Task { await account.login(using: browser) } } label: {
-                        Text(account.working ? "Signing in…" : "Continue")
-                            .foregroundStyle(.black)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("continue")
+        AccessScreen(
+            mark: .app,
+            title: AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros",
+            line: "Your agents, on your phone.",
+            toast: toast,
+            footer: true
+        ) {
+            switch account.phase {
+            case .unavailable:
+                Text("Sign-in isn't available in this build").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            case .serverDisabled:
+                Text("Sign-in isn't available yet").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            case .restoring, .signedIn, .upgradeRequired:
+                ProgressView().frame(minHeight: 52)
+            case .retry:
+                Text("Couldn’t check your account.").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                AccessButton(title: "Try again") { Task { await account.restore() } }
+                AccessSignOut(account: account)
+            case .signedOut:
+                AccessButton(title: account.working ? "Signing in…" : "Continue", identifier: "continue", busy: account.working) {
+                    Task { await account.login(using: browser) }
                 }
-                if let notice = account.notice { Text(notice).font(.subheadline) }
-                HStack(spacing: 8) {
-                    Link(destination: URL(string: "https://zeros.build/terms")!) {
-                        Text("Terms").padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-                    }
-                    Link(destination: URL(string: "https://zeros.build/privacy")!) {
-                        Text("Privacy").padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-                    }
-                }
-                .font(.footnote)
             }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 12)
         }
-        .frame(maxWidth: .infinity)
         .disabled(account.working)
-        .tint(Color(uiColor: .label))
         .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
         .task { await account.restore() }
+        .task { for await path in networkPathUpdates() { online = path } }
+    }
+
+    /// One notice above the button: why the last try didn't finish, or that there's no connection.
+    private var toast: LocalizedStringResource? {
+        if let notice = account.notice { return notice }
+        return !online && account.phase == .signedOut ? "You’re offline" : nil
     }
 }
 
+/// The server refuses this version. It replaces the whole app, so nothing stale can send.
 struct UpgradeRequiredView: View {
     let account: NativeAccount
     let minimum: String?
 
     var body: some View {
-        ContentUnavailableView {
-            Label("Update required", systemImage: "arrow.down.app")
-        } description: {
-            if let minimum { Text("Update to version \(minimum) or later to continue.") }
-            else { Text("Update Zeros to continue.") }
-            if let notice = account.notice { Text(notice) }
-        } actions: {
+        AccessScreen(
+            mark: .badge("lucide-circle-arrow-down"),
+            title: String(localized: "Update required"),
+            line: "This version can’t connect anymore.",
+            detail: versionLine,
+            toast: account.notice
+        ) {
             if account.config?.channel == .alpha {
-                Link("Open TestFlight", destination: URL(string: "itms-beta://")!)
+                AccessButton(title: "Open TestFlight") { openURL(URL(string: "itms-beta://")!) }
             } else {
-                Link("Open App Store", destination: URL(string: "itms-apps://apps.apple.com/account/updates")!)
+                AccessButton(title: "Open App Store") { openURL(URL(string: "itms-apps://apps.apple.com/account/updates")!) }
             }
-            Button("Sign out") { Task { await account.logout(.current) } }
-                .disabled(account.working)
+            AccessSignOut(account: account)
         }
+    }
+
+    @Environment(\.openURL) private var openURL
+
+    /// "1.0 (1003) · needs 1.1": this build, and the version the server asks for when it says.
+    private var versionLine: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let short = info["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info["CFBundleVersion"] as? String ?? "?"
+        guard let minimum else { return "\(short) (\(build))" }
+        return "\(short) (\(build)) · " + String(localized: "needs \(minimum)")
     }
 }

@@ -71,7 +71,12 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Support"].waitForExistence(timeout: 5))
         shoot(app, "settings-02-support")
         app.navigationBars["Support"].buttons.element(boundBy: 0).tap()
-        app.swipeDown(velocity: .fast)
+        app.buttons["settings-account"].tap()
+        XCTAssertTrue(app.navigationBars["Account"].waitForExistence(timeout: 5))
+        shoot(app, "settings-03-account")
+        app.navigationBars["Account"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        app.navigationBars["Settings"].buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 5))
         app.buttons["View options"].tap()
         shoot(app, "home-03-view-menu")
@@ -315,7 +320,8 @@ final class ScreenTourTests: XCTestCase {
         let search = app.searchFields.firstMatch
         if !search.exists, app.buttons["Search"].exists { app.buttons["Search"].tap() }
         if search.waitForExistence(timeout: 3) {
-            type("parity", into: search)
+            // A word the fixture's workspaces match, so the shot shows results as the board does.
+            type("notes", into: search)
             shoot(app, "home-07-search")
             search.typeText("zzzz")
             shoot(app, "home-08-search-nothing-found")
@@ -391,7 +397,7 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "access-02-welcome")
         signIn.tap()
         signIn.tap()
-        _ = app.staticTexts["Sign-in was cancelled or refused"].waitForExistence(timeout: 5)
+        _ = app.staticTexts["Sign-in didn’t finish. Try again."].waitForExistence(timeout: 5)
         shoot(app, "access-03-sign-in-refused")
         app.terminate()
 

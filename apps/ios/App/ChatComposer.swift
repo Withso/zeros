@@ -43,9 +43,9 @@ struct ChatComposerArea: View {
             EmptyView()
         } else if let row = workspaces.document(key) {
             if row.archivedAt != nil {
-                QuietBar(text: "Archived", systemImage: "archivebox")
+                QuietBar(text: "Archived", image: "lucide-archive")
             } else if !row.access(for: key.account.accountID).allowsExecution {
-                QuietBar(text: "View only", systemImage: "eye")
+                QuietBar(text: "View only", image: "lucide-eye")
             } else {
                 VStack(spacing: 8) {
                     if let status = sender.card(inChat: inChat) {
@@ -131,18 +131,19 @@ struct ChatComposerArea: View {
         }
     }
 
-    /// The tick: the words join anything already typed and go as one message; with nothing to send with, they stay.
+    /// The tick: the words join anything already typed and go as one message; with nothing to send with, or once
+    /// the chat was left while they settled, they stay in the draft.
     private func sendSpoken(_ words: String) {
         guard !words.isEmpty else { return }
         store.draft = VoiceText.join(store.draft, words)
-        if !noAgent { send() }
+        if !noAgent, !voice.leftWhileFinishing { send() }
     }
 
     private func keepSpoken() {
-        guard voice.active else { return }
+        guard let leaving = voice.leave() else { return }
         let store = store
         Task {
-            let words = await voice.finish()
+            let words = await leaving.value
             if !words.isEmpty { store.draft = VoiceText.join(store.draft, words) }
         }
     }
@@ -204,7 +205,8 @@ private struct ChatComposer: View {
         case nil: break
         }
         if sender.busy { return "Queue a message…" }
-        if !sender.queue.entries.isEmpty { return "Add to queue…" }
+        // Paused after Stop the board reads "Follow up…": what you write joins the queue and resumes it, as on the Mac.
+        if !sender.queue.entries.isEmpty, !sender.queue.pausedAfterStop { return "Add to queue…" }
         return "Follow up…"
     }
 
@@ -331,12 +333,15 @@ private struct QueueCard: View {
         .accessibilityLabel("Queued messages")
     }
 
+    /// One line, as on the Send board, so the chat keeps its room. Neither part is held to one line: at larger text
+    /// each wraps in its place, since a line limit fails the Dynamic Type and clipped-text audits.
     private var header: some View {
         HStack(spacing: 8) {
-            lead
-            VStack(alignment: .leading, spacing: 2) {
+            lead.foregroundStyle(ZerosColor.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                subtitle.font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Image(systemName: expanded ? "chevron.down" : "chevron.up").imageScale(.small).accessibilityHidden(true)
@@ -347,9 +352,9 @@ private struct QueueCard: View {
     @ViewBuilder private var lead: some View {
         switch status {
         case .starting: ProgressView().controlSize(.small)
-        case .queued: Image(systemName: "clock")
+        case .queued: Image("lucide-clock-4")
         case .offline: Image(systemName: "wifi.slash")
-        case .pausedAfterStop: Image(systemName: "pause.circle")
+        case .pausedAfterStop: Image("lucide-circle-pause")
         case .notSent: Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
         case .unconfirmed: Image(systemName: "exclamationmark.circle").foregroundStyle(.yellow)
         }
@@ -384,14 +389,17 @@ private struct QueueCard: View {
     @ViewBuilder private var action: some View {
         switch status {
         case .pausedAfterStop:
-            Button("Resume") { Task { await sender.resume() } }.frame(minHeight: 44).accessibilityIdentifier("resume-queue")
+            // A quiet glass button, as the Send board and control map draw the card's action.
+            Button("Resume") { Task { await sender.resume() } }
+                .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("resume-queue")
         case .notSent:
             if let failed = sender.queue.entries.first(where: { $0.state == .notSent }), Self.retryable(failed.reason) {
-                Button("Retry") { Task { await sender.retry(failed.id) } }.frame(minHeight: 44).accessibilityIdentifier("retry-send")
+                Button("Retry") { Task { await sender.retry(failed.id) } }
+                    .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("retry-send")
             }
         case .unconfirmed:
             Button("Check") { Task { await sender.check() } }
-                .frame(minHeight: 44).disabled(sender.checking).accessibilityIdentifier("check-send")
+                .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).disabled(sender.checking).accessibilityIdentifier("check-send")
         case .queued, .starting, .offline:
             EmptyView()
         }
@@ -411,20 +419,20 @@ private struct QueueCard: View {
             .accessibilityElement(children: .combine)
             if entry.state == .waiting && !entry.steer {
                 Button { Task { await sender.sendNow(entry.id) } } label: {
-                    Image(systemName: "arrow.up.circle").frame(minWidth: 44, minHeight: 44)
+                    Image("lucide-circle-arrow-up").frame(minWidth: 44, minHeight: 44)
                 }
-                .buttonStyle(.borderless).accessibilityLabel("Send now")
+                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Send now")
                 .accessibilityIdentifier("send-now-" + entry.id)
             }
             if entry.editable {
                 Button { Task { await editEntry(entry.id) } } label: {
-                    Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
+                    Image("lucide-pencil").frame(minWidth: 44, minHeight: 44)
                 }
-                .buttonStyle(.borderless).accessibilityLabel("Edit")
+                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Edit")
                 Button { Task { _ = await sender.remove(entry.id) } } label: {
-                    Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+                    Image("lucide-trash-2").frame(minWidth: 44, minHeight: 44)
                 }
-                .buttonStyle(.borderless).accessibilityLabel("Delete")
+                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Delete")
             }
         }
         .listRowBackground(Color.clear)
@@ -475,6 +483,31 @@ private struct QueueCard: View {
     }
 }
 
+/// The agent's mark in a quiet tile, coloured as the Mac colours each agent.
+struct AgentTile: View {
+    let agent: String
+    @ScaledMetric(relativeTo: .body) private var side = 28.0
+
+    var body: some View {
+        // At footnote size the glyph's thin strokes blur below the contrast audit's bar.
+        Image("lucide-sparkle")
+            .font(.callout)
+            .foregroundStyle(tone)
+            .frame(width: side, height: side)
+            .background(ZerosColor.ink.opacity(0.06), in: .rect(cornerRadius: 7))
+            .accessibilityHidden(true)
+    }
+
+    private var tone: Color {
+        switch agent {
+        case "claude": Color("orange-text")
+        case "codex": Color("green-text")
+        // Ink: a thin glyph in secondary fails the contrast audit; the name beside it carries the dimming.
+        default: ZerosColor.ink
+        }
+    }
+}
+
 /// Agent, model, effort and mode in one short sheet. Only what the workspace offers can be picked; an agent the
 /// organization hasn't set up for this workspace is listed but can't be chosen.
 struct AgentSheet: View {
@@ -497,19 +530,24 @@ struct AgentSheet: View {
             List {
                 Section {
                     if let saved = options.agent(choice.agent), savedAgent != nil {
-                        row(saved.name, selected: true, id: "agent-\(saved.id)") {}
+                        row(saved.name, selected: true, id: "agent-\(saved.id)", agent: saved.id) {}
                     } else {
                         ForEach(options.offeredAgents, id: \.id) { agent in
-                            row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)") {
+                            row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)", agent: agent.id) {
                                 choose(AgentChoice(agent: agent.id, model: "", permissionMode: choice.permissionMode))
                             }
                         }
+                        // Listed but dimmed, with why under the name, as on the board.
                         ForEach(options.unofferedAgents, id: \.id) { agent in
-                            HStack {
-                                Text(agent.name)
-                                Spacer()
-                                Text("Not set up")
+                            HStack(spacing: 12) {
+                                AgentTile(agent: agent.id)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(agent.name).foregroundStyle(ZerosColor.secondary)
+                                    Text("Not set up").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
                             }
+                            .listRowBackground(ZerosColor.canvas)
                         }
                     }
                 } header: {
@@ -551,11 +589,7 @@ struct AgentSheet: View {
                 }
             }
             .accessibilityIdentifier("agent-sheet")
-            .navigationTitle("Agent")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
-            }
+            .pickerSheet("Agent") { dismiss() }
         }
         .presentationDetents([.large])
         // A refresh while the sheet is open can retire the model shown; show what the next message will use.
@@ -564,10 +598,7 @@ struct AgentSheet: View {
         }
     }
 
-    /// The default grey section header fails the accessibility audit's contrast check.
-    private func sectionTitle(_ title: LocalizedStringKey) -> some View {
-        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
-    }
+    private func sectionTitle(_ title: LocalizedStringKey) -> some View { PickerHeader(title: title) }
 
     private func choose(_ preferred: AgentChoice) {
         guard let next = options.choice(preferring: preferred, keepingAgent: savedAgent) else { return }
@@ -575,18 +606,21 @@ struct AgentSheet: View {
         pick(next)
     }
 
-    private func row(_ title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, selected: Bool, id: String, agent: String? = nil,
+                     action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack {
-                Text(title)
+            HStack(spacing: 12) {
+                if let agent { AgentTile(agent: agent) }
+                Text(title).foregroundStyle(ZerosColor.ink)
                 Spacer()
-                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                PickerCheck(selected: selected)
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(id)
+        .listRowBackground(ZerosColor.canvas)
     }
 
     static func effortLabel(_ level: String) -> String {

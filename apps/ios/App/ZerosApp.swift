@@ -48,26 +48,16 @@ private struct SessionRoot: View {
                 WorkspaceShell(session: session, link: $link, scope: scope)
                     .id(scope.generation)
             } else if session.identity.value != nil && session.organizations.isEmpty {
-                ContentUnavailableView {
-                    Label("No organization yet", systemImage: "building.2")
-                } description: {
-                    Text("Create one in Zeros on your Mac.")
-                } actions: {
-                    Button("Check again") { Task { await session.checkAgain() } }
-                        .buttonStyle(.glass)
+                AccessScreen(mark: .badge("lucide-building-2"), title: String(localized: "No organization yet"),
+                             line: "Create one in Zeros on your Mac.") {
+                    AccessButton(title: "Check again") { Task { await session.checkAgain() } }
                         .disabled(session.identity.loading)
-                    if let native = session.native {
-                        Button("Sign out") { Task { await native.logout(.current) } }.disabled(native.working)
-                    }
+                    if let native = session.native { AccessSignOut(account: native) }
                 }
             } else if session.identity.failed {
-                ContentUnavailableView {
-                    Label("Couldn’t load account", systemImage: "person.crop.circle")
-                } actions: {
-                    Button("Try again") { Task { await session.open() } }
-                    if let native = session.native {
-                        Button("Sign out") { Task { await native.logout(.current) } }.disabled(native.working)
-                    }
+                AccessScreen(mark: .badge("lucide-circle-alert"), title: String(localized: "Couldn’t load account")) {
+                    AccessButton(title: "Try again") { Task { await session.open() } }
+                    if let native = session.native { AccessSignOut(account: native) }
                 }
             } else if let account = session.native, session.identity.value == nil, !session.identity.loading {
                 // Signed in, but nothing has started reading the account yet.

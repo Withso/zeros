@@ -1,0 +1,170 @@
+import SwiftUI
+import ZerosCore
+
+/// The Access board's one layout for getting in and for every screen that says you can't:
+/// the icon, a short title, one line if needed, and the action at the bottom.
+struct AccessScreen<Actions: View>: View {
+    enum Mark { case app, badge(String) }
+
+    let mark: Mark
+    let title: String
+    var line: LocalizedStringKey?
+    var detail: String?
+    var toast: LocalizedStringResource?
+    var footer = false
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 24)
+            VStack(spacing: 8) {
+                switch mark {
+                case .app: AppMarkTile().padding(.bottom, 12)
+                case .badge(let image): AccessBadge(image: image).padding(.bottom, 12)
+                }
+                Text(title)
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(ZerosColor.ink)
+                    .accessibilityAddTraits(.isHeader)
+                if let line {
+                    Text(line).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                }
+                if let detail {
+                    Text(verbatim: detail)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(ZerosColor.quiet)
+                        .padding(.top, 6)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 40)
+            Spacer(minLength: 24)
+            VStack(spacing: 8) {
+                if let toast { AccessToast(text: toast).padding(.bottom, 2) }
+                actions()
+                if footer { AccessFooter().padding(.top, 2) }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ZerosColor.canvas)
+    }
+}
+
+/// The screen's one action: a full-width light capsule, as on the board.
+struct AccessButton: View {
+    let title: LocalizedStringKey
+    var identifier: String?
+    /// Progress shows on the button itself, as on the board's Signing in state.
+    var busy = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if busy { ProgressView().tint(ZerosColor.canvas) }
+                Text(title).fontWeight(.semibold)
+            }
+            .foregroundStyle(ZerosColor.canvas)
+            .frame(maxWidth: .infinity, minHeight: 28)
+        }
+        .buttonStyle(.glassProminent)
+        .controlSize(.large)
+        .tint(ZerosColor.ink)
+        .accessibilityIdentifier(identifier ?? "")
+    }
+}
+
+/// The quiet way out under the action, as on the board's Access removed and No organization screens.
+struct AccessSignOut: View {
+    let account: NativeAccount
+
+    var body: some View {
+        Button("Sign out") { Task { await account.logout(.current) } }
+            .foregroundStyle(Color("accent-text"))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(.rect)
+            .disabled(account.working)
+    }
+}
+
+/// The app icon as a tile: the Alpha app shows its peach mark, Production the white one.
+struct AppMarkTile: View {
+    @ScaledMetric(relativeTo: .title) private var size: CGFloat = 72
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.224, style: .continuous)
+        shape
+            .fill(LinearGradient(colors: [Color(white: 0.18), Color(white: 0.10)], startPoint: .top, endPoint: .bottom))
+            .overlay { shape.strokeBorder(.white.opacity(0.10), lineWidth: 1) }
+            .overlay { Image(mark).resizable().scaledToFit() }
+            .frame(width: size, height: size)
+            .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
+            .accessibilityHidden(true)
+    }
+
+    private var mark: String {
+        AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "") == .production ? "app-mark" : "app-mark-alpha"
+    }
+}
+
+/// A Lucide icon in a quiet round badge, for the screens that say you can't.
+struct AccessBadge: View {
+    let image: String
+    @ScaledMetric(relativeTo: .title) private var size: CGFloat = 56
+
+    var body: some View {
+        Image(image)
+            .font(.title3)
+            .foregroundStyle(ZerosColor.secondary)
+            .frame(width: size, height: size)
+            .background(ZerosColor.ink.opacity(0.06), in: .circle)
+            .overlay { Circle().strokeBorder(ZerosColor.ink.opacity(0.06), lineWidth: 0.5) }
+            .accessibilityHidden(true)
+    }
+}
+
+/// One short notice above the button, in the app's notice style: a neutral capsule with tone only on the icon.
+struct AccessToast: View {
+    let text: LocalizedStringResource
+
+    var body: some View {
+        Label {
+            Text(text).foregroundStyle(ZerosColor.ink)
+        } icon: {
+            Image("lucide-circle-alert").foregroundStyle(Color("red-text")).accessibilityHidden(true)
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+        .background(ZerosColor.ink.opacity(0.06), in: .capsule)
+        .overlay { Capsule().strokeBorder(ZerosColor.ink.opacity(0.07), lineWidth: 0.5) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("access-toast")
+    }
+}
+
+/// "Terms · Privacy" as one quiet line, each word still a full-size target.
+struct AccessFooter: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            link("Terms", "https://zeros.build/terms")
+            // A drawn dot, not the "·" glyph: the glyph's few pixels fail the contrast audit at any colour.
+            Circle().fill(ZerosColor.secondary).frame(width: 3, height: 3).accessibilityHidden(true)
+            link("Privacy", "https://zeros.build/privacy")
+        }
+        .font(.caption)
+    }
+
+    private func link(_ title: LocalizedStringKey, _ address: String) -> some View {
+        Link(destination: URL(string: address)!) {
+            Text(title)
+                .foregroundStyle(ZerosColor.secondary)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+    }
+}

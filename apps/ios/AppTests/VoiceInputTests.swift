@@ -16,9 +16,16 @@ struct VoiceInputTests {
             self.onEvent = onEvent
         }
 
+        /// Set to hold the finish until `release()`, as the recognizer does while the last words settle.
+        var holdsFinish = false
+        var held: CheckedContinuation<Void, Never>?
+
         func finish() async {
+            if holdsFinish { await withCheckedContinuation { held = $0 } }
             if let settlesOnFinish { await onEvent?(.words(settlesOnFinish, isFinal: true)) }
         }
+
+        func release() { held?.resume() }
 
         func cancel() async {}
     }
@@ -40,6 +47,36 @@ struct VoiceInputTests {
         #expect(await voice.finish() == "Yes, switch them, and make the timing match")
         #expect(voice.phase == .idle)
         #expect(voice.text.isEmpty)
+    }
+
+    @Test func leavingWhileTheTickFinishesKeepsTheTicksWords() async {
+        let engine = ScriptedEngine()
+        let voice = VoiceInput { engine }
+        await voice.start()
+        engine.onEvent?(.words("Yes, switch them", isFinal: true))
+        engine.holdsFinish = true
+        let tick = Task { await voice.finish() }
+        while engine.held == nil { await Task.yield() }
+        #expect(voice.phase == .finishing)
+        // Leaving marks the tick before anything awaits, so the tick sees it however the two resume.
+        #expect(voice.leave() == nil)
+        #expect(voice.leftWhileFinishing)
+        engine.release()
+        #expect(await tick.value == "Yes, switch them")
+        // The next session sends again.
+        await voice.start()
+        #expect(!voice.leftWhileFinishing)
+    }
+
+    @Test func leavingWhileListeningKeepsTheWords() async {
+        let engine = ScriptedEngine()
+        let voice = VoiceInput { engine }
+        await voice.start()
+        engine.onEvent?(.words("Plan the next change", isFinal: true))
+        let leaving = voice.leave()
+        #expect(voice.phase == .finishing)
+        #expect(await leaving?.value == "Plan the next change")
+        #expect(voice.phase == .idle)
     }
 
     @Test func aRefusedMicrophoneSaysSoAndLeavesTheComposer() async {
