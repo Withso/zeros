@@ -63,10 +63,10 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       });
       const ended = new Promise(resolve => child.once("exit", resolve));
       const link = new RelayChildLink(child);
-      let connector: RelayConnector | undefined;
+      const connection: { current?: RelayConnector } = {};
       cleanup = async () => {
         stop.abort();
-        await connector?.ended;
+        await connection.current?.ended;
         if (child.connected) child.disconnect();
         const kill = setTimeout(() => child.kill(), 6000);
         try { expect(await ended).toBe(0); } finally { clearTimeout(kill); link.close(); }
@@ -88,7 +88,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
         staging: { origin, signer }, signal: stop.signal };
       if (mode === "provision") await registerDevRoom(options, slot.ticket);
-      connector = await RelayConnector.connect(options);
+      connection.current = await RelayConnector.connect(options);
       await admin("publish");
       return { admin, identity: result.identity };
     }

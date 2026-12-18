@@ -1,0 +1,188 @@
+import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import WebSocket from "ws";
+import { z } from "zod";
+import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
+
+type Socket = {
+  on(event: "message", listener: (data: unknown, binary: boolean) => void): unknown;
+  on(event: "close" | "error", listener: () => void): unknown;
+  send(text: string): void;
+  terminate(): void;
+};
+export type CopyOptions = CliAccountDependencies & {
+  openEditor?: (url: string, protocols: string[]) => Socket;
+  signal?: AbortSignal;
+};
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const allowedFile = z.string().min(1).max(512).refine(value => value.split("/").every(part =>
+  /^[a-zA-Z0-9_][a-zA-Z0-9 _.-]{0,119}$/.test(part) && !/[ .]$/.test(part) &&
+  !/^(?:node_modules|credentials|secrets?|id_rsa|id_ed25519)(?:[.]|$)/i.test(part) &&
+  !/\.(?:pem|key|p12|pfx|env)$/i.test(part)));
+const document = z.object({ workspace: z.object({
+  id: z.uuid(), creatorUserId: z.uuid(), organizationId: z.uuid(), repository: z.string().min(1),
+  state: z.literal("running"), archivedAt: z.null(), folder: z.null().optional(),
+}) });
+const ticket = z.object({
+  url: z.string(), protocols: z.tuple([z.literal("zeros.cloud.v2"), z.string().regex(/^ticket\.[A-Za-z0-9._-]{1,2048}$/)]),
+  expiresAt: z.iso.datetime(),
+});
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const baseline = z.strictObject({ confirmed: digest, sending: digest.optional() });
+const read = z.object({ kind: z.literal("text"), path: z.string(), content: z.string().max(96 * 1024), bytes: z.int().max(96 * 1024) });
+const saved = z.object({ kind: z.literal("success"), path: z.string(), bytes: z.int() });
+const disconnected = () => new Error("Cloud file unavailable");
+const open: NonNullable<CopyOptions["openEditor"]> = (url, protocols) => new WebSocket(url, protocols, {
+  perMessageDeflate: false, followRedirects: false, handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
+});
+
+async function editor(account: VerifiedCliAccount, workspace: string, deps: CopyOptions, signal: AbortSignal) {
+  const target = ticket.parse(await account.editor(workspace, true));
+  const now = deps.now ?? Date.now;
+  const active = () => !signal.aborted && now() < account.expiresAt - 10_000;
+  if (!active() || target.url !== account.base.replace(/^https:/, "wss:") + "/v2/cloud/workspaces/" + workspace + "/bridge" ||
+      Date.parse(target.expiresAt) <= now()) throw disconnected();
+  const socket = (deps.openEditor ?? open)(target.url, [...target.protocols, "zeros.cloud.v2.explicit-wake"]);
+  let closed = false;
+  let pending: { id?: string; resolve(reply: unknown): void; reject(error: Error): void } | undefined;
+  function close() {
+    if (closed) return;
+    closed = true;
+    signal.removeEventListener("abort", close);
+    pending?.reject(disconnected());
+    pending = undefined;
+    socket.terminate();
+  }
+  function wait(id?: string) {
+    if (!active() || closed || pending) throw disconnected();
+    return new Promise<unknown>((resolve, reject) => { pending = { id, resolve, reject }; });
+  }
+  const send = (id: string, frame: Record<string, unknown>) => {
+    if (!active() || closed) throw disconnected();
+    socket.send(JSON.stringify({ id, source: "browser", timestamp: now(), ...frame }));
+  };
+  signal.addEventListener("abort", close, { once: true });
+  socket.on("error", close);
+  socket.on("close", close);
+  socket.on("message", (bytes, binary) => {
+    try {
+      if (!active() || binary) return close();
+      const frame = JSON.parse(String(bytes));
+      if (!pending) return;
+      if (pending.id === undefined) {
+        if (frame.type !== "ENGINE_READY") return;
+        send(randomUUID(), { type: "CONNECTED", protocolVersion: z.int().nonnegative().parse(frame.protocolVersion), capabilities: [] });
+      } else {
+        if (pending.id !== frame.requestId) return;
+        if (frame.type !== "WORKSPACE_RESPONSE" || frame.error) return close();
+      }
+      pending.resolve(frame.result);
+      pending = undefined;
+    } catch { close(); }
+  });
+  const request = async (op: "file.read" | "file.write", params: Record<string, string>) => {
+    const id = randomUUID();
+    const response = wait(id);
+    try { send(id, { type: "WORKSPACE_REQUEST", op, params }); } catch { close(); }
+    return response;
+  };
+  try {
+    await wait();
+    return {
+      close,
+      live: () => !closed && active(),
+      async read(path: string) {
+        const result = read.parse(await request("file.read", { path }));
+        if (result.path !== path || result.bytes !== Buffer.byteLength(result.content) ||
+            /[\0\uFFFD]/u.test(result.content)) throw disconnected();
+        return result.content;
+      },
+      async write(path: string, content: string, expectedContent: string) {
+        const result = saved.parse(await request("file.write", { path, content, expectedContent }));
+        if (result.path !== path || result.bytes !== Buffer.byteLength(content)) throw disconnected();
+      },
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+class Conflict extends Error {}
+
+/** Both workspaces must be live, single-repository workspaces belonging to this creator.
+ * Passive device grants cannot open a destination editor. */
+export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
+  const [action, flag, a, preview, lease, to, b, file, path, option] = args;
+  if (action !== "connect" || flag !== "--cloud" || preview !== "--preview" || !lease || to !== "--to-cloud" ||
+      file !== "--file" || !a || !b || !path || !z.uuid().safeParse(a).success || !z.uuid().safeParse(b).success ||
+      a.toLowerCase() === b.toLowerCase() || !allowedFile.safeParse(path).success ||
+      !(args.length === 9 || (args.length === 10 && option === "--once"))) return 2;
+  const from = a.toLowerCase(), destination = b.toLowerCase();
+  const out = deps.out ?? console.log;
+  const stop = new AbortController();
+  const signal = deps.signal ? AbortSignal.any([stop.signal, deps.signal]) : stop.signal;
+  const quit = () => stop.abort();
+  process.once("SIGINT", quit);
+  process.once("SIGTERM", quit);
+  try {
+    return await runCliAccount(["whoami", preview, lease], deps, async account => {
+      const key = hash(JSON.stringify(["file", account.accountId, from, destination, path]));
+      const binding = account.mirrorRecord(key);
+      try {
+        let announced = false;
+        let prior = binding.exists() ? baseline.parse(binding.read()) : undefined;
+        for (;;) {
+          signal.throwIfAborted();
+          const cycle = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+          const owner = async (id: string) => {
+            const { workspace } = document.parse(await account.editor(id, false));
+            if (workspace.id !== id || workspace.creatorUserId !== account.accountId) throw disconnected();
+            return workspace.organizationId;
+          };
+          const organization = await owner(from);
+          if (organization !== await owner(destination)) throw disconnected();
+          const source = await editor(account, from, deps, cycle);
+          try {
+            const target = await editor(account, destination, deps, cycle);
+            try {
+              const current = await target.read(path);
+              const text = await source.read(path);
+              const actual = hash(current);
+              const latest = hash(text);
+              if (prior && actual !== prior.confirmed && actual !== prior.sending) throw new Conflict();
+              if (!prior && actual !== latest) throw new Conflict();
+              if (actual !== latest) {
+                // Record intent first. After a lost reply, compare both versions on
+                // the destination before allowing another guarded write.
+                binding.write({ confirmed: actual, sending: latest });
+                if (await owner(from) !== organization || await owner(destination) !== organization || !source.live())
+                  throw disconnected();
+                await target.write(path, text, current);
+                if (await target.read(path) !== text) throw new Conflict();
+              }
+              if (!source.live() || !target.live()) throw disconnected();
+              if (prior?.confirmed !== latest || prior.sending) binding.write({ confirmed: latest });
+              prior = { confirmed: latest };
+            } finally { target.close(); }
+          } finally { source.close(); }
+          if (option === "--once") { out("Cloud file synchronized."); return 0; }
+          if (!announced) {
+            out("Cloud file synchronized. Watching for changes until login expiry or Ctrl+C.");
+            announced = true;
+          }
+          if (deps.wait) await deps.wait(30_000);
+          else await sleep(30_000, undefined, { signal });
+        }
+      } finally { binding.release(); }
+    });
+  } catch (error) {
+    if (signal.aborted) { out("Cloud file sync stopped."); return 0; }
+    out(error instanceof Conflict ? "Cloud file differs on the destination. Resolve it before continuing."
+      : "Cloud file sync interrupted. Check both workspaces and access before reconnecting.");
+    return 1;
+  } finally {
+    process.off("SIGINT", quit);
+    process.off("SIGTERM", quit);
+  }
+}

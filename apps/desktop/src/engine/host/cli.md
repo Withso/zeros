@@ -82,3 +82,26 @@ To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHAN
 Add `--remember` to the original Cloud connect command to seal a checkpoint under the current CLI login's unlock phrase. On a subsequent invocation replace `--remember` with `--resume`, keeping the same preview, account, workspace and physical directory. Either option can accompany `--once`. A successful resume still requires fresh server authorization. It never restores a saved access grant.
 
 Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground and stops at login expiry.
+
+## Synchronize one Cloud file to another workspace
+
+This Dev command runs under the signed-in creator's two editor connections. It requires two running single-repository workspaces in the same organization and preview. Start with matching UTF-8 text in each checkout at the same relative path. The maximum size is 96 KiB.
+
+```sh
+zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file src/example.ts
+```
+
+The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores encrypted content digests to recognize the last confirmed version or recover a write whose reply was lost. It will stop on divergence, a missing file, access loss, sleep or disconnection. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access. Only use this for an explicitly selected, non-sensitive file.
+
+## Installed-host integration checks
+
+Run these on disposable profiles. The Relay check uses local workerd, a signed build of the actual CLI, an inherited control channel and an in-memory test key sealer. It opens no controller or admin socket. It pairs, creates and edits a workspace, verifies restart and revokes the device.
+
+```sh
+ZEROS_TEST_INSTALLED_RELAY=1 pnpm test:git installed-relay.test.ts
+ZEROS_TEST_INSTALLED_SSH=1 pnpm test:git installed-ssh.test.ts
+```
+
+The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler and a disposable private worktree. The native helper refuses unrelated folders.
+
+For an additional local model check set `ZEROS_TEST_OPENCODE` to a verified OpenCode 2.4.4 executable and `ZEROS_TEST_LOCAL_MODEL_PORT` to a private loopback inference server serving the qwenlocal alias. Verify the downloads independently first. The trusted parent pins both executables. It authorizes one controller, repository and grant epoch after pairing. The controller never supplies a binary, endpoint or credential. This check also requires the terminal option and an isolated Linux or macOS shell.

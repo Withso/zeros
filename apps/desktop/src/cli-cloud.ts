@@ -8,7 +8,8 @@ import { LOCAL_COMMAND_DEVICE_HEADERS as headers } from "@zeros/protocol/local-c
 import { SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
 import { DirectSyncConnection, SyncConnectError, type DirectDeps, type SyncSocket } from "../electron/workspace-sync/connection";
 import { SyncEngine, SyncChangedError } from "../electron/workspace-sync/engine";
-import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
+import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
+import { runCliAccount, type VerifiedCliAccount } from "./cli-account";
 import {
   assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
 } from "./engine/host/profile";
@@ -18,9 +19,10 @@ import { assertWindowsStorage, createPrivateWindowsProfile } from "./engine/host
 const binding = z.strictObject({ deviceId: z.uuid(), registrationId: z.uuid(), instanceId: z.uuid() });
 const usage = [
   "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> [--once] [--remember|--resume]",
+  "zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file <relative-text-path> [--once]",
   "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>",
 ].join("\n");
-type Dependencies = CliAccountDependencies & { dial?: DirectDeps["dial"]; signal?: AbortSignal };
+type Dependencies = CopyOptions & { dial?: DirectDeps["dial"]; signal?: AbortSignal };
 const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, protocol, {
   headers: auth, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024 + 4096,
 }) as unknown as SyncSocket;
@@ -251,6 +253,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
 }
 
 export async function runCloudCli(args: readonly string[], deps: Dependencies = {}) {
+  if (args[5] === "--to-cloud") return runCloudCopy(args, deps);
   const [command, flag, id, preview, lease, destination, folder, ...options] = args;
   const persistence = options.includes("--resume") ? "--resume" : options.includes("--remember") ? "--remember" : undefined;
   const out = deps.out ?? console.log;

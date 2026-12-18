@@ -46,7 +46,9 @@ async function json(response: Response): Promise<unknown> {
 
 export type VerifiedCliAccount = {
   accountId: string;
-  mirrorRecord(key: string): { read(): unknown; write(record: unknown): void; release(): void };
+  base: string;
+  editor(workspaceId: string, connect: boolean): Promise<unknown>;
+  mirrorRecord(key: string): { exists(): boolean; read(): unknown; write(record: unknown): void; release(): void };
   expiresAt: number;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown }>;
 };
@@ -174,9 +176,21 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         return onVerified({
           accountId: id,
           expiresAt,
+          base,
+          async editor(workspaceId, connect) {
+            if (!z.uuid().safeParse(workspaceId).success || now() >= expiresAt - 10_000) throw new Error("Unavailable");
+            const path = "/v1/cloud-v2/workspaces/" + workspaceId;
+            const reply = await request(base + path + (connect ? "/connect?wakePolicy=explicit" : ""), {
+              ...(connect ? { method: "POST", body: JSON.stringify({ wake: false }) } : { method: "GET" }),
+              headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
+            });
+            if (!reply.ok) { await reply.body?.cancel(); throw new Error("Unavailable"); }
+            return json(reply);
+          },
           mirrorRecord(key) {
             const storage = accountVault(deps.home ?? homedir(), lease.replace("/", "-"), key);
             return {
+              exists: storage.exists,
               read: () => storage.open(phrase),
               write: data => storage.save(phrase, data),
               release: storage.release,
