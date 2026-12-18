@@ -163,7 +163,13 @@ function showHelp() {
     status        Check if the engine is running
     design        Validate, capture or preview an authored Design frame
     local         Coordinate agents in Zeros Local workspaces
-    host          Serve this Mac to remote controllers (start, status, grants)
+    host          Manage the foreground host (start, stop, status, grants)
+    login         Sign in to a Zeros Dev preview from a terminal
+    whoami        Check the signed-in CLI account
+    logout        Revoke the current CLI session
+    connect       Review a pending signed pairing on this host
+    devices       List controllers paired with a host profile
+    disconnect    Revoke a paired controller on this host
     computer      Use Mac apps from an agent chat (open, shot, click, type)
     browser       Drive the chat's Zeros browser (open, read, click, type)
 
@@ -221,6 +227,14 @@ if (command === "serve") {
     console.error("Local CLI could not start. Reopen this chat in the current Zeros app.");
     process.exitCode = 1;
   });
+} else if (command === "login" || command === "whoami" || command === "logout") {
+  void import("./cli-account").then(({ runCliAccount }) => runCliAccount(args))
+    .then(code => { process.exitCode = code; })
+    .catch(() => { console.error("Account command failed."); process.exitCode = 1; });
+} else if (command === "connect" || command === "devices" || command === "disconnect") {
+  void import("./engine/host/cli").then(({ runDeviceCli }) => runDeviceCli(args))
+    .then(code => { process.exitCode = code; })
+    .catch(() => { console.error("Device command failed."); process.exitCode = 1; });
 } else if (command === "host") {
   void import("./engine/host/cli").then(({ runHostCli }) =>
     runHostCli(args.slice(1)),

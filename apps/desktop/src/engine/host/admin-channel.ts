@@ -30,6 +30,7 @@ export interface HostStatus {
 
 export type HostAdminResult =
   | { ok: true; status: HostStatus }
+  | { ok: true; stopping: true }
   | { ok: true; grants: RemoteGrant[] }
   | { ok: true; grant: RemoteGrant | null }
   | { ok: true; pairings: PairingView[] }
@@ -54,6 +55,7 @@ const envelope = {
 };
 const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
+  z.object({ ...envelope, op: z.literal("stop") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("pairing.pending") }).strict(),
@@ -123,7 +125,7 @@ export class HostAdminChannel {
   private token: Buffer | null = null;
   private readonly sockets = new Set<Socket>();
 
-  constructor(private readonly deps: { profileRoot: string; runtimeDir: string; admin: HostAdmin; status: () => HostStatus }) {}
+  constructor(private readonly deps: { profileRoot: string; runtimeDir: string; admin: HostAdmin; status: () => HostStatus; requestStop?: () => void }) {}
 
   get socketPath(): string | null {
     return this.location?.socketPath ?? null;
@@ -194,7 +196,14 @@ export class HostAdminChannel {
           socket.destroy();
           return;
         }
-        socket.write(encodeRemoteFrame({ type: "result", id: parsed.data.id, result: this.handle(parsed.data) }));
+        const result = this.handle(parsed.data);
+        const reply = encodeRemoteFrame({ type: "result", id: parsed.data.id, result });
+        if (result.ok && "stopping" in result) {
+          // Flush acknowledgement before the admin channel closes all clients.
+          socket.end(reply, this.deps.requestStop);
+          return;
+        }
+        socket.write(reply);
       }
     });
   }
@@ -209,6 +218,8 @@ export class HostAdminChannel {
   private handle(request: AdminRequest): HostAdminResult {
     try {
       switch (request.op) {
+        case "stop":
+          return this.deps.requestStop ? { ok: true, stopping: true } : { ok: false, reason: "invalid-request" };
         case "status":
           return { ok: true, status: this.deps.status() };
         case "grants.list":

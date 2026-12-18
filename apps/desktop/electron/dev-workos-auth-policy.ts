@@ -11,8 +11,8 @@ const PREVIEW_CONTROL_PLANE = new RegExp(`^https://dev-api\\.zeros\\.build${PREV
 const PREVIEW_APP_BASE = new RegExp(`^https://dev-app\\.zeros\\.build${PREVIEW_ROUTE}$`);
 // Public WorkOS Dev environment clients. Pinned in source, never read from the
 // environment, so preview origins cannot be paired with any other application.
-const PREVIEW_WEB_CLIENT_ID = "client_01M8NWEJ557JGCGSVPW0PBSCK5";
-const PREVIEW_DESKTOP_CLIENT_ID = "client_01M8NWR2XZFAHM8P6GFB08D96C";
+export const PREVIEW_WEB_CLIENT_ID = "client_01M8NWEJ557JGCGSVPW0PBSCK5";
+export const PREVIEW_DESKTOP_CLIENT_ID = "client_01M8NWR2XZFAHM8P6GFB08D96C";
 const WORKOS_API_ORIGIN = "https://api.workos.com";
 const WORKOS_CLIENT_ID = /^client_[A-Za-z0-9_-]{1,240}$/;
 
