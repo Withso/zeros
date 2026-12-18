@@ -342,7 +342,7 @@ it("allows the ordinary working set to overlap but respects low VM headroom", ()
 it("overlaps initial browser startup with the first placed catalog only, never refresh or memory pressure", async () => {
   const warm = vi.fn();
   const host = { capture, warm, captureSheet: vi.fn(), dispose: async () => {} };
-  const placed = { ...catalog, params: { ...params, canvas: true, sheets: true } };
+  const placed = { ...catalog, params: { ...params, canvas: true, sheets: true } } as const;
   previews = new DesignPreviews(host, () => false);
   await previews.run(files, catalog, live, signal);
   expect(warm).not.toHaveBeenCalled();
