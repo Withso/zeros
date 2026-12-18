@@ -45,7 +45,7 @@ export async function hostLaunchKeys(profile: LaunchProfile, mode: "provision" |
     }
   }
   const storage = process.platform === "win32"
-    ? windowsLaunchFile(userData, subject, mode === "provision")
+    ? windowsLaunchFile(userData, Buffer.from(subject, "base64url").toString("hex"), mode === "provision")
     : unixLaunchFile(userData, account, subject);
   const stored = storage.read();
   if (mode === "resume") return open(stored);

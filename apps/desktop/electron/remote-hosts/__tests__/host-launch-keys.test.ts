@@ -19,6 +19,7 @@ it("isolates each installation and account, refuses missing and damaged credenti
   const original = first.unlock.toString("base64url");
   const files = () => readdirSync(dir, { recursive: true, encoding: "utf8" }).filter(file => file.endsWith(".launch"));
   const file = join(dir, files()[0]!);
+  if (process.platform === "win32") expect(basename(file)).toMatch(/^[0-9a-f]{64}\.launch$/);
   const ciphertext = readFileSync(file);
   expect(ciphertext.includes(original)).toBe(false);
   expect(ciphertext.includes(first.roomKey.publicKey)).toBe(false);
