@@ -64,7 +64,6 @@ import {
   SelectValue,
   Tabs,
   TabsContent,
-  TabsList,
   TabsTrigger,
   Tooltip,
   toast,
@@ -264,8 +263,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { PanelHeader, PanelHeaderActions } from "@/renderer/shared/ui/primitives/panel-header";
-import { designLayersTabIds } from "./design-floating-panel";
+import { DesignInspectorTabs } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -1906,7 +1904,6 @@ export const DesignInspector = React.memo(function DesignInspector({
   const inspectorId = workspaceId
     ? `design-style-panel-${workspaceId}`
     : "design-style-panel";
-  const layersTabIds = designLayersTabIds(workspaceId);
   const backgroundOwner = useMemo(() => workspaceId ? { workspaceId, directoryId: previewDirectoryId, pageId: activePageId } : undefined,
     [workspaceId, previewDirectoryId, activePageId]);
 
@@ -4172,28 +4169,25 @@ export const DesignInspector = React.memo(function DesignInspector({
         {/* With Layers offered the strip always shows: it is the way back to
             Layers for a selection with no tabs of its own. */}
         {onLayersShownChange || inspectorTabs.length > 1 ? (
-          <PanelHeader data-design-style-panel-header="" size="window">
-            <TabsList aria-label="Properties" className="h-7">
-              {inspectorTabs.includes("options") ? <TabsTrigger value="options">Controls</TabsTrigger> : null}
-              {inspectorTabs.includes("style") ? <TabsTrigger value="style">Design</TabsTrigger> : null}
-              {onLayersShownChange ? (
-                <TabsTrigger value="layers" id={layersTabIds.tab} aria-controls={layersTabIds.panel}>Layers</TabsTrigger>
-              ) : null}
-              {inspectorTabs.includes("css") ? !styleContext && !cssActive ? (
-                // A disabled tab says why; the span takes the hover the
-                // disabled button does not.
-                <Tooltip label="No CSS to show for this selection">
-                  <span data-design-code-tab-reason="" className="inline-flex">
-                    <TabsTrigger value="css" disabled className="disabled:pointer-events-none">Code</TabsTrigger>
-                  </span>
-                </Tooltip>
-              ) : (
-                <TabsTrigger value="css">Code</TabsTrigger>
-              ) : null}
-            </TabsList>
-            {/* Layers puts Collapse all and its selection count here (S4). */}
-            {layersShown ? <PanelHeaderActions id={layersTabIds.actions} data-design-layers-actions="" /> : null}
-          </PanelHeader>
+          <DesignInspectorTabs
+            workspaceId={workspaceId}
+            options={inspectorTabs.includes("options")}
+            styleTab={inspectorTabs.includes("style")}
+            layers={!!onLayersShownChange}
+            layersShown={layersShown}
+          >
+            {inspectorTabs.includes("css") ? !styleContext && !cssActive ? (
+              // A disabled tab says why; the span takes the hover the
+              // disabled button does not.
+              <Tooltip label="No CSS to show for this selection">
+                <span data-design-code-tab-reason="" className="inline-flex">
+                  <TabsTrigger value="css" disabled className="disabled:pointer-events-none">Code</TabsTrigger>
+                </span>
+              </Tooltip>
+            ) : (
+              <TabsTrigger value="css">Code</TabsTrigger>
+            ) : null}
+          </DesignInspectorTabs>
         ) : null}
         {/* A shown state changes what Options and Style both display. */}
         {shownState && frame && workspaceId && !layersShown ? (

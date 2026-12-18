@@ -419,3 +419,15 @@ including catalog lookup. Test a stalled catalog followed by a stalled image
 against one shared placeholder deadline. After a distant detail jump and
 Fit All, revalidate the unchanged overview after browser retirement and
 check whether every requested miniature carried its revision.
+
+## Cloud canvas and checkout changes
+
+Use the real workspace refresh bus for agent-turn tests. Simulate several
+checkout notifications during a slow catalog read, then change placement,
+remove a selected frame and switch owners. Check request counts alongside
+what stays visible. A catalog revision identifies geometry, while a source or
+dependency edit can change the picture without changing that revision.
+
+Measure panel open and resize separately from an explicit Fit or Reveal.
+Opening the floating inspector should preserve the canvas backing size
+and issue no preview reads. Fit and Reveal account for the visible panel.

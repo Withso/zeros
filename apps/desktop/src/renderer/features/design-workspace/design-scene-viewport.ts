@@ -1,6 +1,7 @@
 import { SceneSheetCache } from "./design-scene-cache";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
-import { designWheelDeltaPixels, designWheelZoomFactor, fitDesignRects, zoomDesignViewportAtPoint,
+import { measureDesignCanvasInsets } from "./design-canvas-insets";
+import { designSafeViewportRect, designWheelDeltaPixels, designWheelZoomFactor, fitDesignRects, zoomDesignViewportAtPoint,
   type DesignCanvasRect, type DesignViewport } from "./design-canvas-math";
 import { DesignScene, scenePoint, type SceneFrame } from "./design-scene";
 import { DesignScenePictures, type ScenePictureReader, type SceneSheetReader } from "./design-scene-pictures";
@@ -173,13 +174,16 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     requestPaint();
   }
 
+  const insets = () => measureDesignCanvasInsets(canvas.closest<HTMLElement>("[data-design-canvas-area]"));
   function fit(frames: readonly SceneFrame[]) {
     revealCanvas();
-    const next = fitDesignRects(frames, size, 40, { top: 12, bottom: 40, left: 0, right: 0 });
+    const next = fitDesignRects(frames, size, 40, { ...insets(), top: 12 });
     if (next) { hovered = undefined; state.camera = next; settle(); }
   }
   function zoomTo(zoom: number) {
-    if (state.camera) move(zoomDesignViewportAtPoint(state.camera, zoom, { x: size.width / 2, y: size.height / 2 }));
+    if (!state.camera) return;
+    const safe = designSafeViewportRect(size, insets());
+    move(zoomDesignViewportAtPoint(state.camera, zoom, { x: safe.x + safe.width / 2, y: safe.y + safe.height / 2 }));
   }
   const actions: DesignCanvasZoomActions = {
     zoomTo, zoomIn: () => zoomTo((state.camera?.zoom ?? 1) * 1.2),

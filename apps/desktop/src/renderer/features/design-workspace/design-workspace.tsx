@@ -7,6 +7,7 @@
 
 // --- IMPORTS ---
 
+import { useDesignPanelShortcut } from "./design-canvas-controls";
 import { presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { takeDesignSyncAgentRequest } from "../../state/design-sync-intent";
 import { useChats } from "../../state/workspace-store";
@@ -82,17 +83,6 @@ function isDesignTreeSelection(target: EventTarget | null): boolean {
   return target instanceof Element && !!target.closest("[data-design-frame-row], [data-design-layer-id]");
 }
 
-/** ⌘\ / Ctrl+\ puts the properties panel away and brings it back. */
-function isDesignPanelToggleShortcut(event: KeyboardEvent): boolean {
-  return (
-    event.key === "\\" &&
-    (event.metaKey || event.ctrlKey) &&
-    !event.altKey &&
-    !event.shiftKey &&
-    !event.isComposing &&
-    !event.repeat
-  );
-}
 
 // ============================================
 // COMPONENT: DesignWorkspaceColumn
@@ -507,28 +497,7 @@ export function DesignWorkspaceColumn({
     [workspaceId],
   );
 
-  // A visible Design surface owns the panel shortcut wherever its own focus
-  // is (canvas, panel, pill) or when nothing holds focus; the conversation
-  // column and other surfaces keep the chord.
-  useEffect(() => {
-    if (!surfaceActive || !workspaceId) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isDesignPanelToggleShortcut(event)) return;
-      const focused = document.activeElement;
-      if (
-        focused &&
-        focused !== document.body &&
-        !sectionRef.current?.contains(focused) &&
-        focused.closest<HTMLElement>("[data-design-directory-workspace]")?.dataset.designDirectoryWorkspace !== workspaceId
-      ) {
-        return;
-      }
-      event.preventDefault();
-      togglePanel();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [surfaceActive, togglePanel, workspaceId]);
+  useDesignPanelShortcut(surfaceActive, workspaceId, sectionRef, togglePanel);
 
   // --- RENDER ---
 

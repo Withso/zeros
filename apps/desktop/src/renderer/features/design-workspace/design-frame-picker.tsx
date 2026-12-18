@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, ChevronDown } from "lucide-react";
-import React, { useId, useMemo, useRef, useState } from "react";
+import React, { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, ListRow, Popover, PopoverContent, PopoverTrigger } from "../../shared/ui/primitives";
 
 interface FramePickerProps {
@@ -15,7 +15,7 @@ const VIEW_ROWS = 10;
 
 /** Mount just the visible rows. Searching and navigation never request a
  * frame from the host until the user actually selects it. */
-function FrameList({ items, value, onChange }: FramePickerProps) {
+export function DesignFrameList({ items, value, onChange, embedded }: FramePickerProps & { embedded?: boolean }) {
   const id = useId();
   const viewport = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
@@ -32,10 +32,17 @@ function FrameList({ items, value, onChange }: FramePickerProps) {
     initialOffset: () => Math.max(0, current - 4) * ROW_HEIGHT,
     overscan: 3,
   });
+  useLayoutEffect(() => {
+    if (!embedded || query || !value) return;
+    const index = items.findIndex(item => item.id === value);
+    if (index < 0) return;
+    setCursor(index);
+    list.scrollToIndex(index, { align: "auto" });
+  }, [embedded, items, list, query, value]);
   const visible = list.getVirtualItems();
   return (
     <>
-      <Input autoFocus role="combobox" aria-label="Search frames" placeholder="Search frames…"
+      <Input autoFocus={!embedded} role="combobox" aria-label="Search frames" placeholder="Search frames…"
         aria-controls={id} aria-expanded aria-autocomplete="list"
         aria-activedescendant={visible.some(row => row.index === current) ? id + "-" + current : undefined}
         value={query} onChange={event => {
@@ -59,7 +66,7 @@ function FrameList({ items, value, onChange }: FramePickerProps) {
           setCursor(index);
           list.scrollToIndex(index, { align: "auto" });
         }} />
-      <div id={id} role="listbox" aria-label="Frames" ref={viewport} className="mt-1 max-h-70 overflow-y-auto overscroll-contain">
+      <div id={id} role="listbox" aria-label="Frames" ref={viewport} className={embedded ? "mt-1 min-h-0 flex-1 overflow-y-auto overscroll-contain" : "mt-1 max-h-70 overflow-y-auto overscroll-contain"}>
         <div style={{ height: list.getTotalSize(), paddingTop: visible[0]?.start ?? 0 }}>
           {visible.map(({ index }) => {
             const item = matches[index]!;
@@ -91,7 +98,7 @@ export function DesignFramePicker(props: FramePickerProps) {
         </Button>
       </PopoverTrigger>
       <PopoverContent aria-label="Choose frame" align="start" className="w-72 p-1">
-        <FrameList {...props} onChange={id => { setOpen(false); props.onChange(id); }} />
+        <DesignFrameList {...props} onChange={id => { setOpen(false); props.onChange(id); }} />
       </PopoverContent>
     </Popover>
   );

@@ -3,12 +3,15 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../../shared/ui/primitives";
+import { refreshGitAfterAgentTurns, resetGitRefreshKeysForTests } from "../../../shell/use-git-refresh-key";
 import { CloudDesignPreview } from "../cloud-design-preview";
+import { DesignFrameList } from "../design-frame-picker";
 import { DesignScene } from "../design-scene";
 import { attachDesignScene, type SceneView } from "../design-scene-viewport";
 
-const vm = vi.hoisted(() => ({ catalog: vi.fn(), preview: vi.fn(), active: true, generation: 0 }));
-vi.mock("../../../shell/use-git-refresh-key", () => ({ useGitRefreshKey: () => vm.generation }));
+const vm = vi.hoisted(() => ({ catalog: vi.fn(), preview: vi.fn(), active: true }));
+const firstWorkspace = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
+const agentFinished = (folder = firstWorkspace) => act(async () => { refreshGitAfterAgentTurns([folder]); });
 vi.mock("../../../shell/workbench/tab-status", () => ({
   WorkbenchTabToolbar: ({ children }: React.PropsWithChildren) => children,
   useWorkbenchTabActive: () => vm.active,
@@ -22,7 +25,7 @@ const scene = { directories: [{ directory: "Design", directoryId: "design_one", 
   { id: "home", title: "Home", frames: [{ id: "one", title: "First", width: 800, height: 600 }] },
 ] }] };
 let container: HTMLDivElement, root: Root;
-const render = (folder = "cloud://owner/first") => act(async () => {
+const render = (folder = firstWorkspace) => act(async () => {
   root.render(React.createElement(TooltipProvider, null, React.createElement(CloudDesignPreview, { folder, key: folder })));
 });
 
@@ -33,7 +36,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   vm.active = true;
-  vm.generation = 0;
+  resetGitRefreshKeysForTests();
   vm.catalog.mockReset().mockResolvedValue(scene);
   vm.preview.mockReset().mockResolvedValue({ png: "first" });
 });
@@ -53,8 +56,7 @@ it("only mounts pixels, zooms without VM work and retains the confirmed exact fr
   act(() => container.querySelector<HTMLButtonElement>('[aria-label="Actual size"]')!.click());
   expect(vm.preview).toHaveBeenCalledTimes(1);
   vm.preview.mockImplementationOnce(() => new Promise(() => {}));
-  vm.generation++;
-  await render();
+  await agentFinished();
   expect(container.querySelector("section")?.getAttribute("aria-busy")).toBe("true");
   expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,first");
   expect(vm.preview.mock.calls.at(-1)![3]).toEqual({ png: "first" });
@@ -62,8 +64,7 @@ it("only mounts pixels, zooms without VM work and retains the confirmed exact fr
   vm.active = false;
   await render();
   expect(signal.aborted).toBe(true);
-  vm.generation++;
-  await render();
+  await agentFinished();
   expect(vm.preview).toHaveBeenCalledTimes(2);
   expect(vm.catalog).toHaveBeenCalledTimes(2);
 });
@@ -133,8 +134,7 @@ it("runs one canvas read on activation, retires hidden pixels and ignores catalo
   vm.active = true;
   await render();
   expect(vm.preview).toHaveBeenCalledTimes(2);
-  vm.generation++;
-  await render();
+  await agentFinished();
   expect(vm.preview).toHaveBeenCalledTimes(3);
   expect(vm.preview.mock.calls[1]![2].aborted).toBe(true);
 });
@@ -230,8 +230,7 @@ it("shows one cold frame while geometry is unknown and never covers a confirmed 
   await act(async () => ready(scene));
   expect(container.querySelector("[data-design-opening-frame]")).toBeNull();
   vm.catalog.mockImplementationOnce(() => new Promise(() => {}));
-  vm.generation++;
-  await render();
+  await agentFinished();
   expect(container.querySelector("[data-design-opening-frame]")).toBeNull();
 });
 
@@ -285,4 +284,111 @@ it("shares the six second opening limit across catalog and frame work without ca
     expect(container.querySelector("section")?.getAttribute("aria-busy")).toBe("true");
     expect(vm.preview.mock.calls[0]![2].aborted).toBe(false);
   } finally { vi.useRealTimers(); }
+});
+
+it("finishes an in-flight catalog and folds a burst of agent events into one trailing check", async () => {
+  let finish!: (value: typeof scene) => void;
+  vm.catalog.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render();
+  const initial = vm.catalog.mock.calls[0]![2] as AbortSignal;
+  await agentFinished("/unrelated/local");
+  await agentFinished(firstWorkspace.slice(0, -1) + "5");
+  expect(vm.catalog).toHaveBeenCalledTimes(1);
+  for (let i = 0; i < 5; i++) {
+    await agentFinished();
+  }
+  expect(initial.aborted).toBe(false);
+  expect(vm.catalog).toHaveBeenCalledTimes(1);
+  await act(async () => finish(scene));
+  expect(vm.catalog).toHaveBeenCalledTimes(2);
+  expect(container.querySelector("img")?.alt).toBe("First");
+  await agentFinished("/unrelated/local");
+  await agentFinished(firstWorkspace.slice(0, -1) + "5");
+  expect(vm.catalog).toHaveBeenCalledTimes(2);
+  expect(container.querySelector("section")?.getAttribute("aria-busy")).toBe("false");
+});
+
+it("preserves camera and selection across agent layout changes and drops removed IDs", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(600);
+  const dir = scene.directories[0]!, page = dir.pages[0]!;
+  const placed = { ...page.frames[0]!, placement: { x: 1, y: 2, z: 0 } };
+  const catalog = (rev: string, id: string) => ({ directories: [{ ...dir, revision: rev.repeat(64), pages: [
+    { ...page, frames: [{ ...placed, id, title: rev, placement: { ...placed.placement, x: rev === "a" ? 1 : 20 } }] },
+  ] }] });
+  vm.catalog.mockResolvedValue(catalog("a", "one"));
+  vm.preview.mockImplementation(() => new Promise(() => {}));
+  await render();
+  const canvas = container.querySelector("canvas")!;
+  Object.assign(canvas, { setPointerCapture() {}, hasPointerCapture: () => false });
+  for (const type of ["pointerdown", "pointerup"]) {
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 400, clientY: 300 })); });
+  }
+  const button = (label: string) => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!;
+  expect(container.querySelector("[data-design-page-trigger]")?.textContent).toBe("Home");
+  expect(button("Hand tool").getAttribute("aria-keyshortcuts")).toBe("H");
+  act(() => button("Toggle properties panel").click());
+  const panel = () => container.querySelector("[data-design-floating-panel]");
+  expect(panel()?.textContent).toContain("800");
+  act(() => { canvas.dispatchEvent(new KeyboardEvent("keydown", { code: "Equal" })); });
+  const zoom = () => container.textContent!.match(/\d+%/)?.[0];
+  await vi.waitFor(() => expect(zoom()).toBe("101%"));
+  for (const [rev, id] of [["b", "one"], ["c", "two"]] as const) {
+    const reads = vm.preview.mock.calls.length;
+    vm.catalog.mockResolvedValue(catalog(rev, id));
+    await agentFinished();
+    expect(container.querySelector("canvas")).toBe(canvas);
+    expect(zoom()).toBe("101%");
+    expect(vm.preview).toHaveBeenCalledTimes(reads + 1);
+    expect(vm.preview.mock.calls.at(-1)![1]).toMatchObject({ frameId: id, revision: rev.repeat(64) });
+    expect(button("Frame").textContent).toBe(id === "one" ? "b" : "Find frame");
+  }
+  expect(panel()?.textContent).not.toContain("800");
+});
+
+it("shares the Local inspector shortcuts and limits Cloud layers to available frame data", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const dir = scene.directories[0]!, page = dir.pages[0]!;
+  const frames = Array.from({ length: 1_000 }, (_, i) => ({
+    ...page.frames[0]!, id: "frame" + i, title: "Frame " + i, placement: { x: i * 900, y: 0, z: i },
+  }));
+  vm.catalog.mockResolvedValue({ directories: [{ ...dir, pages: [{ ...page, frames }] }] });
+  const toggle = () => act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", metaKey: true }));
+  });
+  await render();
+  const outside = document.createElement("input");
+  container.appendChild(outside);
+  outside.focus();
+  toggle();
+  expect(container.querySelector("aside")).toBeNull();
+  outside.remove();
+  toggle();
+  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  expect([...tabs].map(node => node.textContent)).toEqual(["Design", "Layers"]);
+  act(() => { tabs[1]!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
+  expect(container.querySelector('[data-design-panel-view="layers"]')).toBeTruthy();
+  expect(container.querySelector('[role="combobox"]')).toBeTruthy();
+  expect(container.querySelectorAll('[role="option"]').length).toBeLessThan(40);
+  expect(vm.catalog).toHaveBeenCalledTimes(1);
+  expect(vm.preview).not.toHaveBeenCalled();
+  vm.active = false;
+  await render();
+  toggle();
+  expect(container.querySelector("aside")).toBeNull();
+  vm.active = true;
+  await render();
+  expect(container.querySelector("aside")).toBeTruthy();
+});
+
+it("keeps Layers keyboard navigation aligned with selection changes on the canvas", async () => {
+  const items = [{ id: "a", title: "First" }, { id: "b", title: "Second" }];
+  const onChange = vi.fn();
+  for (const value of ["a", "b"]) {
+    await act(async () => root.render(React.createElement(DesignFrameList, { items, value, onChange, embedded: true })));
+  }
+  const search = container.querySelector("input")!;
+  act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(onChange).toHaveBeenCalledWith("b");
 });

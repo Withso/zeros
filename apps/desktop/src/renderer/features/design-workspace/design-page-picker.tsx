@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { DesignPageMenu } from "./design-canvas-controls";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   DESIGN_MAX_PAGES,
@@ -14,13 +14,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
   Input,
   toast,
 } from "../../shared/ui/primitives";
@@ -243,74 +238,41 @@ export function DesignPagePicker({
           />
         </div>
       ) : (
-        <DropdownMenu open={open && active} onOpenChange={setOpen}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              ref={triggerRef}
-              type="button"
-              variant="ghost"
-              className="zd-design-directory-trigger"
-              aria-label={`Page: ${page.title}`}
-              data-design-page-trigger=""
-              disabled={!active || pending}
-            >
-              <span className="min-w-0 truncate">{page.title}</span>
-              <ChevronDown aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            className="w-64"
-            aria-label="Design pages"
-            onCloseAutoFocus={(event) => {
-              if (rename) {
-                event.preventDefault();
-                inputRef.current?.focus();
-              }
+        <DesignPageMenu page={page} pages={pages} switchPage={switchPage} triggerRef={triggerRef}
+          active={active} pending={pending} open={open} setOpen={setOpen}
+          onCloseAutoFocus={(event) => {
+            if (rename) {
+              event.preventDefault();
+              inputRef.current?.focus();
+            }
+          }}
+        >
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            className="h-7"
+            disabled={pending || pages.length >= DESIGN_MAX_PAGES}
+            onSelect={() => void create()}
+          >
+            New page
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="h-7"
+            disabled={pending}
+            onSelect={() => {
+              renameCancelled.current = false;
+              setRename({ page, draft: page.title });
             }}
           >
-            <DropdownMenuRadioGroup
-              aria-label="Pages"
-              value={page.id}
-              onValueChange={switchPage}
-            >
-              {pages.map((candidate) => (
-                <DropdownMenuRadioItem
-                  key={candidate.id}
-                  value={candidate.id}
-                  className="h-7"
-                >
-                  <span className="truncate">{candidate.title}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="h-7"
-              disabled={pending || pages.length >= DESIGN_MAX_PAGES}
-              onSelect={() => void create()}
-            >
-              New page
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              className="h-7"
-              disabled={pending}
-              onSelect={() => {
-                renameCancelled.current = false;
-                setRename({ page, draft: page.title });
-              }}
-            >
-              Rename page…
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              className="text-red-text focus:text-red-text h-7"
-              disabled={pending || pages.length === 1}
-              onSelect={requestDelete}
-            >
-              Delete page…
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            Rename page…
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="text-red-text focus:text-red-text h-7"
+            disabled={pending || pages.length === 1}
+            onSelect={requestDelete}
+          >
+            Delete page…
+          </DropdownMenuItem>
+        </DesignPageMenu>
       )}
       <Dialog
         open={!!deletion && active}

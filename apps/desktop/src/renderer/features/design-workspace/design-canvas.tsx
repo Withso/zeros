@@ -1,3 +1,5 @@
+import { measureDesignCanvasInsets } from "./design-canvas-insets";
+import { DesignCameraTools } from "./design-canvas-controls";
 import { LocalDesignOpening } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
@@ -20,9 +22,7 @@ import {
   Component as ComponentGlyph,
   Diamond,
   Frame,
-  Hand,
   Image as ImageIcon,
-  MousePointer2,
   Square,
   StickyNote,
   Sparkles,
@@ -164,12 +164,10 @@ import {
   snapDesignRect,
   snapDesignResizeRect,
   zoomDesignViewportAtPoint,
-  DESIGN_VIEWPORT_NO_INSETS,
   type DesignHighResolutionViewportTile,
   type DesignCanvasRect,
   type DesignResizeHandle,
   type DesignViewport,
-  type DesignViewportInsets,
 } from "./design-canvas-math";
 import { createDesignDragPresentation, createDesignFrameNudgeChrome, paintDesignFrameGestureChrome } from "./design-drag-presentation";
 import {
@@ -530,42 +528,6 @@ function designFrameSizeModes(
 }
 
 const frameRootPreviewQueue = createDesignSerialQueue();
-
-/** Rendered bounds of floating chrome, or null while it is put away
- * (`display: none` leaves an element without client rects). */
-function visibleChromeRect(element: Element | null | undefined): DOMRect | null {
-  if (!element || element.getClientRects().length === 0) return null;
-  const rect = element.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0 ? rect : null;
-}
-
-/** The canvas edges floating chrome covers, read only when the camera moves
- * on purpose (fit, reveal, zoom about the centre): the directory pill along
- * the top, the properties panel on the right, and the tools along the
- * bottom. */
-function measureDesignCanvasInsets(
-  viewport: HTMLElement | null,
-): DesignViewportInsets {
-  if (!viewport) return DESIGN_VIEWPORT_NO_INSETS;
-  const bounds = viewport.getBoundingClientRect();
-  if (bounds.width <= 0 || bounds.height <= 0) return DESIGN_VIEWPORT_NO_INSETS;
-  const surface = viewport.closest("[data-design-workspace-surface]");
-  const pill = visibleChromeRect(
-    surface?.querySelector("[data-design-directory-header]"),
-  );
-  const tools = visibleChromeRect(
-    viewport.querySelector('[data-design-canvas-tools-rail] [role="toolbar"]'),
-  );
-  const panel = visibleChromeRect(
-    surface?.querySelector("[data-design-floating-panel]"),
-  );
-  return {
-    top: pill ? Math.max(0, pill.bottom - bounds.top) : 0,
-    left: 0,
-    right: panel ? Math.max(0, bounds.right - panel.left) : 0,
-    bottom: tools ? Math.max(0, bounds.bottom - tools.top) : 0,
-  };
-}
 
 const RADIUS_DOT_REVEAL_PX = 24;
 
@@ -10293,30 +10255,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             aria-label="Canvas tools"
             className="zd-design-floating-toolbar zd-canvas-toolbar pointer-events-auto"
           >
-            <DesignToolbarButton
-              label="Select"
-              shortcut="V"
-              tooltipSide="top"
-              tool
-              pressed={activeTool === "select"}
-              aria-keyshortcuts="V"
-              onClick={() => activateTool("select")}
-            >
-              <MousePointer2 />
-            </DesignToolbarButton>
-            <DesignToolbarButton
-              label="Hand tool"
-              tooltip="Hand"
-              shortcut="H"
-              tooltipSide="top"
-              tool
-              pressed={activeTool === "hand"}
-              disabled={!workspaceId}
-              aria-keyshortcuts="H"
-              onClick={() => activateTool("hand")}
-            >
-              <Hand />
-            </DesignToolbarButton>
+            <DesignCameraTools activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} />
             <DesignToolbarButton
               label="Frame tool"
               tooltip={creatingFrame ? "Creating frame…" : "Frame"}

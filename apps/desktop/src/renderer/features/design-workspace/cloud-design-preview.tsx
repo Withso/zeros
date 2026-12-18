@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore }
 import { Maximize, PenTool, RefreshCw, Scan } from "lucide-react";
 import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
 import { CloudDesignCanvas } from "./cloud-design-canvas";
+import { DesignPageMenu } from "./design-canvas-controls";
 import { DesignFramePicker } from "./design-frame-picker";
 import type { DesignPreviewCatalog, DesignPreviewImage } from "@zeros/protocol/cloud-design";
 import { cloudDesignTarget, directDesignCatalog, directDesignPreview } from "../../platform/bridge/direct-design";
@@ -41,20 +42,39 @@ const documentVisible = () => document.visibilityState !== "hidden";
 function usePreviewRead<T>(active: boolean, key: string | null, refresh: number, read: (signal: AbortSignal, known?: T) => Promise<T>) {
   const confirmed = useRef<{ key: string; value: T }>();
   const [state, setState] = useState<{ key: string; refresh: number; value?: T; error?: boolean }>();
+  const request = useRef<(generation: number) => void>();
   useEffect(() => {
     if (!active || !key) return;
     const controller = new AbortController();
     const { signal } = controller;
     if (confirmed.current?.key !== key) confirmed.current = undefined;
-    void read(signal, confirmed.current?.value).then(value => {
-      if (signal.aborted) return;
-      confirmed.current = { key, value };
-      setState({ key, refresh, value });
-    }, () => {
-      if (!signal.aborted) setState(previous => ({ key, refresh, error: true, value: previous?.key === key ? previous.value : undefined }));
-    });
-    return () => controller.abort();
-  }, [active, key, refresh, read]);
+    // A checkout watcher and the end of a turn can report the same edits.
+    // Let a live read finish and verify only the latest outstanding generation.
+    let pending: number | undefined;
+    let running = false;
+    const drain = async () => {
+      if (running) return;
+      running = true;
+      while (!signal.aborted && pending !== undefined) {
+        const generation = pending;
+        pending = undefined;
+        try {
+          const value = await read(signal, confirmed.current?.value);
+          if (signal.aborted) return;
+          confirmed.current = { key, value };
+          setState({ key, refresh: generation, value });
+        } catch {
+          if (!signal.aborted) setState(previous => ({
+            key, refresh: generation, error: true, value: previous?.key === key ? previous.value : undefined,
+          }));
+        }
+      }
+      running = false;
+    };
+    request.current = generation => { pending = generation; void drain(); };
+    return () => { request.current = undefined; controller.abort(); };
+  }, [active, key, read]);
+  useEffect(() => { request.current?.(refresh); }, [active, key, read, refresh]);
   const current = key && state?.key === key ? state : undefined;
   return { value: current?.value, confirmedRefresh: current?.refresh, busy: !!key && current?.refresh !== refresh, error: current?.error && current.refresh === refresh };
 }
@@ -63,14 +83,29 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
   folder: string; repositories: string[]; repository: string; onRepository: (repository: string) => void;
 }) {
   const [selection, select] = useState<{ directory?: string; page?: string; frame?: string }>({});
+  const [pageMenu, setPageMenu] = useState(false);
   const [actualSize, setActualSize] = useState(false);
   const [retry, setRetry] = useState(0);
   const visible = useSyncExternalStore(subscribeVisibility, documentVisible);
   const active = useWorkbenchTabActive() && visible;
+  useEffect(() => { setPageMenu(false); }, [active, selection.directory]);
   const { opening, reveal } = useDesignOpening(active);
   const generation = useGitRefreshKey(folder, folder, active);
   const refresh = generation + retry;
-  const load = useCallback((signal: AbortSignal) => directDesignCatalog(folder, repository, signal), [folder, repository]);
+  const load = useCallback(async (signal: AbortSignal, known?: DesignPreviewCatalog) => {
+    const next = await directDesignCatalog(folder, repository, signal);
+    if (!known || next.sheets !== known.sheets) return next;
+    // Keep the spatial index when only HTML or a shared dependency changed.
+    // A capability change can add placements without changing the canvas hash.
+    const directories = next.directories.map((entry, i) => {
+      const old = known.directories[i];
+      return old && old.directory === entry.directory && old.directoryId === entry.directoryId &&
+        old.revision === entry.revision && entry.pages.every((page, index) =>
+          !!old.pages[index]?.frames[0]?.placement === !!page.frames[0]?.placement)
+        ? old : entry;
+    });
+    return { ...next, directories };
+  }, [folder, repository]);
   const catalog = usePreviewRead<DesignPreviewCatalog>(active, repository, refresh, load);
   const directories = catalog.value?.directories ?? [];
   const directory = directories.find(item => item.directory === selection.directory) ?? directories[0];
@@ -88,7 +123,7 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
     if (!signal.aborted) pictures.put(imageKey!, image);
     return image;
   }, [folder, repository, name, directoryId, revision, frameId, imageKey, pictures]);
-  const image = usePreviewRead<DesignPreviewImage>(active, imageKey, refresh, render);
+  const image = usePreviewRead<DesignPreviewImage>(active, imageKey, catalog.confirmedRefresh ?? refresh, render);
   const busy = catalog.busy || image.busy;
   const error = catalog.error ? "Couldn’t read Design from this VM." : image.error ? "Couldn’t render this frame. Check the VM’s Chromium installation and frame size." : null;
   const navigation = (
@@ -97,12 +132,15 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
         value={repository} onChange={onRepository} />}
       {directory && <Picker label="Design directory" items={directories.map(item => ({ id: item.directory, title: item.directory }))}
         value={directory.directory} onChange={directory => select({ directory })} />}
-      {page && <Picker label="Page" items={directory!.pages} value={page.id}
-        onChange={page => select({ directory: name, page })} />}
+      {page && directory && <>
+        <span aria-hidden="true" className="zd-design-breadcrumb-separator">/</span>
+        <DesignPageMenu page={page} pages={directory.pages} open={pageMenu} setOpen={setPageMenu}
+          active={active} switchPage={page => select({ directory: name, page })} />
+      </>}
     </>
   );
   if (canvas && page && directory) return (
-    <CloudDesignCanvas active={active} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, revision, page.id])}
+    <CloudDesignCanvas active={active} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
       folder={folder} repository={repository} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
       confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
   );

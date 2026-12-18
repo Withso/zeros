@@ -111,6 +111,24 @@ exceed the wire budget fail closed. The preview image is limited to 2,048
 pixels per edge and 1,900,000 base64 characters. The main process keeps the
 grant and port cookie private.
 
+## Checkout updates and viewing controls
+
+The visible Cloud tab subscribes to existing workspace file and agent-turn
+notifications. Each notification invalidates the preview. During a read the
+client keeps only the newest pending refresh, then checks the catalog again
+through the direct socket. A source or dependency edit may leave the canvas
+hash unchanged, so the visible pictures still require verification. A new
+layout in the same page keeps the camera and surviving frame IDs, with a
+fresh image cache. Changing owner, boot, repository, directory or page
+retires that view. Manual refresh remains available if a notification is
+missed. There is no separate Design polling loop.
+
+Local and Cloud share the page menu, Select and Hand tools, properties
+toggle, inspector tabs, resizable panel and camera inset calculations.
+In Cloud, Design displays frame geometry and Layers lists the page's
+top-level frames. The panel requests no layer documents. Local retains its
+existing nested layer tree, editing actions, inspector and save path.
+
 ## Direct transport
 
 `POST /v1/cloud-v2/workspaces/:id/design/grant` checks the creator,

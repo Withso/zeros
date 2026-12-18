@@ -7,8 +7,9 @@
 // USED IN: DesignWorkspaceColumn
 // ============================================
 
+import { DesignPanelToggle } from "./design-canvas-controls";
 import React from "react";
-import { BookOpen, SlidersHorizontal } from "lucide-react";
+import { BookOpen } from "lucide-react";
 
 import type { Workspace } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
@@ -21,7 +22,6 @@ import { DesignDirectoryMenu } from "./design-directory-menu";
 import { DesignZoomMenu } from "./design-zoom-menu";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { IconButton, PanelHeader, Tooltip } from "../../shared/ui/primitives";
-import { cn } from "../../shared/ui/cn";
 import { WorkbenchTabToolbar } from "../../shell/workbench/tab-status";
 
 export function DesignDirectoryPill({
@@ -101,36 +101,8 @@ export function DesignDirectoryPill({
             </IconButton>
           </Tooltip>
           <span ref={onActionsSlot} data-design-header-actions="" className="contents" />
-          <Tooltip
-            label={
-              (panelVisible ? "Hide properties · ⌘\\" : "Properties · ⌘\\") +
-              (findings?.total ? ` · ${findings.total} ${findings.total === 1 ? "finding" : "findings"} on this page` : "")
-            }
-            side="bottom"
-          >
-            <IconButton
-              label="Toggle properties panel"
-              size="standard"
-              className="relative hover:bg-bg1-hover"
-              aria-pressed={panelVisible}
-              aria-controls={`design-panel-${workspace.id}`}
-              disabled={!active}
-              aria-keyshortcuts={"Meta+\\ Control+\\"}
-              onClick={onTogglePanel}
-            >
-              <SlidersHorizontal />
-              {findings?.total ? (
-                <span
-                  data-design-page-findings={findings.errors ? "error" : "warning"}
-                  aria-hidden="true"
-                  className={cn(
-                    "pointer-events-none absolute top-1 right-1 size-1.5 rounded-full",
-                    findings.errors ? "bg-red-text" : "bg-yellow-text",
-                  )}
-                />
-              ) : null}
-            </IconButton>
-          </Tooltip>
+          <DesignPanelToggle workspaceId={workspace.id} panelVisible={panelVisible} active={active}
+            findings={findings} onTogglePanel={onTogglePanel} />
         </div>
       </PanelHeader>
     </WorkbenchTabToolbar>
