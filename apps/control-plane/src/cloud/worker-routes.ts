@@ -885,8 +885,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (!id.success) throw new HttpError(400, "invalid_request", "Invalid MCP server");
     if (auth.workspace.executionMode !== "active" || !deps.execution)
       throw new HttpError(403, "mcp_always_allow_unavailable", "Always allow needs the person who sent this message");
-    const { contextId, ...change } = input;
-    return c.json(await deps.execution.mcpAlwaysAllow(auth, contextId, id.data, change));
+    const { contextId, tool, readOnly } = input;
+    return c.json(await deps.execution.mcpAlwaysAllow(auth, contextId, id.data, { tool, ...(readOnly === undefined ? {} : { readOnly }) }));
   });
   const GithubTokenRequestSchema = z.object({ purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(), contextId: z.uuid().optional(),
     // workspace-repositories-v1: one of the workspace's repositories; the first without one.

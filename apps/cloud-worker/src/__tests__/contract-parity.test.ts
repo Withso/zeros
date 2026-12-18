@@ -126,7 +126,7 @@ it("keeps optional MCP tool permissions strict and bounded identically on both d
 });
 
 it("keeps a turn lease's mcpEditable bounded identically on both deployments (mcp-always-allow-v1)", () => {
-  const lease = { contextId: WORKSPACE_ID, userId: WORKSPACE_ID, generation: "1", expiresAt: 1, agents: { claude: { apiKey: "synthetic-claude-key-0000" } }, gitIdentity: null,
+  const lease = { contextId: WORKSPACE_ID, userId: WORKSPACE_ID, generation: "1", expiresAt: 1, agents: { claude: { apiKey: "fixture-key" } }, gitIdentity: null,
     mcpServers: [cases.RuntimeMcpServerSchema[1]] };
   for (const contract of [shared, control]) {
     expect(contract.CloudV2TurnLeaseSchema.safeParse(lease).success).toBe(true);
