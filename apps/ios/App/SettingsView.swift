@@ -114,6 +114,8 @@ private struct AccountView: View {
                     // Delete account joins this row once the server can schedule a deletion (App Store decision 12).
                     if let account = session.native, account.phase == .signedIn {
                         SignOutRow(title: "Sign out…") { signingOut = true }
+                        // The dialog opens from here, so what "My other devices" did shows here too.
+                        if let notice = account.notice { Text(notice).foregroundStyle(ZerosColor.secondary) }
                     }
                 } footer: {
                     Text("Name and email are changed where you signed up.")

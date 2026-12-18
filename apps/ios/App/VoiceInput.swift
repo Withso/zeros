@@ -28,6 +28,16 @@ import SwiftUI
     }
 
     var active: Bool { phase != .idle }
+
+    /// The screen is going away: words still being heard are finished and returned, a start is called off, and a
+    /// finish the tick already began keeps its words for the tick (finishing twice would cancel and lose them).
+    func leave() async -> String {
+        switch phase {
+        case .listening: return await finish()
+        case .starting: cancel(); return ""
+        case .idle, .finishing: return ""
+        }
+    }
     var text: String { VoiceText.join(settled, volatile) }
 
     func start() async {

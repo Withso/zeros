@@ -347,14 +347,15 @@ struct WorkspaceCreator: View {
     private func sendSpoken(_ words: String) {
         guard !words.isEmpty else { return }
         draft.text = VoiceText.join(draft.text, words)
-        if draft.canCreate { create() }
+        // A tick whose words land after the sheet closed leaves them in the draft rather than starting a workspace.
+        if draft.canCreate, draft.presenting == screen { create() }
     }
 
     /// Words spoken before leaving the sheet are kept in the draft, never sent.
     private func keepSpoken() {
         guard voice.active else { return }
         Task {
-            let words = await voice.finish()
+            let words = await voice.leave()
             if !words.isEmpty { draft.text = VoiceText.join(draft.text, words) }
         }
     }

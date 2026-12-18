@@ -142,7 +142,7 @@ struct ChatComposerArea: View {
         guard voice.active else { return }
         let store = store
         Task {
-            let words = await voice.finish()
+            let words = await voice.leave()
             if !words.isEmpty { store.draft = VoiceText.join(store.draft, words) }
         }
     }
@@ -204,7 +204,7 @@ private struct ChatComposer: View {
         case nil: break
         }
         if sender.busy { return "Queue a message…" }
-        // Paused after Stop, what you write goes on its own; Resume sends the queue.
+        // Paused after Stop the board reads "Follow up…": what you write joins the queue and resumes it, as on the Mac.
         if !sender.queue.entries.isEmpty, !sender.queue.pausedAfterStop { return "Add to queue…" }
         return "Follow up…"
     }
