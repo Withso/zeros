@@ -29,13 +29,25 @@ export async function ownerRooms(owner: string) {
   return ns.get(ns.idFromName(owner)) as unknown as Owner;
 }
 const root = mkdtempSync(join(tmpdir(), "zeros-room-"));
-export async function start(enabled = "1") {
+export async function start(enabled = "1", environment = "dev") {
   const { outputFiles } = await build({
     stdin: {
       resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
       contents: `
     import {Room as Original} from "./index";
-    export {default,OwnerRooms,Directory} from "./index";
+    import {Directory as Routes} from "./index";
+    export {default,OwnerRooms} from "./index";
+    export class Directory extends Routes {
+      pauseAtPublication(id,method) { this.ctx.storage.kv.put("pause:"+id,method); }
+      add(id,route) {
+        const method=this.ctx.storage.kv.get("pause:"+id);
+        if(method){
+          this.ctx.storage.kv.delete("pause:"+id);
+          this[method](false);
+        }
+        return super.add(id,route);
+      }
+    }
     export class Room extends Original{
       now(){return this.clock??Date.now();}
       webSocketMessage(ws,data){
@@ -99,7 +111,7 @@ export async function start(enabled = "1") {
   });
   mf = localRuntime(root, outputFiles[0].text, {
     ENABLED: enabled,
-    ENVIRONMENT: "dev",
+    ENVIRONMENT: environment,
     TICKET_PUBLIC_KEY: Buffer.from(issuer.publicKey).toString("base64url"),
   });
   await mf.ready;

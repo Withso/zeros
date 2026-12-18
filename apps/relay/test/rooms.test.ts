@@ -298,3 +298,60 @@ it("keeps a retry alarm when erasing the room fails after route removal", async 
   ).toBe(true);
   expect((await (await inspect(a.roomId)).inspect()).deadline).toBeNull();
 });
+
+it.each(["setEnabled", "setBudgetAvailable"] as const)(
+  "blocks registration while the room directory is paused by %s, without consuming a reservation",
+  async method => {
+    const pending = await ticket();
+    const ns = await mf.getDurableObjectNamespace("DIRECTORY");
+    const directory = ns.get(ns.idFromName("dev")) as unknown as {
+      setEnabled(value: boolean): Promise<void>;
+      setBudgetAvailable(value: boolean): Promise<void>;
+      lookup(id: string): Promise<unknown>;
+    };
+    await directory[method](false);
+    try {
+      expect(await register(pending.headers)).toBe(503);
+      expect(await directory.lookup(pending.roomId)).toBeUndefined();
+      expect(await register({})).toBe(401);
+    } finally {
+      await directory[method](true);
+    }
+    expect(await register(pending.headers)).toBe(201);
+    expect(await register(pending.headers)).toBe(204);
+  },
+);
+
+it.each(["setEnabled", "setBudgetAvailable"] as const)(
+  "returns an unpublished slot to reserved when %s changes during activation",
+  async method => {
+    const { inspect } = await import("./client");
+    const ns = await mf.getDurableObjectNamespace("DIRECTORY");
+    const routes = ns.get(ns.idFromName("dev")) as unknown as {
+      pauseAtPublication(id: string, control: string): Promise<void>;
+      setEnabled(value: boolean): Promise<void>;
+      setBudgetAvailable(value: boolean): Promise<void>;
+      lookup(id: string): Promise<unknown>;
+      policy(): Promise<{ enabled: boolean; budgetAvailable: boolean }>;
+    };
+    for (const reuse of [true, false]) {
+      const pending = await ticket();
+      await routes.pauseAtPublication(pending.roomId, method);
+      try {
+        expect(await routes.policy()).toMatchObject({ enabled: true, budgetAvailable: true });
+        expect(await register(pending.headers)).toBe(503);
+        expect((await routes.policy())[method === "setEnabled" ? "enabled" : "budgetAvailable"]).toBe(false);
+        expect(await routes.lookup(pending.roomId)).toBeUndefined();
+        const state = await (await inspect(pending.roomId)).inspect();
+        expect(state.binding).toBeUndefined();
+        expect(state.deadline).toBeNull();
+      } finally {
+        await routes[method](true);
+      }
+      const next = reuse ? pending : await ticket(pending.owner, pending.roomId, pending.pair);
+      if (!reuse) expect(await register(pending.headers)).toBe(401);
+      expect(await register(next.headers)).toBe(201);
+      expect(await routes.lookup(pending.roomId)).toMatchObject({ slot: next.slot });
+    }
+  },
+);
