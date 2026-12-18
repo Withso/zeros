@@ -22,7 +22,7 @@ function setup() {
   const send = vi.fn(async (url: string, init: RequestInit) => {
     expect(init.redirect).toBe("error");
     if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
-    if (url.endsWith("/auth/desktop-revoke")) return new Response(null, { status: 204 });
+    if (url.endsWith("/v1/auth/sessions/end-current")) return new Response(null, { status: 204 });
     return queue.shift()!;
   });
   const deps = {
@@ -51,7 +51,7 @@ it("polls Dev with backoff, verifies the Zeros account and revokes only that log
   expect(await run("login")).not.toBe(0);
   expect(await run("whoami", "zd-1234abcd/ffffffffffff")).not.toBe(0);
   expect(await run("logout")).toBe(0);
-  expect(deps.send.mock.calls.at(-1)?.[1].body).toBe(JSON.stringify({ scope: "current" }));
+  expect(deps.send.mock.calls.at(-1)?.[1].body).toBeUndefined();
   expect(await run("whoami")).not.toBe(0);
 });
 
@@ -92,7 +92,7 @@ it("does not publish a login that expired in flight and cleans up the verified s
   const { deps, run, setTime, session } = setup();
   deps.client.verifyIssuedSession.mockImplementation(async () => { setTime(301000); return session; });
   expect(await run("login")).not.toBe(0);
-  expect(deps.send.mock.calls.at(-1)?.[0]).toMatch(/desktop-revoke$/);
+  expect(deps.send.mock.calls.at(-1)?.[0]).toMatch(/end-current$/);
   expect(await run("whoami")).not.toBe(0);
 });
 

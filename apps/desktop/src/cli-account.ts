@@ -74,11 +74,10 @@ export async function runCliAccount(args: readonly string[], deps: Dependencies 
     return z.object({ user: z.object({ id: z.string().uuid() }) }).parse(await json(reply)).user.id;
   };
   const revoke = async (access: string) => {
-    const reply = await request(base + "/auth/desktop-revoke", {
-      method: "POST", headers: { authorization: "Bearer " + access, "content-type": "application/json" },
-      body: JSON.stringify({ scope: "current" }),
+    const reply = await request(base + "/v1/auth/sessions/end-current", {
+      method: "POST", headers: { authorization: "Bearer " + access },
     });
-    if (!reply.ok) throw new Refused("Could not confirm sign-out. Retry logout.");
+    if (reply.status !== 204) throw new Refused("Could not confirm sign-out. Retry logout.");
   };
   async function login(): Promise<{ verified: WorkOSDesktopSession; expired: () => boolean }> {
     const elapsed = deps.now ?? (() => performance.now());
