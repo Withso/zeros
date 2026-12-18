@@ -24,6 +24,9 @@ struct UnboundRefresh: Codable, Sendable {
     let sid: String
     let refresh: String
     var revoke: AuthScope?
+    /// Carried to the bound record once an updated app can bind this sign-in.
+    var method: String? = nil
+    var since: Date? = nil
 }
 
 // Logical slots share one Keychain item: moving active → pending must be atomic across a crash.

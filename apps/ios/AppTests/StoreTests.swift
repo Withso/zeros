@@ -278,7 +278,8 @@ struct StoreTests {
         await transport.refuseList(of: store.scope?.key.organizationID)
         await workspaces.load(next: false, filter: workspaces.archivedFilter)
         #expect(asked.count == 1)
-        #expect(WorkspaceStore.refusesOrganization(CloudRefusal(status: 403, code: "forbidden")))
+        #expect(WorkspaceStore.refusesOrganization(CloudRefusal(status: 404, code: "not_found")))
+        #expect(!WorkspaceStore.refusesOrganization(CloudRefusal(status: 403, code: "workspace_read_only")))
         #expect(!WorkspaceStore.refusesOrganization(CloudReadFailure.transient))
         #expect(!WorkspaceStore.refusesOrganization(CloudRefusal(status: 409, code: "team_ownership_required")))
     }
@@ -313,6 +314,9 @@ struct StoreTests {
         #expect(store.scope == nil && store.removed == "Example organization")
         #expect(!store.organizations.contains { $0.id == lost.organizationID })
         #expect(try await cache.chatsWithSends(lost.account) == [keptChat])
+        // A save still on its way when access ended can't bring the queue back.
+        let late = try queued("00000000-0000-4000-8000-000000000003")
+        await #expect(throws: ChatCacheError.workspacePurged) { try await cache.save(late, for: lostChat) }
         // Opening again doesn't pick the next organization for you.
         await store.open()
         #expect(store.scope == nil && store.removed != nil)

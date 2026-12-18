@@ -175,6 +175,7 @@ final class SessionStore {
         await open(fresh: true)
         guard self.scope === scope, account == key.account, identity.value != nil, !identity.failed,
               !organizations.contains(where: { $0.id == key.organizationID }) else { return }
+        // The fresh read already erased it; this one follows the stores' end, so nothing they still save stays.
         scope.invalidate()
         self.scope = nil
         removed = name ?? ""
@@ -213,13 +214,17 @@ final class SessionStore {
             guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
             return result
         }
+        let reading = fresh || request.value == nil
         if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
+        guard identity === request, account == current, request.value != nil else { return }
+        // The server's complete membership list: chats, queued messages and creates of an organization it no longer
+        // names go before any of this account's queues can resume, and stay refused until a later list names it.
+        if reading || scope == nil {
+            try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
+        }
         // After an organization's access ended, the next one waits for you to pick it.
-        guard identity === request, scope == nil, removed == nil, let id = organizations.first?.id else { return }
-        // The server's complete membership list: chats and queued messages of an organization it no longer names go
-        // before any of this account's queues can resume.
-        try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
-        guard identity === request, account == current, scope == nil else { return }
+        guard identity === request, account == current, scope == nil, removed == nil,
+              let id = organizations.first?.id else { return }
         select(id)
     }
 

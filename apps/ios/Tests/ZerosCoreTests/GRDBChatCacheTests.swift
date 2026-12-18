@@ -161,8 +161,9 @@ struct GRDBChatCacheTests {
         #expect(try await cache.commit(snapshot, replacing: fresh) == .committed)
     }
 
-    /// The account's organization list is authoritative: chats and queued messages of an organization it no longer names
-    /// are erased, and every other organization's stay.
+    /// The account's organization list is authoritative: chats, queued messages and creates of an organization it no
+    /// longer names are erased, every other organization's stay, and a late save can't bring one back until a later list
+    /// names that organization again.
     @Test func leavingAnOrganizationErasesOnlyItsChatsAndQueues() async throws {
         let cache = GRDBChatCache.inMemory()
         let account = ChatCacheKey.Account(environment: "alpha", accountID: "person")
@@ -178,9 +179,26 @@ struct GRDBChatCacheTests {
             #expect(try await cache.commit(snapshot, replacing: try await cache.read(key)) == .committed)
             try await cache.save(queue, for: key)
         }
+        var intent = CloudCreateIntent()
+        _ = intent.key(for: CloudWorkspaceCreateRequest(organizationId: "left", repository: "example/notes")) { "key" }
+        try await cache.save(intent, account: account, organizationID: "left")
+        let late = try await cache.read(left)
         try await cache.purgeOrganizations(of: account, keeping: ["stayed"])
         #expect(try await cache.chatsWithSends(account) == [stayed])
-        #expect(try await cache.read(left).snapshot == nil)
+        #expect(try await cache.createIntent(account, organizationID: "left").key == nil)
         #expect(try await cache.read(stayed).snapshot == snapshot)
+        await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.read(left) }
+        await #expect(throws: ChatCacheError.workspacePurged) { try await cache.save(queue, for: left) }
+        await #expect(throws: ChatCacheError.workspacePurged) {
+            try await cache.save(intent, account: account, organizationID: "LEFT")
+        }
+        #expect(try await cache.commit(snapshot, replacing: late) == .invalidated)
+        #expect(try await cache.chatsWithSends(account) == [stayed])
+
+        // Invited back: the organization starts empty and saves again.
+        try await cache.purgeOrganizations(of: account, keeping: ["stayed", "LEFT"])
+        #expect(try await cache.read(left).snapshot == nil)
+        try await cache.save(queue, for: left)
+        #expect(Set(try await cache.chatsWithSends(account)) == [left, stayed])
     }
 }

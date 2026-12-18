@@ -5,6 +5,22 @@ public struct AuthAccess: Sendable, Equatable {
     public let bearer: String
 }
 
+/// How a sign-out ended on the server's side. This device is signed out at once in every case.
+public enum AuthSignOut: Sendable, Equatable {
+    case revoked
+    /// The server couldn't be reached: the app sends it again at the next launch.
+    case owed
+    case refused
+
+    fileprivate init(_ result: AuthSession.RevokeResult) {
+        switch result {
+        case .revoked: self = .revoked
+        case .transient: self = .owed
+        case .needsFreshBearer, .refused: self = .refused
+        }
+    }
+}
+
 /// What the Account screen says about this device's sign-in: the provider's method name and the date. Either is nil
 /// for a sign-in saved before the app kept it.
 public struct AuthSignIn: Sendable, Equatable {
@@ -81,17 +97,18 @@ public actor AuthSession {
         defer { transitioning = false }
         let reply = try await wire.grant(["grant_type": "authorization_code", "code": code,
                                           "code_verifier": attempt.verifier], refreshing: false)
-        return try await bind(reply)
+        return try await bind(reply, method: reply.authentication_method, since: now())
     }
 
-    private func bind(_ reply: TokenReply) async throws -> CloudMeResponse {
+    /// `method` and `since` describe the sign-in itself, so a rebind after an app update keeps the first ones.
+    private func bind(_ reply: TokenReply, method: String?, since: Date?) async throws -> CloudMeResponse {
         do {
             let hints = try reply.hints(config: wire.config)
             let me = try await wire.me(reply, expected: nil)
             let owner = ChatCacheKey.Account(environment: wire.config.environment, accountID: me.user.id)
             try await cache.activate(owner)
             let bound = BoundRefresh(account: owner, sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token,
-                                     method: reply.authentication_method, since: now())
+                                     method: method, since: since)
             try saveActive(bound)
             publish(reply, hints, me)
             return me
@@ -99,7 +116,8 @@ public actor AuthSession {
             let hints = try reply.hints(config: wire.config)
             var record = try vault.read() ?? AuthRecord()
             // No Zeros account is bound until /me succeeds. Keep rotation material only for rebinding or explicit revoke.
-            record.unbound = UnboundRefresh(sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token)
+            record.unbound = UnboundRefresh(sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token,
+                                            method: method, since: since)
             try vault.write(record)
             unboundAccess = reply.access_token
             throw stopForUpgrade(failure)
@@ -147,9 +165,10 @@ public actor AuthSession {
                 if error == .binding { throw error }
                 return nil
             }
-            record.unbound = UnboundRefresh(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token)
+            record.unbound = UnboundRefresh(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token,
+                                            method: unbound.method, since: unbound.since)
             try vault.write(record)
-            do { return try await bind(reply) }
+            do { return try await bind(reply, method: unbound.method, since: unbound.since) }
             catch let error as AuthFailure where !error.isUpgrade {
                 record.unbound = nil
                 try vault.write(record.empty ? nil : record)
@@ -409,7 +428,12 @@ public actor AuthSession {
         throw AuthFailure.unavailable
     }
 
-    public func signOut(_ scope: AuthScope) async throws -> Bool {
+    /// Whether the server heard the sign-out.
+    public func signOut(_ scope: AuthScope) async throws -> Bool { try await signOutOutcome(scope) == .revoked }
+
+    /// Signs this device out at once and says how the server's side ended: heard, owed (sent again at the next
+    /// launch) or refused.
+    public func signOutOutcome(_ scope: AuthScope) async throws -> AuthSignOut {
         guard !transitioning else { throw AuthFailure.busy }
         transitioning = true
         defer { transitioning = false }
@@ -420,7 +444,8 @@ public actor AuthSession {
             if result == .needsFreshBearer {
                 do {
                     let reply = try await rotateUnbound(unbound)
-                    unbound = .init(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token)
+                    unbound = .init(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token,
+                                    method: unbound.method, since: unbound.since)
                     unbound.revoke = scope
                     record.unbound = unbound
                     try vault.write(record)
@@ -434,9 +459,9 @@ public actor AuthSession {
             unboundAccess = nil
             terminal = nil
             await signedOut()
-            return result == .revoked
+            return AuthSignOut(result)
         }
-        guard var bound = try vault.read()?.active else { return true }
+        guard var bound = try vault.read()?.active else { return .revoked }
         var result: RevokeResult = .needsFreshBearer
         if let current, !needsRefresh, current.expiry.timeIntervalSince(now()) > 60 {
             result = await revoke(current.value, scope: scope)
@@ -446,16 +471,16 @@ public actor AuthSession {
             do { reply = try await rotate(bound, retry: false) }
             catch AuthFailure.invalidGrant {
                 try await forget(bound, pending: nil)
-                return scope == .current
+                return scope == .current ? .revoked : .refused
             } catch {
                 try await forget(bound, pending: scope)
-                return false
+                return .owed
             }
             guard let hints = try? reply.hints(config: wire.config),
                   hints.sub == bound.sub, hints.sid == bound.sid else {
                 try? await wire.revoke(reply.access_token, scope: .current)
                 try await forget(bound, pending: nil)
-                return false
+                return .refused
             }
             bound.refresh = reply.refresh_token
             // Do not publish a bearer during sign-out. Even a storage failure must not skip revocation and purge.
@@ -463,10 +488,10 @@ public actor AuthSession {
             result = await revoke(reply.access_token, scope: scope)
         }
         try await forget(bound, pending: result == .transient ? scope : nil)
-        return result == .revoked
+        return AuthSignOut(result)
     }
 
-    private enum RevokeResult { case revoked, needsFreshBearer, transient, refused }
+    fileprivate enum RevokeResult { case revoked, needsFreshBearer, transient, refused }
 
     private func revoke(_ bearer: String, scope: AuthScope) async -> RevokeResult {
         do {

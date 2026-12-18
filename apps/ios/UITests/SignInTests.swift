@@ -66,7 +66,12 @@ final class SignInTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Signed out"].exists)
         XCTAssertFalse(signIn.exists)
         XCTAssertFalse(app.descendants(matching: .any)["access-toast"].exists)
-        app.buttons["sign-in-again"].tap()
+        // Sign in stays dimmed until the sign-out that led here has finished.
+        let again = app.buttons["sign-in-again"]
+        let deadline = Date().addingTimeInterval(10)
+        while !again.isEnabled, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        XCTAssertTrue(again.isEnabled)
+        again.tap()
         XCTAssertTrue(bound.waitForExistence(timeout: 10))
     }
 

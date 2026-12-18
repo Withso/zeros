@@ -242,6 +242,9 @@ struct NativeAuthTests {
         #expect(try await upgraded.restore()?.user.id == h.script.account)
         #expect(try h.vault.read()?.unbound == nil)
         #expect(await h.script.revokes == 0)
+        // The rebind keeps how and when this device first signed in.
+        #expect(await upgraded.signIn()?.method == "GoogleOAuth")
+        #expect(await upgraded.signIn()?.since != nil)
     }
 
     @Test func foregroundEventsAreHintsAndResumeFromCompletedFrames() async throws {
@@ -492,7 +495,7 @@ struct NativeAuthTests {
         try await s.revokeOthers()
         #expect(await h.script.deletes == 1)
         await h.script.configure(offline: true)
-        #expect(try await !s.signOut(.all))
+        #expect(try await s.signOutOutcome(.all) == .owed)
         #expect(await h.wasPurged())
         #expect(try await h.actor().restore() == nil)
         #expect(try await h.actor().restore() == nil)
@@ -553,7 +556,7 @@ struct NativeAuthTests {
         let h = Harness(), s = h.actor()
         try await h.login(s)
         await h.script.setRevokeReplies([status])
-        #expect(try await !s.signOut(.current))
+        #expect(try await s.signOutOutcome(.current) == .refused)
         #expect(h.vault.empty)
         #expect(await h.wasPurged())
     }
@@ -563,7 +566,8 @@ struct NativeAuthTests {
         let h = Harness(), s = h.actor()
         try await h.login(s)
         await h.script.setRevokeReplies([401, status])
-        #expect(try await !s.signOut(.all))
+        // A second 401 is the server refusing; anything else is retried at the next launch.
+        #expect(try await s.signOutOutcome(.all) == (status == 401 ? AuthSignOut.refused : .owed))
         #expect(await h.script.grants == 2)
         #expect(await h.script.revokes == 2)
         #expect(try await h.actor().restore() == nil)

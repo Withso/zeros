@@ -6,6 +6,8 @@ final class NativeAccount {
     enum Phase: Equatable { case unavailable, serverDisabled, restoring, retry, signedOut, signedIn, upgradeRequired(String?) }
     private(set) var phase: Phase
     private(set) var working = false
+    /// A sign-in is under way: its button says "Signing in…". Other account work only disables it.
+    private(set) var signingIn = false
     private(set) var notice: LocalizedStringResource?
     private(set) var identity: CloudMeResponse?
     /// How and when this iPhone signed in, for the Account screen.
@@ -43,6 +45,8 @@ final class NativeAccount {
         identity = nil
         signIn = nil
         endedElsewhere = !leaving
+        // What an earlier action said no longer applies to a session that ended elsewhere.
+        if !leaving { notice = nil }
         phase = .signedOut
     }
 
@@ -107,8 +111,12 @@ final class NativeAccount {
     func login(using browser: NativeAuthBrowser) async {
         guard let auth, let config, !working, phase == .signedOut else { return }
         working = true
+        signingIn = true
         notice = nil
-        defer { working = false }
+        defer {
+            working = false
+            signingIn = false
+        }
         do {
             let url = try await auth.begin()
             let callback: URL
@@ -147,8 +155,12 @@ final class NativeAccount {
         do {
             // This iPhone is signed out at once, even offline. A wider sign-out the server didn't hear is still owed:
             // the app finishes it by itself at the next launch, and Welcome says so (Settings board).
-            let reached = try await auth.signOut(scope)
-            notice = reached || scope == .current ? nil : "Other devices sign out when you’re online"
+            let outcome = try await auth.signOutOutcome(scope)
+            switch (outcome, scope) {
+            case (.owed, .all): notice = "Other devices sign out when you’re online"
+            case (.refused, .all): notice = "Couldn’t sign out your other devices."
+            default: notice = nil
+            }
         } catch { notice = "Couldn’t finish sign-out. Try again." }
     }
 
@@ -217,8 +229,8 @@ struct SignInScreen: View {
                 // The session ended elsewhere, and this iPhone's saved chats went with it (Access board, Signed out).
                 AccessScreen(mark: .badge("lucide-log-out"), title: String(localized: "Signed out"),
                              line: "This iPhone was signed out from another device.", toast: toast) {
-                    AccessButton(title: account.working ? "Signing in…" : "Sign in", identifier: "sign-in-again",
-                                 busy: account.working) {
+                    AccessButton(title: account.signingIn ? "Signing in…" : "Sign in", identifier: "sign-in-again",
+                                 busy: account.signingIn) {
                         Task { await account.login(using: browser) }
                     }
                 }
@@ -252,7 +264,7 @@ struct SignInScreen: View {
                 AccessButton(title: "Try again") { Task { await account.restore() } }
                 AccessSignOut(account: account)
             case .signedOut:
-                AccessButton(title: account.working ? "Signing in…" : "Continue", identifier: "continue", busy: account.working) {
+                AccessButton(title: account.signingIn ? "Signing in…" : "Continue", identifier: "continue", busy: account.signingIn) {
                     Task { await account.login(using: browser) }
                 }
             }

@@ -202,10 +202,11 @@ final class WorkspaceStore {
         }
     }
 
-    /// A 403 or 404 for the organization's own list: the server no longer shows it to you, or never did.
+    /// A 404 for the organization's own list: the server no longer shows it to you, or never did. Its 403s refuse
+    /// one action to a member, so they don't ask.
     nonisolated static func refusesOrganization(_ error: any Error) -> Bool {
         let status = (error as? AuthHTTPError)?.status ?? (error as? CloudRefusal)?.status
-        return status == 403 || status == 404
+        return status == 404
     }
 
     func backgrounded() { if backgroundSince == nil { backgroundSince = now() } }

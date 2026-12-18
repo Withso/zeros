@@ -101,7 +101,8 @@ public protocol ChatCache: Sendable {
     /// rejects its reads and queue saves until `activate` confirms access to that workspace again.
     func purge(_ scope: ChatCacheKey.Workspace) async throws
     func activate(_ scope: ChatCacheKey.Workspace) async throws
-    /// Erases every organization of the account except these, the account's complete membership list.
+    /// Erases every organization of the account except these, the account's complete membership list, and refuses
+    /// the others' reads, commits and saves until a later list names them again.
     func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) async throws
     /// Sign-out also rejects new reads and workspace purges until sign-in explicitly activates the account.
     func purge(_ scope: ChatCacheKey.Account) async throws
