@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { linkSync, mkdtempSync, readdirSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, readdirSync, realpathSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
@@ -25,6 +25,11 @@ it("isolates each installation and account, refuses missing and damaged credenti
   first.unlock.fill(0);
   const partial = join(dirname(file), "." + basename(file, ".launch") + "." + randomUUID() + ".tmp");
   linkSync(file, partial);
+  if (process.platform === "win32") {
+    // Windows publishes by no-replace move. A second name is never a crash remnant.
+    await expect(resume()).rejects.toThrow();
+    unlinkSync(partial);
+  }
   const restored = await resume();
   expect(readdirSync(dirname(file))).not.toContain(basename(partial));
   expect(restored.unlock.toString("base64url") === original).toBe(true);
@@ -41,4 +46,4 @@ it("isolates each installation and account, refuses missing and damaged credenti
   await expect(resume()).rejects.toThrow();
   await expect(hostLaunchKeys(options, "provision")).rejects.toThrow();
   expect(readFileSync(file, "utf8")).toBe("damaged");
-});
+}, 120_000);

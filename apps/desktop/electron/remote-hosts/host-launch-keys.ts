@@ -4,6 +4,7 @@
 import { createHash, createPrivateKey, randomBytes, randomUUID } from "node:crypto";
 import { linkSync, unlinkSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { windowsLaunchFile } from "./windows-launch-file";
 import { z } from "zod";
 import { encoded, uuid } from "@zeros/protocol/relay/credentials";
 import { deviceSigner, generateDeviceKey } from "../../src/engine/host/device-keys";
@@ -28,8 +29,6 @@ export async function hostLaunchKeys(profile: LaunchProfile, mode: "provision" |
   if (!uuid.safeParse(installation).success || !["dev", "staging"].includes(environment) || !account || !await sealing.available())
     throw unavailable();
   const subject = createHash("sha256").update(JSON.stringify(["zeros.host.launch.v1", account, installation, environment])).digest("base64url");
-  const { keys } = accountControllerProfile(userData, account);
-  const file = join(keys, subject + ".launch");
   async function open(text: string | null) {
     try {
       if (!text || text.length > 16384) throw unavailable();
@@ -45,6 +44,26 @@ export async function hostLaunchKeys(profile: LaunchProfile, mode: "provision" |
       throw unavailable();
     }
   }
+  const storage = process.platform === "win32"
+    ? windowsLaunchFile(userData, subject, mode === "provision")
+    : unixLaunchFile(userData, account, subject);
+  const stored = storage.read();
+  if (mode === "resume") return open(stored);
+  if (mode !== "provision" || stored !== null) throw unavailable();
+  const { privateKey, signer } = generateDeviceKey();
+  const room = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url");
+  const unlock = randomBytes(32).toString("base64url");
+  const text = (await sealing.seal(JSON.stringify({ version: 1, subject, room, unlock }))).toString("base64");
+  const checked = await open(text);
+  if (checked.roomKey.publicKey !== signer.publicKey || checked.unlock.toString("base64url") !== unlock) throw unavailable();
+  storage.publish(text);
+  if (storage.read() !== text) throw unavailable();
+  return checked;
+}
+
+function unixLaunchFile(userData: string, account: string, subject: string) {
+  const { keys } = accountControllerProfile(userData, account);
+  const file = join(keys, subject + ".launch");
   // A crash between link and unlink may leave the published file with
   // two names. Only remove the matching temporary name of this installation.
   const finalStat = lstatSync(file, { throwIfNoEntry: false });
@@ -59,22 +78,16 @@ export async function hostLaunchKeys(profile: LaunchProfile, mode: "provision" |
       }
     }
   }
-  const stored = readPrivateFile(file, 16384);
-  if (mode === "resume") return open(stored);
-  if (mode !== "provision" || stored !== null) throw unavailable();
-  const { privateKey, signer } = generateDeviceKey();
-  const room = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url");
-  const unlock = randomBytes(32).toString("base64url");
-  const text = (await sealing.seal(JSON.stringify({ version: 1, subject, room, unlock }))).toString("base64");
-  const checked = await open(text);
-  if (checked.roomKey.publicKey !== signer.publicKey || checked.unlock.toString("base64url") !== unlock) throw unavailable();
-  const temp = join(keys, "." + subject + "." + randomUUID() + ".tmp");
-  writeNewPrivateFile(temp, text);
-  try {
-    changeDirectory(keys, () => linkSync(temp, file));
-  } finally {
-    changeDirectory(keys, () => unlinkSync(temp));
-  }
-  if (readPrivateFile(file, 16384) !== text) throw unavailable();
-  return checked;
+  return {
+    read: () => readPrivateFile(file, 16384),
+    publish(text: string) {
+      const temp = join(keys, "." + subject + "." + randomUUID() + ".tmp");
+      writeNewPrivateFile(temp, text);
+      try {
+        changeDirectory(keys, () => linkSync(temp, file));
+      } finally {
+        changeDirectory(keys, () => unlinkSync(temp));
+      }
+    },
+  };
 }
