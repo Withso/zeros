@@ -999,6 +999,35 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     expect(await ledger()).toEqual(LADDER);
   });
 
+  it("upgrades main and the earlier session-records ledger without recreating records", async () => {
+    const old = "0331_cloud_v2_session_records.sql";
+    const current = "0333_cloud_v2_session_records.sql";
+    const main = "0332_cli_mirror_devices.sql";
+    const index = LADDER.indexOf(current);
+    expect(index).toBe(LADDER.indexOf(main) + 1);
+    await applyThrough(index);
+    expect(await runMigrations(pool)).toEqual(LADDER.slice(index));
+    await verifyMigrations(pool);
+
+    await reset();
+    const shared = LADDER.indexOf("0331_mcp_tool_loosening_keeps_turns.sql");
+    await applyThrough(shared);
+    await pool.query(migrationSource(current));
+    await pool.query("ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text");
+    await pool.query("INSERT INTO schema_migrations(name,checksum,phase) VALUES($1,'invalid','expand')", [old]);
+    await expect(runMigrations(pool)).rejects.toThrow(/session_records.sql checksum mismatch/);
+    const checksum = migrationChecksum(migrationSource(current));
+    await pool.query("UPDATE schema_migrations SET checksum=$1 WHERE name=$2", [checksum, old]);
+    const table = () => pool.query("SELECT 'cloud_v2_session_records'::regclass::oid AS id");
+    const before = await table();
+    expect(await runMigrations(pool)).toEqual(LADDER.slice(shared).filter(file => file !== current));
+    expect((await table()).rows).toEqual(before.rows);
+    const aliases = await pool.query("SELECT checksum,phase FROM schema_migrations WHERE name IN ($1,$2)", [old,current]);
+    expect(aliases.rows).toEqual([{ checksum, phase: "expand" }, { checksum, phase: "expand" }]);
+    expect(await runMigrations(pool)).toEqual([]);
+    await verifyMigrations(pool);
+  });
+
   it("keeps temporary relations behind public in pinned function paths", async () => {
     await runMigrations(pool);
 

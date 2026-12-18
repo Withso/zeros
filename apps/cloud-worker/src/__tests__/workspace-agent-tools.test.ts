@@ -198,3 +198,35 @@ it("offers NotifyUser only with notifyUser: 1, delivers once per turn to the rou
   expect(delivered).toHaveLength(2);
   expect(delivered[1]).toMatchObject({ userMessageId: "user-2", executionId: sessionId });
 });
+
+it.each([true, false])("binds the shared tools to the admitted Cloud turn and fences Stop (delivery %s)", async delivery => {
+  const f = await repositoryFixture();
+  const driver = new FakeDriver(), relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: f.state, homeDirectory: f.directory, transport: relay, prepareCheckout: async () => {},
+    workspaceServices: { watch: false }, drivers: { codex: () => driver } });
+  cleanups.push(() => worker.dispose());
+  worker.start();
+  const api = { url: "https://api.example.test/api/v0", token: "zw2a_" + "A".repeat(43) };
+  await relay.receive({ ...config, workspace: f.scope.workspace, api, ...(delivery ? { promptOutbox: 1 as const } : {}) });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const create = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "caller", cwd: f.scope.key });
+  await relay.request(CLIENT_A, create);
+  const sessionId = (relay.response(create.id) as unknown as { session: { sessionId: string } }).session.sessionId;
+  await expect.poll(() => driver.opened?.mcpServers).toBeDefined();
+  const reg = driver.opened!.mcpServers!.zeros_workspace;
+  const client = new Client({ name: "fixture-agent", version: "1" });
+  cleanups.push(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(reg.url), { requestInit: { headers: reg.headers } }));
+  expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(expect.arrayContaining(["ListWorkspaceTools", "CallWorkspaceTool"]));
+  const discover = () => client.callTool({ name: "ListWorkspaceTools", arguments: { name: "session.create" } });
+  expect((await discover()).structuredContent).toMatchObject({ data: { operations: [{ available: false }] } });
+  await relay.request(CLIENT_A, browserFrame("AGENT_PROMPT", { agentId: "codex", sessionId, userMessageId: "m", prompt: [{ type: "text", text: "coordinate" }] }));
+  await expect.poll(() => driver.prompts.length).toBe(1);
+  const result = await discover();
+  expect(result.structuredContent).toMatchObject({ data: { sessionId: "caller", operations: [{ available: delivery }] } });
+  expect((await client.callTool({ name: "ListWorkspaceTools", arguments: { name: "session.list" } })).structuredContent)
+    .toMatchObject({ data: { operations: [{ available: true }] } });
+  expect(JSON.stringify(result)).not.toContain(api.token);
+  await relay.request(CLIENT_A, browserFrame("AGENT_CANCEL", { agentId: "codex", sessionId }));
+  await expect(discover()).rejects.toThrow();
+});

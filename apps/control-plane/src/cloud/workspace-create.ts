@@ -28,6 +28,7 @@ export const CloudWorkspaceRepositoryCreateSchema = z.object({
 }).strict();
 export const CloudWorkspaceCreateSchema = z.object({
   organizationId: uuid,
+  devFixturePeerOf: uuid.optional(),
   /** Released desktops name a repository; its one-repository project answers (projects on). */
   repository: repositoryName.optional(),
   /** Projects on: the project to create from, with every one of its repositories. */
@@ -108,6 +109,10 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     await deps.computers.requireMember(input.organizationId, userId);
     const key = options.key;
     if (key !== undefined && !/^[\x21-\x7e]{1,200}$/.test(key)) throw new HttpError(400, "invalid_request", "Invalid creation key");
+    const requestedFixture = input.repository?.toLowerCase();
+    const fixture = requestedFixture && deps.devGithub?.isFixtureRepository(requestedFixture) ? deps.devGithub : undefined;
+    if (input.devFixturePeerOf && (!fixture || !deps.promptOutbox || !key))
+      throw new HttpError(400, "invalid_request", "A second Dev fixture workspace requires prompt delivery and a creation key.");
     const canary = options.canary;
     if (canary !== undefined && (!deps.runtimeCanary || !key || !canary || canary.length > 4096)) throw refuseRuntimeCanary();
     const hash = options.requestHash ?? createHash("sha256").update(JSON.stringify({ ...input, ...(input.repository ? { repository: input.repository.toLowerCase() } : {}),
@@ -147,12 +152,11 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       const workspace = await deps.store.createWorkspace(create);
       return { status: 201 as const, response: noticed(await options.document(workspace)) };
     };
-    const requestedFixture = input.repository?.toLowerCase();
-    if (requestedFixture && deps.devGithub?.isFixtureRepository(requestedFixture)) {
+    if (requestedFixture && fixture) {
       if (runtimeCanary || input.projectId || input.repositories?.length || options.workspaceTokenCreate ||
           Object.keys(options.env ?? {}).length)
         throw new HttpError(422, "invalid_request", "Select a single Dev fixture repository to create this workspace.");
-      const receipt = await deps.devGithub.prepare({ organizationId: input.organizationId, userId }, requestedFixture, options.authorization);
+      const receipt = await fixture.prepare({ organizationId: input.organizationId, userId }, requestedFixture, options.authorization);
       if ((input.branch && input.branch !== receipt.branch) || (input.baseBranch && input.baseBranch !== receipt.baseBranch))
         throw new HttpError(409, "github_authorization_changed", "The fixture uses the branch and base assigned to this Dev run.");
       const executionRuntime = deps.actingUserDefault ? await deps.activeCreateRuntime?.() : undefined;
@@ -161,7 +165,8 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         [{ repository: receipt.repository, repositoryId: String(receipt.repositoryId) }]);
       return record({ id: randomUUID(), organizationId: input.organizationId, creatorUserId: userId,
         name: input.name ?? "zd-fixture-1", repository: receipt.repository, sourceRepositoryId: String(receipt.repositoryId),
-        branch: receipt.branch, baseBranch: receipt.baseBranch, computerBuildId: null, devFixture: true,
+        branch: receipt.branch, baseBranch: receipt.baseBranch, computerBuildId: null,
+        devFixture: input.devFixturePeerOf ? { peerOf: input.devFixturePeerOf } : true,
         ...(executionRuntime ? { executionRuntime } : {}) });
     }
     let computer = await deps.store.activeComputer(input.organizationId);

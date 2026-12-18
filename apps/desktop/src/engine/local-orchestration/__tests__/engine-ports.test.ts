@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import { upsertChat, type ChatRow } from "../../db/chats";
 import { recordHumanStop } from "../../db/local-orchestration";
+import { upsertRepoByRoot } from "../../db/projects";
 import type { TransportClient } from "../../transport/types";
 import { createMessage, type EngineMessage } from "../../types";
 import { createLocalEnginePorts, isLocalOrchestrationReceiver, type LocalEngineHost } from "../engine-ports";
@@ -373,6 +374,15 @@ describe("Local CLI engine ports", () => {
       expect(ops.map((m) => m.op)).toEqual(["workspace.prepareCreate", "workspace.create"]);
       expect(ops[1]!.params).toEqual({ repoRoot: repo, preparedId: "ws_prep", preparedBranch: "zeros/prep", prompt: "parser fix", agentId: "codex" });
       expect(engine.marked).toEqual([["ws_prep", true]]);
+    });
+
+    it("uses the registered repository slug for both creation steps without a Git remote", async () => {
+      upsertRepoByRoot({ repoRoot: repo, repoSlug: "local-example", originUrl: null });
+      await createLocalEnginePorts(engine.host()).createWorkspace({ repoRoot: repo });
+      expect(engine.dispatched).toMatchObject([
+        { op: "workspace.prepareCreate", params: { repoRoot: repo, repoSlug: "local-example" } },
+        { op: "workspace.create", params: { repoRoot: repo, repoSlug: "local-example" } },
+      ]);
     });
 
     it("keeps a named branch as the base and pins anything else to its commit", async () => {

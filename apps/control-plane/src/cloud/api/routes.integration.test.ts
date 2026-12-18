@@ -20,6 +20,8 @@ import { CloudV2Computers } from "../computer.js";
 import { createCloudGithubServices } from "../github-composition.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "../routes.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "../worker-routes.js";
+import { signalActivity } from "./activity.js";
+import { CLOUD_V2_LIVE_CHANNEL } from "../chat-live.js";
 import { CloudV2PromptSignals } from "../prompt-signals.js";
 import { CloudEnvironments } from "../environment-store.js";
 import { CloudV2CapabilitiesSchema } from "../contract.js";
@@ -35,6 +37,7 @@ database("cloud API through the assembled router and PostgreSQL", () => {
   let app: Hono, routes: CloudV2RouteDeps;
   let clientAddress: string;
   let clientSequence = 0;
+  const observer = new CloudV2PromptSignals();
   const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
   const config = { databaseUrl: "postgres://unused", auth: workosTestAuth(), workos: null,
     inviteLinkBase: "https://app.example.test/invite", port: 8080, isProduction: true,
@@ -68,7 +71,7 @@ database("cloud API through the assembled router and PostgreSQL", () => {
       authorizeBuildRepository: vi.fn(async (_org, _user, _build, repository) => ({ repository, repositoryId: "42" })),
       remoteHead: vi.fn(async () => "a".repeat(40)),
     };
-    const service = new CloudApiService({ store, routes, credentials, appBaseUrl: "https://app.example.test" });
+    const service = new CloudApiService({ store, routes, credentials, observer, appBaseUrl: "https://app.example.test" });
     app = createApp(config, pool, { from: null, token: null, apiUrl: "", inviteLinkBase: "" } as never, { cloudApi: { credentials, service } });
   });
   const createWorkspace = (organizationId = org, creatorUserId = owner) => store.createWorkspace({ id: randomUUID(),
@@ -143,11 +146,185 @@ database("cloud API through the assembled router and PostgreSQL", () => {
       expect({ exit, error }, args.join(" ")).toEqual({ exit: 0, error: "" });
       expect(requests).toBeGreaterThan(0);
       const result = JSON.parse(output);
-      expect(result, args.join(" ")).toEqual(apiObject);
+      if (args[0] === "tools") expect(result).toMatchObject({ version: 1, placement: "cloud", operation: args[1], ok: true });
+      else expect(result, args.join(" ")).toEqual(apiObject);
       return result;
     }
     return { env, command };
   }
+
+  it("keeps durable session records scoped, idempotent and passive across cancellation and sleep", async () => {
+    const { session } = await (await request("/sessions", { workspaceId: workspace.id, agent: "codex", message: "Test" })).json();
+    const path = "/sessions/" + session.id + "/records";
+    await request("/sessions/" + session.id + "/cancel", {});
+    await store.transition(workspace.id, ["creating"], "stopped");
+    const create = { operation: "decision.create", requestId: "d1", input: {
+      question: "Suite?", options: [{ id: "unit", label: "Unit" }, { id: "all", label: "All" }] } };
+    const first = await request(path, create);
+    expect(first.status).toBe(200);
+    const decision = await first.json();
+    expect(decision).toMatchObject({ revision: 1, answer: null });
+    expect(await (await request(path, create)).json()).toEqual(decision);
+    expect((await request(path, { ...create, input: { ...create.input, question: "Changed?" } })).status).toBe(409);
+    const resolve = (optionId: string) => ({ operation: "decision.resolve", requestId: optionId,
+      input: { id: decision.id, revision: 1, optionId } });
+    expect((await request(path, resolve("unknown"))).status).toBe(400);
+    const answers = await Promise.all(["unit", "all"].map(choice => request(path, resolve(choice))));
+    expect(answers.map(v => v.status).sort()).toEqual([200, 409]);
+    const chosen = await answers.find(v => v.ok)!.json();
+    expect(chosen).toMatchObject({ revision: 2, answeredBy: "agent" });
+    expect(await (await request(path, resolve(chosen.answer))).json()).toEqual(chosen);
+    expect(await (await request(path + "?type=decision")).json()).toEqual({ items: [chosen], hasMore: false });
+    const publish = { operation: "artifact.share", requestId: "evidence", input: { name: "report.txt", mimeType: "text/plain", content: "OK" } };
+    const report = await (await request(path, publish)).json();
+    expect(report).toMatchObject({ name: "report.txt", bytes: 2 });
+    expect(report).not.toHaveProperty("content");
+    expect(await (await request(path + "/" + report.id)).json()).toEqual({ ...report, content: "OK" });
+    expect(await (await request(path + "/events?after=1")).json()).toEqual([
+      { sequence: 2, id: decision.id, kind: "decision.resolved" },
+      { sequence: 3, id: report.id, kind: "artifact.shared" },
+    ]);
+    for (const unauthorized of [(await credentials.create(otherOrg, owner, "other org")).key, (await credentials.create(org, member, "member")).key]) {
+      expect((await request(path + "/" + report.id, undefined, unauthorized)).status).toBe(404);
+      expect((await request(path, publish, unauthorized)).status).toBe(404);
+    }
+    expect((await store.get(workspace.id, owner)).state).toBe("stopped");
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=clock_timestamp() WHERE chat_id=$1", [session.id]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_session_records WHERE chat_id=$1", [session.id])).rowCount).toBe(0);
+  });
+
+  it("binds strict creation replay to requested settings and leaves ordinary v0 retries compatible", async () => {
+    const create = { workspaceId: workspace.id, agent: "codex", message: "Test", sessionId: randomUUID(),
+      messageId: randomUUID(), strictReplay: true };
+    const first = await request("/sessions", create);
+    expect(first.status).toBe(201);
+    expect((await request("/sessions", create)).status).toBe(201);
+    expect((await request("/sessions", { ...create, agent: "claude" })).status).toBe(409);
+    expect((await request("/sessions", { ...create, name: "changed" })).status).toBe(409);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE chat_id=$1", [create.sessionId])).rowCount).toBe(1);
+  });
+
+  it("returns session activity on a committed change and rechecks the observer's access", async () => {
+    const { session } = await (await request("/sessions", { workspaceId: workspace.id, agent: "codex", message: "Test" })).json();
+    const path = "/sessions/" + session.id;
+    const initial = await request(path + "/activity");
+    expect(initial.status).toBe(200);
+    const snapshot = await initial.json();
+    expect(snapshot.status).toMatchObject({ state: "working", sessionId: session.id });
+    const waiting = request(path + "/activity?timeoutMs=12000");
+    await vi.waitFor(() => expect(observer.keys()).toHaveLength(1));
+    await request(path + "/cancel", {});
+    const hint = { workspaceId: workspace.id, chatId: session.id, state: "idle", revision: 2 };
+    signalActivity(observer, CLOUD_V2_LIVE_CHANNEL, JSON.stringify({ ...hint, workspaceId: randomUUID() }));
+    expect(observer.hasWaiters).toBe(true);
+    signalActivity(observer, CLOUD_V2_LIVE_CHANNEL, JSON.stringify(hint));
+    expect(observer.hasWaiters).toBe(false);
+    expect(await (await waiting).json()).toMatchObject({ status: { state: "idle" } });
+    const revision = (await (await request(path + "/activity")).json()).status.revision;
+    const revoked = request(path + "/activity?timeoutMs=12000&revision=" + encodeURIComponent(revision));
+    await vi.waitFor(() => expect(observer.keys()).toHaveLength(1));
+    await credentials.revoke(org, owner, keyId);
+    observer.wakeAll();
+    expect((await revoked).status).toBe(401);
+    expect(observer.keys()).toEqual([]);
+  });
+
+  it("keeps the Workspace API useful when the deployment does not accept prompts", async () => {
+    routes.promptOutbox = false;
+    const { credential } = await workspaceCredential();
+    const { env, command } = await cloudCli();
+    env.ZEROS_API_KEY = credential;
+    expect(await command("tools", "catalog", "--input", '{"name":"session.create"}'))
+      .toMatchObject({ data: { operations: [{ available: false }] } });
+    const target = await createWorkspace();
+    const chatId = randomUUID();
+    await store.writeHistory(target.id, { chats: [{ id: chatId, agentId: "cursor" }] });
+    const path = "/sessions/" + chatId;
+    for (const response of [
+      await request("/sessions", { workspaceId: target.id, agent: "cursor", message: "Start" }, credential),
+      await request(path + "/messages", { message: "Follow up" }, credential),
+    ]) {
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: "api_prompts_unavailable" } });
+    }
+    expect((await request(path + "/messages", undefined, credential)).status).toBe(200);
+    const record = { operation: "artifact.share", requestId: "r1", input: { name: "a.txt", mimeType: "text/plain", content: "OK" } };
+    expect((await request(path + "/records", record, credential)).status).toBe(200);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [target.id])).rowCount).toBe(0);
+  });
+
+  it("replays a native cross-workspace creation through the CLI and retires access with the caller", async () => {
+    const { env, command } = await cloudCli();
+    const { credential } = await workspaceCredential();
+    const target = await createWorkspace();
+    const hidden = await createWorkspace(org, member);
+    await store.writeHistory(workspace.id, { chats: [{ id: env.ZEROS_SESSION_ID, agentId: "claude" }] });
+    const source = new URL("../../../../cloud-worker/src/mcp/agent-tools.ts", import.meta.url);
+    const { WorkspaceAgentTools } = await import(source.href);
+    const caller = { ZEROS_API_TOKEN: credential, ZEROS_API_URL: env.ZEROS_API_URL,
+      ZEROS_WORKSPACE_ID: workspace.id, ZEROS_SESSION_ID: env.ZEROS_SESSION_ID };
+    const native = new WorkspaceAgentTools({
+      assertCurrent: vi.fn(), diff: vi.fn(), terminalOutput: vi.fn(),
+      coordination: () => ({ env: caller, writable: true, check: vi.fn() }),
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const req = new Request(url, init);
+      req.headers.set("x-real-ip", clientAddress);
+      return app.fetch(req);
+    });
+    const invoke = async (operation: string, input: object, requestId?: string) =>
+      (await native.callTool("CallWorkspaceTool", { operation, input, requestId }, new AbortController().signal)).structuredContent;
+    const task = { workspaceId: target.id, agent: "cursor", model: "default", text: "Check the fixture" };
+    const first = await invoke("session.create", task, "native-create");
+    expect(first).toMatchObject({ ok: true, data: { workspaceId: target.id, agent: "cursor" } });
+    env.ZEROS_API_KEY = credential;
+    expect(await command("tools", "session.create", "--input", JSON.stringify(task), "--request-id", "native-create")).toEqual(first);
+    expect((await pool.query("SELECT chat_id,created_by_session_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [target.id])).rows)
+      .toEqual([{ chat_id: first.data.sessionId, created_by_session_id: env.ZEROS_SESSION_ID }]);
+    expect(await invoke("session.list", { workspaceId: hidden.id })).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+    await store.requestLifecycle(workspace.id, owner, "stop");
+    expect(await invoke("session.status", { sessionId: first.data.sessionId })).toMatchObject({ ok: false, error: { code: "AUTH_REQUIRED" } });
+  });
+
+  it("coordinates another workspace through the shared CLI, mirror and authenticated API", async () => {
+    const { command } = await cloudCli();
+    expect(await command("tools", "catalog", "--input", '{"name":"session.create"}'))
+      .toMatchObject({ data: { operations: [{ available: true }] } });
+    const target = await createWorkspace();
+    const run = (name: string, args: object, id?: string) =>
+      command("tools", name, "--input", JSON.stringify(args), ...(id ? ["--request-id", id] : []));
+    expect((await run("workspace.list", {})).data.items).toContainEqual(expect.objectContaining({ workspaceId: target.id }));
+    const settings = { workspaceId: target.id, text: "Initial task", agent: "codex" };
+    const created = await run("session.create", settings, "first");
+    expect(await run("session.create", settings, "first")).toEqual(created);
+    const { sessionId } = created.data;
+    const { cursor } = (await run("events.subscribe", { sessionId })).data;
+    expect((await run("permission.check", { sessionId })).data.readable).toBe(true);
+    const sent = await run("message.send", { sessionId, text: "Follow up" }, "followup");
+    expect(await run("message.send", { sessionId, text: "Follow up" }, "followup")).toEqual(sent);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE chat_id=$1", [sessionId])).rowCount).toBe(2);
+    await store.writeHistory(target.id, { messages: { chatId: sessionId, rows: [
+      { msgId: "result", kind: "text", payload: JSON.stringify({ role: "agent", text: "Verified" }), createdAt: 123 },
+    ] } });
+    const result = await run("events.next", { cursor });
+    expect(result.data.messages).toMatchObject([{ messageId: "result", role: "agent", text: "Verified" }]);
+    expect((await run("events.next", { cursor: result.data.cursor })).data.messages).toEqual([]);
+    const report = await run("artifact.share", { sessionId, name: "check.txt", mimeType: "text/plain", content: "Passed" }, "report");
+    expect((await run("artifact.get", { sessionId, id: report.data.id })).data.content).toBe("Passed");
+    expect((await run("events.next", { cursor: result.data.cursor })).data.changes).toEqual([{ kind: "artifact.shared", id: report.data.id, sequence: 1 }]);
+    const recipient = (await run("session.create", { ...settings, workspaceId: workspace.id }, "other")).data;
+    const forward = { sessionId: recipient.sessionId, sourceSessionId: sessionId, messageId: "result" };
+    const message = await run("message.forward", forward, "handoff");
+    expect(await run("message.forward", forward, "handoff")).toEqual(message);
+    const row = await pool.query("SELECT payload FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [message.data.messageId]);
+    expect(row.rows[0].payload.prompt[0].text).toContain("Verified");
+    expect(row.rows[0].payload.prompt[0].text).toContain(sessionId);
+    await run("session.cancel", { sessionId });
+    expect((await run("session.wait", { sessionId, timeoutMs: 0 })).data).toMatchObject({ state: "idle", timedOut: false });
+    await store.transition(target.id, ["creating"], "stopped");
+    expect((await run("message.list", { sessionId })).data.items[0].text).toBe("Verified");
+    expect((await store.get(target.id, owner)).state).toBe("stopped");
+  });
 
   it("drives every initial cloud CLI command through the real router and PostgreSQL", async () => {
     const github = createCloudGithubServices(pool, null, keys, store, async input => {

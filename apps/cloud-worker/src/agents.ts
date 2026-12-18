@@ -1,3 +1,4 @@
+import { WorkspaceToolError } from "@zeros/protocol/workspace-tools";
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { claudeAutoCompactWindowFromEnv, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
@@ -810,10 +811,9 @@ export class Agents {
     this.activity();
   }
 
-  /** Stop fences review writes by retiring their grant (the next turn reopens
-   * the driver). Read-only terminal and diff tools stay with their execution. */
+  /** Grants that can mutate other work retire on Stop. Read-only tools may stay with the driver. */
   private stopWorkspaceTools(route: Runtime): Promise<void> {
-    if (route.workspaceTools?.review === false) { route.workspaceTools.cancel(); return Promise.resolve(); }
+    if (route.workspaceTools?.review === false && !route.workspaceTools.coordination) { route.workspaceTools.cancel(); return Promise.resolve(); }
     return this.retireWorkspaceTools(route);
   }
 
@@ -1182,7 +1182,22 @@ export class Agents {
           if (route.stopping !== openingStop || this.reviewConfiguration !== openingReview)
             throw new WorkspaceError("session-expired", "This execution's tools have been retired.");
         };
-        route.workspaceTools = await this.workspaceToolFactory?.({ agentId: route.agentId, conversationId: route.chatId, executionId, nativeExecutionId: route.id,
+        // An acting user's execution may only use that lease, even when the VM has a creator token.
+        const environment = () => context ? this.actingVariables(route.chatId, context) : this.zeros?.variables(route.chatId);
+        const env = environment();
+        const coordination = env?.ZEROS_API_TOKEN && env.ZEROS_API_URL ? () => {
+          const turn = route.active;
+          const writable = () => !!turn && route.active === turn && route.nativeRunning === true && !turn.cancelRequested &&
+            route.activePermissionMode === "bypass" && !route.cancelling;
+          return { env, writable: writable(), check: (write: boolean) => {
+            assertToolsCurrent();
+            if (context && (context !== route.context || context.ended || !this.contexts?.live(context.id)) ||
+                environment()?.ZEROS_API_TOKEN !== env.ZEROS_API_TOKEN || route.active !== turn)
+              throw new WorkspaceToolError("NO_CAPABILITY", "This execution is no longer current.");
+            if (write && !writable()) throw new WorkspaceToolError("MODE_FORBIDS", "A running writable turn is required.");
+          } };
+        } : undefined;
+        route.workspaceTools = await this.workspaceToolFactory?.({ coordination, agentId: route.agentId, conversationId: route.chatId, executionId, nativeExecutionId: route.id,
           assertCurrent: assertToolsCurrent, assertExecutionCurrent });
         assertToolsCurrent();
         this.assertCurrent(route);

@@ -16,6 +16,14 @@ function harness(overrides: Partial<Config> = {}, ledger: Array<{ name: string; 
   return { app, readLedger };
 }
 describe("public release readiness", () => {
+  it("allows the exact earlier session records alias alongside its verified canonical entry", async () => {
+    const current = { name: "0333_cloud_v2_session_records.sql", checksum: `sha256:${"c".repeat(64)}` };
+    const alias = { ...current, name: "0331_cloud_v2_session_records.sql" };
+    for (const [checksum, status] of [[current.checksum, 200], [null, 503], [manifest[0]!.checksum, 503]] as const) {
+      const { app } = harness({}, [{ ...alias, checksum }, current], [current]);
+      expect((await app.request("/v1/release-identity")).status).toBe(status);
+    }
+  });
 
   it.each(["alpha", "production"] as const)("advertises build-drain v1 for a ready configured cloud service (%s)", async deploymentChannel => {
     const { app, readLedger } = harness({ deploymentChannel, cloudV2: { runtime: { sha256: "c".repeat(64) } } as NonNullable<Config["cloudV2"]> });

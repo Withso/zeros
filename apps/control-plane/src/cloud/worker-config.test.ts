@@ -319,6 +319,10 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
     CLOUD_V2_REALTIME_URL: "wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab" };
   expect(loadConfig(preview).cloudV2).toMatchObject({ boat: { preview: { id: preview.ZEROS_PREVIEW_ID, proof: preview.ZEROS_PREVIEW_BOAT_PROOF } },
     readyCopies: false, sharedBaseOverride: { kind: "off" } });
+  expect(loadConfig(preview).cloudV2?.promptOutbox).toBe(false);
+  expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2?.promptOutbox).toBe(true);
+  expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "false" }).cloudV2?.promptOutbox).toBe(false);
+  expect(() => loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "unexpected" })).toThrow("CLOUD_V2_PROMPT_OUTBOX_ENABLED");
   expect(loadConfig({ ...preview, CLOUD_V2_ENABLED: "false", ZEROS_PREVIEW_BOAT_PROOF: undefined }).cloudV2).toBeNull();
   for (const extra of [{ BOAT_API_KEY: "direct-provider-key" }, { BOAT_BILLING_ORG: "team_fixture" }, { ZEROS_PREVIEW_BOAT_PROOF: "" },
     { CLOUD_V2_READY_COPIES_ENABLED: "true" }, { CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" },

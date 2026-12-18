@@ -239,6 +239,7 @@ export class CloudWorker {
   private historyBatchEnabled = false;
   private historyCadence: HistoryCadence = DEFAULT_HISTORY_CADENCE;
   /** Read when a native execution's tools are admitted. */
+  private promptDeliveryEnabled = false;
   private localCommandsEnabled = false;
   private localCommandReason = false;
   private notifyUserEnabled = false;
@@ -867,6 +868,7 @@ export class CloudWorker {
     this.historyDigestEnabled = config.historyDigest === 1;
     this.historyBatchEnabled = config.historyBatch === 1;
     this.options.transport.setTurnEvents?.(config.historyBatch === 1 && config.turnEvents === 1);
+    this.promptDeliveryEnabled = config.promptOutbox === 1;
     this.localCommandsEnabled = config.localCommands === 1;
     this.localCommandReason = config.localCommandReason === 1;
     this.notifyUserEnabled = config.notifyUser === 1;
@@ -1122,7 +1124,8 @@ export class CloudWorker {
           }
         }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
-        async input => this.workspaceMcp.admit(input.executionId, new WorkspaceAgentTools({ assertCurrent: () => input.assertExecutionCurrent(),
+        async input => this.workspaceMcp.admit(input.executionId, new WorkspaceAgentTools({
+          coordination: input.coordination, promptDelivery: () => this.promptDeliveryEnabled, assertCurrent: () => input.assertExecutionCurrent(),
           terminalOutput: async ({ source, ...request }) => {
             if (source !== "setup") {
               const contextId = config.actingUser === 1 ? agents!.activeTurn(input.nativeExecutionId)?.contextId : undefined;

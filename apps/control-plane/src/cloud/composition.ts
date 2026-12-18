@@ -1,3 +1,4 @@
+import { activityChannels, signalActivity } from "./api/activity.js";
 import { repositoryBehaviorRoutes } from "./repository-behavior.js";
 import { z } from "zod";
 import { githubRepositoryAccess } from "./github-repository-access.js";
@@ -640,8 +641,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
   };
   const proxy: CloudV2ProxyDeps = { store: proxyTokenVerifier(pool, store, authorityRevisions?.cache), execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
+  const observer = new CloudV2PromptSignals();
   const api = { credentials: apiCredentials,
-    service: new CloudApiService({ store, routes, credentials: apiCredentials, appBaseUrl: new URL(config.inviteLinkBase).origin }) };
+    service: new CloudApiService({ store, routes, observer, credentials: apiCredentials, appBaseUrl: new URL(config.inviteLinkBase).origin }) };
   const workerRoute = async (id: string) => {
     const route = await store.workerRoute(id);
     if (!route) return null;
@@ -757,10 +759,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     historyGzip: v2.historyGzip === true,
     waitForPrompts: promptSignals.wait.bind(promptSignals) };
   const promptChanges = v2.promptOutbox ? postgresNotificationSubscription(listenerPool, {
-    channels: ["zeros_cloud_v2_prompts"],
-    onReady: () => { promptSignals.wakeAll(); connections?.promptNotifications(true); },
-    onDisconnect: () => { connections?.promptNotifications(false); promptSignals.wakeAll(); },
+    channels: ["zeros_cloud_v2_prompts", ...activityChannels],
+    onReady: () => { observer.wakeAll(); promptSignals.wakeAll(); connections?.promptNotifications(true); },
+    onDisconnect: () => { connections?.promptNotifications(false); observer.wakeAll(); promptSignals.wakeAll(); },
     onNotification: notice => {
+      if (notice.channel !== "zeros_cloud_v2_prompts") return signalActivity(observer, notice.channel, notice.payload);
       if (!/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) return;
       promptSignals.wake(notice.payload!); connections?.hintPrompts(notice.payload!);
     },

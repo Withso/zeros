@@ -49,7 +49,7 @@ export type CloudV2WorkspaceState =
 
 export type CloudV2InstalledRepository = { repository: string; defaultBranch: string | null };
 type CreateWorkspace = {
-  devFixture?: true;
+  devFixture?: true | { peerOf: string };
   id: string; organizationId: string; creatorUserId: string; name: string; repository: string; branch: string;
   baseBranch: string; computerBuildId: string | null;
   sourceRepositoryId?: string;
@@ -894,9 +894,21 @@ export class CloudV2Store {
     if (input.devFixture) {
       await tx.query("/* lock_purpose='cloud-v2-fixture-create' */ SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         [`cloud-v2-fixture:${input.repository}:${input.branch}`]);
-      const existing = await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE org_id=$1 AND repository=$2 AND branch=$3 LIMIT 1",
-        [input.organizationId, input.repository, input.branch]);
-      if (existing.rowCount) throw new HttpError(409, "idempotency_conflict", "This Dev fixture run already has a workspace.");
+      // The broker assigns one branch per run. Count even deleted rows so retries cannot allocate replacement VMs.
+      const peerOf = input.devFixture === true ? null : input.devFixture.peerOf;
+      const existing = await tx.query<{ matches: boolean }>(`
+        SELECT w.id IS NOT DISTINCT FROM $4 AND w.creator_user_id=$5 AND w.archived_at IS NULL
+          AND w.computer_build_id IS NULL AND w.state IN ('creating','starting','running','stopped') AND EXISTS (
+            SELECT 1 FROM cloud_v2_github_sources s WHERE s.workspace_id=w.id
+              AND s.source_repository=w.repository AND s.repository_id=$6
+          ) AS matches
+        FROM cloud_v2_workspaces w WHERE w.org_id=$1 AND w.repository=$2 AND w.branch=$3
+        LIMIT 2 FOR SHARE OF w`,
+        [input.organizationId, input.repository, input.branch, peerOf, input.creatorUserId, input.sourceRepositoryId]);
+      if (!peerOf && existing.rowCount)
+        throw new HttpError(409, "idempotency_conflict", "This Dev fixture run already has a workspace.");
+      if (peerOf && (!createKey || existing.rowCount !== 1 || !existing.rows[0]?.matches))
+        throw new HttpError(409, "idempotency_conflict", "This Dev fixture run cannot create another workspace.");
     }
     // A Personal organization runs cloud on the creator path only: shared
     // execution is refused there, so the deployment's default never applies.
