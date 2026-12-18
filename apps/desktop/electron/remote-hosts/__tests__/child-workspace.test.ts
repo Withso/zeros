@@ -37,6 +37,10 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   const bwrap = process.platform === "linux" ? process.env.ZEROS_TEST_BWRAP : undefined;
   const macShell = process.platform === "darwin" && process.env.ZEROS_TEST_MAC_SHELL === "1";
   const shellEnabled = !!bwrap || macShell;
+  const inference = process.env.ZEROS_TEST_LOCAL_MODEL_PORT;
+  const modelPort = inference === undefined ? undefined : Number(inference);
+  if (modelPort !== undefined && (!shellEnabled || !Number.isInteger(modelPort) || modelPort < 1024 || modelPort > 65535))
+    throw new Error("A local model test requires a loopback port and an isolated shell");
   const reports: Record<string, unknown> = {};
   let finish: (() => Promise<void>) | undefined;
   onTestFinished(async () => {
@@ -67,7 +71,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     child.on("message", message => {
       if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
     });
-    child.send({ agentOwner, bwrap, macShell, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode }, () => unlock.fill(0));
+    child.send({ modelPort, agentOwner, bwrap, macShell, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode }, () => unlock.fill(0));
     await expect.poll(() => reports.ready, { timeout: 15_000 }).toBe(true);
     const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
       staging: { origin, signer: hostKey }, signal: stop.signal };
@@ -125,7 +129,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   const file = await resumed.read("checkout.read", dest, { path: "README.md" });
   expect(file).toMatchObject({ ok: true, result: { path: "README.md", text: expect.stringContaining("Zeros fixture") } });
   const { digest } = file.result as { digest: string };
-  const save = { path: "README.md", text: "Edited from the controller.\n", expectedDigest: digest };
+  const save = { path: "README.md", text: modelPort ? randomUUID().slice(0, 8) + "\n" : "Edited from the controller.\n", expectedDigest: digest };
   expect(await resumed.operate("checkout.write", dest, save)).toMatchObject({ ok: true });
   expect(await resumed.operate("checkout.write", dest, { ...save, text: "stale" })).toMatchObject({ ok: false });
   expect(await resumed.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
@@ -188,9 +192,19 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   if (shellEnabled) {
     const toolChat = randomUUID();
     expect(await restored.operate("chats.upsert", dest, { chat: { chatId: toolChat } })).toMatchObject({ ok: true });
-    expect(await restored.operate("AGENT_PROMPT", dest, { chatId: toolChat, prompt: "Exercise the tool" })).toMatchObject({ ok: true });
-    await expect.poll(() => events.some(e => e.kind === "text" && e.chatId === toolChat && e.text === "tool-check\n"),
-      { timeout: 8000 }).toBe(true);
-    expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
+    const prompt = modelPort
+      ? "Use the workspace run tool exactly once with command cat README.md to read the secret word. Reply with the word alone."
+      : "Exercise the tool";
+    expect(await restored.operate("AGENT_PROMPT", dest, { chatId: toolChat, prompt })).toMatchObject({ ok: true });
+    await expect.poll(() => events.some(e => e.kind === "done" && e.chatId === toolChat && e.stopReason === "end_turn"),
+      { timeout: modelPort ? 95_000 : 8000 }).toBe(true);
+    const reply = events.map(e => e.kind === "text" && e.chatId === toolChat ? e.text : "").join("");
+    if (modelPort) {
+      expect(reports.toolCalls).toBe(1);
+      expect(reply.includes(save.text.trim())).toBe(true);
+    } else {
+      expect(reply).toBe("tool-check\n");
+      expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
+    }
   }
-}, 90_000);
+}, 180_000);
