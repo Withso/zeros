@@ -4,7 +4,7 @@ SET LOCAL lock_timeout = '5s';
 -- A parent remains private even if the Bot or its owner's membership goes away.
 ALTER TABLE cloud_v2_workspaces ADD COLUMN bot_parent jsonb;
 
--- The worker's cached environment read also depends on whether this is a Bot.
+-- zeros-expand-exception: bot-worker-session Preserve the previous trigger and every invalidation column, adding the private parent predicate used on environment reload.
 CREATE OR REPLACE TRIGGER zz_cloud_v2_worker_session AFTER DELETE OR UPDATE ON cloud_v2_workspaces
   FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_worker_session('w', 'id', 'id', 'worker_token_hash', 'worker_boot_id', 'state',
     'execution_mode', 'access_epoch', 'login_revision', 'org_id', 'creator_user_id', 'archived_at', 'execution_transition_id',
