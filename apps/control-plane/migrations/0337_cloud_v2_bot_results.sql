@@ -27,6 +27,12 @@ CREATE TRIGGER bot_message_change AFTER INSERT OR UPDATE ON cloud_v2_bot_turns
   FOR EACH ROW EXECUTE FUNCTION cloud_v2_bot_activity_hint();
 CREATE TRIGGER bot_queue_change AFTER INSERT OR UPDATE OR DELETE ON cloud_v2_bot_queue
   FOR EACH ROW EXECUTE FUNCTION cloud_v2_bot_activity_hint();
-CREATE TRIGGER bot_machine_change AFTER UPDATE OF state ON cloud_v2_workspaces
-  FOR EACH ROW WHEN (NEW.bot_parent IS NOT NULL AND NEW.state IS DISTINCT FROM OLD.state)
+-- BEFORE triggers can also change the state or recovery options.
+CREATE TRIGGER bot_machine_change AFTER UPDATE ON cloud_v2_workspaces
+  FOR EACH ROW WHEN (NEW.bot_parent IS NOT NULL AND (
+    NEW.state IS DISTINCT FROM OLD.state OR NEW.archived_at IS DISTINCT FROM OLD.archived_at OR
+    (NEW.state = 'failed' AND
+      (NEW.error_code, NEW.running_at, NEW.stopped_at, NEW.boat_sandbox_id, NEW.checkpoint_object)
+      IS DISTINCT FROM
+      (OLD.error_code, OLD.running_at, OLD.stopped_at, OLD.boat_sandbox_id, OLD.checkpoint_object))))
   EXECUTE FUNCTION cloud_v2_bot_activity_hint();
