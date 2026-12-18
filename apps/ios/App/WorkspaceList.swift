@@ -242,7 +242,14 @@ struct WorkspaceRowLink: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityValue(age)
         .accessibilityIdentifier("workspace-" + row.id)
+    }
+
+    /// The row's age in words for VoiceOver, as "3 minutes ago".
+    private var age: Text {
+        guard let date = row.activityDate else { return Text(verbatim: "") }
+        return Text(date, format: .relative(presentation: .named))
     }
 
     private var label: some View {
@@ -256,9 +263,11 @@ struct WorkspaceRowLink: View {
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if let date = row.activityDate {
+                // VoiceOver hears the age as words on the row instead ("3m" would read as metres); a label longer than
+                // the shown text is what the audit calls clipped.
                 Text(verbatim: RowAge.text(date))
                     .font(.footnote).foregroundStyle(ZerosColor.secondary)
-                    .accessibilityLabel(Text(date, format: .relative(presentation: .named)))
+                    .accessibilityHidden(true)
             }
         }
         .padding(.vertical, 2)

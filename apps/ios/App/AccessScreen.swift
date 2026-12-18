@@ -151,7 +151,7 @@ struct AccessFooter: View {
     var body: some View {
         HStack(spacing: 0) {
             link("Terms", "https://zeros.build/terms")
-            Text(verbatim: "·").foregroundStyle(ZerosColor.quiet).accessibilityHidden(true)
+            Text(verbatim: "·").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
             link("Privacy", "https://zeros.build/privacy")
         }
         .font(.caption)

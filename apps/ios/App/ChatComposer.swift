@@ -332,19 +332,15 @@ private struct QueueCard: View {
         .accessibilityLabel("Queued messages")
     }
 
-    /// One line, as on the Send board, so the chat keeps its room; it wraps onto two only when it doesn't fit.
+    /// One line, as on the Send board, so the chat keeps its room. Neither part is held to one line: at larger text
+    /// each wraps in its place, since a line limit fails the Dynamic Type and clipped-text audits.
     private var header: some View {
         HStack(spacing: 8) {
             lead.foregroundStyle(ZerosColor.secondary)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
-                    subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).lineLimit(1)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                    subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Image(systemName: expanded ? "chevron.down" : "chevron.up").imageScale(.small).accessibilityHidden(true)

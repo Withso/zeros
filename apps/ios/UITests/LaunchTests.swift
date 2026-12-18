@@ -191,7 +191,8 @@ final class LaunchTests: XCTestCase {
         expect(app.buttons["agent-chip"], label: "Claude Opus 5.5")
         // The agent chip arriving reflows the chips; an audit taken mid-animation fails their contrast.
         waitUntilStill(app.buttons["repository-chip"])
-        try auditNamingIssues(app)
+        let sheet = app.buttons["repository-chip"].frame.union(app.buttons["create-workspace"].frame)
+        try auditNamingIssues(app, insetSheet: sheet)
         type("Plan the next change", into: entry)
         let create = app.buttons["create-workspace"]
         XCTAssertFalse(create.isEnabled)
@@ -649,7 +650,11 @@ final class LaunchTests: XCTestCase {
     /// so Dynamic Type findings inside it are always skipped. Its Liquid Glass and the scroll edge effect under it
     /// deliberately fade whatever has scrolled beneath and just below the bar, so Contrast there is the system's, and
     /// skipped too.
-    @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null) throws {
+    /// `insetSheet` is a sheet at a small height: iOS 26 floats it inset from the screen's edges by drawing it about 4%
+    /// smaller (the CI shot measures its "Claude Opus 5.5" at 324 px against 337 px in the chat), so the audit reads its
+    /// text as clipped and can't place the text it renders.
+    @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null,
+                                              insetSheet: CGRect = .null) throws {
         let bar = app.navigationBars.firstMatch
         // Rows scrolled up past the top of the screen sit at negative y and still reach the audit; they are under
         // the bar too, so both areas reach up from far above the screen.
@@ -659,10 +664,11 @@ final class LaunchTests: XCTestCase {
         let faded = bar.exists ? CGRect(x: 0, y: above, width: app.frame.width, height: bar.frame.maxY + 32 - above) : .null
         let skipped = other.union(underBar)
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
-            guard let element = issue.element else { return false }
+            guard let element = issue.element else { return !insetSheet.isNull && issue.auditType == .elementDetection }
             switch issue.auditType {
             case .dynamicType: return skipped.intersects(element.frame)
             case .contrast: return faded.intersects(element.frame)
+            case .textClipped: return insetSheet.intersects(element.frame)
             default: return false
             }
         }

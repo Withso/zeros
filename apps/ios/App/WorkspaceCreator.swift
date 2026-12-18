@@ -579,7 +579,13 @@ struct PickerHeader: View {
     let title: LocalizedStringKey
 
     var body: some View {
+        // A plain list pins its headers on a grey band that the secondary text fails contrast on; the board draws
+        // them on the canvas, so the header brings its own canvas edge to edge.
         Text(title).font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
+            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ZerosColor.canvas)
+            .listRowInsets(EdgeInsets())
     }
 }
 
