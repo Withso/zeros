@@ -295,8 +295,11 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
                 .accessibilityIdentifier("attachment")
                 .padding(6)
             Button { store.removeAttachment(attachment.id) } label: {
-                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.black)
-                    .frame(width: 20, height: 20).background(.white, in: .circle)
+                // The board's small grey badge, ringed in the composer's colour so it sits apart from the thumbnail.
+                Image("lucide-x").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Color(white: 0.333), in: .circle)
+                    .overlay { Circle().strokeBorder(Color(white: 0.15), lineWidth: 2) }
                     .frame(width: 44, height: 44, alignment: .topTrailing)
             }
             .buttonStyle(.plain)
