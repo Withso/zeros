@@ -82,7 +82,7 @@ async function runChild() {
   finally {
     unlock.fill(0);
     if (options.publishing?.target.kind === "github") options.publishing.target.token.fill(0);
-    if (options.agent?.provider === "cursor") options.agent.credential.fill(0);
+    if (options.agent && "credential" in options.agent) options.agent.credential.fill(0);
     link.close();
   }
 }

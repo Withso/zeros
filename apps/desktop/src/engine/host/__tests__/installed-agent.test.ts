@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { localCodingTool, selectedAgent } from "../installed-agent";
+import { localCodingTool, selectedAgent, singleCommandTurn } from "../installed-agent";
 import type { GenerateText } from "../text-turns";
 
 const scope = { controllerId: randomUUID(), profileId: randomUUID(), hostId: randomUUID(), grantEpoch: 2, repositoryId: "web" };
@@ -42,4 +42,28 @@ it("never executes an ambiguous or repeated model command", async () => {
     await expect(drain()).rejects.toThrow();
     expect(execute).toHaveBeenCalledTimes(value === '{"command":"pwd"}' ? 1 : 0);
   }
+});
+
+it("consumes the installed provider approval once, with one live command and no command after the reply", async () => {
+  const credential = Buffer.from("offline");
+  const runCommand = vi.fn(async () => ({ exitCode: 0, output: "ok" }));
+  const signal = new AbortController().signal;
+  let late: (() => Promise<unknown>) | undefined;
+  const run = singleCommandTurn(credential, secret => async function* (request) {
+    expect(secret).toEqual("offline");
+    expect(credential.every(b => b === 0)).toBe(true);
+    late = async () => request.runCommand!("second");
+    yield (await request.runCommand!("first")).output;
+    await expect(late()).rejects.toThrow("Command unavailable");
+  });
+  const invoke = async (allowed: boolean) => {
+    const text = [];
+    for await (const item of run({ prompt: "test", signal, ...(allowed && { runCommand }) })) text.push(item);
+    return text;
+  };
+  await expect(invoke(false)).rejects.toThrow("Agent unavailable");
+  expect(await invoke(true)).toEqual(["ok"]);
+  await expect(late!()).rejects.toThrow("Command unavailable");
+  await expect(invoke(true)).rejects.toThrow("Agent unavailable");
+  expect(runCommand).toHaveBeenCalledExactlyOnceWith("first");
 });

@@ -7,8 +7,8 @@ import type { GenerateText } from "./text-turns";
 
 type Access = { apiKey: string } | { loopbackPort: number };
 
-/** Source-only host probe. The loopback test server must never receive a real key. */
-export function devClaudeText(access: Access): GenerateText {
+/** Internal host probe. The loopback test server must never receive a real key. */
+export function devClaudeText(access: Access, executable?: string): GenerateText {
   const credentials: Record<string, string> = {};
   if ("loopbackPort" in access) {
     const port = access.loopbackPort;
@@ -52,7 +52,7 @@ export function devClaudeText(access: Access): GenerateText {
       stream = query({
         prompt,
         options: {
-          cwd,
+          cwd, ...(executable && { pathToClaudeCodeExecutable: executable }),
           env: {
             ...credentials, HOME: cwd, TMPDIR: cwd, CLAUDE_CONFIG_DIR: cwd, PATH: "/usr/bin:/bin",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_MAX_RETRIES: "0", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "256",
