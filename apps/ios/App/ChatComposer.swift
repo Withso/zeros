@@ -392,14 +392,17 @@ private struct QueueCard: View {
     @ViewBuilder private var action: some View {
         switch status {
         case .pausedAfterStop:
-            Button("Resume") { Task { await sender.resume() } }.frame(minHeight: 44).accessibilityIdentifier("resume-queue")
+            // A quiet glass button, as the Send board and control map draw the card's action.
+            Button("Resume") { Task { await sender.resume() } }
+                .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("resume-queue")
         case .notSent:
             if let failed = sender.queue.entries.first(where: { $0.state == .notSent }), Self.retryable(failed.reason) {
-                Button("Retry") { Task { await sender.retry(failed.id) } }.frame(minHeight: 44).accessibilityIdentifier("retry-send")
+                Button("Retry") { Task { await sender.retry(failed.id) } }
+                    .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("retry-send")
             }
         case .unconfirmed:
             Button("Check") { Task { await sender.check() } }
-                .frame(minHeight: 44).disabled(sender.checking).accessibilityIdentifier("check-send")
+                .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).disabled(sender.checking).accessibilityIdentifier("check-send")
         case .queued, .starting, .offline:
             EmptyView()
         }
