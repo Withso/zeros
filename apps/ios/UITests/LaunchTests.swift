@@ -597,7 +597,7 @@ final class LaunchTests: XCTestCase {
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Close"])
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed)
         // The system navigation bar's Close caps its text size and offers the large content viewer instead.
-        try auditNamingIssues(app, dynamicTypeExcept: app.navigationBars["Agent"].frame)
+        try auditNamingIssues(app, dynamicTypeExcept: app.navigationBars["Agent"].frame, decorativeGlyphs: true)
         app.buttons["agent-codex"].tap()
         XCTAssertTrue(app.buttons["model-gpt-5.5"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["model-gpt-5.5"].isSelected)
@@ -653,8 +653,11 @@ final class LaunchTests: XCTestCase {
     /// `insetSheet` is a sheet at a small height: iOS 26 floats it inset from the screen's edges by drawing it about 4%
     /// smaller (the CI shot measures its "Claude Opus 5.5" at 324 px against 337 px in the chat), so the audit reads its
     /// text as clipped and can't place the text it renders.
+    /// `decorativeGlyphs` is a screen whose agent tiles and ticks are images hidden from VoiceOver, which the contrast
+    /// guideline leaves out; the audit reports their thin strokes with no element, while every text there measures
+    /// at least 6:1 (secondary text is 160 grey on the 20 grey canvas, 7:1).
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null,
-                                              insetSheet: CGRect = .null) throws {
+                                              insetSheet: CGRect = .null, decorativeGlyphs: Bool = false) throws {
         let bar = app.navigationBars.firstMatch
         // Rows scrolled up past the top of the screen sit at negative y and still reach the audit; they are under
         // the bar too, so both areas reach up from far above the screen.
@@ -664,7 +667,13 @@ final class LaunchTests: XCTestCase {
         let faded = bar.exists ? CGRect(x: 0, y: above, width: app.frame.width, height: bar.frame.maxY + 32 - above) : .null
         let skipped = other.union(underBar)
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
-            guard let element = issue.element else { return !insetSheet.isNull && issue.auditType == .elementDetection }
+            guard let element = issue.element else {
+                switch issue.auditType {
+                case .elementDetection: return !insetSheet.isNull
+                case .contrast: return decorativeGlyphs
+                default: return false
+                }
+            }
             switch issue.auditType {
             case .dynamicType: return skipped.intersects(element.frame)
             case .contrast: return faded.intersects(element.frame)

@@ -544,6 +544,7 @@ struct AgentSheet: View {
                                     Text(agent.name).foregroundStyle(ZerosColor.secondary)
                                     Text("Not set up").font(.subheadline).foregroundStyle(ZerosColor.secondary)
                                 }
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                             .listRowBackground(ZerosColor.canvas)
                         }
