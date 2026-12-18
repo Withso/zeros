@@ -1,5 +1,6 @@
 // Source harness only. The local operator supplies the trusted build key,
 // release manifest and byte source. None come from a paired controller.
+import { setTimeout as delay } from "node:timers/promises";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID, verify, type KeyObject } from "node:crypto";
 import {
@@ -35,7 +36,7 @@ type Options = {
 const windows = process.platform === "win32";
 const unavailable = () => new Error("host-install-unavailable");
 
-function authenticate(options: Options): Release {
+function authenticate(options: Pick<Options, "environment" | "release" | "publicKey">): Release {
   const parsed = manifest.safeParse(options.release);
   if (!parsed.success) throw unavailable();
   const { environment, platform, arch, version, bytes, sha256, signature } = parsed.data;
@@ -103,11 +104,9 @@ async function fetchRelease(download: Options["download"], signal: AbortSignal, 
   }
 }
 
-/** Ensure the pinned host is available on demand. Keep the installation
- * locked through child exit and never grant the child the parent's login. */
-export async function startInstalledHost(options: Options) {
-  const release = authenticate(options);
-  const { root, signal, current, download, initialize } = options;
+type Ownership = Pick<Options, "root" | "environment" | "current" | "signal">;
+
+function lockRuntime({ root, signal, current }: Ownership, create: boolean) {
   const layout = hostProfileLayout(root);
   const live = () => {
     try { return !signal.aborted && current(); } catch { return false; }
@@ -118,6 +117,7 @@ export async function startInstalledHost(options: Options) {
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
   const fresh = !lstatSync(root, { throwIfNoEntry: false });
+  if (fresh && !create) throw unavailable();
   if (fresh && windows) {
     // Provisioning verifies ownership and the inherited access rules before
     // returning. Existing installations always need a fresh inspection.
@@ -134,7 +134,25 @@ export async function startInstalledHost(options: Options) {
     requireLive();
   };
   const lock = acquireHostProfileLock({ ...layout, lockFile: join(root, "install.lock") });
-  const name = release.environment + "-" + release.version + "-" + release.sha256 + ".cjs";
+  return { lock, owned, live };
+}
+
+const releaseName = (release: Release) => release.environment + "-" + release.version + "-" + release.sha256 + ".cjs";
+
+interface Prepared {
+  file: string;
+  releaseLock(): void;
+  live(): boolean;
+  installed: boolean;
+  version: number;
+}
+
+// Keep the final signature and ownership checks in the same turn as fork.
+async function prepareHost<T>(options: Options, consume: (ready: Prepared) => T) {
+  const release = authenticate(options);
+  const { root, download, signal } = options;
+  const { lock, owned, live } = lockRuntime(options, true);
+  const name = releaseName(release);
   const file = join(root, name);
   try {
     owned();
@@ -150,21 +168,66 @@ export async function startInstalledHost(options: Options) {
       if (data.byteLength !== release.bytes) throw unavailable();
       const bytes = Buffer.from(data);
       checkBytes(bytes, release);
-      assertHostProfilePathsSafe(layout);
+      assertHostProfilePathsSafe(hostProfileLayout(root));
       owned();
       publish(root, file, bytes);
     }
     verifyFile(root, file, release);
     owned();
-    const child = fork(file, [], {
-      execArgv: [], cwd: root, serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"],
-      env: { HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
-    });
-    return supervise(child, signal, live, lock.release, initialize);
+    return consume({ file, releaseLock: lock.release, live, installed: !entries.includes(name), version: release.version });
   } catch (error) {
     lock.release();
     throw error;
   }
+}
+
+/** Install or upgrade with no process start and no device enrollment. */
+export async function stageHostRelease(options: Omit<Options, "initialize">) {
+  return prepareHost(options, ({ releaseLock, installed, version }) => {
+    releaseLock();
+    return { version, installed };
+  });
+}
+
+/** Only trusted local build manifests identify removable bytes. Keep the
+ * profile, grants, login and repositories outside this operation. */
+export function uninstallHostReleases(options: Ownership, manifests: readonly Pick<Options, "release" | "publicKey">[]) {
+  const { root, environment } = options;
+  const releases = manifests.map(({ publicKey, release }) => authenticate({ environment, release, publicKey }));
+  const signed = new Map(releases.map(item => [releaseName(item), item]));
+  const { lock, owned } = lockRuntime(options, false);
+  try {
+    owned();
+    const files = readdirSync(root).filter(name => name !== "install.lock").map(name => {
+      const release = signed.get(name);
+      if (!release) throw unavailable();
+      const file = join(root, name);
+      verifyFile(root, file, release);
+      return { file, release };
+    });
+    // An interrupted removal must leave the highest revision in place.
+    files.sort((a, b) => a.release.version - b.release.version);
+    for (const { file, release } of files) {
+      verifyFile(root, file, release);
+      owned();
+      unlinkSync(file);
+      if (!windows) syncDirectory(root);
+    }
+    return files.length;
+  } finally { lock.release(); }
+}
+
+/** Keep the installation locked through child exit and never grant
+ * the child the parent's login. */
+export async function startInstalledHost(options: Options) {
+  const { root, signal, initialize } = options;
+  return prepareHost(options, ({ file, live, releaseLock }) => {
+    const child = fork(file, [], {
+      execArgv: [], cwd: root, serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"],
+      env: { HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
+    });
+    return supervise(child, signal, live, releaseLock, initialize);
+  });
 }
 
 async function supervise(child: ChildProcess, signal: AbortSignal, live: () => boolean,
@@ -215,4 +278,61 @@ async function supervise(child: ChildProcess, signal: AbortSignal, live: () => b
     clearTimeout(deadline);
     child.off("message", notify);
   }
+}
+
+type SupervisorOptions = Omit<Options, "initialize"> & {
+  initialize(child: ChildProcess, mode: "initial" | "resume"): void;
+};
+
+/** A crash can retry the existing installation twice. The launcher owns
+ * enrollment and must reopen the same profile and device on resume. */
+export async function superviseInstalledHost(options: SupervisorOptions) {
+  const { initialize, signal: owner, current, ...source } = options;
+  const stop = new AbortController();
+  const signal = AbortSignal.any([owner, stop.signal]);
+  const release = authenticate(options);
+  let generation = 0;
+  let withdrawn = false;
+  function authorized() {
+    if (signal.aborted || withdrawn) return false;
+    try {
+      if (current()) return true;
+    } catch { /* End this generation permanently if the owner is unavailable. */ }
+    withdrawn = true;
+    return false;
+  }
+  async function launch() {
+    const mode = generation ? "resume" : "initial";
+    const host = await startInstalledHost({
+      ...source, signal, release, current: authorized,
+      download: generation ? async () => { throw unavailable(); } : source.download,
+      initialize: child => initialize(child, mode),
+    });
+    generation++;
+    return host;
+  }
+  const first = await launch();
+  async function follow() {
+    let running = first;
+    for (;;) {
+      const code = await running.ended;
+      if (stop.signal.aborted) return "stopped";
+      if (!authorized()) return "access-ended";
+      if (code === 0) return "exited";
+      if (generation >= 3) return "restart-limit";
+      try {
+        await delay(generation * 500, undefined, { signal });
+        running = await launch();
+      } catch {
+        if (stop.signal.aborted) return "stopped";
+        return authorized() ? "restart-failed" : "access-ended";
+      }
+    }
+  }
+  const ended = follow();
+  return {
+    get generation() { return generation; },
+    ended,
+    stop: () => { stop.abort(); return ended; },
+  };
 }
