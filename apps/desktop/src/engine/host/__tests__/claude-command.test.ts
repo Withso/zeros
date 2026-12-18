@@ -1,6 +1,8 @@
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -8,7 +10,7 @@ import { devClaudeText } from "../dev-claude";
 
 const tool = "mcp__workspace__run";
 
-it.skipIf(process.env.ZEROS_TEST_CLAUDE_SDK !== "1")("the real Claude SDK exposes just the scoped workspace tool to a synthetic loopback model", async () => {
+it.skipIf(process.env.ZEROS_TEST_CLAUDE_SDK !== "1").each(["source", "installed"])("the %s Claude SDK exposes just the scoped workspace tool to a synthetic loopback model", async mode => {
   const bwrap = process.platform === "linux" ? process.env.ZEROS_TEST_BWRAP : undefined;
   const root = mkdtempSync(join(realpathSync(tmpdir()), "zt-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -44,7 +46,17 @@ it.skipIf(process.env.ZEROS_TEST_CLAUDE_SDK !== "1")("the real Claude SDK expose
   onTestFinished(() => { server.close(); server.closeAllConnections(); });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing port");
-  const generate = devClaudeText({ loopbackPort: address.port });
+  let runClaude = devClaudeText;
+  let executable: string | undefined;
+  if (mode === "installed") {
+    const kit = join(root, "kit");
+    execFileSync(process.execPath, ["scripts/build-internal-host.mjs", kit], {
+      env: { PATH: process.env.PATH, HOME: root, ZEROS_INTERNAL_CLAUDE: "1" }, stdio: "pipe",
+    });
+    runClaude = createRequire(import.meta.url)(join(kit, "claude.cjs")).devClaudeText;
+    executable = join(kit, "claude");
+  }
+  const generate = runClaude({ loopbackPort: address.port }, executable);
   const signal = AbortSignal.timeout(30_000);
   const run = bwrap && (await import("../linux-workspace-shell")).linuxWorkspaceCommand(bwrap);
   const runCommand = vi.fn(async (command: string) =>

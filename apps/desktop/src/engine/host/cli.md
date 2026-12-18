@@ -117,3 +117,15 @@ Both fetch and push require Read and Publish. Fetch tracks only `zeros/<workspac
 Only the internal build with `ZEROS_INTERNAL_CURSOR=1` includes the separate signed Cursor SDK payload. The trusted host launcher must send the key as a buffer over its inherited startup channel. Never pass it in command arguments or give it to the controller. Use a disposable home, a private temporary directory and an empty environment except for required OS paths in the host child.
 
 The host permits one SDK send per provisioned instance, with Auto, transport retries off, no external MCP servers or built-in file or shell tools, and one isolated workspace command. The device requires Run agent, Read, Edit and Terminal. The SDK limits steps and output but cannot enforce a dollar ceiling. Obtain separate operator approval for any paid turn.
+
+### Internal Claude and Codex checks
+
+Build with `ZEROS_INTERNAL_CLAUDE=1` or `ZEROS_INTERNAL_CODEX=1` to include the corresponding pinned runtime. Use a new package directory. The private parent selects the provider, repository, device and grant epoch. The credential comes from the host account and travels only over the inherited startup channel. Never send credentials in a prompt, command argument or controller frame.
+
+Each provider permits one turn and one isolated workspace command per launch, with no fallback to a different model. The device must have Read, Run agent, Edit and Terminal. Use only disposable checkouts. The Claude SDK uses Haiku with a 0.20 USD budget setting. The Codex app server uses gpt-5.4-mini with a read-only sandbox and no native shell or image tools. Its API has no enforced per-turn dollar limit. Live calls require owner approval.
+
+These Linux and macOS checks use the real packaged binaries with synthetic local responses. They use no provider login.
+
+```sh
+ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_CODEX_CLI=1 pnpm test:git installed-agent.test.ts installed-codex.test.ts claude-command.test.ts
+```
