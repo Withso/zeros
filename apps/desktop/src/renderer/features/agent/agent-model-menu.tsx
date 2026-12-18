@@ -693,7 +693,7 @@ export function AgentModelMenu({
         sideOffset={6}
         data-model-picker
         className={cn(
-          "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-0",
+          "bg-bg1 flex max-h-[var(--radix-popover-content-available-height)] flex-col overflow-y-auto px-1 pt-1 pb-0",
           MODEL_PICKER_WIDTH,
         )}
         onOpenAutoFocus={(event) => {
@@ -715,6 +715,9 @@ export function AgentModelMenu({
           onCloseFocus?.();
         }}
       >
+        {/* Two layers, as the frame draws them: the models and their options
+            sit in an inner card; Edit and the favorite keys stay outside it. */}
+        <div data-model-picker-panel className="bg-bg3 border-border2 flex min-h-0 flex-col overflow-hidden rounded-lg border">
         <Command
           shouldFilter={false}
           loop
@@ -864,12 +867,13 @@ export function AgentModelMenu({
               />
             </div>
           )}
-        <div data-model-picker-footer className="border-border2 text-fg3 flex min-h-8 items-center gap-2 border-t pr-2 pl-1 text-3xxs leading-4">
+        </div>
+        <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
           <Button type="button" variant="ghost" size="compact" className="text-fg2 gap-1.5 px-2" onClick={() => openSettings("models")}>
             <Settings aria-hidden="true" className="size-3.5" />
             Edit
           </Button>
-          {favoriteRows.length > 0 && <Kbd className="ml-auto" aria-label={`Control Command 1 to ${favoriteRows.length}: switch favorite`}>{shortcutRange}</Kbd>}
+          {favoriteRows.length > 0 && <Kbd className="ml-auto gap-0" aria-label={`Control Command 1 to ${favoriteRows.length}: switch favorite`}>{shortcutRange}</Kbd>}
         </div>
         {footer}
       </PopoverContent>
@@ -1166,7 +1170,7 @@ function ModelOptions({
             className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
             <span className="min-w-0 flex-1">Effort</span>
-            <Kbd aria-hidden="true" className="border-transparent bg-transparent">⇧⌘/</Kbd>
+            <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘/</Kbd>
             <span className="text-fg3">{effortLabel(agentId, configuration.effort)}</span>
             <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
           </DropdownMenuTrigger>
@@ -1188,7 +1192,7 @@ function ModelOptions({
             className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
             <span className="min-w-0 flex-1">Fast</span>
-            <Kbd aria-hidden="true" className="border-transparent bg-transparent">⇧⌘E</Kbd>
+            <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘E</Kbd>
             <span className="text-fg3">{speed === "ultrafast" ? "Ultrafast" : speed === "fast" ? "On" : "Off"}</span>
             <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
           </DropdownMenuTrigger>
@@ -1204,7 +1208,7 @@ function ModelOptions({
       ) : fast && (
         <label className={cn("text-fg1 flex cursor-pointer items-center gap-2 px-2 text-xs", MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}>
           <span className="min-w-0 flex-1">Fast</span>
-          <Kbd aria-hidden="true" className="border-transparent bg-transparent">⇧⌘E</Kbd>
+          <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘E</Kbd>
           <Switch
             aria-label={`Fast mode for ${model}`}
             data-model-fast-switch
