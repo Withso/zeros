@@ -6,8 +6,8 @@ import WebSocket from "ws";
 import { z } from "zod";
 import { LOCAL_COMMAND_DEVICE_HEADERS as headers } from "@zeros/protocol/local-commands";
 import { SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
-import { DirectSyncConnection, type DirectDeps, type SyncSocket } from "../electron/workspace-sync/connection";
-import { SyncEngine } from "../electron/workspace-sync/engine";
+import { DirectSyncConnection, SyncConnectError, type DirectDeps, type SyncSocket } from "../electron/workspace-sync/connection";
+import { SyncEngine, SyncChangedError } from "../electron/workspace-sync/engine";
 import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
 import {
   assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
@@ -25,6 +25,15 @@ const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, pro
 }) as unknown as SyncSocket;
 
 class MirrorError extends Error {}
+class RetryablePull extends Error {}
+const retryMs = [1_000, 3_000, 10_000];
+
+function interrupted(error: unknown) {
+  if (error instanceof RetryablePull || error instanceof SyncChangedError) return true;
+  return error instanceof SyncConnectError && error.kind === "unavailable" &&
+    /^(?:dial_(?:error|timeout|502|503|504)|close_(?:1001|1006|1012|1013)|timeout)$/.test(error.detail ?? "");
+}
+
 function requireNewFolder(folder: string) {
   const layout = hostProfileLayout(folder);
   if (lstatSync(folder, { throwIfNoEntry: false }) || canonicalHostPath(folder) !== folder ||
@@ -38,8 +47,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   const out = deps.out ?? console.log;
   const now = deps.now ?? Date.now;
   const end = async (requestId?: string) => {
-    const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {});
-    if (response.status !== 204) throw new MirrorError("Could not confirm disconnection. Run zeros disconnect --cloud again.");
+    const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {}).catch(() => null);
+    if (response?.status !== 204) throw new MirrorError("Could not confirm disconnection. Run zeros disconnect --cloud with the same CLI login.");
   };
   if (!folder) {
     await end();
@@ -77,51 +86,83 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     };
     const grant = async () => {
       signal.throwIfAborted();
+      if (now() >= account.expiresAt - 10_000) throw new MirrorError("Login needs renewal. Run connect again.");
+      if (root && !current()) throw new MirrorError("Cloud mirror folder changed.");
       const response = await account.post(path + "grant", {}, {
         [headers.deviceId]: device.deviceId, [headers.registrationId]: device.registrationId, [headers.instanceId]: device.instanceId,
+      }).catch((error: unknown) => {
+        const code = (error as { cause?: { code?: string } })?.cause?.code;
+        if (error instanceof Error && error.name === "TimeoutError" ||
+            error instanceof TypeError && code && /^(?:EAI_AGAIN|ENETUNREACH|ECONNRESET|ETIMEDOUT|EHOSTUNREACH)$/.test(code))
+          throw new RetryablePull();
+        throw error;
       });
       signal.throwIfAborted();
+      if ([502, 503, 504].includes(response.status)) throw new RetryablePull();
       if (response.status !== 200) throw new MirrorError("Cloud sync access unavailable. Check workspace status and access.");
       const value = SyncGrantReplySchema.parse(response.data);
       if (Date.parse(value.expiresAt) <= now()) throw new MirrorError("Cloud sync grant expired.");
       return value;
     };
     let engine: SyncEngine | undefined;
-    let ready = false;
-    for (;;) {
-      // Keep renewals and close notifications local to their own socket.
-      // The engine lives across pulls and must see the current connection.
+    const wait = (ms: number) => deps.wait ? deps.wait(ms) : sleep(ms, undefined, { signal });
+    const pull = async () => {
+      // One engine across pulls. A late renewal belongs only to the socket
+      // that asked for it, never to a later connection.
       let connection: DirectSyncConnection | undefined;
-      connection = await DirectSyncConnection.connect({ grant: async () => {
-        try { return await grant(); }
-        catch (error) { connection?.close(); throw error; }
-      }, renewMs: 30_000, dial: deps.dial ?? dial }, {
-        hint() {}, closed() { if (active === connection) active = undefined; },
-      });
-      active = connection;
-      signal.throwIfAborted();
-      if (!engine) {
-        requireNewFolder(folder);
-        if (process.platform === "win32") createPrivateWindowsProfile(folder);
-        else mkdirSync(folder, { mode: 0o700 });
-        root = lstatSync(folder, { bigint: true });
-        if (!current()) throw new MirrorError("Cloud mirror folder changed.");
-        engine = await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device.deviceId },
-          { signal, isCurrent: () => !!active && current() });
+      let renewalFailure: unknown;
+      try {
+        connection = await DirectSyncConnection.connect({
+          signal, renewMs: 30_000, dial: deps.dial ?? dial,
+          grant: async () => {
+            try { return await grant(); }
+            catch (error) { renewalFailure = error; connection?.close(); throw error; }
+          },
+        }, { hint() {}, closed() { if (active === connection) active = undefined; } });
+        active = connection;
+        signal.throwIfAborted();
+        if (!engine) {
+          requireNewFolder(folder);
+          if (process.platform === "win32") createPrivateWindowsProfile(folder);
+          else mkdirSync(folder, { mode: 0o700 });
+          root = lstatSync(folder, { bigint: true });
+          if (!current()) throw new MirrorError("Cloud mirror folder changed.");
+          engine = await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device.deviceId },
+            { signal, isCurrent: () => !!active && current() });
+        }
+        const result = await engine.pull(connection);
+        if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.");
+        if (result.state === "retry") throw new RetryablePull();
+        if (result.state !== "in_sync" || result.problems.length || result.skipped.length || (result.git && result.git !== "ok"))
+          throw new MirrorError("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
+      } catch (error) {
+        throw renewalFailure ?? error;
+      } finally {
+        connection?.close();
+        connection = undefined;
+        active = undefined;
       }
-      const result = await engine.pull(connection);
-      if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.");
-      connection.close();
-      active = undefined;
-      if (result.state !== "in_sync" || result.problems.length || result.skipped.length || (result.git && result.git !== "ok"))
-        throw new MirrorError("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
+    };
+    let ready = false, retries = 0;
+    for (;;) {
+      try { await pull(); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (once || !interrupted(error)) throw error;
+        const delay = retryMs[retries++];
+        if (!delay) throw new MirrorError("Cloud mirror stopped after three retries. Run connect again.");
+        if (retries === 1) out("Cloud mirror interrupted. Retrying.");
+        await wait(delay);
+        continue;
+      }
+      if (retries && ready) out("Cloud mirror resumed.");
+      retries = 0;
       if (!ready) {
         out(once ? "Cloud snapshot saved." : "Cloud mirror connected. Press Ctrl+C to stop.");
         ready = true;
       }
       if (once) break;
-      if (deps.wait) await deps.wait(30_000);
-      else await sleep(30_000, undefined, { signal });
+      await wait(30_000);
     }
     return 0;
   } catch (error) {

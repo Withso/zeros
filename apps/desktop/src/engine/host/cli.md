@@ -27,6 +27,8 @@ Connect creates a passive device tied to this CLI session and workspace. The ini
 
 Add `--once` for one snapshot. Press Ctrl+C to stop the running command, or use disconnect from another terminal with the same CLI login. A disconnected process stops at its next access check. Access also ends when the login needs renewal. Disconnection preserves the files on disk. A new invocation needs a new folder. If an interrupted process left a registration behind, run disconnect before reconnecting.
 
+During continuous sync, a temporary network interruption or a change during a download can trigger three retries after 1, 3 and 10 seconds. Each attempt needs a fresh grant for the original device. A successful pull resets the retry count. An access refusal stops the mirror. If the computer slept through login expiry or the network was down during cleanup, run `zeros disconnect --cloud` with the original workspace ID and preview when the network is back. One-time snapshots do not retry.
+
 ## Review an existing pairing
 
 Use the disposable SSH test setup in [the controller guide](../../../electron/remote-hosts/driver/README.md). Start the fixture host and approve a repository first. When the controller confirms its signed request, the owner can review it from the host terminal.
