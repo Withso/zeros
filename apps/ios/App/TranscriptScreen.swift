@@ -6,9 +6,11 @@ struct TranscriptScreen: View {
     let workspaces: WorkspaceStore
     let showStatus: () -> Void
     let select: (ChatCacheKey) -> Void
-    @State private var position = ScrollPosition(idType: String.self)
+    @State private var position: ScrollPosition
     @State private var placedTimeline = false
-    @State private var atBottom = true
+    @State private var atBottom: Bool
+    /// The group at the top of the screen as you scroll, kept outside the view's state so scrolling doesn't redraw it.
+    @State private var topGroup = TopGroup()
     /// The chat changed while you were scrolled up: the jump button says so, and your place stays where it is.
     @State private var unseen = false
     /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
@@ -25,6 +27,21 @@ struct TranscriptScreen: View {
     @State private var userScrolled = false
     /// The first read since the chat opened has finished: "Updating…" shows only while the saved copy is caught up.
     @State private var caughtUp = false
+
+    init(store: ChatStore, workspaces: WorkspaceStore, showStatus: @escaping () -> Void,
+         select: @escaping (ChatCacheKey) -> Void) {
+        self.store = store
+        self.workspaces = workspaces
+        self.showStatus = showStatus
+        self.select = select
+        // Opened again in the same launch: the saved copy holds the group you left at the top, so the chat starts
+        // there instead of at its end, and the jump to the latest shows at once.
+        let place = store.place.flatMap { place in
+            store.transcript.value?.groups.contains { $0.id == place } == true ? place : nil
+        }
+        _position = State(initialValue: place.map { ScrollPosition(id: $0, anchor: .top) } ?? ScrollPosition(idType: String.self))
+        _atBottom = State(initialValue: place == nil)
+    }
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
     private var agentOptions: CloudAgentOptions? {
@@ -315,6 +332,11 @@ struct TranscriptScreen: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
+        // The place you leave is the first group still on screen: the position itself names no view once you scroll.
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
+            let shown = Set(visible)
+            topGroup.id = page.groups.first { shown.contains($0.id) }?.id
+        }
         .onScrollGeometryChange(for: Bool?.self) { geometry in
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
             return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
@@ -341,7 +363,7 @@ struct TranscriptScreen: View {
             if let place = leftPlace(in: latest) { settle(at: place) } else { settleAtEnd() }
         }
         // Leaving keeps your place for the next time this chat opens; left at its end, it opens at the newest.
-        .onDisappear { store.place = atBottom ? nil : position.viewID(type: String.self) }
+        .onDisappear { store.place = atBottom ? nil : topGroup.id ?? position.viewID(type: String.self) }
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { userScrolled = true }
         }
@@ -349,8 +371,9 @@ struct TranscriptScreen: View {
             TimelineEnd(near: geometry.visibleRect.maxY >= geometry.contentSize.height - 16,
                         height: geometry.containerSize.height)
         } action: { old, new in
-            // When the composer grows (photos, the keyboard) the chat that was at its end stays at its end.
-            if new.height < old.height, old.near, !new.near, !refreshing {
+            // When the composer grows (photos, the keyboard) the chat that was at its end stays at its end. A chat
+            // opened again where you left it starts away from its end, even while its first layout begins there.
+            if new.height < old.height, old.near, atBottom, !new.near, !refreshing {
                 position.scrollTo(edge: .bottom)
             } else {
                 atBottom = new.near
@@ -1549,4 +1572,9 @@ private struct ChatNotice: View {
             Image(image).foregroundStyle(tone).accessibilityHidden(true)
         }
     }
+}
+
+/// Where the chat is scrolled to, read when you leave it. A class, so updating it as you scroll redraws nothing.
+@MainActor private final class TopGroup {
+    var id: String?
 }

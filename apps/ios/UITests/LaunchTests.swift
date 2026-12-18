@@ -717,7 +717,7 @@ final class LaunchTests: XCTestCase {
         let passes: [XCUIAccessibilityAuditType] = [.all.subtracting(.dynamicType), .dynamicType]
         // On a slow runner a push, a reflow or the Dynamic Type pass's own resizing can still be settling, which fails
         // whatever it touches: once "High" in white on the black Agent sheet failed Contrast. A real issue is still
-        // there two seconds later, so only a finding seen in both rounds fails the test.
+        // there once the screen holds still again, so only a finding seen in both rounds fails the test.
         var first: Set<String> = []
         for types in passes {
             try app.performAccessibilityAudit(for: types) { issue in
@@ -727,7 +727,23 @@ final class LaunchTests: XCTestCase {
         }
         guard !first.isEmpty else { return }
         RunLoop.current.run(until: Date().addingTimeInterval(2))
+        waitUntilScreenIsStill(app)
         for types in passes { try audit(app, types, seen: first, systemOwned: systemOwned) }
+    }
+
+    /// Waits until two screenshots half a second apart are the same, up to 10 s. The Dynamic Type pass steps the
+    /// text through its sizes, and a slow runner can still be drawing the screen at another size seconds after it
+    /// ends: run 50371412642 recorded the second round's contrast pass on a chat still at a larger size. A blinking
+    /// caret never holds still, so a screen with one waits the full 10 s.
+    @MainActor private func waitUntilScreenIsStill(_ app: XCUIApplication) {
+        var last = app.screenshot().pngRepresentation
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let now = app.screenshot().pngRepresentation
+            if now == last { return }
+            last = now
+        }
     }
 
     /// One audit pass that fails the test on each issue the system doesn't own and the first round saw too, naming
