@@ -14,14 +14,16 @@ const consent = z.strictObject({ consentId: z.uuid() });
 function boundary(host: boolean) {
   const app = new Hono();
   app.onError((_error, c) => c.json({ ok: false }, 403));
-  app.use("*", async (c, next) => {
+  const paths = host ? ["turn"] : ["approve", "current", "renew", "revoke"];
+  for (const action of paths) app.use("/v1/remote-agent/" + action, async (c, next) => {
     c.header("Cache-Control", "no-store");
     if ((!host && !c.get("user")) || c.req.header("content-type")?.split(";")[0]?.trim() !== "application/json")
       return c.json({ ok: false }, 403);
     await next();
   });
-  app.use("*", host ? rateLimit("remote-text-host", 60, 60_000, admissionAddress)
-    : rateLimit("remote-text-owner", 30, 60_000));
+  const limit = host ? rateLimit("remote-text-host", 60, 60_000, admissionAddress)
+    : rateLimit("remote-text-owner", 30, 60_000);
+  for (const action of paths) app.use("/v1/remote-agent/" + action, limit);
   return app;
 }
 
@@ -29,9 +31,8 @@ function read(c: Context, max = 8192) {
   return boundedJson(c.req.raw, max, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(10_000)]));
 }
 
-/** Source proof only. The owner API belongs behind Zeros authentication.
- * The host receives only the signed-turn endpoint, never a user session. */
-export function createRemoteAgentRoutes(deps: Dependencies) {
+/** The authenticated owner forwards signed turns. The agent never receives a user session. */
+export function createRemoteAgentRoutes(deps: Dependencies, requireOwnerSession = false) {
   const owner = boundary(false);
   for (const action of ["approve", "current", "renew"] as const) {
     owner.post("/v1/remote-agent/" + action, async c => {
@@ -54,7 +55,9 @@ export function createRemoteAgentRoutes(deps: Dependencies) {
   host.post("/v1/remote-agent/turn", async c => {
     const input = await read(c, 640 * 1024);
     const { grantId } = lease.strip().parse(input);
-    const grant = await restoreRemoteAgentLogin(deps, grantId);
+    const actor = c.get("user");
+    if (requireOwnerSession && !actor) return c.json({ ok: false }, 403);
+    const grant = await restoreRemoteAgentLogin(deps, grantId, requireOwnerSession ? actor : undefined);
     const result = await grant?.execute(input, c.req.raw.signal);
     return result?.ok ? c.json(result) : c.json({ ok: false }, 403);
   });

@@ -47,6 +47,7 @@ async function json(response: Response): Promise<unknown> {
 export type VerifiedCliAccount = {
   accountId: string;
   base: string;
+  agentRequest?(action: "approve" | "turn" | "revoke", input: unknown, signal?: AbortSignal): Promise<unknown>;
   editor(workspaceId: string, connect: boolean, signal?: AbortSignal): Promise<unknown>;
   mirrorRecord(key: string): { exists(): boolean; read(): unknown; write(record: unknown): void; release(): void };
   expiresAt: number;
@@ -69,10 +70,13 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   const now = deps.now ?? Date.now;
   const wait = deps.wait ?? sleep;
   const secret = deps.secret ?? hiddenLine;
-  const request = (url: string, init: RequestInit) => send(url, {
-    ...init, redirect: "error", credentials: "omit", cache: "no-store",
-    signal: init.signal ?? AbortSignal.timeout(15_000),
-  });
+  const request = (url: string, init: RequestInit) => {
+    const options: RequestInit & { cache: "no-store" } = {
+      ...init, redirect: "error", credentials: "omit", cache: "no-store",
+      signal: init.signal ?? AbortSignal.timeout(15_000),
+    };
+    return send(url, options);
+  };
   const client = deps.client ?? new WorkOSDesktopClient({
     config: { clientId, issuer: workos + "/" + PREVIEW_WEB_CLIENT_ID, audience,
       jwksUrl: "https://api.workos.com/sso/jwks/" + PREVIEW_WEB_CLIENT_ID },
@@ -177,6 +181,17 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
           accountId: id,
           expiresAt,
           base,
+          async agentRequest(action, input, signal) {
+            if (!["approve", "turn", "revoke"].includes(action) || now() >= expiresAt - 10_000) throw new Error("Unavailable");
+            const timeout = AbortSignal.timeout(action === "turn" ? 85_000 : 15_000);
+            const reply = await request(base + "/v1/remote-agent/" + action, {
+              method: "POST", body: JSON.stringify(input),
+              headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
+              signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+            });
+            if (!reply.ok || reply.redirected) { await reply.body?.cancel(); throw new Error("Unavailable"); }
+            return json(reply);
+          },
           async editor(workspaceId, connect, signal) {
             if (!z.uuid().safeParse(workspaceId).success || now() >= expiresAt - 10_000) throw new Error("Unavailable");
             const path = "/v1/cloud-v2/workspaces/" + workspaceId;

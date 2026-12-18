@@ -73,9 +73,10 @@ export function approveRemoteAgentLogin(deps: Dependencies, owner: Owner, input:
 }
 
 /** Internal only. The restored handle still requires a fresh host signature for every turn. */
-export async function restoreRemoteAgentLogin(deps: Dependencies, grantId: string) {
+export async function restoreRemoteAgentLogin(deps: Dependencies, grantId: string, actor?: Owner) {
   const record = await load(deps, { grantId });
-  if (!record) return null;
+  if (!record || (actor && !sameSession(actor, record))) return null;
+  if (actor) return openLogin(deps, actor, record.approval, record);
   return openLogin(deps, {
     id: record.payer.userId, accountRevision: Number(record.payer.accountRevision),
     identity: { provider: "workos", subject: record.subject },
