@@ -109,7 +109,7 @@ type Ownership = Pick<Options, "root" | "environment" | "current" | "signal">;
 
 type RuntimeIdentity = { dev: bigint; ino: bigint };
 
-function lockRuntime({ root, signal, current }: Ownership, create: boolean, expected?: RuntimeIdentity) {
+function lockRuntime({ root, signal, current }: Ownership, create: boolean, expected?: RuntimeIdentity, exclusive = false) {
   const layout = hostProfileLayout(root);
   const live = () => {
     try { return !signal.aborted && current(); } catch { return false; }
@@ -120,7 +120,7 @@ function lockRuntime({ root, signal, current }: Ownership, create: boolean, expe
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
   const fresh = !lstatSync(root, { throwIfNoEntry: false });
-  if (fresh && !create) throw unavailable();
+  if ((fresh && !create) || (exclusive && !fresh)) throw unavailable();
   if (fresh && windows) {
     // Provisioning verifies ownership and the inherited access rules before
     // returning. Existing installations always need a fresh inspection.
@@ -385,4 +385,9 @@ export async function superviseInstalledHost(options: SupervisorOptions) {
     ended,
     stop: () => { stop.abort(); return ended; },
   };
+}
+
+/** The standalone installer uses the same protected root and lock as staging. */
+export function lockHostInstallation(root: string, create: boolean) {
+  return lockRuntime({ root, environment: "dev", current: () => true, signal: new AbortController().signal }, create, undefined, create);
 }
