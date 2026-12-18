@@ -85,47 +85,68 @@ function snapshot(files: FileService, directory: string, check: () => void) {
     reads.set(path, pending);
     return pending;
   }
-  return {
-    dependencies, read,
-    sources: Object.create(null) as Record<string, string>,
-    async readText(path: string) {
-      if (!/\.(css|html)$/i.test(path)) return null;
-      return (await once(path, MAX_DESIGN_TEXT_BYTES))?.toString("utf8") ?? null;
-    },
-    async readAsset(path: string) {
-      const extension = extname(path).toLowerCase();
-      if (!Object.hasOwn(DESIGN_ASSET_MIME_TYPES, extension) && !Object.hasOwn(DESIGN_FONT_MIME_TYPES, extension)) return null;
-      return once(path, MAX_ASSET_BYTES);
-    },
-  };
+  function cell() {
+    const used = new PreviewDependencies();
+    const paths = new Set<string>();
+    async function input(path: string, limit: number) {
+      const bytes = await once(path, limit);
+      if (!paths.has(path)) {
+        paths.add(path);
+        used.record(path, limit, bytes);
+      }
+      return bytes;
+    }
+    return {
+      used,
+      sources: Object.create(null) as Record<string, string>,
+      async readText(path: string) {
+        if (!/\.(css|html)$/i.test(path)) return null;
+        return (await input(path, MAX_DESIGN_TEXT_BYTES))?.toString("utf8") ?? null;
+      },
+      async readAsset(path: string) {
+        const extension = extname(path).toLowerCase();
+        if (!Object.hasOwn(DESIGN_ASSET_MIME_TYPES, extension) && !Object.hasOwn(DESIGN_FONT_MIME_TYPES, extension)) return null;
+        return input(path, MAX_ASSET_BYTES);
+      },
+    };
+  }
+  return { dependencies, read, once, cell, release: () => reads.clear() };
 }
+
+type CellInputs = { version: string; design: PreviewDependencies; repository: PreviewDependencies };
 
 function prepareFrames(files: FileService, canvas: string, target: {
   workspaceId: string; repository: string;
   directory: string; directoryId: string; revision: string; maxDimension?: number;
-}, check: () => void) {
+}, check: () => void, cells: Map<string, CellInputs>) {
   const { workspaceId, repository, directory, directoryId, revision, maxDimension } = target;
   const { components, pages } = previewScene(canvas);
   const frames = new Map(pages.flatMap(page => page.frames).map(frame => [frame.id, frame]));
   const registry = designComponentRegistry({ frame_info: components }).files;
   const inputs = snapshot(files, directory, check);
   const repo = snapshot(files, "", check);
+  const cellKey = (id: string) => digest(JSON.stringify([workspaceId, repository, directory, directoryId, revision, maxDimension, id]));
+  const unchanged = async (id: string, known: string) => {
+    const cell = cells.get(cellKey(id));
+    return cell?.version === known && await cell.design.matches(inputs.once) && await cell.repository.matches(repo.once);
+  };
   const prepare = async (frameId: string) => {
     check();
     const file = registeredFrameSource(canvas, frameId);
     const frame = frames.get(frameId)!;
     const viewport = { width: Math.round(frame.width), height: Math.round(frame.height) };
     if (viewport.width * viewport.height > 16_777_216) throw new Error("Frame too large.");
-    const source = await inputs.readText(file);
+    const design = inputs.cell(), stylesheets = repo.cell();
+    const source = await design.readText(file);
     if (source === null) throw new Error("Frame missing.");
     const styles = previewStyles(canvas, frameId);
     const { createSnapshotRuntime } = await import("@zeros/design-runtime/snapshot-runtime");
     const runtime = createSnapshotRuntime({
-      ...inputs, registry,
+      ...design, registry,
       async frameStyleSources(_root, _canvas, _file, options) {
         const sheets = [];
         let bytes = 0;
-        const read = (path: string) => designStyleSourcePathError(path) ? Promise.resolve(null) : repo.readText(path);
+        const read = (path: string) => designStyleSourcePathError(path) ? Promise.resolve(null) : stylesheets.readText(path);
         for (const { id, kind, path } of styles) {
           // Never invoke a repository build command or load a checkout plugin.
           if (kind !== "css" && kind !== "tailwind") continue;
@@ -148,19 +169,33 @@ function prepareFrames(files: FileService, canvas: string, target: {
     check();
     if (!surfaceCost || surfaceCost.imageBytes > 64 * 1024 * 1024 || surfaceCost.nodes > 50_000) throw new Error("Frame exceeds preview budget.");
     const version = digest(JSON.stringify([workspaceId, repository, directory, directoryId, revision, frameId, viewport, ...(maxDimension ? [maxDimension] : [])]) + sanitized);
+    // Keep only dependency hashes. The next viewport can group a cell with
+    // different neighbours, so the complete sheet key alone cannot verify it.
+    if (maxDimension && maxDimension <= 64 && design.used.metadataBytes + stylesheets.used.metadataBytes <= 2048) {
+      const key = cellKey(frameId);
+      cells.delete(key);
+      if (cells.size >= 1024) cells.delete(cells.keys().next().value!);
+      cells.set(key, { version, design: design.used, repository: stylesheets.used });
+    }
     return { viewport, sanitized, surfaceCost, version };
   };
-  return { prepare, inputs, repo };
+  return { prepare, inputs, repo, unchanged };
 }
 
-async function renderSheet(host: PreviewHost, prepare: ReturnType<typeof prepareFrames>["prepare"],
+async function renderSheet(host: PreviewHost, frames: ReturnType<typeof prepareFrames>,
   target: DesignSheetTarget, check: () => void, signal: AbortSignal, acquireCapture: () => Promise<void>): Promise<DesignPreviewSheet> {
   if (!host.captureSheet) throw new Error("Sheet capture unavailable.");
   const items = new Map<string, SheetItem>();
   const tiles: DesignPreviewSheet["tiles"] = [];
   let nodes = 0, images = 0, bytes = 0, area = 0, processed = 0;
   for (const { frameId, knownRevision } of target.items) {
-    const frame = await prepare(frameId).catch(() => { check(); return null; });
+    if (knownRevision && await frames.unchanged(frameId, knownRevision).catch(() => { check(); return false; })) {
+      check();
+      tiles.push({ frameId, revision: knownRevision });
+      processed++;
+      continue;
+    }
+    const frame = await frames.prepare(frameId).catch(() => { check(); return null; });
     if (!frame) {
       // A missing or unsafe frame must not suppress its neighbours.
       processed++;
@@ -184,6 +219,8 @@ async function renderSheet(host: PreviewHost, prepare: ReturnType<typeof prepare
     processed++;
   }
   if (!items.size) return { tiles, processed };
+  frames.inputs.release();
+  frames.repo.release();
   await acquireCapture();
   // A photographic sheet can exceed the wire budget. Keep the original
   // raster scale and let the caller resume at the first unserved frame.
@@ -212,6 +249,13 @@ type CachedPreview = {
   repository: PreviewDependencies;
 } & ({ revision: string } | { tiles: DesignPreviewSheet["tiles"] });
 
+// Check on demand only. Worker RSS excludes the Chromium child processes,
+// so also reserve headroom for browsers and agents on the same VM.
+export function designPreviewUnderPressure(rss = process.memoryUsage.rss(), available = process.availableMemory?.()) {
+  const MiB = 1024 * 1024;
+  return rss >= 768 * MiB || (available !== undefined && available < 1024 * MiB);
+}
+
 /** Across all sockets, one small sheet may prepare while Chromium paints
  * the preceding one. Larger requests keep exclusive access to both stages. */
 export class DesignPreviews {
@@ -221,7 +265,10 @@ export class DesignPreviews {
   private readonly stop = new AbortController();
   private readonly pictures = new DesignPictureCache<CachedPreview>(8 * 1024 * 1024, 64);
 
-  constructor(private readonly host: PreviewHost) {}
+  private readonly cells = new Map<string, CellInputs>();
+
+  constructor(private readonly host: PreviewHost,
+    private readonly underPressure = designPreviewUnderPressure) {}
 
   async run(files: FileService, request: DesignPreviewRequest, live: () => boolean, signal: AbortSignal):
     Promise<DesignPreviewCatalog | DesignPreviewSheet | DesignPreviewImage | { revision: string; unchanged: true }> {
@@ -232,7 +279,7 @@ export class DesignPreviews {
     const previous = this.preparation;
     let finishPreparation!: () => void;
     this.preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
-    const small = request.op === "design.preview.sheet" && request.params.maxDimension <= 64;
+    let small = request.op === "design.preview.sheet" && request.params.maxDimension <= 64;
     let finishCapture: (() => void) | undefined;
     const acquireCapture = async () => {
       if (!small) return;
@@ -243,6 +290,7 @@ export class DesignPreviews {
     };
     try {
       await previous;
+      if (small && this.underPressure()) small = false;
       if (!small) await this.capture;
       check();
       if (request.op === "design.preview.catalog") {
@@ -257,8 +305,11 @@ export class DesignPreviews {
       const ids = request.op === "design.preview.sheet" ? request.params.items.map(item => item.frameId).sort() : request.params.frameId;
       const key = JSON.stringify([workspaceId, repository, directory, directoryId, revision, ids, maxDimension]);
       const cached = this.pictures.get(key);
-      if (cached && await cached.design.matches(snapshot(files, directory, check).read) &&
-          await cached.repository.matches(snapshot(files, "", check).read)) {
+      // A changed file can exceed the read budget. Fall through to per-cell
+      // validation so an unsafe dependency cannot blank a whole sheet.
+      const matches = (dependencies: PreviewDependencies, root: string) =>
+        dependencies.matches(snapshot(files, root, check).read).catch(() => { check(); return false; });
+      if (cached && await matches(cached.design, directory) && await matches(cached.repository, "")) {
         check();
         if ("tiles" in cached && request.op === "design.preview.sheet") {
           // Priority changes can reorder a batch. Tile coordinates and revisions follow the frame ID.
@@ -271,9 +322,10 @@ export class DesignPreviews {
           return request.params.knownRevision === cached.revision ? { revision: cached.revision, unchanged: true as const }
             : { revision: cached.revision, png: cached.png };
       }
-      const { prepare, inputs, repo } = prepareFrames(files, identity.canvas, request.params, check);
+      const frames = prepareFrames(files, identity.canvas, request.params, check, this.cells);
+      const { prepare, inputs, repo } = frames;
       if (request.op === "design.preview.sheet") {
-        const result = await renderSheet(this.host, prepare, request.params, check, deadline, acquireCapture);
+        const result = await renderSheet(this.host, frames, request.params, check, deadline, acquireCapture);
         if (result.sheet && result.tiles.length === request.params.items.length && result.tiles.every(tile => tile.crop))
           this.pictures.put(key, { tiles: result.tiles, png: result.sheet, design: inputs.dependencies, repository: repo.dependencies },
             inputs.dependencies.metadataBytes + repo.dependencies.metadataBytes + 2 * JSON.stringify(result.tiles).length);
@@ -300,6 +352,7 @@ export class DesignPreviews {
     await this.preparation;
     await this.capture;
     this.pictures.clear();
+    this.cells.clear();
     await this.host.dispose();
   }
 }

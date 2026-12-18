@@ -16,7 +16,7 @@ import { designPrivateStorageDirectory } from "./metadata-storage";
 // The pixels are disposable: anything unreadable is simply missing.
 
 /** Bump whenever composing a thumbnail changes its pixels for the same frame. */
-export const DESIGN_THUMBNAIL_COMPOSER = "thumbnails-1";
+export const DESIGN_THUMBNAIL_COMPOSER = "thumbnails-2";
 export const designThumbnailPipeline = (renderer: string) => `${DESIGN_THUMBNAIL_COMPOSER}:${renderer}`;
 
 const WORKSPACE_BYTES = 256 * 1024 * 1024;

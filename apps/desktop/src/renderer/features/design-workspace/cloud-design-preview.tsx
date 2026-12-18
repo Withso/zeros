@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Maximize, PenTool, RefreshCw, Scan } from "lucide-react";
 import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
 import { CloudDesignCanvas } from "./cloud-design-canvas";
@@ -9,7 +9,7 @@ import { useGitRefreshKey } from "../../shell/use-git-refresh-key";
 import { WorkbenchTabToolbar, useWorkbenchTabActive } from "../../shell/workbench/tab-status";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { IconButton, PanelHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tooltip } from "../../shared/ui/primitives";
-import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
+import { DesignOpeningFrame } from "./design-opening-frame";
 
 type Directory = DesignPreviewCatalog["directories"][number];
 type Frame = Directory["pages"][number]["frames"][number];
@@ -29,10 +29,16 @@ function Picker({ label, value, items, onChange }: {
   );
 }
 
+function subscribeVisibility(listener: () => void) {
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+}
+
+const documentVisible = () => document.visibilityState !== "hidden";
+
 // The deck mounts a single reader for the exact active owner and VM lifetime.
 // A key change excludes old pixels synchronously. Refresh keeps confirmed data.
-function usePreviewRead<T>(key: string | null, refresh: number, read: (signal: AbortSignal, known?: T) => Promise<T>) {
-  const active = useWorkbenchTabActive();
+function usePreviewRead<T>(active: boolean, key: string | null, refresh: number, read: (signal: AbortSignal, known?: T) => Promise<T>) {
   const confirmed = useRef<{ key: string; value: T }>();
   const [state, setState] = useState<{ key: string; refresh: number; value?: T; error?: boolean }>();
   useEffect(() => {
@@ -59,11 +65,12 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
   const [selection, select] = useState<{ directory?: string; page?: string; frame?: string }>({});
   const [actualSize, setActualSize] = useState(false);
   const [retry, setRetry] = useState(0);
-  const active = useWorkbenchTabActive();
+  const visible = useSyncExternalStore(subscribeVisibility, documentVisible);
+  const active = useWorkbenchTabActive() && visible;
   const generation = useGitRefreshKey(folder, folder, active);
   const refresh = generation + retry;
   const load = useCallback((signal: AbortSignal) => directDesignCatalog(folder, repository, signal), [folder, repository]);
-  const catalog = usePreviewRead<DesignPreviewCatalog>(repository, refresh, load);
+  const catalog = usePreviewRead<DesignPreviewCatalog>(active, repository, refresh, load);
   const directories = catalog.value?.directories ?? [];
   const directory = directories.find(item => item.directory === selection.directory) ?? directories[0];
   const page = directory?.pages.find(item => item.id === selection.page) ?? directory?.pages[0];
@@ -80,7 +87,7 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
     if (!signal.aborted) pictures.put(imageKey!, image);
     return image;
   }, [folder, repository, name, directoryId, revision, frameId, imageKey, pictures]);
-  const image = usePreviewRead<DesignPreviewImage>(imageKey, refresh, render);
+  const image = usePreviewRead<DesignPreviewImage>(active, imageKey, refresh, render);
   const busy = catalog.busy || image.busy;
   const error = catalog.error ? "Couldn’t read Design from this VM." : image.error ? "Couldn’t render this frame. Check the VM’s Chromium installation and frame size." : null;
   const navigation = (
@@ -94,7 +101,7 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
     </>
   );
   if (canvas && page && directory) return (
-    <CloudDesignCanvas key={JSON.stringify([folder, repository, name, directoryId, revision, page.id])}
+    <CloudDesignCanvas active={active} key={JSON.stringify([folder, repository, name, directoryId, revision, page.id])}
       folder={folder} repository={repository} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
       confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
   );
@@ -116,11 +123,11 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
           </div>
         </PanelHeader>
       </WorkbenchTabToolbar>
-      <section className="bg-bg1 flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={busy} aria-label="Read-only Design preview">
+      <section className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={busy} aria-label="Read-only Design preview">
         {error && <div role="alert" className="text-fg2 px-3 py-2 text-xs">{error}</div>}
         {image.value && frame ? <PreviewPixels key={imageKey} frame={frame} image={image.value} actualSize={actualSize} />
-          : busy ? <div className="flex flex-1 items-center justify-center p-6"><SkeletonLine className="h-full w-full" /></div>
-          : !error ? <EmptyState icon={PenTool}>{directory ? "This page has no HTML frames." : "No current Design folders found in this repository."}</EmptyState> : null}
+          : busy && active ? <DesignOpeningFrame />
+          : active && !error ? <EmptyState icon={PenTool}>{directory ? "This page has no HTML frames." : "No current Design folders found in this repository."}</EmptyState> : null}
       </section>
     </>
   );

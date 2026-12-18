@@ -220,3 +220,32 @@ it("slides a fully painted dense overview during pan and redraws at rest", async
     vi.useRealTimers();
   }
 });
+
+it("shows one cold frame while geometry is unknown and never covers a confirmed preview on refresh", async () => {
+  let ready!: (value: typeof scene) => void;
+  vm.catalog.mockImplementationOnce(() => new Promise(resolve => { ready = resolve; }));
+  await render();
+  expect(container.querySelectorAll("[data-design-opening-frame]")).toHaveLength(1);
+  expect(container.querySelector("section")?.getAttribute("aria-busy")).toBe("true");
+  await act(async () => ready(scene));
+  expect(container.querySelector("[data-design-opening-frame]")).toBeNull();
+  vm.catalog.mockImplementationOnce(() => new Promise(() => {}));
+  vm.generation++;
+  await render();
+  expect(container.querySelector("[data-design-opening-frame]")).toBeNull();
+});
+
+it("aborts cold work on document hide and only resumes when the window is visible", async () => {
+  let visibility: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  vm.catalog.mockImplementation(() => new Promise(() => {}));
+  await render();
+  const signal = vm.catalog.mock.calls[0]![2] as AbortSignal;
+  visibility = "hidden";
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(signal.aborted).toBe(true);
+  expect(container.querySelector("[data-design-opening-frame]")).toBeNull();
+  visibility = "visible";
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(vm.catalog).toHaveBeenCalledTimes(2);
+});

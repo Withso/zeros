@@ -392,3 +392,23 @@ eight warm frames before grouping changed all 42 groups on the original
 positions independently of request completion. A fast second reopen alone
 can miss the expensive first one. Verify an edited frame survives another
 hide and reopen without restoring obsolete pixels.
+
+## Dense overview verification
+
+Repeat the 1,000-frame Local workload in reverse build order. Count positions
+every two seconds through the last increase and record missing frame IDs,
+their actual demand ranks, capture results and decode leases. A completed
+60-second sample in one trial can miss persistent gaps in the next.
+
+For Cloud, separate time to first cached pixel, all visible positions and
+completion of source verification. Reload the renderer as well as hiding it.
+Change one source, recheck the whole page and reload again. Count frames
+prepared and captured separately. Measure worker RSS in a dedicated process
+because a bundled test server can trigger the worker's memory guard on its own.
+
+If all requested leases are decoded but positions stay dark, sample the
+encoded images alongside the displayed cells. A whole-sheet uniformity
+test missed a contiguous run of blank crops mixed with valid neighbours.
+For a retry, measure both the number of sheet reads and how many individual
+cells changed, and verify that valid neighbours and intentional transparency
+survive. Test reduced-memory scheduling separately from ordinary cold speed.

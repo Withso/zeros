@@ -1,4 +1,4 @@
-import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
+import type { SceneSheetCache } from "./design-scene-cache";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { DESIGN_LIMITS, designSheetLimit, type DesignPreviewImage, type DesignSheetTarget, type DesignPreviewSheet } from "@zeros/protocol/cloud-design";
 import { designImageDecodedBytes } from "./state/design-image-residency";
@@ -10,16 +10,9 @@ export type ScenePictureReader = (target: SceneTarget, signal: AbortSignal, revi
 export type SceneSheetReader = (items: DesignSheetTarget["items"], edge: DesignSheetTarget["maxDimension"],
   signal: AbortSignal) => Promise<DesignPreviewSheet>;
 
+type ViewDemand = { opening: boolean; nearby: SceneTarget[] };
 type Job = SceneTarget & { shrink?: boolean };
 type Batch = { targets: Job[]; restore?: DesignPreviewSheet };
-type EncodedSheet = { png: string; tiles: DesignPreviewSheet["tiles"] };
-
-/** Only compressed, complete sheets survive hiding. The mounted canvas key
- * includes the owner, boot, checkout, directory, page and canvas revision. */
-export class SceneSheetCache extends DesignPictureCache<EncodedSheet> {
-  constructor() { super(4 * 1024 * 1024, 64); }
-}
-
 function sheetKey(targets: readonly Job[]) {
   return JSON.stringify([targets[0]!.edge, targets.map(item => item.file)]);
 }
@@ -65,7 +58,9 @@ export class DesignScenePictures {
   private readonly flights = new Map<Batch, { controller: AbortController; generation: number }>();
   private overlap: "cold" | "ready" | "slow" = "cold";
   private queue: Batch[] = [];
-  private cold = true;
+  private nearby?: SceneTarget[];
+  private background?: AbortController;
+  private deferred?: object;
   private generation = 0;
   private readonly failed = new Set<string>();
   private disposed = false;
@@ -76,14 +71,29 @@ export class DesignScenePictures {
 
   get(file: string) { return this.pictures.get(file)?.bitmap; }
   error(file: string) { return this.failed.has(file); }
-  get busy() { return this.flights.size > 0 || this.queue.length > 0; }
+  get busy() { return !!this.deferred || this.flights.size > 0 || this.queue.length > 0; }
 
-  demand(items: readonly SceneTarget[], generation: number) {
+  demand(items: readonly SceneTarget[], generation: number, view?: ViewDemand) {
     if (this.disposed) return;
-    if (generation !== this.generation) {
+    this.background?.abort();
+    this.nearby = view?.nearby;
+    this.deferred = undefined;
+    // Read the overview concurrently with opening detail. An early Fit All
+    // must see its revision hints before dispatching the first cold batch.
+    if (this.encoded?.loading && items.some(item => item.edge <= 64)) {
+      this.pause();
+      const token = this.deferred = {};
+      void this.encoded.ready?.then(() => {
+        if (this.deferred !== token) return;
+        this.demand(items, generation, view);
+        this.changed();
+      });
+      return;
+    }
+    const sameGeneration = generation === this.generation;
+    if (!sameGeneration) {
       this.overlap = "cold";
       this.failed.clear();
-      this.encoded?.clear();
     }
     this.generation = generation;
     const missing = new Set<string>();
@@ -105,27 +115,35 @@ export class DesignScenePictures {
         missing.add(item.file);
       }
     }
-    this.queue = batches(items, missing, !!this.readSheet);
-    const warm: Batch[] = [];
-    if (this.cold && this.encoded) {
-      for (const { targets } of this.queue) {
-        const entry = this.encoded.get(sheetKey(targets));
-        if (entry) warm.push({ targets, restore: { sheet: entry.png, tiles: entry.tiles } });
-      }
+    const next = batches(items, missing, !!this.readSheet);
+    // One useful picture can paint before the rest of the initial neighbourhood.
+    // Never split stable overview groups or a return to the same camera.
+    const first = next[0];
+    if (view?.opening && first && first.targets.length > 1 && first.targets[0]!.edge >= 128 &&
+        first.targets.length <= 6 && !this.encoded?.revision(first.targets[0]!)) {
+      next.unshift({ targets: first.targets.splice(0, 1) });
     }
-    this.cold = false;
+    const warm = this.encoded?.restore(items.filter(item =>
+      missing.has(item.file) && !this.pictures.has(item.file)).map(item => {
+      if (item.edge <= 32 || this.encoded!.revision(item)) return item;
+      return { file: item.file, edge: 32 };
+    })) ?? [];
+    this.queue = next;
     this.queue.unshift(...shrink.map(item => ({ targets: [item] })), ...warm);
     for (const [active, current] of this.flights) {
-      const index = this.queue.findIndex(batch => !batch.restore &&
+      const index = this.queue.findIndex(batch => !!batch.restore === !!active.restore &&
         batch.targets[0]?.shrink === active.targets[0]?.shrink &&
         sheetKey(batch.targets) === sheetKey(active.targets));
-      if (current.generation === generation && !current.controller.signal.aborted && index >= 0) this.queue.splice(index, 1);
-      else current.controller.abort();
+      if (current.generation !== generation || current.controller.signal.aborted || index < 0) current.controller.abort();
+      else this.queue.splice(index, 1);
     }
     this.pump();
   }
 
   pause() {
+    this.nearby = undefined;
+    this.background?.abort();
+    this.deferred = undefined;
     this.queue = [];
     for (const flight of this.flights.values()) flight.controller.abort();
   }
@@ -181,19 +199,31 @@ export class DesignScenePictures {
       this.store(first, undefined, bitmap, signal);
       return;
     }
-    if (!this.readSheet || targets.length === 1 || edge === 1280 || edge === 2048) {
+    if (!this.readSheet || (!restore && targets.length === 1) || edge === 1280 || edge === 2048) {
       const result = await this.read(first, signal, this.known(first)?.revision);
       if (signal.aborted) return;
       if ("unchanged" in result) this.confirm(first, result.revision);
-      else this.store(first, result.revision, await this.decodeImage(result.png), signal);
+      else {
+        const bitmap = await this.decodeImage(result.png);
+        this.store(first, result.revision, bitmap, signal);
+        if (!signal.aborted && this.encoded && edge <= 384) {
+          this.encoded.remember(targets, { sheet: result.png, tiles: [{
+            frameId: first.file, revision: result.revision, crop: { x: 0, y: 0, width: bitmap.width, height: bitmap.height },
+          }] });
+        }
+      }
       return;
     }
-    const items = targets.map(target => ({ frameId: target.file, knownRevision: this.known(target)?.revision }));
+    const items = targets.map(target => {
+      const resident = this.pictures.get(target.file);
+      // The sheet still includes sharp neighbours. Supply their overview
+      // revision only while those sharper pixels cover this generation.
+      const knownRevision = resident && resident.generation === this.generation && resident.edge > target.edge
+        ? this.encoded?.revision(target) : this.known(target)?.revision;
+      return { frameId: target.file, knownRevision };
+    });
     const result = restore ?? await this.readSheet(items, edge, signal);
     if (signal.aborted) return;
-    // A mixed reply can supersede one cell while omitting all unchanged pixels.
-    if (!restore && (result.sheet || result.tiles.length !== targets.length))
-      this.encoded?.delete(sheetKey(targets));
     const sheet = result.sheet ? await this.decodeImage(result.sheet) : undefined;
     try {
       if (signal.aborted) return;
@@ -205,8 +235,8 @@ export class DesignScenePictures {
         // A warm, higher-resolution frame can share a group with a cold neighbour.
         if (current?.generation === this.generation && current.edge >= edge) continue;
         const tile = tiles.get(target.file);
-        if (!tile) { this.failed.add(target.file); continue; }
-        if (!tile.crop) { this.confirm(target, tile.revision); continue; }
+        if (!tile) { this.remove(target.file); this.failed.add(target.file); continue; }
+        if (!tile.crop || this.known(target)?.revision === tile.revision) { this.confirm(target, tile.revision); continue; }
         const { x, y, width, height } = tile.crop;
         if (!sheet || x + width > sheet.width || y + height > sheet.height || width > edge || height > edge)
           throw new Error("Invalid sheet crop");
@@ -214,11 +244,26 @@ export class DesignScenePictures {
         if (signal.aborted) return;
       }
       if (count < targets.length) this.queue.unshift({ targets: targets.slice(count) });
-      if (!restore && this.encoded && result.sheet && result.tiles.length === targets.length &&
-          result.tiles.every(tile => tile.crop)) {
-        this.encoded.put(sheetKey(targets), { png: result.sheet, tiles: result.tiles }, 2 * JSON.stringify(result.tiles).length);
-      }
+      if (!restore) this.encoded?.remember(targets, result);
     } finally { sheet?.close(); }
+  }
+
+  private warmNearby() {
+    const nearby = this.nearby;
+    this.nearby = undefined;
+    if (!nearby?.length || !this.readSheet || !this.encoded || this.failed.size ||
+        this.overlap === "slow" || this.encoded.loading || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+    const targets = nearby.filter(item => !this.pictures.has(item.file) && !this.encoded!.revision(item));
+    if (!targets.length) return;
+    const controller = this.background = new AbortController();
+    // A speculative read never owns the busy state, allocates bitmaps or retries.
+    void this.readSheet(targets.map(({ file }) => ({ frameId: file })), 32, controller.signal).then(result => {
+      if (controller.signal.aborted || this.disposed) return;
+      this.encoded!.remember(targets, result);
+      return this.encoded!.flush();
+    }).catch(() => {}).finally(() => {
+      if (this.background === controller) this.background = undefined;
+    });
   }
 
   private pump() {
@@ -246,6 +291,10 @@ export class DesignScenePictures {
       this.flights.delete(batch);
       if (this.disposed) return;
       this.pump();
+      if (!this.busy && !controller.signal.aborted) {
+        void this.encoded?.flush();
+        this.warmNearby();
+      }
       this.changed();
     });
     if (this.overlap === "ready" && small(batch)) this.pump();

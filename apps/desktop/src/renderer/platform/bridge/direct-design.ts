@@ -40,7 +40,7 @@ export function cloudDesignTarget(folder: string) {
     ?? [`${doc.repository.owner}/${doc.repository.name}`];
   const owner = repositories.length && identity(folder, repositories[0]!, true);
   if (!owner) return;
-  return { repositories, key: JSON.stringify([folder, owner.revision, repositories]) };
+  return { repositories, key: JSON.stringify([folder, doc.ownerUserId, owner.revision, repositories]) };
 }
 
 export async function directDesignSource(folder: string, operation: SourceOperation, signal: AbortSignal): Promise<DesignSource> {

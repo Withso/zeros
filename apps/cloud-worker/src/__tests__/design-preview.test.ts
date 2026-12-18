@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesignReplySchema, DesignRequestSchema } from "@zeros/protocol/cloud-design";
 import { ChromiumPreview } from "../design-chromium";
-import { DesignPreviews } from "../design-preview";
+import { DesignPreviews, designPreviewUnderPressure } from "../design-preview";
 import { FileService } from "../workspace/files";
 import { WorkspaceScope } from "../workspace/scope";
 
@@ -257,7 +257,7 @@ it("prepares the next small sheet during capture without opening a second captur
   const captureSheet = vi.fn().mockImplementationOnce(() => new Promise<Buffer>(resolve => {
     release = () => resolve(png);
   })).mockResolvedValue(png);
-  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} });
+  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} }, () => false);
   const request = await sheetRequest();
   const first = previews.run(files, request, live, signal);
   await vi.waitFor(() => expect(captureSheet).toHaveBeenCalledOnce());
@@ -271,4 +271,70 @@ it("prepares the next small sheet during capture without opening a second captur
     await Promise.all([first, next]);
   }
   expect(captureSheet).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks unchanged neighbours without preparing their HTML after an edit or regrouping", async () => {
+  const runtime = await import("@zeros/design-runtime/snapshot-runtime");
+  const prepare = vi.spyOn(runtime, "createSnapshotRuntime");
+  const captureSheet = vi.fn().mockResolvedValue(png);
+  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} });
+  try {
+    const request = await sheetRequest();
+    const result = await previews.run(files, request, live, signal);
+    if (!("tiles" in result)) throw new Error("Missing sheet");
+    const items = result.tiles.map(tile => ({ frameId: tile.frameId, knownRevision: tile.revision }));
+    prepare.mockClear();
+    await writeFile(join(directory, "tokens.css"), "body{color:green}");
+    const changed = await previews.run(files, { ...request, params: { ...request.params, items } }, live, signal);
+    if (!("tiles" in changed)) throw new Error("Missing changed sheet");
+    expect(changed.tiles.filter(tile => tile.crop).map(tile => tile.frameId)).toEqual(["a"]);
+    expect(prepare).toHaveBeenCalledOnce();
+    prepare.mockClear();
+    await previews.run(files, { ...request, params: { ...request.params, items: items.slice(1) } }, live, signal);
+    expect(prepare).not.toHaveBeenCalled();
+    await writeFile(join(root, "theme.css"), "body{color:orange}");
+    await previews.run(files, { ...request, params: { ...request.params, items: items.slice(1) } }, live, signal);
+    expect(prepare).toHaveBeenCalledOnce();
+  } finally { prepare.mockRestore(); }
+});
+
+it("keeps preparation serial when the worker is under memory pressure", async () => {
+  let release!: () => void;
+  const captureSheet = vi.fn().mockImplementationOnce(() => new Promise<Buffer>(resolve => {
+    release = () => resolve(png);
+  })).mockResolvedValue(png);
+  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} }, () => true);
+  const request = await sheetRequest();
+  const first = previews.run(files, request, live, signal);
+  await vi.waitFor(() => expect(captureSheet).toHaveBeenCalledOnce());
+  const read = vi.spyOn(files, "readDesignText");
+  const next = previews.run(files, { ...request, params: { ...request.params, maxDimension: 32 } }, live, signal);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    release();
+    await Promise.all([first, next]);
+  }
+  expect(captureSheet).toHaveBeenCalledTimes(2);
+});
+
+it("isolates an unreadable dependency during cell verification from healthy neighbours", async () => {
+  const captureSheet = vi.fn().mockResolvedValue(png);
+  previews = new DesignPreviews({ capture, captureSheet, dispose: async () => {} });
+  const request = await sheetRequest();
+  const result = await previews.run(files, request, live, signal);
+  if (!("tiles" in result)) throw new Error("Missing sheet");
+  const items = result.tiles.map(tile => ({ frameId: tile.frameId, knownRevision: tile.revision }));
+  await writeFile(join(directory, "tokens.css"), Buffer.alloc(25 * 1024 * 1024));
+  const checked = await previews.run(files, { ...request, params: { ...request.params, items } }, live, signal);
+  expect(checked).toEqual({ tiles: [{ frameId: "card", revision: result.tiles[1]!.revision }], processed: 2 });
+  expect(captureSheet).toHaveBeenCalledOnce();
+});
+
+it("allows the ordinary working set to overlap but respects low VM headroom", () => {
+  const MiB = 1024 * 1024;
+  expect(designPreviewUnderPressure(600 * MiB, 3000 * MiB)).toBe(false);
+  expect(designPreviewUnderPressure(300 * MiB, 900 * MiB)).toBe(true);
+  expect(designPreviewUnderPressure(800 * MiB, 3000 * MiB)).toBe(true);
 });

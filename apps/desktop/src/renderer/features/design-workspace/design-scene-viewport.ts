@@ -1,8 +1,9 @@
+import { SceneSheetCache } from "./design-scene-cache";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { designWheelDeltaPixels, designWheelZoomFactor, fitDesignRects, zoomDesignViewportAtPoint,
   type DesignCanvasRect, type DesignViewport } from "./design-canvas-math";
 import { DesignScene, scenePoint, type SceneFrame } from "./design-scene";
-import { SceneSheetCache, DesignScenePictures, type ScenePictureReader, type SceneSheetReader } from "./design-scene-pictures";
+import { DesignScenePictures, type ScenePictureReader, type SceneSheetReader } from "./design-scene-pictures";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 
 const CAMERA_REST_MS = 150;
@@ -32,7 +33,7 @@ function rectangle(a: Point, b: Point) {
 }
 
 export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene, state: SceneView,
-  read: ScenePictureReader, publish: (status: SceneStatus) => void, readSheet?: SceneSheetReader) {
+  read: ScenePictureReader, publish: (status: SceneStatus) => void, readSheet?: SceneSheetReader, reveal?: () => void) {
   const context = canvas.getContext("2d");
   const events = new AbortController();
   const options = { signal: events.signal };
@@ -41,6 +42,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   let animation: number | undefined, rest: ReturnType<typeof setTimeout> | undefined;
   let marquee: DesignCanvasRect | undefined, drag: Drag | undefined;
   let space = false, generation = 0;
+  let opening = !state.camera;
   let hovered: SceneFrame | undefined;
   let previous: SceneStatus | undefined;
   let overview: DesignViewport | undefined;
@@ -53,6 +55,11 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       background: color("--bg1"), border: color("--border3"), error: color("--red-text"), font: style.fontFamily };
   };
   let palette = colors();
+
+  function revealCanvas() {
+    reveal?.();
+    reveal = undefined;
+  }
 
   function paint() {
     animation = undefined;
@@ -83,7 +90,10 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       const error = pictures.error(frame.file);
       failed ||= error;
       const selected = selection.has(frame.file);
-      if (bitmap) context.drawImage(bitmap, x, y, width, height);
+      if (bitmap) {
+        context.drawImage(bitmap, x, y, width, height);
+        if (reveal) revealCanvas();
+      }
       else {
         context.fillStyle = palette.placeholder;
         context.fillRect(x, y, width, height);
@@ -140,7 +150,11 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     if (rest !== undefined) clearTimeout(rest);
     rest = undefined;
     if (!drag && state.camera && size.width && size.height) {
-      pictures.demand(scene.demand(state.camera, size, state.selection, ratio, !!readSheet), generation);
+      const items = scene.demand(state.camera, size, state.selection, ratio, !!readSheet);
+      pictures.demand(items, generation, {
+        opening, nearby: readSheet ? scene.nearby(state.camera, size, items) : [],
+      });
+      opening = false;
       // Keep the busy region continuous across the catalog → pixels handoff.
       if (pictures.busy) report(state.camera.zoom, previous?.failed ?? false);
     }
@@ -148,6 +162,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }
 
   function move(view: DesignViewport) {
+    revealCanvas();
     hovered = undefined;
     state.camera = view;
     if (rest === undefined) pictures.pause();
@@ -157,6 +172,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }
 
   function fit(frames: readonly SceneFrame[]) {
+    revealCanvas();
     const next = fitDesignRects(frames, size, 40, { top: 12, bottom: 40, left: 0, right: 0 });
     if (next) { hovered = undefined; state.camera = next; settle(); }
   }
@@ -230,6 +246,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }
   canvas.addEventListener("pointerleave", () => hover(), options);
   canvas.addEventListener("pointerdown", event => {
+    revealCanvas();
     if (drag || !state.camera || event.button > 1) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });

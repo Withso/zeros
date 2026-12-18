@@ -1,5 +1,5 @@
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
-import type { DesignPreviewSize } from "@zeros/protocol/cloud-design";
+import { designSheetLimit, type DesignPreviewSize } from "@zeros/protocol/cloud-design";
 import type { DesignCanvasRect, DesignViewport, DesignViewportSize } from "./design-canvas-math";
 import { DesignFrameSpatialIndex } from "./design-frame-spatial-index";
 import { DESIGN_PREVIEW_LEVELS, designPreviewLevelFor } from "./state/design-frame-previews";
@@ -53,6 +53,18 @@ export class DesignScene {
       result.add(frame.file);
     }
     return [...result];
+  }
+
+  nearby(view: DesignViewport, size: DesignViewportSize, visible: readonly SceneTarget[]): SceneTarget[] {
+    if (!visible.length || visible.length > SCENE_CAPTURE_LIMIT || visible.length === this.frames.length) return [];
+    const shown = new Set(visible.map(item => item.file));
+    const width = size.width / view.zoom, height = size.height / view.zoom;
+    const x = -view.panX / view.zoom, y = -view.panY / view.zoom;
+    const distance = (frame: SceneFrame) =>
+      Math.hypot(frame.x + frame.width / 2 - x - width / 2, frame.y + frame.height / 2 - y - height / 2);
+    return this.index.search({ x: x - width, y: y - height, width: 3 * width, height: 3 * height })
+      .filter(frame => !shown.has(frame.file)).sort((a, b) => distance(a) - distance(b))
+      .slice(0, designSheetLimit(32)).map(frame => ({ file: frame.file, edge: 32 }));
   }
 
   demand(view: DesignViewport, size: DesignViewportSize, selected: readonly string[], ratio: number, sheets = false): SceneTarget[] {

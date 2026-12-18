@@ -1,3 +1,4 @@
+import { DesignOpeningFrame } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
   designCanvasCameraStyle,
@@ -463,7 +464,6 @@ interface CanvasHitStackMenu {
 }
 const MIN_FRAME_WIDTH = 1;
 const MIN_FRAME_HEIGHT = 1;
-const COLD_BUSY_DELAY_MS = 180;
 /** How long a dragged frame rests over another before that one goes live. */
 const DESIGN_NEST_DWELL_MS = 300;
 /** Chromium stops re-rasterizing magnified iframe textures at device fidelity
@@ -615,21 +615,6 @@ function blocksDesignCanvasDoubleClick(target: EventTarget | null): boolean {
       control.closest("[data-design-inline-spacing]") === null &&
       !control.hasAttribute("data-design-radius-handle"),
   );
-}
-
-/** A genuine cold load gets a delayed label; warm snapshots never disappear. */
-function useDelayedColdBusy(loading: boolean): boolean {
-  // Tracks whether the cold request has outlasted the anti-flicker window.
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    if (!loading) {
-      setVisible(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setVisible(true), COLD_BUSY_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [loading]);
-  return visible;
 }
 
 /** A frame label's hint: its full name, which the label may cut, and its size. */
@@ -1032,7 +1017,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     workspaceId,
   ]);
 
-  const showColdBusy = useDelayedColdBusy(loading && !snapshot);
   // Imported style sources can define themes that tokens.css does not.
   const availableThemes = useMemo(
     () =>
@@ -10183,11 +10167,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           aria-hidden="true"
         />
 
-        {!snapshot && showColdBusy ? (
-          <div className="text-fg3 pointer-events-none absolute inset-0 flex items-center justify-center text-sm">
-            Loading Design…
-          </div>
-        ) : null}
+        {active && workspaceId && !snapshot && loading && !error ? <DesignOpeningFrame /> : null}
 
         {!workspaceId && !snapshot ? (
           <div className="text-fg3 pointer-events-none absolute inset-0 flex items-center justify-center text-sm">

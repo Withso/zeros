@@ -1,6 +1,7 @@
+import { SceneSheetCache } from "../design-scene-cache";
 import { expect, it, vi } from "vitest";
 import { DesignScene, scenePoint, SCENE_CAPTURE_LIMIT } from "../design-scene";
-import { DesignScenePictures, SceneSheetCache } from "../design-scene-pictures";
+import { DesignScenePictures } from "../design-scene-pictures";
 
 const frames = Array.from({ length: 1000 }, (_, n) => ({ file: String(n), title: String(n),
   x: n % 40 * 100, y: Math.floor(n / 40) * 100, z: n, width: 95, height: 95 }));
@@ -132,7 +133,9 @@ it("splits and releases dense sheets, keeps all 1,000 decoded miniatures warm an
     return image;
   };
   vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ ...bitmap(), width: 32, height: 32 })));
-  const pics = new DesignScenePictures(read, vi.fn(), sheets, decode);
+  const encoded = new SceneSheetCache();
+  const pics = new DesignScenePictures(read, vi.fn(), sheets, decode, undefined, encoded);
+  const reopened = new DesignScenePictures(read, vi.fn(), sheets, decode, undefined, encoded);
   try {
     const targets = frames.map(frame => ({ file: frame.file, edge: 32 as const }));
     pics.demand(targets, 0);
@@ -142,13 +145,20 @@ it("splits and releases dense sheets, keeps all 1,000 decoded miniatures warm an
     expect(targets.every(item => pics.get(item.file))).toBe(true);
     pics.demand(targets, 0);
     expect(sheets).toHaveBeenCalledTimes(42);
-    pics.demand(targets, 1);
-    await vi.waitFor(() => expect(pics.busy).toBe(false));
+    pics.dispose();
+    reopened.demand(targets, 0);
+    reopened.demand(targets, 0);
+    await vi.waitFor(() => expect(reopened.busy).toBe(false));
     expect(sheets).toHaveBeenCalledTimes(84);
-    expect(sprites).toHaveLength(42);
+    expect(sheets.mock.calls.slice(42).every(([items]) => items.every(item => item.knownRevision === item.frameId))).toBe(true);
+    reopened.demand(targets, 1);
+    await vi.waitFor(() => expect(reopened.busy).toBe(false));
+    expect(sheets).toHaveBeenCalledTimes(126);
+    expect(sprites).toHaveLength(84);
     expect(read).not.toHaveBeenCalled();
   } finally {
     pics.dispose();
+    reopened.dispose();
     vi.unstubAllGlobals();
   }
 });
@@ -234,7 +244,7 @@ it("keeps overview sheet membership stable across prior zoom, selection changes 
   }
 });
 
-it("restores confirmed sheets before the VM responds and revalidates them on every activation", async () => {
+it.each([false, true])("restores sheets before VM verification, including repeated demand during decode (%s)", async repeat => {
   const targets = ["a", "b"].map(file => ({ file, edge: 32 as const }));
   const result = { sheet: "first", tiles: targets.map(({file}) => ({
     frameId: file, revision: file, crop: { x: 0, y: 0, width: 10, height: 10 },
@@ -254,6 +264,7 @@ it("restores confirmed sheets before the VM responds and revalidates them on eve
     first.dispose();
     expect(before.close).toHaveBeenCalledOnce();
     second.demand(targets, 0);
+    if (repeat) second.demand(targets, 0);
     await vi.waitFor(() => expect(sheets).toHaveBeenCalledTimes(2));
     const warm = second.get("a")!;
     expect(warm).toBeDefined();
@@ -270,7 +281,7 @@ it("restores confirmed sheets before the VM responds and revalidates them on eve
     try {
       third.demand(targets, 0);
       await vi.waitFor(() => expect(third.busy).toBe(false));
-      expect(sheets.mock.calls[2]![0][0].knownRevision).toBeUndefined();
+      expect(sheets.mock.calls[2]![0].map((item: { knownRevision: string }) => item.knownRevision)).toEqual(["new", "b"]);
     } finally { third.dispose(); }
   } finally {
     first.dispose();
@@ -338,4 +349,137 @@ it("accounts for queue time on a sheet sent while its neighbour was still painti
     pictures.dispose();
     clock.mockRestore();
   }
+});
+
+it("preserves verified overview sheets across refresh and restores them on a later Fit All", async () => {
+  const targets = ["a", "b"].map(file => ({ file, edge: 32 as const }));
+  const sheets = vi.fn(async (items: { frameId: string; knownRevision?: string }[]) => ({
+    sheet: items.every(item => item.knownRevision) ? undefined : "sheet",
+    tiles: items.map(({frameId, knownRevision}) => ({frameId, revision: frameId,
+      crop: knownRevision ? undefined : { x: 0, y: 0, width: 10, height: 10 }})),
+  }));
+  vi.stubGlobal("createImageBitmap", async () => bitmap());
+  const cache = new SceneSheetCache();
+  const make = () => new DesignScenePictures(vi.fn(async () => ({ png: "test", revision: "x" })), vi.fn(), sheets, async () => bitmap(), undefined, cache);
+  const first = make(), second = make();
+  try {
+    for (const generation of [0, 1]) {
+      first.demand(targets, generation);
+      await vi.waitFor(() => expect(first.busy).toBe(false));
+    }
+    first.dispose();
+    second.demand([{ file: "x", edge: 128 }], 0);
+    await vi.waitFor(() => expect(second.busy).toBe(false));
+    second.demand(targets, 0);
+    await vi.waitFor(() => expect(second.busy).toBe(false));
+    expect(sheets.mock.calls.at(-1)![0].map(item => item.knownRevision)).toEqual(["a", "b"]);
+  } finally { first.dispose(); second.dispose(); vi.unstubAllGlobals(); }
+});
+
+it("fences a pending profile read on hide and verifies a restored crop even after regrouping", async () => {
+  const targets = ["a", "b"].map(file => ({ file, edge: 32 as const }));
+  const revision = "a".repeat(64);
+  const tile = (frameId: string) => ({ frameId, revision, crop: { x: 0, y: 0, width: 1, height: 1 } });
+  let resolve!: (rows: unknown) => void;
+  const read = new Promise<unknown>(done => { resolve = done; });
+  const cache = new SceneSheetCache("owner", { read: () => read, save: vi.fn(async () => {}) });
+  const sheets = vi.fn().mockResolvedValue({ sheet: "new", tiles: [{ frameId: "a", revision }, tile("b")] });
+  const draw = vi.fn();
+  const make = () => new DesignScenePictures(vi.fn(), draw, sheets, async () => bitmap(), undefined, cache);
+  const hidden = make(), active = make();
+  vi.stubGlobal("createImageBitmap", async () => bitmap());
+  try {
+    hidden.demand(targets, 0);
+    hidden.dispose();
+    active.demand(targets, 0);
+    expect(active.busy).toBe(true);
+    expect(sheets).not.toHaveBeenCalled();
+    resolve([{ edge: 32, sheet: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAACQd1Pe", tiles: [tile("a")] }]);
+    await vi.waitFor(() => expect(active.busy).toBe(false));
+    expect(hidden.get("a")).toBeUndefined();
+    expect(sheets).toHaveBeenCalledOnce();
+    expect(sheets.mock.calls[0]![0]).toEqual([{ frameId: "a", knownRevision: revision }, { frameId: "b", knownRevision: undefined }]);
+    expect(targets.every(target => active.get(target.file))).toBe(true);
+  } finally { active.dispose(); vi.unstubAllGlobals(); }
+});
+
+it("sends the cached overview revision for a newly visible group with a sharper resident neighbour", async () => {
+  const targets = frames.slice(0, 30).map(frame => ({ file: frame.file, edge: 32 as const }));
+  const cache = new SceneSheetCache();
+  cache.remember(targets.slice(0, 1), { sheet: "sheet", tiles: [
+    { frameId: "0", revision: "mini", crop: { x: 0, y: 0, width: 5, height: 5 } },
+  ] });
+  const sheets = vi.fn().mockResolvedValue({ tiles: [] });
+  const read = vi.fn().mockResolvedValue({ png: "detail", revision: "large" });
+  const pictures = new DesignScenePictures(read, vi.fn(), sheets, async () => bitmap(), undefined, cache);
+  try {
+    pictures.demand([{ file: "0", edge: 384 }], 0);
+    await vi.waitFor(() => expect(pictures.busy).toBe(false));
+    const detail = pictures.get("0");
+    pictures.demand(targets, 0);
+    await vi.waitFor(() => expect(pictures.busy).toBe(false));
+    expect(sheets.mock.calls[0]![0][0]).toEqual({ frameId: "0", knownRevision: "mini" });
+    expect(pictures.get("0")).toBe(detail);
+  } finally { pictures.dispose(); }
+});
+
+it("replaces a cached cell after a single-picture read without dropping its former neighbour", async () => {
+  vi.stubGlobal("createImageBitmap", async () => bitmap());
+  const targets = ["a", "b"].map(file => ({ file, edge: 32 as const }));
+  const cache = new SceneSheetCache();
+  cache.remember(targets, { sheet: "old", tiles: targets.map(({ file }) =>
+    ({ frameId: file, revision: "old", crop: { x: 0, y: 0, width: 10, height: 10 } })) });
+  const pictures = new DesignScenePictures(async () => ({ png: "new", revision: "new" }),
+    vi.fn(), vi.fn(), async () => bitmap(), undefined, cache);
+  try {
+    pictures.demand(targets.slice(0, 1), 0);
+    await vi.waitFor(() => expect(pictures.busy).toBe(false));
+    expect(targets.map(target => cache.revision(target))).toEqual(["new", "old"]);
+  } finally { pictures.dispose(); vi.unstubAllGlobals(); }
+});
+
+it("opens one cold frame before the remaining visible sheet, then warms one nearby sheet without decoding it", async () => {
+  const items = ["a", "b", "c"].map(file => ({ file, edge: 384 as const }));
+  const nearby = ["d", "e"].map(file => ({ file, edge: 32 as const }));
+  const calls: string[][] = [];
+  const read = vi.fn(async ({ file }) => { calls.push([file]); return { png: "lead", revision: file }; });
+  const sheets = vi.fn(async (targets: { frameId: string }[]) => {
+    calls.push(targets.map(item => item.frameId));
+    return { sheet: "rest", tiles: targets.map(({frameId}) => ({ frameId, revision: frameId,
+      crop: { x: 0, y: 0, width: 10, height: 10 } })) };
+  });
+  const cache = new SceneSheetCache();
+  const pics = new DesignScenePictures(read, vi.fn(), sheets, async () => bitmap(), undefined, cache);
+  vi.stubGlobal("createImageBitmap", async () => bitmap());
+  try {
+    pics.demand(items, 0, { opening: true, nearby });
+    await vi.waitFor(() => expect(calls).toEqual([["a"], ["b", "c"], ["d", "e"]]));
+    expect(pics.get("d")).toBeUndefined();
+    expect(cache.revision(nearby[0]!)).toBe("d");
+    pics.demand(items, 0, { opening: false, nearby });
+    expect(calls).toHaveLength(3);
+  } finally { pics.dispose(); vi.unstubAllGlobals(); }
+});
+
+it("shows the nearby miniature before detail arrives and drops speculative work on camera motion", async () => {
+  const cache = new SceneSheetCache();
+  const targets = ["a", "b"].map(file => ({file, edge: 32 as const}));
+  cache.remember(targets, { sheet: "tiny", tiles: targets.map(({ file }) =>
+    ({frameId: file, revision: "low", crop: {x: 0, y: 0, width: 10, height: 10}})) });
+  vi.stubGlobal("createImageBitmap", async () => bitmap());
+  let finish!: (value: { png: string; revision: string }) => void;
+  const detail = vi.fn(() => new Promise<{ png: string; revision: string }>(resolve => { finish = resolve; }));
+  const sheet = vi.fn().mockImplementation(() => new Promise(() => {}));
+  const pics = new DesignScenePictures(detail, vi.fn(), sheet, async () => bitmap(), undefined, cache);
+  try {
+    pics.demand([{ file: "a", edge: 384 }], 0, { opening: true, nearby: [{file: "c", edge: 32}] });
+    await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
+    expect(pics.get("a")).toBeDefined();
+    expect(sheet).not.toHaveBeenCalled();
+    finish({ png: "high", revision: "hd" });
+    await vi.waitFor(() => expect(sheet).toHaveBeenCalledOnce());
+    expect(pics.busy).toBe(false);
+    pics.pause();
+    expect(sheet.mock.calls[0]![2].aborted).toBe(true);
+  } finally { pics.dispose(); vi.unstubAllGlobals(); }
 });

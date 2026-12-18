@@ -65,8 +65,10 @@ The first request runs alone. For small pictures up to 64 pixels, the
 desktop can then send one more group while the worker captures the previous
 group. If one sheet takes half the request deadline, or an overlapping
 request takes 70% of it, the desktop returns to serial requests until
-refresh. Chromium still captures one sheet
-at a time. It can start while the worker prepares the rest of a cold sheet.
+refresh. When worker RSS reaches 768 MiB or available memory falls below
+1 GiB, new requests wait for the preceding capture before preparing a sheet. The worker drops source
+buffers before handing the sheet to Chromium. Chromium captures one sheet
+at a time and can start while the worker prepares the rest of a cold sheet.
 
 The desktop caps the drawing surface at four million pixels. Decoded
 pictures share a 48 MiB budget for up to 1,000 entries with sheet support
@@ -74,10 +76,15 @@ or 128 on older workers. A zoomed picture can be resized locally to leave
 room for the overview. These limits exclude the browser process and
 temporary decode buffers. Hiding the tab cancels outstanding work and
 releases the drawing surface and decoded pictures. The mounted page retains
-the camera and up to 4 MiB of compressed complete sheets. On return it can
-paint those pictures while checking their revisions with the worker. A new
-workspace, boot, checkout, directory, page or canvas revision gets its own
-empty cache. No hidden tab schedules captures, decodes or polling.
+the camera and up to 64 compressed sheets within a 4 MiB budget. A single
+versioned IndexedDB slot per desktop profile saves the latest overview at
+32 or 64 pixels after the queue drains. The slot key includes the authorized
+owner, workspace and VM generation, repository, directory, page and canvas
+revision. Storage failure leaves the in-memory path available. Each crop
+carries its own revision, so a change to one cell can retain its neighbours
+even when the visible set changes. The desktop can paint these pictures
+while verifying them through the direct VM connection. No hidden tab
+schedules captures, decodes or polling.
 
 Only one capture runs per worker. Chromium starts on demand with a new offline,
 script-disabled context per sheet or individual frame and closes after 30 idle seconds. The desktop
@@ -116,7 +123,10 @@ source again before retrying.
 
 The Cloud worker shares an 8 MiB budget across up to 64 complete sheets
 and individual pictures. Each sheet key includes the exact set of frames
-and the size tier. The single-frame desktop viewer retains up to eight
+and the size tier. The worker also retains up to 1,024 small-frame revision
+records with at most 2 KiB of dependency metadata per record. When a sheet
+changes shape or has one edited cell, the worker verifies each known
+revision against its own inputs before skipping preparation. The single-frame desktop viewer retains up to eight
 pictures within 8 MiB. The desktop scopes the cache to the mounted
 owner, boot and repository, and releases the extra entries when hidden.
 A revisit still requires a direct VM response. The worker rechecks the

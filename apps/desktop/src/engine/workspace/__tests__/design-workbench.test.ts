@@ -74,7 +74,7 @@ describe("Design in the shared workbench", () => {
       await expect(service.handle("design.thumbnails.render", input, { remote: true }))
         .rejects.toMatchObject({ code: "REMOTE_RESTRICTED" });
       const reply = await service.handle("design.thumbnails.render", input);
-      expect(reply).toMatchObject({ pipeline: "thumbnails-1:batch-fixture", stale: [], failed: [],
+      expect(reply).toMatchObject({ pipeline: "thumbnails-2:batch-fixture", stale: [], failed: [],
         pictures: [{ file: frame.file, sourceVersion: frame.sourceVersion, mimeType: "image/png" }] });
       expect(JSON.stringify(reply)).not.toContain(capture.token);
       expect(JSON.stringify(reply)).not.toContain(root);
@@ -87,8 +87,8 @@ describe("Design in the shared workbench", () => {
       await expect(service.handle("design.thumbnails.read", { ...read, frames: [{ file: frame.file }] }, { remote: true }))
         .rejects.toMatchObject({ code: "REMOTE_RESTRICTED" });
       await expect(service.handle("design.thumbnails.read", { ...read, frames: [{ file: frame.file }] })).resolves.toMatchObject({
-        pipeline: "thumbnails-1:batch-fixture", missing: [], deferred: [],
-        pictures: [{ file: frame.file, sourceVersion: frame.sourceVersion, pipeline: "thumbnails-1:batch-fixture" }],
+        pipeline: "thumbnails-2:batch-fixture", missing: [], deferred: [],
+        pictures: [{ file: frame.file, sourceVersion: frame.sourceVersion, pipeline: "thumbnails-2:batch-fixture" }],
       });
       expect(renderBatch).toHaveBeenCalledOnce();
     } finally {

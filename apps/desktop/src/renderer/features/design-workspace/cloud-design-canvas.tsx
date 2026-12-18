@@ -1,10 +1,12 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Hand, Maximize, MousePointer2, RefreshCw } from "lucide-react";
 import type { DesignPreviewCatalog } from "@zeros/protocol/cloud-design";
-import { directDesignPicture, directDesignSheet } from "../../platform/bridge/direct-design";
+import { SceneSheetCache } from "./design-scene-cache";
+import { cloudDesignTarget, directDesignPicture, directDesignSheet } from "../../platform/bridge/direct-design";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { PanelHeader, Toolbar } from "../../shared/ui/primitives";
-import { WorkbenchTabToolbar, useWorkbenchTabActive } from "../../shell/workbench/tab-status";
+import { DesignOpeningFrame } from "./design-opening-frame";
+import { WorkbenchTabToolbar } from "../../shell/workbench/tab-status";
 import { DesignFramePicker } from "./design-frame-picker";
 import { DesignToolbarButton } from "./design-inspector-kit";
 import { DesignScene } from "./design-scene";
@@ -15,11 +17,11 @@ import type { DesignCanvasZoomActions } from "./design-workspace-types";
 
 type Directory = DesignPreviewCatalog["directories"][number];
 
-export function CloudDesignCanvas({ folder, repository, directory, page, sheets, navigation, confirmedRefresh, refreshing, catalogError, onRefresh }: {
-  folder: string; repository: string; directory: Directory; page: Directory["pages"][number];
+export function CloudDesignCanvas({ active, folder, repository, directory, page, sheets, navigation, confirmedRefresh, refreshing, catalogError, onRefresh }: {
+  active: boolean; folder: string; repository: string; directory: Directory; page: Directory["pages"][number];
   sheets: boolean; navigation: React.ReactNode; confirmedRefresh: number; refreshing: boolean; catalogError: boolean; onRefresh: () => void;
 }) {
-  const active = useWorkbenchTabActive();
+  const [opening, setOpening] = useState(true);
   const theme = useAppThemeRevision();
   // The deck and repository key the surface by boot, checkout, directory, page
   // and canvas revision. An equal catalog refresh must not reset the camera.
@@ -42,11 +44,15 @@ export function CloudDesignCanvas({ folder, repository, directory, page, sheets,
 
   useLayoutEffect(() => {
     if (!active || !element.current) return;
-    const current = attachDesignScene(element.current, scene, state.current, read, setStatus, sheets ? readSheet : undefined);
+    if (sheets && !state.current.sheets) {
+      const owner = cloudDesignTarget(folder)?.key;
+      state.current.sheets = new SceneSheetCache(owner && JSON.stringify([owner, repository, name, directoryId, revision, page.id]));
+    }
+    const current = attachDesignScene(element.current, scene, state.current, read, setStatus, sheets ? readSheet : undefined, () => setOpening(false));
     driver.current = current;
     actions.current = current.actions;
     return () => { current.dispose(); actions.current = null; driver.current = undefined; };
-  }, [active, scene, read, readSheet, sheets]);
+  }, [active, scene, read, readSheet, sheets, folder, repository, name, directoryId, revision, page.id]);
   useLayoutEffect(() => { driver.current?.theme(); }, [theme]);
   const confirmed = useRef(confirmedRefresh);
   useLayoutEffect(() => {
@@ -77,6 +83,11 @@ export function CloudDesignCanvas({ folder, repository, directory, page, sheets,
         <canvas ref={element} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
           style={{ backgroundColor: "var(--design-canvas-bg)" }} tabIndex={active ? 0 : -1}
           aria-label={page.title + ", " + page.frames.length + " frames. Use the frame picker to navigate."} />
+        {opening && active && status.busy && !catalogError && !status.failed && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ backgroundColor: "var(--design-canvas-bg)" }}>
+            <DesignOpeningFrame />
+          </div>
+        )}
         {active && (
           <div className="absolute inset-x-0 bottom-2 flex justify-center pointer-events-none" data-design-canvas-tools-rail="">
             <Toolbar aria-label="Canvas tools" className="zd-design-floating-toolbar zd-canvas-toolbar pointer-events-auto">

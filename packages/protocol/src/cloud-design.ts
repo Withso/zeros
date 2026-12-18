@@ -58,6 +58,7 @@ const sheet = z.object({
   tiles: z.array(z.object({ frameId: key, revision, crop: crop.optional() }).strict()).max(24),
 }).strict().refine(({ tiles, sheet }) => tiles.some(tile => tile.crop) === !!sheet &&
   new Set(tiles.map(tile => tile.frameId)).size === tiles.length);
+export { sheet as DesignPreviewSheetSchema };
 export type DesignPreviewSheet = z.infer<typeof sheet>;
 export type DesignSheetTarget = z.infer<typeof sheetTarget>;
 const preview = z.object({ revision, png }).strict();

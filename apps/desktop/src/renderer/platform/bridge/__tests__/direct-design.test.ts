@@ -3,10 +3,10 @@ import { bindActiveWorkspaceFolder } from "../../../state/active-workspace-folde
 import { cloudDesignTarget, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
 import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
 
-const state = vi.hoisted(() => ({ invoke: vi.fn(), owner: 1, write: true, preview: 1, status: "ready", pending: false }));
+const state = vi.hoisted(() => ({ invoke: vi.fn(), owner: 1, creator: "first", write: true, preview: 1, status: "ready", pending: false }));
 vi.mock("../../runtime", () => ({ nativeInvoke: state.invoke }));
 vi.mock("../../../state/cloud-workspace-catalog", () => ({
-  cloudWorkspaceDocument: () => ({ capabilities: { canWrite: state.write, designPreview: state.preview }, repository: { owner: "org", name: "web" },
+  cloudWorkspaceDocument: () => ({ ownerUserId: state.creator, capabilities: { canWrite: state.write, designPreview: state.preview }, repository: { owner: "org", name: "web" },
     status: state.status, generation: { number: 1 } }),
   canReadCloudWorkspace: () => true,
   cloudWorkspaceOwnerGeneration: () => state.owner,
@@ -112,4 +112,13 @@ it("rejects duplicate frame identities before constructing a spatial index from 
   state.invoke.mockImplementation(async (op, args) => op === "cloud_design_dial" ? { open: true, instanceId: workspaceId }
     : { type: "WORKSPACE_RESPONSE", requestId: args.frame.id, result });
   await expect(directDesignCatalog(key, "org/web", new AbortController().signal)).rejects.toThrow();
+});
+
+it("isolates persistent previews when the workspace creator changes across sessions", () => {
+  state.preview = 1;
+  const first = cloudDesignTarget(key)?.key;
+  expect(first).toBeDefined();
+  state.creator = "second";
+  try { expect(cloudDesignTarget(key)?.key).not.toBe(first); }
+  finally { state.creator = "first"; }
 });

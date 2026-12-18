@@ -27,7 +27,19 @@ const readers = new WeakMap<Document, number>();
 
 export function withSharedDesignParses<T>(work: () => T): T {
   if (testing.disabled || scope.getStore()) return work();
-  return scope.run({ documents: new Map(), derived: new Map() }, work);
+  const shared: SharedParses = { documents: new Map(), derived: new Map() };
+  // A descendant timer or resource can retain its async context long after
+  // preparation completes. Release the located trees at the owning boundary.
+  const release = () => { shared.documents.clear(); shared.derived.clear(); };
+  try {
+    const result = scope.run(shared, work);
+    if (result instanceof Promise) return result.finally(release) as T;
+    release();
+    return result;
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 /** `parse(source, { sourceCodeLocationInfo: true })`, shared within a scope.
