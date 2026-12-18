@@ -209,6 +209,19 @@ To review the tracked checkout, use these commands in the connected session befo
 
 File reads and writes require a single tracked UTF-8 file of at most 96 KiB. A stale digest refuses the save. Stage and unstage take explicit paths and require Edit. Status covers tracked files. A local commit requires the separate `commit-local` grant, a configured host repository author and the reviewed status. Copy `git.status`’s `indexFingerprint` into the commit request’s `expectedIndexFingerprint`. The host stays offline.
 
+For optional history checks, take the full commit id from `git.log`. Only commits reachable from the workspace HEAD qualify. Blame returns commit ids and line numbers. Remote branches are locally stored tracking refs. No fetch occurs.
+
+```jsonl
+{"op":"read","operation":"git.log","destination":{"workspace":"<workspaceId>"},"params":{"limit":1}}
+{"op":"read","operation":"git.show","destination":{"workspace":"<workspaceId>"},"params":{"sha":"<sha>","path":"README.md"}}
+{"op":"read","operation":"git.blame","destination":{"workspace":"<workspaceId>"},"params":{"sha":"<sha>","path":"README.md","start":1,"limit":10}}
+{"op":"read","operation":"git.changeCounts","destination":{"workspace":"<workspaceId>"}}
+{"op":"read","operation":"git.changeLineCounts","destination":{"workspace":"<workspaceId>"}}
+{"op":"read","operation":"git.listAllBranches","destination":{"workspace":"<workspaceId>"}}
+```
+
+With `commit-local` on a disposable repository, `git.createBranch` and `git.tagCreate` each take `{"name":"<new-name>","expectedHead":"<full-current-sha>"}`. They create a new local reference only when HEAD still matches. They leave the workspace on its existing branch.
+
 To close this session, send `{"op":"quit"}`. After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
 
 To prove refusal without Edit:
