@@ -243,7 +243,8 @@ export function composeHostServices(
   options: {
     hostId: string;
     profileId: string;
-    createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void) => HostEnginePort;
+    createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
+      signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
     now?: () => number;
     deviceAdmission?: HostDeviceAdmissionOptions;
     diagnostic?: (entry: HostDiagnostic) => void;
@@ -262,7 +263,7 @@ export function composeHostServices(
   const ledger = new HostReceiptLedger(db, profile.bootId);
   const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
-    repositories, event => sink.adapter?.onAgentEvent(event),
+    repositories, event => sink.adapter?.onAgentEvent(event), signer,
   );
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
@@ -306,7 +307,8 @@ export type ServedHostProfile = OpenHostProfile & { identity: HostIdentity };
 export function hostServeSteps(options: {
   expectRoot?: { dev: bigint; ino: bigint };
   root: string; hostId?: string; profileId?: string;
-  createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void) => HostEnginePort;
+  createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
+      signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
   /** The host's own log of why operations failed (never sent to controllers). */

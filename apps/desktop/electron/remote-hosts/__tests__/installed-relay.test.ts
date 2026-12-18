@@ -8,7 +8,8 @@ import { randomToken } from "@zeros/protocol/relay/credentials";
 import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
 import { localRuntime } from "../../../../../apps/relay/test/workerd";
 import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
-import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { forwardCloudText, grantCloudText } from "../../../src/engine/host/cloud-text";
+import { nodeRemoteCrypto, generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { RelayChildLink } from "../../../src/engine/transport/relay-child";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { hostLaunchKeys } from "../host-launch-keys";
@@ -29,6 +30,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
   const local = process.env.ZEROS_TEST_OPENCODE;
   const port = Number(process.env.ZEROS_TEST_LOCAL_MODEL_PORT);
   if (local && (!terminal || !port)) throw new Error("Local coding test needs a terminal and loopback inference");
+  let consent: Awaited<ReturnType<typeof grantCloudText>> | undefined;
+  const verified: boolean[] = [];
   let agent: Record<string, unknown> | undefined;
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "win-shell-"));
   const root = join(dir, "private");
@@ -96,7 +99,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         if (!reply?.ok) throw new Error("Installed host rejected " + action);
         return reply;
       };
-      const result = await admin("start", { mode, unlock, token, root, terminal, agent, bubblewrap, publishing, environment: "staging", roomId, roomKey: roomKey.publicKey });
+      if (consent) forwardCloudText(child, consent);
+      const result = await admin("start", { mode, unlock, token, root, terminal, agent, cloud: consent?.grant, bubblewrap, publishing, environment: "staging", roomId, roomKey: roomKey.publicKey });
       unlock.fill(0);
       const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
         staging: { origin, signer }, signal: stop.signal };
@@ -140,6 +144,25 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
           workspaceId: dest.workspaceId, bindingGeneration: 1, repositoryId: "web" },
         target: { kind: "loopback", port: upstream.port },
       };
+    }
+    if (process.env.ZEROS_TEST_INSTALLED_CLOUD === "1") {
+      const scope = { hostId, profileId: paired.host.profileId, controllerId, grantEpoch: paired.host.grant.grantEpoch, repositoryId: "web" };
+      const grantId = randomUUID(), consentId = randomUUID();
+      const hostKey = paired.host.hostKey;
+      consent = await grantCloudText({
+        accountId: randomUUID(), expiresAt: Date.now() + 300_000, base: "https://example.invalid",
+        editor: async () => { throw Error(); }, mirrorRecord: () => { throw Error(); }, post: async () => { throw Error(); },
+        agentRequest: async (action, value) => {
+          if (action === "approve") return { id: grantId, consentId, expiresAt: Date.now() + 90_000 };
+          if (action === "revoke") return { ok: true };
+          const request = value as { turnId: string; signature: string };
+          const bytes = JSON.stringify(["zeros.remote.agent-text.v1", grantId, hostId, scope.profileId, controllerId,
+            scope.grantEpoch, scope.repositoryId, "claude", "claude-haiku-4-5", request.turnId, "test"]);
+          verified.push(nodeRemoteCrypto.verify(hostKey, Buffer.from(bytes), request.signature));
+          return { ok: true, text: "cloud reply" };
+        },
+      }, { scope, hostKey, organizationId: randomUUID(), credentialId: randomUUID(), credentialRevision: 1,
+        connectionRevision: 1, consent: "remote-provider-text", provider: "claude", model: "claude-haiku-4-5" });
     }
     const next = await start("resume");
     expect(next.identity).toEqual(first.identity);
@@ -221,6 +244,20 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       expect(await restored.session.read("messages.window", dest, { chatId })).toMatchObject({ result: { entries: [
         { kind: "user" }, { kind: "text", text: "done" }, { kind: "done", stopReason: "end_turn" },
       ] } });
+    }
+    if (consent) {
+      const chatId = randomUUID();
+      expect(await restored.session.operate("chats.upsert", dest, { chat: { chatId } })).toMatchObject({
+        ok: true, result: { chat: { agentId: "claude" } },
+      });
+      const prompt = () => restored.session.operate("AGENT_PROMPT", dest, { prompt: "test", chatId });
+      const messages = async () => (await restored.session.read("messages.window", dest, { chatId })).result;
+      expect(await prompt()).toMatchObject({ ok: true });
+      await expect.poll(messages).toMatchObject({ entries: [{ kind: "user" }, { text: "cloud reply" }, { stopReason: "end_turn" }] });
+      await consent.revoke();
+      expect(await prompt()).toMatchObject({ ok: true });
+      await expect.poll(messages).toMatchObject({ entries: [{}, {}, {}, {}, {}, { stopReason: "cancelled" }] });
+      expect(verified).toEqual([true]);
     }
     await next.admin("revoke", { controllerId: approval.controllerId });
     expect(await restored.session.ended).toMatchObject({ state: "access-revoked" });

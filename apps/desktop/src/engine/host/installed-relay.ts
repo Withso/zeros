@@ -5,6 +5,8 @@ import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
 import { deviceKey, encoded, uuid } from "@zeros/protocol/relay/credentials";
 import { RelayChildLink } from "../transport/relay-child";
 import { RelayIngress } from "../transport/relay-ingress";
+import { cloudGrant, requestCloudText } from "./cloud-text";
+import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
@@ -25,7 +27,7 @@ const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !p
 const repo = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
 const start = request.extend({
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
-  terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), bubblewrap: hostExecutable.optional(),
+  terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
   environment: z.enum(["dev", "staging"]), roomId: encoded(16), roomKey: deviceKey,
 });
@@ -92,8 +94,13 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
   let ingress!: RelayIngress;
   const service = await serveHost(hostServeSteps({
     root, expectRoot: checkRoot(options),
-    createPort: (repos, emit) => {
-      const provider = options.agent && installedTurns(options.agent, emit);
+    createPort: (repos, emit, signer) => {
+      const { cloud, agent } = options;
+      if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||
+          cloud.expiresAt > Date.now() + 300_000)) throw new Error("Invalid Cloud approval");
+      const provider = cloud && signer
+        ? devAgentLogin({ ...cloud, source: "cloud", signer, execute: requestCloudText }, emit)
+        : agent && installedTurns(agent, emit);
       if (!options.terminal) {
         if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
         return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing);
