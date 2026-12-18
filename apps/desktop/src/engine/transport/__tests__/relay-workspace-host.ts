@@ -1,5 +1,8 @@
 // Disposable offline engine for the native host journey. Only the inherited
 // control channel can approve a comparison code. No provider login is used.
+import { RealHostEnginePort } from "../../host/engine-port";
+import { HostTerminals } from "../../host/terminals";
+import { linuxWorkspaceShell } from "../../host/linux-workspace-shell";
 import { protectedHostKeys } from "../../host/protected-host";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,8 +13,8 @@ import { createPrivateWindowsProfile } from "../../host/windows-profile";
 import { RelayChildLink } from "../relay-child";
 import { RelayIngress } from "../relay-ingress";
 
-type Setup = { mode: "provision" | "resume"; unlock: Buffer; folder: string; token: string; roomId: string; roomKey: string };
-async function start({ mode, unlock, folder, token, roomId, roomKey }: Setup) {
+type Setup = { bwrap?: string; mode: "provision" | "resume"; unlock: Buffer; folder: string; token: string; roomId: string; roomKey: string };
+async function start({ bwrap, mode, unlock, folder, token, roomId, roomKey }: Setup) {
   const root = join(folder, "host");
   const repo = join(folder, "web");
   if (mode === "provision") {
@@ -32,6 +35,8 @@ async function start({ mode, unlock, folder, token, roomId, roomKey }: Setup) {
   const link = new RelayChildLink(process);
   let ingress!: RelayIngress;
   const service = await serveHost(hostServeSteps({
+    createPort: bwrap ? (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, undefined,
+      new HostTerminals(linuxWorkspaceShell(bwrap))) : undefined,
     root, diagnostic: diagnostic => process.send!({ diagnostic }),
     deviceAdmission: (_, db) => {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
@@ -59,7 +64,7 @@ async function start({ mode, unlock, folder, token, roomId, roomKey }: Setup) {
         const offer = ingress.authority.review();
         if (offer?.state === "connected" && offer.confirmed && offer.controllerKey === msg.controllerKey && msg.code) {
           ingress.authority.approve(offer.pairingId, msg.code, {
-            repositories: { web: ["read", "run-agent", "edit", "commit-local", "create-workspace"] },
+            repositories: { web: ["read", "run-agent", "edit", "commit-local", "create-workspace", ...(bwrap ? ["terminal" as const] : [])] },
           });
           return;
         }

@@ -1,3 +1,5 @@
+import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "./terminal-contract";
+import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -71,6 +73,8 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
+  terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
+    { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
   readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean): Promise<unknown>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
@@ -1053,6 +1057,19 @@ export class HostAdapter {
     const before = this.recheck(session, "read", target, binding.workspaceId);
     if (!before.ok) return refuse(before.reason);
 
+    if (operation === "PTY_LIST") {
+      if (!this.deps.port.terminal || target.kind !== "workspace") return refuse("not-available");
+      const allowed = () => this.terminalAllowed(session, target, binding.workspaceId);
+      if (!allowed()) return refuse("capability-not-granted");
+      const result = await this.deps.port.terminal(binding.nativeWorkspaceId, binding.repositoryId, {
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch,
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
+      }, { operation, params: params as TerminalQuery }, allowed);
+      const after = this.recheck(session, "terminal", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      if (!allowed()) return refuse("capability-not-granted");
+      return { ok: true, result: terminalView.parse(result) };
+    }
     if (operation === "workspace.get") {
       const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
@@ -1132,6 +1149,12 @@ export class HostAdapter {
     return this.recheck(session, capability, target, workspaceId, () => true);
   }
 
+  private terminalAllowed(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {
+    return this.finalCheck(session, "read", target, workspaceId).ok &&
+      this.finalCheck(session, "edit", target, workspaceId).ok &&
+      this.finalCheck(session, "terminal", target, workspaceId).ok;
+  }
+
   /** Repository approval remembered for one synchronous pass over many rows. */
   private approvalOnce(): (repositoryId: string) => boolean {
     const seen = new Map<string, boolean>();
@@ -1204,6 +1227,18 @@ export class HostAdapter {
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
 
+    if (Object.hasOwn(terminalChanges, operation)) {
+      const command = { operation, params } as TerminalChange;
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      const result = await this.deps.port.terminal?.(native, target.repositoryId, {
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
+      }, command, () => this.terminalAllowed(session, target, workspaceId));
+      if (result == null) throw new HostFailure("host-operation-failed");
+      const verified = terminalResults[command.operation].safeParse(result);
+      if (!verified.success) throw new OutcomeUnknown();
+      return verified.data;
+    }
     if (Object.hasOwn(checkoutWrites, operation)) {
       const request = { operation, params } as CheckoutWrite;
       this.assertAccess(session, "read", target, workspaceId);

@@ -1,3 +1,4 @@
+import { terminalResults, terminalView } from "../../src/engine/host/terminal-contract";
 import { checkoutReadResults, checkoutWriteResults } from "../../src/engine/host/checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
@@ -345,6 +346,7 @@ export type RemoteHostSnapshot = z.infer<typeof SnapshotResultSchema>;
 /** The results of the operations this controller sends, as the host's adapter returns them. */
 const OPERATION_RESULTS = {
   ...checkoutWriteResults,
+  ...terminalResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
@@ -356,6 +358,7 @@ const isOperationName = (name: string): name is RemoteOperationName => Object.ha
 /** The results of the reads this controller sends. */
 const READ_RESULTS = {
   ...checkoutReadResults,
+  PTY_LIST: terminalView,
   "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
   "workspace.get": WorkspaceRowSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
@@ -1459,6 +1462,7 @@ export function remoteLocalRefusal(input: {
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return "repository-not-granted";
   if (!allowed.includes(capability)) return "capability-not-granted";
+  if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
   if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
 }
@@ -1478,6 +1482,13 @@ function paramsAdmitted(operation: string, params: unknown): boolean {
 function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown): boolean {
   const asked = params as { chatId?: unknown; chat?: { chatId?: unknown } };
   switch (operation) {
+    case "PTY_LIST":
+    case "PTY_RESIZE":
+    case "PTY_WRITE":
+    case "PTY_KILL": {
+      const id = (params as { terminalId?: string } | undefined)?.terminalId;
+      return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
+    }
     case "checkout.read":
     case "checkout.write": {
       const file = result as { path: string; digest: string; text?: string };
@@ -1967,7 +1978,7 @@ export class RemoteHostSession {
       refused = target !== undefined ? refuse("invalid-request")
         : this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock() ? refuse("expired") : null;
     } else {
-      refused = this.authorizeLocally(operation, target, "read");
+      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : "read");
     }
     if (refused) return refused;
     if (!isReadName(operation)) return refuse("not-available");

@@ -305,6 +305,7 @@ export type ServedHostProfile = OpenHostProfile & { identity: HostIdentity };
  */
 export function hostServeSteps(options: {
   root: string; hostId?: string; profileId?: string;
+  createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void) => HostEnginePort;
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
   /** The host's own log of why operations failed (never sent to controllers). */
@@ -334,6 +335,7 @@ export function hostServeSteps(options: {
     }),
     composeServices: profile => composeHostServices(profile, {
       ...profile.identity,
+      createPort: options.createPort,
       deviceAdmission: options.deviceAdmission
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
