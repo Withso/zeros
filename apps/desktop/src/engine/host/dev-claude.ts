@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { createSdkMcpServer, query } from "@anthropic-ai/claude-agent-sdk";
-import type { GenerateText } from "./text-turns";
+import { finishProvider, type GenerateText } from "./text-turns";
 
 type Access = { apiKey: string } | { loopbackPort: number };
 
@@ -91,11 +91,7 @@ export function devClaudeText(access: Access, executable?: string): GenerateText
     } finally {
       ready = false;
       signal.removeEventListener("abort", abort);
-      try {
-        stream?.close();
-      } finally {
-        rmSync(cwd, { recursive: true, force: true });
-      }
+      await finishProvider(() => stream?.close(), () => rmSync(cwd, { recursive: true, force: true }));
     }
   };
 }

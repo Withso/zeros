@@ -117,3 +117,15 @@ The host permits one SDK send per provisioned instance, with Auto, transport ret
 The Linux installed Relay test uses a disposable smart HTTP server on loopback. The host stays offline for Git transfers unless its parent explicitly configures publication for the paired controller, profile, grant epoch, repository, workspace and binding generation. The parent selects the target, either that loopback fixture or an exact GitHub project with a host-held token. The controller cannot configure a remote, choose a branch or force a push.
 
 Both fetch and push require Read and Publish. Fetch tracks only `zeros/<workspace-id>`. Push compares the expected commit on each side and verifies ancestry before sending. Check the remote tip after an unknown result. Never automatically retry a push. Merge accepts only a clean fast-forward to the exact fetched commit and requires Read, Edit and Commit locally. Divergence needs manual reconciliation.
+
+### Internal Claude and Codex checks
+
+Build with `ZEROS_INTERNAL_CLAUDE=1` or `ZEROS_INTERNAL_CODEX=1` to include the corresponding pinned runtime. Use a new package directory. The private parent selects the provider, repository, device and grant epoch. The credential comes from the host account and travels only over the inherited startup channel. Never send credentials in a prompt, command argument or controller frame.
+
+Each provider permits one turn and one isolated workspace command per launch, with no fallback to a different model. The device must have Read, Run agent, Edit and Terminal. Use only disposable checkouts. The Claude SDK uses Haiku with a 0.20 USD budget setting. The Codex app server uses gpt-5.4-mini with a read-only sandbox and no native shell or image tools. Its API has no enforced per-turn dollar limit. Live calls require owner approval.
+
+These Linux and macOS checks use the real packaged binaries with synthetic local responses. They use no provider login.
+
+```sh
+ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_CODEX_CLI=1 pnpm test:git installed-agent.test.ts installed-codex.test.ts claude-command.test.ts
+```

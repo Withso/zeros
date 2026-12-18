@@ -67,3 +67,11 @@ it("consumes the installed provider approval once, with one live command and no 
   await expect(invoke(true)).rejects.toThrow("Agent unavailable");
   expect(runCommand).toHaveBeenCalledExactlyOnceWith("first");
 });
+
+it("preserves the fatal provider shutdown signal when scratch cleanup also fails", async () => {
+  const { finishProvider, ProviderShutdownError } = await import("../text-turns");
+  const clean = vi.fn(() => { throw Error("scratch"); });
+  await expect(finishProvider(() => { throw Error("shutdown"); }, clean)).rejects.toBeInstanceOf(ProviderShutdownError);
+  expect(clean).toHaveBeenCalledOnce();
+  await expect(finishProvider(async () => {}, clean)).rejects.toThrow("scratch");
+});

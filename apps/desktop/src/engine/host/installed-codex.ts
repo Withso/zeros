@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { JsonRpcStdioClient } from "../agents/adapters/shared/jsonrpc";
 import { spawnStdioAgent } from "../agents/adapters/shared/stdio-process";
-import { ProviderShutdownError, type GenerateText } from "./text-turns";
+import { finishProvider, type GenerateText } from "./text-turns";
 
 const model = "gpt-5.4-mini";
 const tool = "workspace_command";
@@ -102,8 +102,7 @@ export function codexCommandTurn(executable: string, access: Access): GenerateTe
     } finally {
       cancel();
       signal.removeEventListener("abort", cancel);
-      try { await proc?.stop().catch(() => { throw new ProviderShutdownError(); }); }
-      finally { rmSync(cwd, { force: true, recursive: true }); }
+      await finishProvider(() => proc?.stop(), () => rmSync(cwd, { force: true, recursive: true }));
     }
   };
 }
