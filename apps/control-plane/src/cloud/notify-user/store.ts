@@ -35,7 +35,7 @@ export class CloudNotifyUser {
 
   private async worker(tx: Tx, auth: NotificationAuthority): Promise<Worker> {
     const sql = `SELECT w.id,w.org_id,w.access_epoch::text,w.stop_generation::text,w.name,w.title,w.execution_mode FROM cloud_v2_workspaces w
-      WHERE w.id=$1 AND w.worker_token_hash=$2 AND w.worker_boot_id=$3 AND w.access_epoch=$4
+      WHERE w.id=$1 AND w.bot_parent IS NULL AND w.worker_token_hash=$2 AND w.worker_boot_id=$3 AND w.access_epoch=$4
         AND w.state='running' AND w.archived_at IS NULL AND ${CLOUD_V2_LIVE_ACCESS}`;
     const params = [auth.workspaceId,hashCloudV2Token(auth.token),auth.bootId,auth.accessEpoch];
     if (!(await tx.query(`${sql} FOR UPDATE OF w`,params)).rowCount) throw unauthorized();

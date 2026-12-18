@@ -91,7 +91,7 @@ export async function authorizeCloudBotOwner(tx: Tx, org: string, user: string, 
   if (!result.rowCount) throw notFound();
 }
 
-async function approvedScope(tx: Tx, org: string, user: string, projectId: string, approved: CloudProject): Promise<Repository[]> {
+export async function approvedScope(tx: Tx, org: string, user: string, projectId: string, approved: CloudProject): Promise<Repository[]> {
   if (approved.id !== projectId || approved.organizationId !== org) throw notFound();
   const project = (await tx.query<{ updated_at: Date; level: string; owner_user_id: string | null }>(
     `SELECT updated_at,level,owner_user_id FROM cloud_projects

@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
 import type { CloudPromptPollBoot } from "./prompt-signals.js";
+import { BotReplySchema, type CloudBotConversations } from "./bot-conversations.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
@@ -55,6 +56,7 @@ import { cachedWorkerSession, knownDigest, workerSessionBounds, workerSessionKey
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
+  botConversations?: Pick<CloudBotConversations, "reply" | "assignment">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
   providerStop?: Pick<ProviderStopCheck, "afterWake">;
@@ -261,6 +263,8 @@ async function session(c: Context, deps: CloudV2WorkerRouteDeps, privateBoot = f
 async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission", handoff?: string, current?: CloudV2WorkerSession): Promise<ConfigFrame> {
   assertLegacyMaterial(workspace);
   const active = workspace.executionMode === "active";
+  if (workspace.botParent && (active || !deps.botConversations || !features.has("bot-parent-v1") || !features.has("agent-interactions-v1")))
+    throw new HttpError(409, "worker_runtime_mismatch", "Bot delivery requires a compatible runtime.");
   if (active && !features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
   let fence: Promise<CloudV2WorkerSession | null> | undefined = current ? Promise.resolve(current) : currentSession(deps, token, bootId, handoff);
   fence.catch(() => {});
@@ -273,11 +277,12 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
     let localCommandsEnabled = false;
     try {
       config = await deps.config(before, mode, before);
-      if (!active && features.has("workspace-api-v1") && deps.apiConfiguration) {
+      if (before.botParent && !config.botParent) throw unauthorized();
+      if (!before.botParent && !active && features.has("workspace-api-v1") && deps.apiConfiguration) {
         const api = await deps.apiConfiguration(before.id);
         if (api) config = { ...config, api };
       }
-      localCommandsEnabled = Boolean(features.has(LOCAL_COMMANDS_FEATURE) && deps.promptOutbox &&
+      localCommandsEnabled = Boolean(!before.botParent && features.has(LOCAL_COMMANDS_FEATURE) && deps.promptOutbox &&
         (active ? config.localCommands === 1 : await deps.localCommands?.requests.enabled(before.id)));
     }
     catch (error) {
@@ -325,13 +330,13 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has("workspace-api-v1") && api ? { api } : {}),
         ...(localCommandsEnabled ? { localCommands: 1 } : {}),
         ...(localCommandsEnabled && features.has(LOCAL_COMMANDS_REASON_FEATURE) ? { localCommandReason: 1 } : {}),
-        ...(features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
+        ...(!before.botParent && features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
         ...(environment ? { environment } : {}),
-        ...(!active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
+        ...(!before.botParent && !active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
         ...(features.has(BOOT_TIMINGS_FEATURE) ? { bootTimings: 1 } : {}),
         ...(features.has(CHECKOUT_FAILURE_CAUSE_FEATURE) ? { checkoutFailureCause: 1 } : {}),
         ...(deps.checkoutUpstream && features.has(CHECKOUT_UPSTREAM_FEATURE) ? { checkoutUpstream: 1 } : {}),
-        ...(!active && deps.directGithub && features.has(DIRECT_GITHUB_FEATURE) ? { directGithub: 1 } : {}),
+        ...(!before.botParent && !active && deps.directGithub && features.has(DIRECT_GITHUB_FEATURE) ? { directGithub: 1 } : {}),
         ...(features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
         ...(features.has("push-signals-v1") && deps.promptOutbox && pushSignals === 1 ? { pushSignals } : {}),
         loginRevision: revision, ...(features.has("history-replace-v1") ? { historyReplacement: 1 } : {}),
@@ -542,6 +547,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     });
     app.route("/",local);
   }
+  if (deps.botConversations) app.post(`${CLOUD_V2_WORKER_API}/bot-reply`, bodyLimit({ maxSize: 640 * 1024 }), async c => {
+    const { token, bootId, workspace } = await session(c, deps);
+    const input = await body(c, BotReplySchema);
+    await deps.botConversations!.reply(workspace, token, bootId, input);
+    return c.json({ ok: true });
+  });
   app.post(`${CLOUD_V2_WORKER_API}/hello`, async c => {
     const input = await body(c, CloudV2WorkerHelloSchema);
     const token = bearer(c);
@@ -587,6 +598,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       throw await outdated();
     if (deps.promptOutbox && !(c.req.header("x-zeros-worker-features") ?? "").split(",").map(value => value.trim()).includes("prompt-outbox-v1"))
       throw await outdated();
+    if (identity?.botParent && (!features.has("bot-parent-v1") || !features.has("agent-interactions-v1"))) throw await outdated();
     const recoveryCapable = workerFeatures(c).has(CLOUD_RECOVERY_QUIESCE_FEATURE);
     if (identity?.recoveryAttemptId && (!deps.recovery || !await deps.recovery.hello(token, input.bootId, input.runtimeSha256, recoveryCapable, identity.recoveryAttemptId)))
       throw unauthorized();
@@ -865,6 +877,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   });
   app.post(`${CLOUD_V2_WORKER_API}/mcp/:id/authorization`, async c => {
     const auth = await session(c, deps), input = await body(c, z.object({ force: z.boolean().optional(), contextId: z.uuid().optional() }).strict());
+    if (auth.workspace.botParent) throw unauthorized();
     const id = z.string().uuid().safeParse(c.req.param("id"));
     if (auth.workspace.executionMode === "active") {
       if (!id.success) throw new HttpError(400, "invalid_request", "Invalid MCP server");
@@ -917,7 +930,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
             if (!current) throw unauthorized();
             assertLegacyMaterial(current);
             first = current;
-            return current.executionMode === "active" ? null : current;
+            return current.botParent || current.executionMode === "active" ? null : current;
           } catch (error) { refusal = error; throw error; }
         };
         try {
@@ -935,6 +948,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     auth ??= await session(c, deps);
     assertLegacyMaterial(auth.workspace);
+    if (auth.workspace.botParent && input.purpose === "gh")
+      throw new HttpError(403, "github_access_denied", "This operation is unavailable.");
     let granted: { token: string; expiresAt: number };
     try {
       if (auth.workspace.executionMode === "active") return c.json(await deps.execution!.githubToken(auth, input.contextId, input.purpose ?? "git", input.failedTokenSha256, input.repository));
@@ -1025,6 +1040,19 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const beginAcks = features.has(CLOUD_PROMPT_BEGIN_ACK_FEATURE) ? true as const : undefined;
       const forWorker = async ({ settled: _settled, ...read }: CloudV2PromptPullReply & { settled?: boolean }): Promise<CloudV2PromptPullReply> => {
         let batch: CloudV2PromptPullReply = read;
+        // A queued prompt may have waited through a project or account change.
+        // Check after the claim commits, before returning any text to the worker.
+        if (auth.workspace.botParent && read.prompts.length) {
+          if (!deps.botConversations || !features.has("bot-parent-v1")) throw unauthorized();
+          try {
+            await deps.botConversations.assignment(auth.workspace);
+          } catch (error) {
+            if (!(error instanceof HttpError) || ![401, 403, 404, 409, 422].includes(error.status)) throw error;
+            for (const { payload, deliveryId } of read.prompts)
+              await outbox.outcome(auth.token, auth.bootId, { userMessageId: payload.userMessageId, deliveryId, state: "failed" });
+            batch = { ...batch, prompts: [] };
+          }
+        }
         if (!features.has("chat-edit-v1")) { const { chatEdits: _edits, ...legacy } = batch; batch = legacy; }
         if (!features.has("session-name-v1")) batch = { ...batch, prompts: batch.prompts.map(({ sessionName: _name, ...item }) => item) };
         if (!features.has(CLOUD_PROMPT_ACTIVITY_FEATURE)) batch = { ...batch, prompts: batch.prompts.map(({ personActivity: _activity, ...item }) => item) };

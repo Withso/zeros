@@ -353,6 +353,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
    * owns proxy token refresh. */
   z.object({
     t: z.literal("config"),
+    botParent: z.object({ chatId: z.uuid(), fast: z.boolean() }).strict().optional(),
     environment: CloudWorkspaceEnvironmentSchema.optional(),
     environmentReload: z.literal(1).optional(),
     promptOutbox: z.literal(1).optional(),

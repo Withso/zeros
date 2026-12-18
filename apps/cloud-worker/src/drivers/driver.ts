@@ -16,6 +16,7 @@ export const BACKGROUND_WORK_POLL_MS = 5_000;
 export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; supportsUltrafast?: boolean }>;
 
 interface DriverSession {
+  botParent?: true;
   sessionId: string;
   cwd: string;
   /** The workspace's first-turn instructions (shared builder), after the machine line. */

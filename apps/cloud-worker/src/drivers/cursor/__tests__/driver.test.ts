@@ -334,3 +334,15 @@ it("names a throwing event consumer instead of reporting only an invalid host fr
   expect(failure).toBeInstanceOf(Error);
   expect(turnFailureOf(failure)).toEqual({ reason: "host_event_failed", name: "TypeError" });
 });
+
+it("sends Cursor Auto parent restrictions through the isolated host without ambient grants", async () => {
+  const driver = new CursorDriver({ hostPath: host.path, gitEnvironment: { GH_TOKEN: "fixture" } });
+  drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", botParent: true, modeId: "plan", model: "default",
+    mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
+  await expect(driver.setMode("agent")).rejects.toThrow();
+  await driver.prompt(prompt({ inspect: true }));
+  expect(JSON.parse(output)).toMatchObject({ mode: "plan", local: { settingSources: [], fs: {} }, forbidden: false, ownLogin: true });
+});

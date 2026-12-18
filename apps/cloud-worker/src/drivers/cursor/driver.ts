@@ -80,7 +80,7 @@ export class CursorDriver implements Driver {
     if (this.input || this.disposed) throw new Error("Cursor driver has already been opened.");
     if (!input.apiKey) throw new Error("Missing Cursor API key.");
     this.input = input; this.nativeSessionId = input.nativeSessionId;
-    if (!input.nativeSessionId && input.instructions?.trim()) this.pendingInstructions = wrapSystemInstruction(cloudAgentInstructions(input));
+    if (!input.botParent && !input.nativeSessionId && input.instructions?.trim()) this.pendingInstructions = wrapSystemInstruction(cloudAgentInstructions(input));
     if (input.modeId !== undefined && input.modeId !== "agent" && input.modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = input.modeId ?? "agent";
     if (input.model) this.model = validModel(input.model);
@@ -134,6 +134,7 @@ export class CursorDriver implements Driver {
 
   async setMode(modeId: string): Promise<void> {
     this.ready();
+    if (this.input?.botParent && modeId !== "plan") throw new Error("Invalid parent mode.");
     if (modeId !== "agent" && modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = modeId;
     for (const emit of this.listeners) emit({ sessionId: this.input!.sessionId,
@@ -194,10 +195,11 @@ export class CursorDriver implements Driver {
     if (this.process) return;
     this.ready();
     const input = this.input!;
-    const env = agentEnvironment({ agent: "cursor", apiKey: input.apiKey! }, this.options.environment,
+    const env = input.botParent ? agentEnvironment({ agent: "cursor", apiKey: input.apiKey! }, { HOME: input.cwd, PATH: "/usr/bin:/bin" })
+      : agentEnvironment({ agent: "cursor", apiKey: input.apiKey! }, this.options.environment,
       input.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, input.gitEnvironment) : this.options.gitEnvironment,
       input.application?.variables, input.zerosEnvironment);
-    const shells = process.platform === "linux" && input.onBackgroundWorkChange
+    const shells = !input.botParent && process.platform === "linux" && input.onBackgroundWorkChange
       ? new CursorBackgroundShells(env.HOME ?? homedir(), input.cwd, env.CURSOR_DATA_DIR, input.onBackgroundWorkChange)
       : undefined;
     this.backgroundShells = shells;
@@ -216,7 +218,7 @@ export class CursorDriver implements Driver {
     const opening = (async () => {
       try {
         const result = await host.request<{ nativeSessionId: string; version: string }>("open", {
-          cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
+          ...(input.botParent ? { botParent: true } : {}), cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
           ...(this.mcpServers() ? { mcpServers: this.mcpServers() } : {}) });
         if (this.disposed || this.process !== host || result.version !== CURSOR_VERSION || typeof result.nativeSessionId !== "string" || !result.nativeSessionId ||
             (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId))

@@ -1,3 +1,4 @@
+import type { BotReply } from "./bot-parent";
 import type { NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
 import type { CloudV2CheckoutFailure, CloudEnvironmentReport, CloudRecoveryReply, CloudRecoveryRequest, CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest, CloudV2SetupStatus, CloudV2WorkerFrame, CloudV2WorkerTiming } from "@zeros/protocol/cloud-v2-relay";
@@ -39,6 +40,7 @@ export interface Transport {
   setWaiting?(chats: readonly string[], report?: boolean): void;
   /** Durable explicit work has its own typed/idempotent HTTPS channel. */
   promptRequest?: PromptRequest;
+  botReply?(body: BotReply, signal: AbortSignal): Promise<void>;
   mcpAuthorization?: McpAuthorizationRequest;
   /** mcp-always-allow-v1: sets one tool of one of a turn's servers to Allow, as that turn's person (`contextId`). */
   mcpAlwaysAllow?(request: { contextId: string; serverId: string; tool: string; readOnly: boolean }, signal?: AbortSignal): Promise<void>;
