@@ -1,4 +1,4 @@
-import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE } from "./contract.js";
+import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
@@ -159,11 +159,13 @@ const workerFeatures = (c: Context) => new Set((c.req.header("x-zeros-worker-fea
  * a worker that does not enforce them gets only what it can. */
 const workerMcpServers = (features: ReadonlySet<string>, servers: RuntimeMcpServer[]) => workerRuntimeMcpServers(servers,
   { toolPermissions: features.has(MCP_TOOL_PERMISSIONS_WORKER_FEATURE), memberToolRules: features.has(MCP_MEMBER_TOOL_RULES_WORKER_FEATURE) });
-function leaseReply<T extends { gitIdentity: { name: string } | null; personName?: string | undefined; mcpServers?: RuntimeMcpServer[] | undefined }>(c: Context, lease: T) {
+function leaseReply<T extends { gitIdentity: { name: string } | null; personName?: string | undefined; mcpServers?: RuntimeMcpServer[] | undefined; mcpEditable?: string[] | undefined }>(c: Context, lease: T) {
   // Persisted material remains readable by a control plane without this field.
-  const { personName: _personName, ...value } = lease;
+  const { personName: _personName, mcpEditable, ...value } = lease;
   const features = workerFeatures(c), personName = features.has("creator-commit-identity-v1") ? lease.gitIdentity?.name : undefined;
-  return { ...value, ...(value.mcpServers ? { mcpServers: workerMcpServers(features, value.mcpServers) } : {}), ...(personName ? { personName } : {}) };
+  // mcp-always-allow-v1: a worker that does not offer Always allow parses leases strictly, so it never gets `mcpEditable`.
+  return { ...value, ...(value.mcpServers ? { mcpServers: workerMcpServers(features, value.mcpServers) } : {}), ...(personName ? { personName } : {}),
+    ...(mcpEditable?.length && value.mcpServers && features.has(MCP_ALWAYS_ALLOW_WORKER_FEATURE) ? { mcpEditable } : {}) };
 }
 function bearer(c: Context): string {
   const header = c.req.header("authorization") ?? "";
@@ -872,6 +874,18 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const result = await deps.mcpAuthorization(auth.workspace, id.data, input.force ?? false);
     if (!sameMaterialAuthority(auth.workspace, await deps.store.workerSession(auth.token, auth.bootId))) throw unauthorized();
     return c.json(result);
+  });
+  // Always allow from a turn's Ask card (mcp-always-allow-v1), as that turn's person. Only an activated workspace's
+  // turns act for a person; a workspace without acting users has nobody to act for, so it is refused.
+  app.post(`${CLOUD_V2_WORKER_API}/mcp/:id/always-allow`, async c => {
+    const auth = await session(c, deps), input = await body(c, z.object({ contextId: z.uuid(), tool: z.string().min(1).max(256),
+      readOnly: z.boolean().optional() }).strict());
+    const id = z.string().uuid().safeParse(c.req.param("id"));
+    if (!id.success) throw new HttpError(400, "invalid_request", "Invalid MCP server");
+    if (auth.workspace.executionMode !== "active" || !deps.execution)
+      throw new HttpError(403, "mcp_always_allow_unavailable", "Always allow needs the person who sent this message");
+    const { contextId, ...change } = input;
+    return c.json(await deps.execution.mcpAlwaysAllow(auth, contextId, id.data, change));
   });
   const GithubTokenRequestSchema = z.object({ purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(), contextId: z.uuid().optional(),
     // workspace-repositories-v1: one of the workspace's repositories; the first without one.

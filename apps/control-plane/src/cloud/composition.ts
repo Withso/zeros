@@ -449,6 +449,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         account !== undefined ? { account } : {});
       await check(); return result;
     } } satisfies Pick<import("./execution/store.js").ExecutionDeps, "mcpAuthorization"> : {}),
+    // The same save, and the same authority check, as the organization route's Always allow.
+    ...(mcp ? { mcpAlwaysAllow: async (context, id, input) => {
+      return mcp.store.allowTool(context.org_id, context.user_id!, id, input);
+    } } satisfies Pick<import("./execution/store.js").ExecutionDeps, "mcpAlwaysAllow"> : {}),
     material: (context, check, transaction) => {
       const read = async (tx: Tx) => {
         const row = (await tx.query<Parameters<typeof cloudV2WorkspaceFromRow>[0]>(

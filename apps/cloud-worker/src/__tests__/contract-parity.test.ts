@@ -36,7 +36,7 @@ it("keeps optional managed Git identity bounded and identical across the indepen
 });
 
 it("keeps the standalone control-plane constants identical to the worker contract", () => {
-  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "GITHUB_TOKEN_LONG_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE", "HISTORY_GZIP_FEATURE", "CLOUD_V2_HISTORY_GZIP_MAX_RATIO", "MCP_TOOL_PERMISSIONS_WORKER_FEATURE"] as const)
+  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "GITHUB_TOKEN_LONG_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE", "HISTORY_GZIP_FEATURE", "CLOUD_V2_HISTORY_GZIP_MAX_RATIO", "MCP_TOOL_PERMISSIONS_WORKER_FEATURE", "MCP_ALWAYS_ALLOW_WORKER_FEATURE"] as const)
     expect(control[name]).toBe(shared[name]);
 });
 
@@ -122,6 +122,17 @@ it("keeps optional MCP tool permissions strict and bounded identically on both d
   const { tool_permissions: _permissions, ...legacy } = cases.RuntimeMcpServerSchema[4];
   expect(legacyWorkerFrame.safeParse({ ...config, mcpServers: [legacy] }).success).toBe(true);
   expect(legacyWorkerFrame.safeParse({ ...config, mcpServers: [cases.RuntimeMcpServerSchema[4]] }).success).toBe(false);
+});
+
+it("keeps a turn lease's mcpEditable bounded identically on both deployments (mcp-always-allow-v1)", () => {
+  const lease = { contextId: WORKSPACE_ID, userId: WORKSPACE_ID, generation: "1", expiresAt: 1, agents: { claude: { apiKey: "synthetic-claude-key-0000" } }, gitIdentity: null,
+    mcpServers: [cases.RuntimeMcpServerSchema[1]] };
+  for (const contract of [shared, control]) {
+    expect(contract.CloudV2TurnLeaseSchema.safeParse(lease).success).toBe(true);
+    expect(contract.CloudV2TurnLeaseSchema.safeParse({ ...lease, mcpEditable: [WORKSPACE_ID] }).success).toBe(true);
+    for (const mcpEditable of [["not-an-id"], Array.from({ length: 129 }, () => WORKSPACE_ID), WORKSPACE_ID, null])
+      expect(contract.CloudV2TurnLeaseSchema.safeParse({ ...lease, mcpEditable }).success).toBe(false);
+  }
 });
 
 it("rejects stale protocol, malformed revisions and oversized or unordered history inputs on both sides", () => {

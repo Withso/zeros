@@ -548,6 +548,17 @@ export class HybridTransport implements Transport {
       throw new Error("Invalid MCP authorization response.");
     return { headers: reply.headers as Record<string, string>, ...(reply.expiresAt === undefined ? {} : { expiresAt: reply.expiresAt as number }) };
   }
+  /** Always allow (mcp-always-allow-v1): the control plane saves it as the turn's person, if they may still change the
+   * server's rules. Only success resolves; the reply carries nothing the worker keeps. */
+  async mcpAlwaysAllow(request: { contextId: string; serverId: string; tool: string; readOnly: boolean }, signal?: AbortSignal): Promise<void> {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(request.serverId)) throw new Error("Invalid MCP server identity.");
+    try { await this.request(`mcp/${request.serverId}/always-allow`, { contextId: request.contextId, tool: request.tool, readOnly: request.readOnly }, signal, 15_000); }
+    catch (error) {
+      // This 401 authenticates the worker, not the person.
+      if (error instanceof HttpFailure && error.status === 401) this.failed(error);
+      throw error;
+    }
+  }
   private recover(): void {
     if (this.stopped) return;
     if (this.recovering) { this.recoverRequested = true; return; }

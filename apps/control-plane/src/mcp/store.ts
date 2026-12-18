@@ -714,8 +714,11 @@ export class McpStore {
    * card can't turn one on. `readOnly`, the tool's group as the chat listed it,
    * only picks the default for a tool without its own rule (unknown: the
    * stricter). A tool already allowed writes nothing; otherwise the server is
-   * written at its next revision, which, like any edit, ends running cloud
-   * turns that use it (execution_mcp_definition_fence). */
+   * written at its next revision. Running cloud turns that use it keep going
+   * (0331): this write vouches, for this row at this revision only, that it
+   * re-seals the same secrets, and the fence then checks that nothing else
+   * changed and that each rule only moved from Ask to Allow. They keep the
+   * stricter rule they started with until their next turn. */
   async allowTool(organizationId: string, userId: string, id: string, raw: unknown): Promise<{ revision: number; toolPermissions: McpToolPermissions }> {
     const parsed = z.object({ tool: z.string().min(1).max(256).refine(tool => tool !== "__proto__"), readOnly: z.boolean().optional() }).strict().safeParse(raw);
     if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
@@ -733,6 +736,7 @@ export class McpStore {
       const revision = row.revision + 1;
       // The same secrets, sealed to the next revision as `put` seals them; sign-ins keep their binding.
       const envelope = sealMcpMaterial(this.secrets(row), { organizationId, ownerUserId: row.owner_user_id, id: row.id, revision, purpose: "config" }, this.keys);
+      await tx.query("SELECT set_config('app.mcp_tool_rules_loosened',$1,true)", [`${row.id}:${revision}`]);
       await tx.query(`UPDATE organization_extensions SET revision=$2,config=$3,secret_envelope=$4,
           repository_identity_revision=CASE WHEN repository_identity_revision=revision THEN $2 ELSE repository_identity_revision END,
           updated_at=clock_timestamp() WHERE id=$1`, [row.id, revision, next, envelope]);

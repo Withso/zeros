@@ -225,6 +225,11 @@ $$;`],
   "0304_cloud_v2_execution_due_hints.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_execution_due() FROM PUBLIC;"],
   },
+  "0331_mcp_tool_loosening_keeps_turns.sql": {
+    "mcp-loosening-fence": [`CREATE OR REPLACE TRIGGER execution_mcp_definition_fence AFTER UPDATE ON organization_extensions
+  FOR EACH ROW WHEN (NOT mcp_update_only_loosens_tools(OLD, NEW))
+  EXECUTE FUNCTION fence_cloud_execution_authority();`],
+  },
   "0299_cloud_fence_before_rewrites.sql": {
     "fence-before-rewrites": [
       `CREATE OR REPLACE TRIGGER execution_workspace_fence AFTER UPDATE ON cloud_v2_workspaces

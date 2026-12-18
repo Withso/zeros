@@ -515,6 +515,10 @@ export const MCP_TOOL_PERMISSIONS_WORKER_FEATURE = "mcp-tool-permissions-v1";
  * the stricter mode winning for each tool. Without it the control plane folds them into `tool_permissions` and
  * `disabled_tools`, never looser. */
 export const MCP_MEMBER_TOOL_RULES_WORKER_FEATURE = "mcp-member-tool-rules-v1";
+/** mcp-always-allow-v1: the worker reads a turn lease's `mcpEditable` and, for those servers only, offers Always allow on the
+ * chat's Ask card, saved through the worker's `mcp/:id/always-allow` as the turn's person. Without it the control plane
+ * leaves `mcpEditable` out, and the card offers Allow once and Deny. */
+export const MCP_ALWAYS_ALLOW_WORKER_FEATURE = "mcp-always-allow-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),
@@ -598,6 +602,9 @@ export const CloudV2TurnLeaseSchema = z.object({
   contextId: z.uuid(), userId: z.uuid(), generation: CloudV2GenerationSchema, expiresAt: epochMs, agents: oneAgent,
   personName: CloudV2GitIdentitySchema.shape.name.optional(), gitIdentity: CloudV2GitIdentitySchema.nullable(), environment: CloudWorkspaceEnvironmentSchema.optional(),
   mcpServers: z.array(RuntimeMcpServerSchema).max(128).optional(), api: contextApi.optional(),
+  /** mcp-always-allow-v1: the IDs of `mcpServers` whose tool rules the turn's person may change (their own; the
+   * organization's while they are an admin), so its Ask card offers Always allow for those alone. */
+  mcpEditable: z.array(z.uuid()).max(128).optional(),
 }).strict();
 export type CloudV2TurnLease = z.infer<typeof CloudV2TurnLeaseSchema>;
 export const CloudV2TerminalLeaseRequestSchema = z.object({ clientId: z.uuid(), terminalId: CloudV2PromptIdSchema, requestId: CloudV2PromptIdSchema }).strict();
