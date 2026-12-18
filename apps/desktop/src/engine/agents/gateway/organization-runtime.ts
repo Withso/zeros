@@ -31,7 +31,7 @@ interface GatewayBackendStatus {
 }
 
 interface Dependencies {
-  host: Pick<McpHostControl, "generation" | "isCurrent" | "resolve" | "authorize">;
+  host: Pick<McpHostControl, "generation" | "isCurrent" | "resolve" | "authorize"> & Partial<Pick<McpHostControl, "allowTool">>;
   workspace: (id: string) => McpWorkspaceIdentity | undefined;
   repository: (repoRoot: string) => Promise<string>;
   gateway: (key: string, backends: GatewayBackend[], force?: boolean) => Promise<McpGatewayEndpoint>;
@@ -212,6 +212,7 @@ export class OrganizationMcpRuntime {
     const variables: Record<string, string> = {};
     const bothRun = resolved.bothRun === true;
     const shadow = bothRun ? local?.off : local?.names;
+    const allowTool = this.deps.host.allowTool?.bind(this.deps.host);
     for (const server of resolved.servers) {
       if (server.transport === "stdio") {
         if (shadow?.has(server.name)) continue;
@@ -255,6 +256,12 @@ export class OrganizationMcpRuntime {
             if (!current()) throw new Error("The MCP account or workspace changed. Reopen the session.");
             return response.headers;
           },
+          // Always allow (Cust-MCP-Chat #1): only where the control plane says the person may change this server's
+          // rules (Myself, or the organization's while they are an admin); it checks again when saving.
+          ...(allowTool && resolved.editable?.includes(server.id) ? { alwaysAllow: async (tool: string, readOnly: boolean) => {
+            if (!current()) throw new Error("The MCP account or workspace changed.");
+            await allowTool({ organizationId: request.organizationId, serverId: server.id, tool, readOnly }, resolved.accountId, admission.controller.signal);
+          } } : {}),
         });
       }
     }

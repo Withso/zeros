@@ -16,7 +16,9 @@ const resolved = z.object({ accountId: account, servers: z.array(RuntimeMcpServe
   labels: z.record(z.uuid(), z.string().min(1).max(256)).refine(value => Object.keys(value).length <= 128).optional(),
   omitted: McpResolveOmittedSchema.optional(),
   /** The delivered servers the caller owns (Myself), by ID; missing from an older control plane. */
-  mine: z.array(z.uuid()).max(128).optional() }).strict();
+  mine: z.array(z.uuid()).max(128).optional(),
+  /** The delivered servers whose tool rules the caller may change, by ID; missing from an older control plane. */
+  editable: z.array(z.uuid()).max(128).optional() }).strict();
 const authorized = z.object({ accountId: account,
   headers: z.record(z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/), z.string().max(16384).refine(value => !/[\r\n\0]/.test(value)))
     .refine(headers => Object.keys(headers).length <= 128),
@@ -24,7 +26,7 @@ const authorized = z.object({ accountId: account,
 }).strict();
 const saved = z.object({ accountId: account, id: z.uuid(), revision: z.number().int().positive().safe() }).strict();
 const removed = z.object({ accountId: account, ok: z.literal(true) }).strict();
-const RESPONSES = { resolve: resolved, authorization: authorized, put: saved, delete: removed } as const;
+const RESPONSES = { resolve: resolved, authorization: authorized, put: saved, delete: removed, allow: removed } as const;
 type Action = keyof typeof RESPONSES;
 const failed = () => new Error("MCP request could not complete.");
 /** The control plane's refusals a person can act on; anything else stays the generic failure. */
@@ -65,6 +67,11 @@ export class McpHostControl {
   }
   removeServer(input: { organizationId: string; serverId: string; expectedRevision: number }, signal?: AbortSignal): Promise<void> {
     return this.request({ ...input, action: "delete" }, signal).then(() => undefined);
+  }
+  /** Always allow: sets one tool of a Zeros server to Allow, as `accountId`, the account that resolved it. */
+  allowTool(input: { organizationId: string; serverId: string; tool: string; readOnly?: boolean }, accountId: string, signal?: AbortSignal): Promise<void> {
+    if (!accountId || accountId !== this.accountId) return Promise.reject(failed());
+    return this.request({ ...input, action: "allow", accountId }, signal).then(() => undefined);
   }
   private request(input: { action: Action; accountId?: string } & Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     if (this.closed || this.pending.size >= 8 || signal?.aborted) return Promise.reject(failed());

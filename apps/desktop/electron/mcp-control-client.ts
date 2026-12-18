@@ -60,9 +60,13 @@ export const MCP_MEMBER_TOOL_RULES_FEATURE = "member-tool-rules-v1";
  * choices left out of the repository, so the chat's Tools list can show
  * Used in's as Off for this repository (U6). */
 export const MCP_MEMBER_CHOICES_FEATURE = "member-choices-v1";
+/** The resolve answer lists, as `editable`, the delivered servers whose tool
+ * rules the person may change (their own, and the organization's while they
+ * are an admin), so an Ask card offers Always allow only for those. */
+export const MCP_EDITABLE_FEATURE = "mcp-editable-v1";
 export function mcpResolveFeatures(channel: Channel): string[] {
   return [...(BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE, MCP_BOTH_RUN_LOCAL_FEATURE] : []), MCP_TOOL_PERMISSIONS_FEATURE, MCP_LABELS_FEATURE,
-    MCP_MEMBER_TOOL_RULES_FEATURE, MCP_MEMBER_CHOICES_FEATURE, MCP_OWNERS_FEATURE];
+    MCP_MEMBER_TOOL_RULES_FEATURE, MCP_MEMBER_CHOICES_FEATURE, MCP_OWNERS_FEATURE, MCP_EDITABLE_FEATURE];
 }
 const labels = z.record(z.uuid(), z.string().min(1).max(256)).refine(value => Object.keys(value).length <= 128);
 const omitted = z.array(z.object({ id: z.uuid(), name: z.string().min(1).max(256), reason: z.string().min(1).max(64) })).max(128);
@@ -79,11 +83,13 @@ const RequestSchema = z.discriminatedUnion("action", [
   z.object({ ...owned, action: z.literal("put"), config: z.record(z.string(), z.unknown()),
     secrets: z.object({ env: secretValues.optional(), headers: secretValues.optional(), oauthClientSecret: z.string().max(16384).optional() }).strict() }).strict(),
   z.object({ ...owned, action: z.literal("delete"), expectedRevision: z.number().int().positive().safe() }).strict(),
+  // Always allow from an Ask card: one tool of a Zeros server to Allow, as the account the card's server runs as.
+  z.object({ ...owned, action: z.literal("allow"), accountId: account, tool: z.string().min(1).max(256), readOnly: z.boolean().optional() }).strict(),
 ]);
 /** Control-plane refusals the engine may name to the person; every other failure stays FAILURE. */
 const REFUSALS = new Set(["mcp_name_conflict", "mcp_limit"]);
 class Refusal extends Error { constructor(readonly code: string) { super(FAILURE); } }
-const REQUEST_MAX_BYTES = { resolve: 16 * 1024, authorization: 16 * 1024, put: 256 * 1024, delete: 16 * 1024 } as const;
+const REQUEST_MAX_BYTES = { resolve: 16 * 1024, authorization: 16 * 1024, put: 256 * 1024, delete: 16 * 1024, allow: 16 * 1024 } as const;
 const AuthorizationSchema = z.object({ headers: z.record(z.string().min(1).max(128).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/),
   z.string().max(16384).refine(value => !/[\r\n\0]/.test(value))).refine(value => Object.keys(value).length <= 128),
   expiresAt: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() });
@@ -189,6 +195,7 @@ export class McpControlClient {
     };
     await assertCurrent();
     if (request.action === "put" || request.action === "delete") return this.ownedServer(request, session, preview ?? url.origin, assertCurrent, signal);
+    if (request.action === "allow") return this.allowTool(request, session, preview ?? url.origin, assertCurrent, signal);
     const admissionKey = JSON.stringify([request.organizationId, request.repository.toLowerCase(), request.runtimeId]);
     if (this.deps.admitRepository) {
       let admission = this.admissions.get(admissionKey);
@@ -223,7 +230,8 @@ export class McpControlClient {
     const body: unknown = JSON.parse(text);
     const result = request.action === "resolve"
       ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128), bothRun: z.literal(true).optional(), labels: labels.optional(),
-        omitted: omitted.optional(), mine: z.array(z.uuid()).max(128).optional() }).parse(body) : AuthorizationSchema.parse(body);
+        omitted: omitted.optional(), mine: z.array(z.uuid()).max(128).optional(), editable: z.array(z.uuid()).max(128).optional() }).parse(body)
+      : AuthorizationSchema.parse(body);
     return { accountId: accountId(session), ...result };
   }
 
@@ -255,6 +263,20 @@ export class McpControlClient {
     if (request.action === "delete") return { accountId: accountId(session), ...z.object({ ok: z.literal(true) }).parse(parsed) };
     const { extension } = z.object({ extension: z.object({ id: z.string().uuid(), revision: z.number().int().positive().safe() }) }).parse(parsed);
     return { accountId: accountId(session), id: extension.id, revision: extension.revision };
+  }
+
+  /** Always allow: the control plane checks the person may change the server's rules. Only success comes back. */
+  private async allowTool(request: Extract<ControlRequest, { action: "allow" }>, session: Session, origin: string, assertCurrent: () => Promise<void>, signal: AbortSignal) {
+    const response = await bounded(this.deps.fetch(`${origin}/v1/organizations/${request.organizationId}/extensions/${request.serverId}/mcp/always-allow`, {
+      method: "POST", redirect: "error", signal,
+      headers: { authorization: `Bearer ${session.accessToken}`, "content-type": "application/json", "idempotency-key": randomUUID() },
+      body: JSON.stringify({ tool: request.tool, ...(request.readOnly !== undefined ? { readOnly: request.readOnly } : {}) }),
+    }), signal);
+    const text = response.body ? await readBounded(response.body, signal) : "";
+    await assertCurrent();
+    if (!response.ok) throw new Error(FAILURE);
+    z.object({ revision: z.number().int().positive().safe() }).loose().parse(JSON.parse(text));
+    return { accountId: accountId(session), ok: true as const };
   }
 
   private write(message: object): boolean {
