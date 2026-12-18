@@ -1,3 +1,4 @@
+import { RemoteHostsService } from "../service";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { rmSync } from "node:fs";
@@ -297,3 +298,24 @@ it.each([5, 120])("replays a turn after connector loss and a %i-second host cloc
   expect(c.store.get(HOST)?.carriers.relay?.certificate.generation).toBe(2);
   expect(resumed.principal).toEqual(session.principal);
 }, process.env.ZEROS_TEST_RELAY_OUTAGES === "1" ? 150_000 : 15_000);
+
+it("lists a paired Relay host in main and connects without any SSH fallback", async () => {
+  const { controller, host, open, select, connect } = await setup();
+  const ssh = await connect();
+  expect(await ssh.enableRelay()).toBe(true);
+  expect(select("relay")).toBe(true);
+  const count = open.opened;
+  const owner = { contents: 1, document: 0, appWindow: true };
+  const service = new RemoteHostsService({
+    controller: () => controller, identity: () => ({ account: "a", session: "s" }),
+    authorizer: { entitled: () => true }, emit() {},
+  });
+  expect(service.setEnabled(owner, true)).toEqual({ enabled: true });
+  const view = service.hosts(owner);
+  expect(view.hosts).toMatchObject([{ hostId: HOST, carrier: "relay", sshKeyFingerprint: null }]);
+  expect(JSON.stringify(view)).not.toContain(host.pairingAlias);
+  expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
+  expect(service.hosts(owner).hosts[0]?.connected).toBe(true);
+  service.setEnabled(owner, false);
+  expect(open.opened).toBe(count);
+});

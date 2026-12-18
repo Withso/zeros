@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "./checkout-contract";
+import { changeTextFile } from "./checkout-files";
 import { readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
@@ -52,7 +53,8 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly repositories: HostRepositories,
     emit: (event: HostAgentEvent) => void,
     private readonly now: () => number = Date.now,
-    private readonly textTurns?: HostTextTurns,
+    // Undefined selects the offline fixture. An installed host without a provider passes null.
+    private readonly textTurns?: HostTextTurns | null,
     private readonly terminals?: HostTerminals,
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
   ) {
@@ -231,6 +233,7 @@ export class RealHostEnginePort implements HostEnginePort {
   ): Promise<HostChatClaim> {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) throw new HostEnginePortError("Workspace not found.");
+    if (this.textTurns === null) throw new HostEnginePortError("No provider configured.");
     const agentId = this.textTurns?.agentId ?? FIXTURE_AGENT;
     if (chat.agentId !== undefined && chat.agentId !== agentId)
       throw new HostEnginePortError(this.textTurns ? "The host selected a different agent." : "This host runs the fixture agent only.");
@@ -268,6 +271,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
+    if (this.textTurns === null) return false;
     if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId)
       throw new HostEnginePortError("That chat belongs to another workspace.");
     if (getChat(input.chatId)?.agentId !== (this.textTurns?.agentId ?? FIXTURE_AGENT))
@@ -359,6 +363,11 @@ export class RealHostEnginePort implements HostEnginePort {
 
       const index = worktreeIndexIdentity(proof);
       if (!index) return null;
+      if (request.operation === "checkout.create" || request.operation === "checkout.delete" || request.operation === "checkout.rename") {
+        return changeTextFile(proof.path, request,
+          () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
+          () => this.stillInPlace(proof) && authorize(), (fd, full) => this.openedAt(fd, full));
+      }
       let dispatched = false;
       const beforeSpawn = () => {
         if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !authorize())

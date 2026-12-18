@@ -46,6 +46,7 @@ async function json(response: Response): Promise<unknown> {
 
 export type VerifiedCliAccount = {
   accountId: string;
+  mirrorRecord(key: string): { read(): unknown; write(record: unknown): void; release(): void };
   expiresAt: number;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown }>;
 };
@@ -173,6 +174,14 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         return onVerified({
           accountId: id,
           expiresAt,
+          mirrorRecord(key) {
+            const storage = accountVault(deps.home ?? homedir(), lease.replace("/", "-"), key);
+            return {
+              read: () => storage.open(phrase),
+              write: data => storage.save(phrase, data),
+              release: storage.release,
+            };
+          },
           async post(path, body, headers) {
             if (now() >= expiresAt || !/^\/v1\/cloud-v2\/workspaces\/[a-f0-9-]{36}\/sync\/(?:grant|device(?:\/disconnect)?)$/.test(path))
               throw new Error("Invalid Cloud request");

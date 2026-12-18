@@ -31,7 +31,8 @@ export interface RemoteHostView {
   hostId: string;
   name: string;
   hostKeyFingerprint: string;
-  sshKeyFingerprint: string;
+  carrier?: "relay" | "ssh";
+  sshKeyFingerprint: string | null;
   lastSeen: number | null;
   repositoryLabels: Record<string, string>;
   connected: boolean;
@@ -232,6 +233,7 @@ const workspaceTarget = (key: string): RemoteWorkspaceTarget => {
 /** The same connection and grant, as main reported them. */
 function sameAccess(before: RemoteHostView | undefined, after: RemoteHostView | undefined): boolean {
   if (!before || !after) return before === after;
+  if (before.pairing !== after.pairing || before.carrier !== after.carrier) return false;
   if (before.connected !== after.connected || before.grant.expiresAt !== after.grant.expiresAt) return false;
   const a = Object.entries(before.grant.repositories);
   const b = after.grant.repositories;

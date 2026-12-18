@@ -1,0 +1,79 @@
+import { build } from "esbuild";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+
+const require = createRequire(import.meta.url);
+if (process.versions.node.split(".")[0] !== "24" || process.argv.length !== 3) {
+  throw Error("Use Node 24 and pass a new output directory.");
+}
+const out = resolve(process.argv[2]);
+const SQLite = require("better-sqlite3");
+new SQLite(":memory:").close();
+const binding = Object.keys(require.cache).find(file => file.endsWith(".node") && file.includes("better-sqlite3"));
+if (!binding) throw Error("Missing native SQLite library");
+const native = readFileSync(binding);
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const assets = { "sqlite.node": native };
+if (process.platform !== "win32") {
+  require("node-pty");
+  const pty = Object.keys(require.cache).find(file => file.endsWith("pty.node") && file.includes("node-pty"));
+  if (!pty) throw Error("Missing native PTY library");
+  assets["pty.node"] = readFileSync(pty);
+  if (process.platform === "darwin") assets["spawn-helper"] = readFileSync(join(dirname(pty), "spawn-helper"));
+}
+const built = await build({
+  entryPoints: ["apps/desktop/src/internal-host-entry.ts"], platform: "node", target: "node24", bundle: true,
+  write: false, format: "cjs", minify: true, metafile: true,
+  external: ["bun:sqlite", "@cursor/sdk"],
+  define: { "import.meta.url": "entryUrl" },
+  banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
+  plugins: [{
+    name: "packaged-sqlite",
+    setup(b) {
+      if (process.platform !== "win32") {
+        // The default PTY loader also searches the parent of the install directory.
+        b.onLoad({ filter: /node-pty[\\/]lib[\\/]utils\.js$/ }, () => ({ contents: `
+          exports.assign = Object.assign;
+          exports.loadNativeModule = name => {
+            if (name !== "pty") throw Error("Unsupported terminal backend");
+            return {dir: __dirname, module: require(require("node:path").join(__dirname, "pty.node"))};
+          };
+        ` }));
+      }
+      b.onLoad({ filter: /better-sqlite3[\\/]lib[\\/]binding\.js$/ }, () => ({ contents: `
+        const file = require("node:path").join(__dirname, "sqlite.node");
+        exports.getBinding = () => require(file);
+      ` }));
+    },
+  }],
+});
+const inputs = Object.keys(built.metafile.inputs);
+if (inputs.some(file => /\/__tests__\/|\/remote-hosts\/driver\//.test(file))) throw Error("Unexpected test module");
+const app = built.outputFiles[0].contents;
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+assets["host.cjs"] = app;
+const message = JSON.stringify(["zeros.internal.host.v1", process.platform, process.arch, ...Object.values(assets).map(sha)]);
+const signature = sign(null, Buffer.from(message), privateKey).toString("base64");
+const launcher = `#!/usr/bin/env node
+const {join} = require("node:path");
+const {createHash, verify, createPublicKey} = require("node:crypto");
+const {lstatSync, readFileSync} = require("node:fs");
+function digest(name) {
+  const file = join(__dirname, name);
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128 * 1024 * 1024) throw Error("Invalid host file");
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+const key = createPublicKey({format:"der",type:"spki",key: Buffer.from("${publicKey.export({ format: "der", type: "spki" }).toString("base64")}","base64")});
+const manifest = JSON.stringify(["zeros.internal.host.v1",process.platform,process.arch,...${JSON.stringify(Object.keys(assets))}.map(digest)]);
+if (process.versions.node.split(".")[0] !== "24" || !verify(null, Buffer.from(manifest), key, Buffer.from("${signature}", "base64")))
+  throw Error("Incompatible platform or damaged host");
+require("./host.cjs");
+`;
+mkdirSync(out, { mode: 0o700 });
+for (const [name, bytes] of Object.entries({ ...assets, "zeros.cjs": launcher })) {
+  writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || name === "spawn-helper" ? 0o700 : 0o600 });
+}
+console.log("Internal host launcher SHA-256", sha(launcher));

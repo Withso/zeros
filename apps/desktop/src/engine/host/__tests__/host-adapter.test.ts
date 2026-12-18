@@ -259,7 +259,7 @@ describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_CANCEL", "AGENT_PROMPT", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "chats.list", "chats.upsert", "checkout.list", "checkout.read", "checkout.write",
+      "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.write",
       "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.commit", "git.createBranch", "git.diff", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.remoteBranches", "git.show", "git.stage", "git.status", "git.tagCreate", "git.tagList",

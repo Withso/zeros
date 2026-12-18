@@ -4,7 +4,7 @@ import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "
 import { createHash, randomUUID } from "node:crypto";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import type {
-  PairCodeView, PairOutcome, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
+  PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
   RemoteHostSnapshot, UncertainStatus,
 } from "./controller";
 import type { SshHostPin } from "./ssh-carrier";
@@ -31,12 +31,13 @@ import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type Ss
  */
 export interface RemoteHostView {
   hostId: string;
-  /** The SSH host name the owner typed when pairing. */
+  /** The label entered at pairing. */
   name: string;
   /** The Zeros device key the host proved, as `zeros host` prints it. */
   hostKeyFingerprint: string;
-  /** The SSH host key the owner confirmed, as OpenSSH prints it. */
-  sshKeyFingerprint: string;
+  /** A Relay connection has no SSH key to display. */
+  carrier?: "relay" | "ssh";
+  sshKeyFingerprint: string | null;
   /** When the host last admitted this Mac; null if never since pairing. */
   lastSeen: number | null;
   /** Names the granted repositories were last read under; a repository not read yet has none. */
@@ -77,6 +78,10 @@ export interface RemotePairRequest {
   sshPin: SshHostPin;
   controllerName: string;
 }
+
+type PairRequest = RemotePairRequest |
+  ({ carrier: "relay" } & Pick<RelayPairInput, "invitation" | "source" | "label" | "controllerName" | "pendingAlias">) |
+  { carrier: "relay"; resume: string; controllerName: string };
 
 /** Where a host event or snapshot stands in the host's own line: its boot and sequence. Never the cursor's controller ids. */
 export interface RemoteHostOrder {
@@ -187,8 +192,7 @@ export interface RemoteHostsServiceDeps {
    * Builds the controller for one account the first time the feature is on
    * for it, over that account's own pairings, keys, pins and notices: another
    * account's are never reachable through it. Null where this build may not
-   * reach hosts: live device admission is not enabled yet, so only fixtures
-   * provide one.
+   * reach hosts.
    */
   controller: (account: string) => RemoteHostController | null;
   authorizer: RemoteHostsAuthorizer;
@@ -542,14 +546,16 @@ export class RemoteHostsService {
   private views(): RemoteHostView[] {
     const controller = this.current();
     if (!controller) return [];
-    return controller.paired().filter(host => host.carrier === "ssh").map(host => {
+    return controller.paired().map(host => {
       const status = controller.status(host.hostId);
       const connected = status.connected && this.sessions.has(host.hostId);
       return {
         hostId: host.hostId,
         name: host.label,
         hostKeyFingerprint: deviceKeyFingerprint(host.hostKey),
-        sshKeyFingerprint: sshKeyFingerprint(selectedSsh(host).expectedPin.key),
+        ...(host.carrier === "relay"
+          ? { carrier: "relay" as const, sshKeyFingerprint: null }
+          : { sshKeyFingerprint: sshKeyFingerprint(selectedSsh(host).expectedPin.key) }),
         lastSeen: host.lastSeen,
         repositoryLabels: controller.repositoryLabels(host.hostId),
         connected,
@@ -918,7 +924,7 @@ export class RemoteHostsService {
    * account or session change, reload, closed window), which stops it at
    * whatever step it is.
    */
-  startPairing(caller: RemoteHostsCaller, request: RemotePairRequest): RemoteCallResult & { pairingId?: string } {
+  startPairing(caller: RemoteHostsCaller, request: PairRequest): RemoteCallResult & { pairingId?: string } {
     const refused = this.refusal(caller);
     if (refused) return refused;
     const controller = this.current();
@@ -929,9 +935,7 @@ export class RemoteHostsService {
       stop: new AbortController(), progress: { step: "connecting" }, answer: null, unsent: false, ended: false,
     };
     this.pairings.set(pairingId, run);
-    void controller.pair({
-      ssh: { ...request.ssh },
-      sshPin: { ...request.sshPin },
+    const confirmation: RelayConfirmation = {
       controllerName: request.controllerName,
       signal: run.stop.signal,
       mayAct: this.mayActFor(caller, run.generation),
@@ -944,7 +948,13 @@ export class RemoteHostsService {
         this.progress(pairingId, run, { step: "confirm-code", code: codeOf(view) });
       }),
       onWaiting: view => this.progress(pairingId, run, { step: "waiting", code: codeOf(view) }),
-    }).catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
+    };
+    const outcome = "ssh" in request
+      ? controller.pair({ ...confirmation, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
+      : "resume" in request
+        ? controller.resumeRelay(request.resume, confirmation)
+        : controller.pairRelay({ ...request, ...confirmation });
+    void outcome.catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
     return { ok: true, pairingId };
   }
 
@@ -1006,7 +1016,7 @@ export class RemoteHostsService {
     if (!controller) return refuse("not-available");
     const active = [...this.pairings].filter(([, run]) => run.contents === caller.contents && run.document === caller.document)
       .map(([pairingId, run]) => ({ pairingId, progress: run.progress }));
-    return { ok: true, result: { active, pending: controller.pendingPairings() } };
+    return { ok: true, result: { active, pending: [...controller.pendingPairings(), ...controller.pendingRelayPairings()] } };
   }
 
   /** Completes a pairing whose verdict was lost, with the controller id the host owner reads on the host. */

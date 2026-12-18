@@ -1,0 +1,27 @@
+import { runCliAccount } from "./cli-account";
+import { runCloudCli } from "./cli-cloud";
+import { agentCli, hostDoctor } from "./engine/host/agent-cli";
+import { runHostAttach } from "./engine/host/attach";
+import { runDeviceCli } from "./engine/host/cli";
+import { runInternalHost } from "./engine/host/internal-launch";
+
+async function main(args: string[]) {
+  const [action, ...options] = args;
+  if (action === "host") {
+    if (options[0] === "doctor") return hostDoctor(options.slice(1));
+    if (options[0] === "attach") return runHostAttach(options.slice(1), process);
+    return runInternalHost(options);
+  }
+  if (action === "agents") return agentCli(options);
+  if (action === "login" || action === "logout" || action === "whoami") return runCliAccount(args);
+  if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
+  if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
+  console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, agents or host.\n" +
+    "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal].");
+  return action === "--help" ? 0 : 2;
+}
+
+void main(process.argv.slice(2)).then(code => { process.exitCode = code; }, () => {
+  console.error("Internal host command failed.");
+  process.exitCode = 1;
+});

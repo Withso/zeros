@@ -171,6 +171,28 @@ it.each(["once", "continuous"])("connects one explicitly named Cloud workspace a
   expect(lines.join(" ")).not.toContain(grant.portAuth);
   expect(lines.join(" ")).not.toContain(text);
   expect(lines.join(" ")).not.toContain(session.accessToken);
+  if (once) {
+    const { cpSync, renameSync, writeFileSync } = await import("node:fs");
+    const keep = [...args, "--remember"];
+    const resume = [...args, "--resume"];
+    expect(await runCloudCli(resume, { ...deps, dial })).toBe(1);
+    expect(dial).toHaveBeenCalledTimes(1);
+    renameSync(folder, folder + "-snapshot");
+    expect(await runCloudCli(keep, { ...deps, dial })).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(text + 2);
+    expect(await runCloudCli(resume, { ...deps, dial })).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(text + 3);
+    renameSync(folder, folder + "-saved");
+    cpSync(folder + "-saved", folder, { recursive: true });
+    expect(await runCloudCli(resume, { ...deps, dial })).toBe(1);
+    expect(dial).toHaveBeenCalledTimes(3);
+    expect(readFileSync(file, "utf8")).toBe(text + 3);
+    renameSync(folder, folder + "-damaged");
+    renameSync(folder + "-saved", folder);
+    writeFileSync(join(folder, ".zeros-sync", "state.json"), "{}");
+    expect(await runCloudCli(resume, { ...deps, dial })).toBe(1);
+    expect(dial).toHaveBeenCalledTimes(3);
+  }
   expect(await runCloudCli(["disconnect", "--cloud", workspace, "--preview", preview], deps)).toBe(0);
   expect(deps.send.mock.calls.at(-1)![1].body).toBe("{}");
 });

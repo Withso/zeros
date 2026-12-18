@@ -51,6 +51,9 @@ export const checkoutReads = {
 export const checkoutWrites = {
   "git.createBranch": createRef,
   "git.tagCreate": createRef,
+  "checkout.create": z.strictObject({ path: checkoutPath, text: utf8 }),
+  "checkout.delete": z.strictObject({ path: checkoutPath, expectedDigest: digest }),
+  "checkout.rename": z.strictObject({ path: checkoutPath, expectedDigest: digest, to: checkoutPath }),
   "checkout.write": z.strictObject({ path: checkoutPath, text: utf8, expectedDigest: digest }),
   "git.stage": indexPaths,
   "git.unstage": indexPaths,
@@ -87,6 +90,9 @@ export const checkoutReadResults = {
 export const checkoutWriteResults = {
   "git.createBranch": createdRef,
   "git.tagCreate": createdRef,
+  "checkout.create": file,
+  "checkout.rename": file,
+  "checkout.delete": file,
   "checkout.write": file,
   "git.stage": indexPaths,
   "git.unstage": indexPaths,

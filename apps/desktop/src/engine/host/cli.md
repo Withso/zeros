@@ -54,3 +54,31 @@ zeros agents login codex
 ```
 
 Doctor and list inspect standard install locations without running any provider. Status runs the provider's own check in an isolated temporary working directory. A status check can contact the provider. Login starts an interactive provider command on the host. Use a trusted installation. The provider stores its credentials under the host account. No controller receives those credentials or gains permission to use them from this command. The Cursor CLI login is separate from the SDK account selected in Zeros.
+
+## Internal standalone host
+
+On the target OS and architecture, use Node 24 with the frozen dependencies to build a new private directory. The second command runs a portable smoke check from scratch with a temporary home.
+
+```sh
+node scripts/build-internal-host.mjs <new-private-directory>
+node scripts/check-internal-host.mjs <private-directory>
+```
+
+Transfer the whole directory over a trusted channel and verify the printed SHA-256 of `zeros.cjs` independently before launch. Each internal build generates its own signing key and pins the public half in this launcher. It checks the platform and signed payloads before loading. This requires trusting the launcher. A replacement launcher could trust a different signing key. Keep these development bundles out of public distribution.
+
+The target needs Node 24 and Git. Use `node --no-global-search-paths /absolute/path/zeros.cjs` for `zeros` below. A direct host on macOS or Linux starts with an owner-only profile and an interactive unlock. Keep the phrase private. Losing it requires a new profile and new pairings.
+
+```sh
+zeros host init --profile <new-absolute-folder>
+zeros host start --profile <absolute-folder>
+```
+
+In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. The standalone host refuses agent turns without a configured provider. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+
+To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_PORT=<port> pnpm electron:compile`. The endpoint is loopback only. The normal account, window, role and feature gates still apply. Release builds reject this option.
+
+## Resume a verified Dev Cloud mirror
+
+Add `--remember` to the original Cloud connect command to seal a checkpoint under the current CLI login's unlock phrase. On a subsequent invocation replace `--remember` with `--resume`, keeping the same preview, account, workspace and physical directory. Either option can accompany `--once`. A successful resume still requires fresh server authorization. It never restores a saved access grant.
+
+Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground and stops at login expiry.

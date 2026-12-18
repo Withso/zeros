@@ -383,6 +383,16 @@ describe("typed remote reads", () => {
     await expect(malformed.instance.diff(remoteKey)).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "invalid-response" });
   });
 
+  it("drops an old read when the same host is paired again with identical grants", async () => {
+    let release!: (value: { ok: boolean; result: unknown }) => void;
+    const waiting = new Promise<{ ok: boolean; result: unknown }>(resolve => { release = resolve; });
+    const { instance } = bridge({ commands: commands({ read: vi.fn(() => waiting) }) });
+    const read = instance.workspace(remoteKey);
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ pairing: "f".repeat(32) })] });
+    release({ ok: true, result: hostRead("workspace.get", 1) });
+    await expect(read).rejects.toMatchObject({ reason: "host-changed" });
+  });
+
   it("keeps a read whose host report did not change, while another host's did", async () => {
     let release: (value: { ok: boolean; result?: unknown }) => void = () => {};
     const { instance } = bridge({

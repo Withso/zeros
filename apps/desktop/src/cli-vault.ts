@@ -28,7 +28,8 @@ export async function hiddenLine(label: string) {
 
 // The CLI runs on headless systems without a keyring. Its unlock phrase
 // never goes into a file, child environment, command argument or the agent.
-export function accountVault(home: string, lease: string) {
+export function accountVault(home: string, lease: string, mirror?: string) {
+  if (mirror !== undefined && !/^[a-f0-9]{64}$/.test(mirror)) throw invalid();
   if (!/^zd-(?:[1-9][0-9]?|[a-z0-9]{8})-[0-9a-f]{12}$/.test(lease)) throw invalid();
   const root = join(canonicalHostPath(home), ".zeros-cli-dev");
   if (!lstatSync(root, { throwIfNoEntry: false })) {
@@ -43,9 +44,10 @@ export function accountVault(home: string, lease: string) {
     else if (live.uid !== BigInt(process.getuid!()) || live.mode & 0o077n) throw invalid();
   };
   check();
-  const file = join(root, lease + ".sealed");
-  const lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, lease + ".lock") });
-  const context = Buffer.from("zeros.cli.login.v1/" + lease);
+  const name = mirror ? lease + ".mirror-" + mirror : lease;
+  const file = join(root, name + ".sealed");
+  const lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, name + ".lock") });
+  const context = Buffer.from((mirror ? "zeros.cli.mirror.v1/" : "zeros.cli.login.v1/") + name);
   const derive = (phrase: string, salt: Buffer) => {
     if (phrase.length < 12 || phrase.length > 1024) throw invalid();
     return scryptSync(phrase, salt, 32, { N: 65536, r: 8, p: 1, maxmem: 96 * 1024 * 1024 });

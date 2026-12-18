@@ -642,6 +642,7 @@ describe("remote_hosts_* Add a Mac", () => {
       repositoryLabels: () => ({}),
       status: () => ({ paired: true, connected: false, reading: null }),
       pendingPairings: () => [],
+      pendingRelayPairings: () => [],
       pair: (input: unknown) => {
         calls.pairs.push(input);
         return new Promise(() => {});

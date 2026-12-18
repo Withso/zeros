@@ -633,6 +633,8 @@ export class RemoteHostController {
   pendingRelayPairings() {
     return this.deps.store.pending().filter(p => p.carrier === "relay").map(p => ({
       alias: p.pairingAlias, hostId: p.hostId, name: p.label, expiresAt: p.expiresAt,
+      startedAt: p.startedAt, carrier: "relay" as const, sshKeyFingerprint: null,
+      hostKeyFingerprint: deviceKeyFingerprint(p.hostKey),
     }));
   }
 
@@ -1503,7 +1505,14 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       if (operation === "git.show") return sha256(file.text) === file.digest;
       return file.lines.length <= (input.limit ?? 200) && file.lines.every((item, i) => item.line === i + (input.start ?? 1));
     }
+    case "checkout.delete":
+    case "checkout.rename": {
+      const file = result as { path: string; digest: string };
+      const wanted = params as { path: string; to?: string; expectedDigest: string };
+      return file.path === (wanted.to ?? wanted.path) && file.digest === wanted.expectedDigest;
+    }
     case "checkout.read":
+    case "checkout.create":
     case "checkout.write": {
       const file = result as { path: string; digest: string; text?: string };
       const wanted = params as { path: string; text?: string };

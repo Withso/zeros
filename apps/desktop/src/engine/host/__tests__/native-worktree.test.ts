@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { linkSync, readFileSync, unlinkSync, symlinkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, unlinkSync, symlinkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -78,7 +78,23 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
   expect(await port.diff(nativeWorkspaceId, repositoryId, { maxFiles: 5, maxBytes: 8192 })).toMatchObject({
     files: [{ path: "README.md" }],
   });
-  const filename = join(getWorkspaceById(nativeWorkspaceId)!.path, "README.md");
+  const filename = join(checkout, "README.md");
+  const create = (name: string, allowed = () => true) => port.changeCheckout(nativeWorkspaceId, repositoryId, {
+    operation: "checkout.create", params: { path: name, text: "contents" },
+  }, allowed);
+  let authorizations = 0;
+  expect(await create("stale.txt", () => ++authorizations === 1)).toBeNull();
+  expect(existsSync(join(checkout, "stale.txt"))).toBe(false);
+  writeFileSync(join(checkout, ".gitignore"), "ignored-file\n");
+  expect(await create("ignored-file")).toBeNull();
+  expect(existsSync(join(checkout, "ignored-file"))).toBe(false);
+  unlinkSync(join(checkout, ".gitignore"));
+  if (process.platform !== "win32") {
+    symlinkSync(folder, join(checkout, "linked"));
+    expect(await create("linked/elsewhere")).toBeNull();
+    expect(existsSync(join(folder, "elsewhere"))).toBe(false);
+    unlinkSync(join(checkout, "linked"));
+  }
   const read = () => port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "checkout.read", params: { path: "README.md" } });
   const file = await read();
   if (!file || !("digest" in file) || typeof file.digest !== "string" || typeof file.text !== "string") throw new Error("missing file");
