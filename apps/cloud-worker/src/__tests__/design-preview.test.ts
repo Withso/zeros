@@ -338,3 +338,21 @@ it("allows the ordinary working set to overlap but respects low VM headroom", ()
   expect(designPreviewUnderPressure(300 * MiB, 900 * MiB)).toBe(true);
   expect(designPreviewUnderPressure(800 * MiB, 3000 * MiB)).toBe(true);
 });
+
+it("overlaps initial browser startup with the first placed catalog only, never refresh or memory pressure", async () => {
+  const warm = vi.fn();
+  const host = { capture, warm, captureSheet: vi.fn(), dispose: async () => {} };
+  const placed = { ...catalog, params: { ...params, canvas: true, sheets: true } };
+  previews = new DesignPreviews(host, () => false);
+  await previews.run(files, catalog, live, signal);
+  expect(warm).not.toHaveBeenCalled();
+  await previews.run(files, placed, live, signal);
+  expect(warm).toHaveBeenCalledOnce();
+  await previews.run(files, placed, live, signal);
+  expect(warm).toHaveBeenCalledOnce();
+  await previews.dispose();
+  previews = new DesignPreviews(host, () => true);
+  await previews.run(files, placed, live, signal);
+  expect(warm).toHaveBeenCalledOnce();
+  expect(capture).not.toHaveBeenCalled();
+});

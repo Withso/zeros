@@ -17,11 +17,10 @@ import type { DesignCanvasZoomActions } from "./design-workspace-types";
 
 type Directory = DesignPreviewCatalog["directories"][number];
 
-export function CloudDesignCanvas({ active, folder, repository, directory, page, sheets, navigation, confirmedRefresh, refreshing, catalogError, onRefresh }: {
-  active: boolean; folder: string; repository: string; directory: Directory; page: Directory["pages"][number];
+export function CloudDesignCanvas({ active, opening, onReveal, folder, repository, directory, page, sheets, navigation, confirmedRefresh, refreshing, catalogError, onRefresh }: {
+  active: boolean; opening: boolean; onReveal: () => void; folder: string; repository: string; directory: Directory; page: Directory["pages"][number];
   sheets: boolean; navigation: React.ReactNode; confirmedRefresh: number; refreshing: boolean; catalogError: boolean; onRefresh: () => void;
 }) {
-  const [opening, setOpening] = useState(true);
   const theme = useAppThemeRevision();
   // The deck and repository key the surface by boot, checkout, directory, page
   // and canvas revision. An equal catalog refresh must not reset the camera.
@@ -48,11 +47,11 @@ export function CloudDesignCanvas({ active, folder, repository, directory, page,
       const owner = cloudDesignTarget(folder)?.key;
       state.current.sheets = new SceneSheetCache(owner && JSON.stringify([owner, repository, name, directoryId, revision, page.id]));
     }
-    const current = attachDesignScene(element.current, scene, state.current, read, setStatus, sheets ? readSheet : undefined, () => setOpening(false));
+    const current = attachDesignScene(element.current, scene, state.current, read, setStatus, sheets ? readSheet : undefined, onReveal);
     driver.current = current;
     actions.current = current.actions;
     return () => { current.dispose(); actions.current = null; driver.current = undefined; };
-  }, [active, scene, read, readSheet, sheets, folder, repository, name, directoryId, revision, page.id]);
+  }, [active, onReveal, scene, read, readSheet, sheets, folder, repository, name, directoryId, revision, page.id]);
   useLayoutEffect(() => { driver.current?.theme(); }, [theme]);
   const confirmed = useRef(confirmedRefresh);
   useLayoutEffect(() => {

@@ -115,20 +115,23 @@ export class DesignScenePictures {
         missing.add(item.file);
       }
     }
-    const next = batches(items, missing, !!this.readSheet);
-    // One useful picture can paint before the rest of the initial neighbourhood.
-    // Never split stable overview groups or a return to the same camera.
-    const first = next[0];
-    if (view?.opening && first && first.targets.length > 1 && first.targets[0]!.edge >= 128 &&
-        first.targets.length <= 6 && !this.encoded?.revision(first.targets[0]!)) {
-      next.unshift({ targets: first.targets.splice(0, 1) });
-    }
-    const warm = this.encoded?.restore(items.filter(item =>
-      missing.has(item.file) && !this.pictures.has(item.file)).map(item => {
+    const warm = this.encoded?.restore(items.filter(item => {
+      if (!missing.has(item.file)) return false;
+      const resident = this.pictures.get(item.file);
+      // On refresh an old sharp picture cannot prove the overview revision.
+      // Restore the exact crop first so a partial sheet can verify it too.
+      return !resident || (resident.edge > item.edge && !!this.encoded?.revision(item));
+    }).map(item => {
       if (item.edge <= 32 || this.encoded!.revision(item)) return item;
       return { file: item.file, edge: 32 };
     })) ?? [];
-    this.queue = next;
+    const opening = view?.opening && this.readSheet && items.length < 10 && !warm.length &&
+      missing.size === items.length && items.some(item => item.edge > 128);
+    // A small viewport fits in one thumbnail response. Detail is requested
+    // only for cells whose final size exceeds the opening resolution.
+    if (opening) for (const item of items) if (item.edge <= 128) missing.delete(item.file);
+    this.queue = batches(items, missing, !!this.readSheet);
+    if (opening) this.queue.unshift({ targets: items.map(({ file }) => ({ file, edge: 128 })) });
     this.queue.unshift(...shrink.map(item => ({ targets: [item] })), ...warm);
     for (const [active, current] of this.flights) {
       const index = this.queue.findIndex(batch => !!batch.restore === !!active.restore &&
@@ -167,6 +170,7 @@ export class DesignScenePictures {
     const bytes = designImageDecodedBytes(bitmap.width, bitmap.height);
     if (!bytes || bytes > this.budget) { bitmap.close(); throw new Error("Picture exceeds display budget"); }
     this.remove(file);
+    this.failed.delete(file);
     for (const key of this.pictures.keys()) {
       if (this.bytes + bytes <= this.budget && this.pictures.size < (this.readSheet ? DESIGN_MAX_FRAMES_PER_PAGE : 128)) break;
       this.remove(key);

@@ -412,3 +412,10 @@ test missed a contiguous run of blank crops mixed with valid neighbours.
 For a retry, measure both the number of sheet reads and how many individual
 cells changed, and verify that valid neighbours and intentional transparency
 survive. Test reduced-memory scheduling separately from ordinary cold speed.
+
+For one through nine visible frames, measure first preview, all visible
+previews, and final sharpness separately. Count time from the tab click,
+including catalog lookup. Test a stalled catalog followed by a stalled image
+against one shared placeholder deadline. After a distant detail jump and
+Fit All, revalidate the unchanged overview after browser retirement and
+check whether every requested miniature carried its revision.

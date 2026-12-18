@@ -9,7 +9,7 @@ import { useGitRefreshKey } from "../../shell/use-git-refresh-key";
 import { WorkbenchTabToolbar, useWorkbenchTabActive } from "../../shell/workbench/tab-status";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { IconButton, PanelHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tooltip } from "../../shared/ui/primitives";
-import { DesignOpeningFrame } from "./design-opening-frame";
+import { DesignOpeningFrame, useDesignOpening } from "./design-opening-frame";
 
 type Directory = DesignPreviewCatalog["directories"][number];
 type Frame = Directory["pages"][number]["frames"][number];
@@ -67,6 +67,7 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
   const [retry, setRetry] = useState(0);
   const visible = useSyncExternalStore(subscribeVisibility, documentVisible);
   const active = useWorkbenchTabActive() && visible;
+  const { opening, reveal } = useDesignOpening(active);
   const generation = useGitRefreshKey(folder, folder, active);
   const refresh = generation + retry;
   const load = useCallback((signal: AbortSignal) => directDesignCatalog(folder, repository, signal), [folder, repository]);
@@ -101,7 +102,7 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
     </>
   );
   if (canvas && page && directory) return (
-    <CloudDesignCanvas active={active} key={JSON.stringify([folder, repository, name, directoryId, revision, page.id])}
+    <CloudDesignCanvas active={active} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, revision, page.id])}
       folder={folder} repository={repository} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
       confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
   );
@@ -126,7 +127,7 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
       <section className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={busy} aria-label="Read-only Design preview">
         {error && <div role="alert" className="text-fg2 px-3 py-2 text-xs">{error}</div>}
         {image.value && frame ? <PreviewPixels key={imageKey} frame={frame} image={image.value} actualSize={actualSize} />
-          : busy && active ? <DesignOpeningFrame />
+          : busy && active ? <DesignOpeningFrame opening={opening} />
           : active && !error ? <EmptyState icon={PenTool}>{directory ? "This page has no HTML frames." : "No current Design folders found in this repository."}</EmptyState> : null}
       </section>
     </>

@@ -1,4 +1,4 @@
-import { DesignOpeningFrame } from "./design-opening-frame";
+import { LocalDesignOpening } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
   designCanvasCameraStyle,
@@ -10168,7 +10168,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           aria-hidden="true"
         />
 
-        {active && workspaceId && !snapshot && loading && !error ? <DesignOpeningFrame /> : null}
+        {active && workspaceId && !snapshot && loading && !error ? <LocalDesignOpening /> : null}
 
         {!workspaceId && !snapshot ? (
           <div className="text-fg3 pointer-events-none absolute inset-0 flex items-center justify-center text-sm">

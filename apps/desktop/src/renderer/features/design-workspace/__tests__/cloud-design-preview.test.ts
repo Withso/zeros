@@ -259,7 +259,30 @@ it("paints the opening frame that anchors a dense page before its neighbours", (
     file: String(n), title: String(n), x: n % 32 * 1540, y: Math.floor(n / 32) * 1420, z: n, width: 1440, height: 1320,
   })));
   const read = vi.fn().mockImplementation(() => new Promise(() => {}));
-  const driver = attachDesignScene(canvas, scene, { selection: [], tool: "select" }, read, vi.fn(), vi.fn());
-  try { expect(read.mock.calls[0]![0].file).toBe("0"); }
+  const sheet = vi.fn().mockImplementation(() => new Promise(() => {}));
+  const driver = attachDesignScene(canvas, scene, { selection: [], tool: "select" }, read, vi.fn(), sheet);
+  try {
+    expect(sheet.mock.calls[0]![0][0].frameId).toBe("0");
+    expect(sheet.mock.calls[0]![0]).toHaveLength(6);
+    expect(sheet.mock.calls[0]![1]).toBe(128);
+  }
   finally { driver.dispose(); }
+});
+
+it("shares the six second opening limit across catalog and frame work without cancelling either", async () => {
+  vi.useFakeTimers();
+  let ready!: (value: typeof scene) => void;
+  vm.catalog.mockImplementationOnce(() => new Promise(resolve => { ready = resolve; }));
+  vm.preview.mockImplementationOnce(() => new Promise(() => {}));
+  try {
+    await render();
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    await act(async () => ready(scene));
+    await act(() => vi.advanceTimersByTimeAsync(1999));
+    expect(container.querySelector("[data-design-opening-frame]")).not.toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(container.querySelector("[data-design-opening-frame]")).toBeNull();
+    expect(container.querySelector("section")?.getAttribute("aria-busy")).toBe("true");
+    expect(vm.preview.mock.calls[0]![2].aborted).toBe(false);
+  } finally { vi.useRealTimers(); }
 });

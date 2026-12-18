@@ -53,6 +53,20 @@ fill the rest of the visible page with small pictures. An older canvas
 worker still serves only the priority set. Until pictures arrive, hover
 over outlines to read frame names.
 
+The single opening placeholder has a six-second presentation limit shared
+by the catalog and the first image. A usable picture or camera input
+reveals the canvas earlier. A late catalog keeps a loading status and
+a late image leaves the actual frame outlines interactive. Neither case
+cancels the request or marks it complete.
+
+On a cold sheet-capable viewport with one to nine frames, the desktop
+can request one 128-pixel preview per visible frame together before
+sharpening just the frames that need more pixels. It skips the extra
+pass when the view already has cached covers. Larger overview groups
+keep their normal scheduling. A refresh restores exact-size cached
+miniatures when the last view kept a sharper picture, so the worker
+can verify the miniature instead of opening Chromium for it again.
+
 Both hosts use the sheet layout and sandboxed frame documents from
 `capture-sheet.ts`. The VM accepts at most six frames at the 384-pixel
 tier or 24 at the 32, 64 and 128-pixel tiers. It may return a smaller
@@ -86,7 +100,9 @@ even when the visible set changes. The desktop can paint these pictures
 while verifying them through the direct VM connection. No hidden tab
 schedules captures, decodes or polling.
 
-Only one capture runs per worker. Chromium starts on demand with a new offline,
+Only one capture runs per worker. The first explicit sheet-capable catalog
+with frames may start Chromium during the catalog round trip if memory
+allows. Catalog refreshes never restart it. Chromium uses a new offline,
 script-disabled context per sheet or individual frame and closes after 30 idle seconds. The desktop
 receives scene metadata and bounded PNGs for requested frames. Revalidation
 can return the same revision without the PNG. Frames above 16,777,216 layout

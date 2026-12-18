@@ -211,7 +211,6 @@ async function renderSheet(host: PreviewHost, frames: ReturnType<typeof prepareF
         if (!processed) processed++;
         break;
       }
-      // Only start Chromium once at least one frame actually needs pixels.
       if (!items.size) host.warm?.();
       items.set(frameId, { id: frameId, html: sanitized, viewport, maxDimension: target.maxDimension });
     }
@@ -262,6 +261,7 @@ export class DesignPreviews {
   private preparation = Promise.resolve();
   private capture = Promise.resolve();
   private pending = 0;
+  private opened = false;
   private readonly stop = new AbortController();
   private readonly pictures = new DesignPictureCache<CachedPreview>(8 * 1024 * 1024, 64);
 
@@ -296,8 +296,16 @@ export class DesignPreviews {
       if (request.op === "design.preview.catalog") {
         const result = await catalog(files, check, request.params.canvas === true);
         if (request.params.sheets && this.host.captureSheet) result.sheets = true;
+        check();
+        // Hide browser launch behind the first catalog round trip. A later
+        // refresh or return may only need hashes and must not restart Chrome.
+        if (!this.opened && request.params.canvas && result.sheets && result.directories[0]?.pages[0]?.frames.length) {
+          this.opened = true;
+          if (!this.underPressure()) this.host.warm?.();
+        }
         return result;
       }
+      this.opened = true;
       const { directory, directoryId, revision } = request.params;
       const identity = await registration(files, directory);
       if (identity.directoryId !== directoryId || identity.revision !== revision) throw new DesignSourceConflict();

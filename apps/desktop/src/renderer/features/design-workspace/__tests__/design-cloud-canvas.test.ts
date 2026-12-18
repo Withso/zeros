@@ -438,7 +438,7 @@ it("replaces a cached cell after a single-picture read without dropping its form
   } finally { pictures.dispose(); vi.unstubAllGlobals(); }
 });
 
-it("opens one cold frame before the remaining visible sheet, then warms one nearby sheet without decoding it", async () => {
+it("opens the small viewport before sharpening its visible frames, then warms one nearby sheet without decoding it", async () => {
   const items = ["a", "b", "c"].map(file => ({ file, edge: 384 as const }));
   const nearby = ["d", "e"].map(file => ({ file, edge: 32 as const }));
   const calls: string[][] = [];
@@ -453,7 +453,7 @@ it("opens one cold frame before the remaining visible sheet, then warms one near
   vi.stubGlobal("createImageBitmap", async () => bitmap());
   try {
     pics.demand(items, 0, { opening: true, nearby });
-    await vi.waitFor(() => expect(calls).toEqual([["a"], ["b", "c"], ["d", "e"]]));
+    await vi.waitFor(() => expect(calls).toEqual([["a", "b", "c"], ["a", "b", "c"], ["d", "e"]]));
     expect(pics.get("d")).toBeUndefined();
     expect(cache.revision(nearby[0]!)).toBe("d");
     pics.demand(items, 0, { opening: false, nearby });
@@ -481,5 +481,45 @@ it("shows the nearby miniature before detail arrives and drops speculative work 
     expect(pics.busy).toBe(false);
     pics.pause();
     expect(sheet.mock.calls[0]![2].aborted).toBe(true);
+  } finally { pics.dispose(); vi.unstubAllGlobals(); }
+});
+
+it.each([1, 2, 9, 10])("bounds the first thumbnail request for %i visible frames", count => {
+  const items = frames.slice(0, count).map(({file}) => ({ file, edge: 384 as const }));
+  const read = vi.fn().mockImplementation(() => new Promise(() => {}));
+  const sheets = vi.fn().mockImplementation(() => new Promise(() => {}));
+  const pics = new DesignScenePictures(read, vi.fn(), sheets);
+  try {
+    pics.demand(items, 0, { opening: true, nearby: [] });
+    if (count === 1) expect(read.mock.calls[0]![0].edge).toBe(128);
+    else {
+      expect(sheets.mock.calls[0]![0]).toHaveLength(count < 10 ? count : 6);
+      expect(sheets.mock.calls[0]![1]).toBe(count < 10 ? 128 : 384);
+    }
+  } finally { pics.dispose(); }
+});
+
+it("checks saved miniatures instead of recapturing detail neighbours when the overview refreshes", async () => {
+  const targets = frames.slice(0, 30).map(frame => ({ file: frame.file, edge: 32 as const }));
+  const cache = new SceneSheetCache();
+  const sheets = vi.fn(async (items: {frameId: string; knownRevision?: string}[]) => ({
+    sheet: items.some(item => !item.knownRevision) ? "small" : undefined,
+    tiles: items.map(({ frameId, knownRevision }) => ({frameId, revision: "low" + frameId,
+      crop: knownRevision ? undefined : { x: 0, y: 0, width: 10, height: 10 }})),
+  }));
+  const read = vi.fn(async () => ({ png: "detail", revision: "large" }));
+  const pics = new DesignScenePictures(read, vi.fn(), sheets, async () => bitmap(), undefined, cache);
+  vi.stubGlobal("createImageBitmap", async () => bitmap());
+  try {
+    pics.demand([{file: "0", edge: 384}], 0);
+    await vi.waitFor(() => expect(pics.busy).toBe(false));
+    pics.demand(targets, 0);
+    await vi.waitFor(() => expect(pics.busy).toBe(false));
+    sheets.mockClear();
+    pics.demand(targets, 1);
+    await vi.waitFor(() => expect(pics.busy).toBe(false));
+    const checked = sheets.mock.calls.flatMap(([keys]) => keys);
+    expect(checked).toHaveLength(30);
+    expect(checked.every(t => t.knownRevision === "low" + t.frameId)).toBe(true);
   } finally { pics.dispose(); vi.unstubAllGlobals(); }
 });
