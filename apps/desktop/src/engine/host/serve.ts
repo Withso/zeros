@@ -304,6 +304,7 @@ export type ServedHostProfile = OpenHostProfile & { identity: HostIdentity };
  * serves; ids passed here only seed that first record and must match it after.
  */
 export function hostServeSteps(options: {
+  expectRoot?: { dev: bigint; ino: bigint };
   root: string; hostId?: string; profileId?: string;
   createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void) => HostEnginePort;
   /** Device-key admission; by default resolved from the profile and the dev flag. */
@@ -313,7 +314,7 @@ export function hostServeSteps(options: {
 }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
     openProfile: () => {
-      const profile = openHostProfile({ root: options.root });
+      const profile = openHostProfile({ root: options.root }, { expectRoot: options.expectRoot });
       let identity: HostIdentity;
       try {
         identity = ensureHostIdentity(profile.hostDb, { hostId: options.hostId, profileId: options.profileId });

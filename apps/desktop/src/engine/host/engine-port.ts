@@ -1,9 +1,10 @@
-import type { TerminalChange, TerminalQuery } from "./terminal-contract";
+import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
-import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "./checkout-contract";
+import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
+import { changeTextFile } from "./checkout-files";
 import { readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
@@ -13,7 +14,7 @@ import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } 
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
-import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta } from "../git/state";
+import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "../git/state";
 import type {
   HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
   HostDiffView, HostEnginePort, HostWorkspaceView,
@@ -26,6 +27,7 @@ export class HostEnginePortError extends Error {
   readonly code = "HOST_ENGINE_PORT";
 }
 
+const BRANCH_INTENT = "host.branch-change.v1";
 const FIXTURE_AGENT = "fixture";
 
 const chatView = (row: ChatRow): HostChatView => ({
@@ -52,7 +54,8 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly repositories: HostRepositories,
     emit: (event: HostAgentEvent) => void,
     private readonly now: () => number = Date.now,
-    private readonly textTurns?: HostTextTurns,
+    // Undefined selects the offline fixture. An installed host without a provider passes null.
+    private readonly textTurns?: HostTextTurns | null,
     private readonly terminals?: HostTerminals,
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
   ) {
@@ -142,6 +145,7 @@ export class RealHostEnginePort implements HostEnginePort {
    */
   private async ownedCheckout(nativeWorkspaceId: string, repositoryId: string): Promise<CheckoutProof | null> {
     try {
+      if (!await this.reconcileBranch(nativeWorkspaceId, repositoryId)) return null;
       const proof = this.checkoutShape(nativeWorkspaceId, repositoryId);
       if (!proof) return null;
       if (!(await workspaceOwnsManagedCheckout(nativeWorkspaceId))) return null;
@@ -174,7 +178,7 @@ export class RealHostEnginePort implements HostEnginePort {
     if (realpathSync(ws.path) !== path.resolve(ws.path)) return null;
     const managed = managedGitIdentity(ws.path, root);
     if (!managed) return null;
-    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity, git: managed.identity, admin: managed.admin };
+    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity, git: managed.identity, registration: managed.registration, admin: managed.admin };
   }
 
   /**
@@ -208,7 +212,36 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.repositories.isActive(repositoryId);
   }
 
+  // Never retry a switch. Reconcile the row only after independently proving
+  // the same registration and either end of the intended transition.
+  private async reconcileBranch(id: string, repositoryId?: string) {
+    const pending = getWorkspaceMeta(id, BRANCH_INTENT);
+    if (!pending) return true;
+    const row = getWorkspaceById(id);
+    if (!row) return false;
+    return withWorkspaceGitMutation(row.path, async () => {
+      if (getWorkspaceMeta(id, BRANCH_INTENT) !== pending) return !getWorkspaceMeta(id, BRANCH_INTENT);
+      const intent = JSON.parse(pending);
+      if (repositoryId && repositoryId !== intent.repositoryId) return false;
+      const proof = this.checkoutShape(id, intent.repositoryId);
+      if (!proof || registrationDigest(proof) !== intent.registration) return false;
+      const head = smallFile(path.join(proof.admin, "HEAD"))?.text.trim();
+      const switched = head === "ref: refs/heads/" + intent.name;
+      const name = switched ? intent.name : intent.from;
+      if (head !== "ref: refs/heads/" + name || (row.branch !== intent.from && row.branch !== name)) return false;
+      if (!await workspaceOwnsManagedCheckout(id, name)) return false;
+      const hash = await runGitRead(proof.path, ["rev-parse", "--verify", "HEAD"], { timeoutMs: 15_000 });
+      if (hash.stdout.trim() !== (switched ? intent.expectedTarget : intent.expectedHead) ||
+          !this.stillOwned(proof) || getWorkspaceMeta(id, BRANCH_INTENT) !== pending ||
+          getWorkspaceById(id)?.branch !== row.branch) return false;
+      if (switched && row.branch !== name) updateWorkspace(id, { branch: name, prNumber: null, prState: null, prUrl: null });
+      setWorkspaceMeta(id, BRANCH_INTENT, "");
+      return true;
+    });
+  }
+
   async getWorkspace(nativeWorkspaceId: string): Promise<HostWorkspaceView | null> {
+    if (!await this.reconcileBranch(nativeWorkspaceId)) return null;
     const ws = getWorkspaceById(nativeWorkspaceId);
     return ws ? { branch: ws.branch, title: ws.title ?? null, status: ws.status } : null;
   }
@@ -231,6 +264,7 @@ export class RealHostEnginePort implements HostEnginePort {
   ): Promise<HostChatClaim> {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) throw new HostEnginePortError("Workspace not found.");
+    if (this.textTurns === null) throw new HostEnginePortError("No provider configured.");
     const agentId = this.textTurns?.agentId ?? FIXTURE_AGENT;
     if (chat.agentId !== undefined && chat.agentId !== agentId)
       throw new HostEnginePortError(this.textTurns ? "The host selected a different agent." : "This host runs the fixture agent only.");
@@ -268,6 +302,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
+    if (this.textTurns === null) return false;
     if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId)
       throw new HostEnginePortError("That chat belongs to another workspace.");
     if (getChat(input.chatId)?.agentId !== (this.textTurns?.agentId ?? FIXTURE_AGENT))
@@ -359,6 +394,11 @@ export class RealHostEnginePort implements HostEnginePort {
 
       const index = worktreeIndexIdentity(proof);
       if (!index) return null;
+      if (request.operation === "checkout.create" || request.operation === "checkout.delete" || request.operation === "checkout.rename") {
+        return changeTextFile(proof.path, request,
+          () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
+          () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
+      }
       let dispatched = false;
       const beforeSpawn = () => {
         if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !authorize())
@@ -366,6 +406,37 @@ export class RealHostEnginePort implements HostEnginePort {
         dispatched = true;
       };
       try {
+        if (request.operation === "git.checkoutBranch") {
+          const { name, expectedHead, expectedTarget } = request.params;
+          const ref = "refs/heads/" + name;
+          const read = async (...args: string[]) => (await runGitRead(proof.path, args, { timeoutMs: 15_000 })).stdout.trim();
+          await read("check-ref-format", ref);
+          const branch = await read("symbolic-ref", "--quiet", "HEAD");
+          if (branch !== "refs/heads/" + getWorkspaceById(nativeWorkspaceId)?.branch ||
+              await read("rev-parse", "--verify", "HEAD") !== expectedHead ||
+              await read("rev-parse", "--verify", ref) !== expectedTarget ||
+              await read("status", "--porcelain=v1", "--untracked-files=normal")) return null;
+          // No branch creation, remote guessing, automatic merging or overwriting ignored files.
+          await runGit(proof.path, ["switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", name],
+            { beforeSpawn: () => {
+              if (branch !== ref) setWorkspaceMeta(nativeWorkspaceId, BRANCH_INTENT, JSON.stringify({
+                repositoryId, name, from: branch.slice("refs/heads/".length), expectedHead, expectedTarget,
+                registration: registrationDigest(proof),
+              }));
+              beforeSpawn();
+            }, timeoutMs: 30_000 });
+          if (await read("symbolic-ref", "--quiet", "HEAD") !== ref || await read("rev-parse", "--verify", "HEAD") !== expectedTarget ||
+              !await workspaceOwnsManagedCheckout(nativeWorkspaceId, name)) throw new CheckoutUncertain();
+          const switched = this.checkoutShape(nativeWorkspaceId, repositoryId);
+          if (!switched || switched.dev !== proof.dev || switched.ino !== proof.ino || switched.path !== proof.path ||
+              switched.registration !== proof.registration || smallFile(path.join(proof.admin, "HEAD"))?.text.trim() !== "ref: " + ref)
+            throw new CheckoutUncertain();
+          if (branch !== ref) {
+            updateWorkspace(nativeWorkspaceId, { branch: name, prNumber: null, prState: null, prUrl: null });
+            setWorkspaceMeta(nativeWorkspaceId, BRANCH_INTENT, "");
+          }
+          return { name, sha: expectedTarget };
+        }
         if (request.operation === "git.commit") {
           return await commit({ workspaceId: nativeWorkspaceId, ...request.params }, beforeSpawn);
         }
@@ -557,7 +628,12 @@ export function hostRepositorySlug(repositoryId: string): string {
   return `${readable || "repo"}-${digest}`;
 }
 
-type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: string; ino: string; git: string; admin: string };
+type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: string; ino: string; git: string; registration: string; admin: string };
+
+function registrationDigest(proof: CheckoutProof) {
+  const { path, dev, ino, registration } = proof;
+  return createHash("sha256").update(JSON.stringify([path, dev, ino, registration])).digest("hex");
+}
 
 function sameCheckout(proof: CheckoutProof, again: CheckoutProof | null): boolean {
   return again !== null && again.path === proof.path && again.dev === proof.dev && again.ino === proof.ino && again.git === proof.git;
@@ -616,7 +692,7 @@ function smallFile(file: string): { dev: string; ino: string; text: string } | n
  * Any change to which repository or worktree registration owns the folder
  * changes it, even while the folder itself stays in place.
  */
-function managedGitIdentity(checkout: string, repository: string): { identity: string; admin: string } | null {
+function managedGitIdentity(checkout: string, repository: string): { identity: string; registration: string; admin: string } | null {
   const link = smallFile(path.join(checkout, ".git"));
   const named = link?.text.match(/^gitdir: (.+)\n?$/);
   if (!link || !named) return null;
@@ -628,7 +704,9 @@ function managedGitIdentity(checkout: string, repository: string): { identity: s
   if (!directory) return null;
   const parts = [smallFile(path.join(admin, "HEAD")), smallFile(path.join(admin, "commondir")), smallFile(path.join(admin, "gitdir"))];
   if (parts.some(part => part === null)) return null;
-  return { identity: JSON.stringify([link, admin, directory, ...parts]), admin };
+  // Switching branches replaces HEAD alone. The worktree registration itself must survive.
+  const registration = JSON.stringify([link, admin, directory, parts[1], parts[2]]);
+  return { identity: JSON.stringify([registration, parts[0]]), registration, admin };
 }
 
 /** The identity of a local directory, rejecting symbolic links. */

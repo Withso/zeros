@@ -194,6 +194,28 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(await resumed.read("git.log", dest, { limit: 1 })).toMatchObject({ result: { commits: [{ subject: "Save changes" }] } });
   expect(await resumed.read("git.branches", dest)).toMatchObject({ ok: true });
   expect(await resumed.read("git.tagList", dest)).toMatchObject({ ok: true });
+  const switchTo = { name: "review/work", expectedHead: sha, expectedTarget: sha };
+  const changeBranch = (input: typeof switchTo) => resumed.operate("git.checkoutBranch", dest, input);
+  expect(await changeBranch({ ...switchTo, expectedHead: "0".repeat(40) })).toMatchObject({ ok: false });
+  expect(await changeBranch({ ...switchTo, expectedTarget: "0".repeat(40) })).toMatchObject({ ok: false });
+  expect(await changeBranch(switchTo)).toMatchObject({ ok: true, result: { name: "review/work", sha } });
+  expect(await resumed.read("workspace.get", dest)).toMatchObject({ result: { branch: "review/work" } });
+  const extra = { path: "extra file.txt", text: "from the controller ✓" };
+  const added = await resumed.operate("checkout.create", dest, extra);
+  expect(added).toMatchObject({ ok: true, result: { path: extra.path, digest: expect.any(String) } });
+  const expectedDigest = (added.result as { digest: string }).digest;
+  expect(await resumed.operate("checkout.create", dest, { ...extra, text: "collision" })).toMatchObject({ ok: false });
+  const from = { path: extra.path, expectedDigest };
+  expect(await resumed.operate("checkout.rename", dest, { ...from, to: save.path })).toMatchObject({ ok: false });
+  expect(await resumed.operate("checkout.delete", dest, { ...from, expectedDigest: "0".repeat(64) })).toMatchObject({ ok: false });
+  expect(await resumed.read("checkout.read", dest, { path: extra.path })).toMatchObject({ result: extra });
+  const to = "moved.txt";
+  expect(await resumed.operate("checkout.rename", dest, { ...from, to })).toMatchObject({ ok: true });
+  expect(await resumed.read("checkout.read", dest, { path: extra.path })).toMatchObject({ ok: false });
+  expect(await resumed.read("checkout.read", dest, { path: to })).toMatchObject({ result: { text: extra.text } });
+  expect(await resumed.operate("checkout.delete", dest, { path: to, expectedDigest })).toMatchObject({ ok: true });
+  expect(await resumed.read("checkout.read", dest, { path: to })).toMatchObject({ ok: false });
+  expect(await resumed.read("git.hasChanges", dest)).toMatchObject({ ok: true, result: { changed: false } });
   if (shellEnabled) {
     const created = await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
     expect(created.ok).toBe(true);
@@ -212,7 +234,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     expect(await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 })).toMatchObject({ ok: false });
   }
   child.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 14 : 10);
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 18 : 14);
   expect(reports.completions).toBe(1);
   resumed.close();
   await resumed.ended;
@@ -224,7 +246,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(restored.mode).toBe("resynced");
   expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
   restarted.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 14 : 10);
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 18 : 14);
   expect(reports.completions).toBe(1);
   if (shellEnabled) {
     const toolChat = randomUUID();
@@ -244,4 +266,10 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
       expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
     }
   }
+  expect(await restored.operate("checkout.create", dest, extra)).toMatchObject({ ok: true });
+  expect(await restored.operate("git.stage", dest, { paths: [extra.path] })).toMatchObject({ ok: true });
+  expect(await restored.operate("checkout.delete", dest, from)).toMatchObject({ ok: true });
+  expect(await restored.read("git.status", dest)).toMatchObject({ result: {
+    files: expect.arrayContaining([{ path: extra.path, index: "A", worktree: "D" }]),
+  } });
 }, 180_000);

@@ -1,5 +1,5 @@
-import { terminalResults, terminalView } from "../../src/engine/host/terminal-contract";
-import { checkoutReadResults, checkoutWriteResults } from "../../src/engine/host/checkout-contract";
+import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
+import { checkoutReadResults, checkoutWriteResults } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -633,6 +633,8 @@ export class RemoteHostController {
   pendingRelayPairings() {
     return this.deps.store.pending().filter(p => p.carrier === "relay").map(p => ({
       alias: p.pairingAlias, hostId: p.hostId, name: p.label, expiresAt: p.expiresAt,
+      startedAt: p.startedAt, carrier: "relay" as const, sshKeyFingerprint: null,
+      hostKeyFingerprint: deviceKeyFingerprint(p.hostKey),
     }));
   }
 
@@ -1462,6 +1464,7 @@ export function remoteLocalRefusal(input: {
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return "repository-not-granted";
   if (!allowed.includes(capability)) return "capability-not-granted";
+  if (input.operation === "git.checkoutBranch" && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
   if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
@@ -1489,6 +1492,11 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const id = (params as { terminalId?: string } | undefined)?.terminalId;
       return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
     }
+    case "git.checkoutBranch": {
+      const ref = result as { name: string; sha: string };
+      const input = params as { name: string; expectedTarget: string };
+      return ref.name === input.name && ref.sha === input.expectedTarget;
+    }
     case "git.createBranch":
     case "git.tagCreate": {
       const ref = result as { name: string; sha: string };
@@ -1503,7 +1511,14 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       if (operation === "git.show") return sha256(file.text) === file.digest;
       return file.lines.length <= (input.limit ?? 200) && file.lines.every((item, i) => item.line === i + (input.start ?? 1));
     }
+    case "checkout.delete":
+    case "checkout.rename": {
+      const file = result as { path: string; digest: string };
+      const wanted = params as { path: string; to?: string; expectedDigest: string };
+      return file.path === (wanted.to ?? wanted.path) && file.digest === wanted.expectedDigest;
+    }
     case "checkout.read":
+    case "checkout.create":
     case "checkout.write": {
       const file = result as { path: string; digest: string; text?: string };
       const wanted = params as { path: string; text?: string };

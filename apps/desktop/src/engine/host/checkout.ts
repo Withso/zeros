@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import path from "node:path";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
-import { checkoutPath, MAX_ENTRIES, MAX_TEXT_BYTES, type CheckoutRead } from "./checkout-contract";
+import { checkoutPath, MAX_ENTRIES, MAX_TEXT_BYTES, type CheckoutRead } from "../../../shared/remote-checkout-contract";
 
 const options = { timeoutMs: 10_000, maxBufferBytes: 4 * 1024 * 1024 };
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");

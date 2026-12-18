@@ -204,7 +204,7 @@ export class DevRelayInvitations {
         const { pairingId, expiresAt } = reply;
         const code = comparisonCode(transcript, pairingId);
         const view = Object.freeze({ code, hostId, hostKey, controllerKey, expiresAt,
-          instruction: "Compare both device keys and type the code on the host Mac." });
+          instruction: "Compare both device keys and type the code on the host." });
         const verdict = reader.wait(link, Math.min(305_000, expiresAt - Date.now() + 5000));
         const ended = verdict.then(value => ({ value }));
         let cancel!: () => void;

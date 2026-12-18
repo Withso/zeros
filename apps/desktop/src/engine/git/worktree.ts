@@ -3085,6 +3085,8 @@ async function managedCheckoutIdentityMatches(ws: Workspace): Promise<boolean> {
  * folder. A failed Git read throws; `false` means ownership was disproved. */
 export async function workspaceOwnsManagedCheckout(
   workspaceId: string,
+  // After a switch, Git must prove the new branch before we can publish it to SQLite.
+  switchedTo?: string,
 ): Promise<boolean> {
   const ws = getWorkspace(workspaceId);
   if (
@@ -3097,7 +3099,7 @@ export async function workspaceOwnsManagedCheckout(
   // Abort the service-side process reaper before it can kill terminals/agents
   // owned by a more-specific nested project.
   assertNoRegisteredNestedOwner(ws);
-  return managedCheckoutIdentityMatches(ws);
+  return managedCheckoutIdentityMatches(switchedTo === undefined ? ws : { ...ws, branch: switchedTo });
 }
 
 /** Prove that a managed-looking path is still this row's registered checkout.

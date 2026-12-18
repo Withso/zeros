@@ -19,6 +19,7 @@ export interface HostCliIo {
 }
 
 export interface HostCliDeps {
+  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort">;
   io?: HostCliIo;
   /** Resolves when a foreground host should stop; by default SIGINT or SIGTERM. */
   untilStopped?: () => Promise<void>;
@@ -204,6 +205,7 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
 /** Serves in the foreground until stopped. Controllers are admitted only once recovery finished. */
 async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise<number> {
   const running = await serveHost(hostServeSteps({
+    ...deps.launch,
     root: profile,
     diagnostic: entry => io.err(JSON.stringify({ type: "host-diagnostic", ...entry })),
   }));

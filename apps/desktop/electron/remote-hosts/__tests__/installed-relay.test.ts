@@ -1,0 +1,176 @@
+import { execFileSync, fork } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { randomToken } from "@zeros/protocol/relay/credentials";
+import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
+import { localRuntime } from "../../../../../apps/relay/test/workerd";
+import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { RelayChildLink } from "../../../src/engine/transport/relay-child";
+import { registerDevRoom, RelayConnector } from "../relay-connector";
+import { hostLaunchKeys } from "../host-launch-keys";
+import { internalController } from "../internal-controller";
+import { fixtureSealing } from "./controller-fixtures";
+
+it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay and resumes without controller or admin sockets", async () => {
+  const signer = generateDeviceKey().signer;
+  const peer = generateDeviceKey().signer;
+  const run = { ...provision("free"), participants: { host: signer.publicKey, controller: peer.publicKey } };
+  const worker = await bundle(run);
+  const settings = config(run, true);
+  const runtime = localRuntime(worker.dir, readFileSync(join(worker.dir, settings.main), "utf8"), settings.vars);
+  const terminal = process.env.ZEROS_INSTALLED_TERMINAL === "1";
+  const binary = (path: string) => ({ executable: realpathSync.native(path), sha256: createHash("sha256").update(readFileSync(path)).digest("hex") });
+  const bubblewrap = process.env.ZEROS_TEST_BWRAP ? binary(process.env.ZEROS_TEST_BWRAP) : undefined;
+  const local = process.env.ZEROS_TEST_OPENCODE;
+  const port = Number(process.env.ZEROS_TEST_LOCAL_MODEL_PORT);
+  if (local && (!terminal || !port)) throw new Error("Local coding test needs a terminal and loopback inference");
+  let agent: Record<string, unknown> | undefined;
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "win-shell-"));
+  const root = join(dir, "private");
+  const pkg = join(dir, "portable");
+  const repo = join(dir, "repo");
+  const env = { HOME: dir, USERPROFILE: dir, TMP: dir, TEMP: dir, TMPDIR: dir, PATH: process.env.PATH,
+    ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, APPDATA: join(dir, "Roaming"), LOCALAPPDATA: join(dir, "Local") }) };
+  const profile = { userData: join(dir, "owner"), account: "owner", installation: randomUUID(),
+    environment: "staging" as const, sealing: fixtureSealing() };
+  let cleanup: (() => Promise<void>) | undefined;
+  let remove: (() => Promise<unknown>) | undefined;
+  let client: ReturnType<typeof internalController> | undefined;
+  try {
+    const { origin } = await runtime.ready;
+    execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60000 });
+    mkdirSync(repo);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, stdio: "ignore" });
+    git("init", "-b", "main");
+    writeFileSync(join(repo, "README.md"), "initial");
+    git("add", "README.md");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "seed");
+    const provisioned = await hostLaunchKeys(profile, "provision");
+    const slot = await rehearsal(origin, run).reserveFor(0, provisioned.roomKey.publicKey);
+    remove = slot.remove;
+    const { roomId } = slot;
+    const refused = fork(join(pkg, "zeros.cjs"), ["host", "relay"], {
+      cwd: dir, serialization: "advanced", execArgv: ["--no-global-search-paths"], env,
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    try {
+      refused.send({ channel: "host-admin", id: randomUUID(), action: "start", mode: "provision",
+        root: repo, token: randomToken(32), unlock: Buffer.alloc(32), environment: "staging",
+        roomId, roomKey: provisioned.roomKey.publicKey });
+      await expect.poll(() => refused.exitCode, { timeout: 5000 }).toBe(1);
+    } finally { if (refused.exitCode === null) refused.kill(); }
+    async function start(mode: "provision" | "resume") {
+      const { roomKey, unlock } = mode === "provision" ? provisioned : await hostLaunchKeys(profile, mode);
+      const token = randomToken(32);
+      const stop = new AbortController();
+      const child = fork(join(pkg, "zeros.cjs"), ["host", "relay"], {
+        cwd: dir, serialization: "advanced", execArgv: ["--no-global-search-paths"], env,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+      });
+      const ended = new Promise(resolve => child.once("exit", resolve));
+      const link = new RelayChildLink(child);
+      const connection: { current?: RelayConnector } = {};
+      cleanup = async () => {
+        stop.abort();
+        await connection.current?.ended;
+        if (child.connected) child.disconnect();
+        const kill = setTimeout(() => child.kill(), 6000);
+        try { expect(await ended).toBe(0); } finally { clearTimeout(kill); link.close(); }
+      };
+      const results = new Map<string, Record<string, unknown>>();
+      child.on("message", (message: Record<string, unknown>) => {
+        if (message.channel === "host-admin") results.set(String(message.id), message);
+      });
+      const admin = async (action: string, payload = {}) => {
+        const id = randomUUID();
+        child.send({ channel: "host-admin", id, action, ...payload });
+        await expect.poll(() => results.has(id) || child.exitCode !== null, { timeout: 30_000 }).toBe(true);
+        const reply = results.get(id);
+        if (!reply?.ok) throw new Error("Installed host rejected " + action);
+        return reply;
+      };
+      const result = await admin("start", { mode, unlock, token, root, terminal, agent, bubblewrap, environment: "staging", roomId, roomKey: roomKey.publicKey });
+      unlock.fill(0);
+      const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
+        staging: { origin, signer }, signal: stop.signal };
+      if (mode === "provision") await registerDevRoom(options, slot.ticket);
+      connection.current = await RelayConnector.connect(options);
+      await admin("publish");
+      return { admin, identity: result.identity };
+    }
+    const first = await start("provision");
+    await first.admin("approve-repository", { repositoryId: "web", root: repo });
+    const { invitation } = await first.admin("invite");
+    const seal = fixtureSealing();
+    const controller = () => internalController(join(dir, "peer"), "peer", seal, { staging: { origin, signer: peer } });
+    client = controller();
+    let code = "";
+    const pairing = client.pairRelay({ invitation, label: "Host", source: "copied-text", controllerName: "Peer",
+      confirmCode: async view => { code = view.code; return true; } });
+    await expect.poll(async () => (await first.admin("review")).offer, { timeout: 15000 }).toMatchObject({ confirmed: true });
+    const { offer } = await first.admin("review") as { offer: { pairingId: string } };
+    const approval = await first.admin("approve", { pairingId: offer.pairingId, code, repositories: { web: ["read", "edit", "create-workspace", "terminal", "commit-local", "run-agent"] } });
+    const paired = await pairing;
+    if (!paired.ok) throw Error(paired.reason);
+    const { hostId, controllerId } = paired.host;
+    expect(approval).toMatchObject({ controllerId, grantEpoch: paired.host.grant.grantEpoch });
+    const initial = await client.connect(hostId);
+    if (!initial.ok) throw Error(initial.reading.state);
+    const created = await initial.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
+    expect(created.ok).toBe(true);
+    const dest = { kind: "workspace" as const, hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId };
+    expect(await initial.session.operate("checkout.create", dest, { path: "sample.txt", text: "from peer" })).toMatchObject({ ok: true });
+    client.shutdown();
+    await cleanup!();
+    cleanup = undefined;
+    if (local) agent = { ...binary(local), provider: "opencode", port, commands: true,
+      scope: { hostId, profileId: paired.host.profileId, controllerId: approval.controllerId, grantEpoch: approval.grantEpoch, repositoryId: "web" } };
+    const next = await start("resume");
+    expect(next.identity).toEqual(first.identity);
+    client = controller();
+    const events: string[] = [];
+    const restored = await client.connect(hostId, { onEvent: event => events.push(event.kind) });
+    if (!restored.ok) throw Error(restored.reading.state);
+    expect(restored.session.mode).toBe("resynced");
+    expect(await restored.session.read("checkout.read", dest, { path: "sample.txt" })).toMatchObject({ result: { text: "from peer" } });
+    const createTerminal = await restored.session.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
+    expect(createTerminal.ok).toBe(terminal);
+    if (terminal) {
+      const { terminalId } = createTerminal.result as { terminalId: string };
+      const data = process.platform === "win32" ? "type sample.txt\r" : "cat sample.txt\r";
+      expect(await restored.session.operate("PTY_WRITE", dest, { terminalId, data })).toMatchObject({ ok: true });
+      await expect.poll(async () => (await restored.session.read("PTY_LIST", dest, { terminalId })).result,
+        { timeout: 15000 }).toMatchObject({ output: expect.stringContaining("from peer") });
+      expect(await restored.session.operate("PTY_RESIZE", dest, { terminalId, cols: 120, rows: 30 })).toMatchObject({ ok: true });
+    }
+    if (local) {
+      const chatId = randomUUID();
+      expect(await restored.session.operate("chats.upsert", dest, { chat: { chatId } })).toMatchObject({
+        ok: true, result: { chat: { agentId: "opencode" } },
+      });
+      const prompt = 'Edit sample.txt with exactly one command. First return {"command":"printf fixed > sample.txt"}. ' +
+        'After a successful command return {"reply":"done"}. Do not include any other text.';
+      expect(await restored.session.operate("AGENT_PROMPT", dest, { prompt, chatId })).toMatchObject({ ok: true });
+      await expect.poll(() => events.filter(kind => kind === "done").length, { timeout: 95000 }).toBe(1);
+      expect(await restored.session.read("checkout.read", dest, { path: "sample.txt" })).toMatchObject({ result: { text: "fixed" } });
+      expect(await restored.session.read("messages.window", dest, { chatId })).toMatchObject({ result: { entries: [
+        { kind: "user" }, { kind: "text", text: "done" }, { kind: "done", stopReason: "end_turn" },
+      ] } });
+    }
+    await next.admin("revoke", { controllerId: approval.controllerId });
+    expect(await restored.session.ended).toMatchObject({ state: "access-revoked" });
+  } finally {
+    client?.shutdown();
+    try { await cleanup?.(); } finally {
+      try { await remove?.(); } finally {
+        await runtime.dispose();
+        worker.dispose();
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  }
+}, 200000);

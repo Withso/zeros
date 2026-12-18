@@ -383,6 +383,33 @@ describe("typed remote reads", () => {
     await expect(malformed.instance.diff(remoteKey)).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "invalid-response" });
   });
 
+  it("validates checkout and terminal reads under one qualified workspace without generic dispatch", async () => {
+    const read = vi.fn(async () => ({ ok: true, result: {} as unknown }));
+    const { instance } = bridge({ commands: commands({ read }) });
+    read.mockResolvedValueOnce({ ok: true, result: { names: ["main"], truncated: false } });
+    expect(await instance.checkout(remoteKey, "git.branches", {})).toEqual({ names: ["main"], truncated: false });
+    expect(read).toHaveBeenCalledWith(HOST_A, "git.branches", { kind: "workspace", hostId: HOST_A, workspaceId: WS }, {});
+    await expect(instance.checkout(remoteKey, "checkout.read", { path: "../escape" })).rejects.toMatchObject({ reason: "invalid-params" });
+    await expect(instance.checkout("cloud://org/ws", "git.status", {})).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockResolvedValueOnce({ ok: true, result: { path: "other.txt", text: "x", digest: "0".repeat(64) } });
+    await expect(instance.checkout(remoteKey, "checkout.read", { path: "requested.txt" })).rejects.toMatchObject({ reason: "invalid-response" });
+    read.mockResolvedValueOnce({ ok: true, result: { terminals: [] } });
+    expect(await instance.terminal(remoteKey, {})).toEqual({ terminals: [] });
+    read.mockResolvedValueOnce({ ok: true, result: { terminalId: WS, output: "private", next: 2, gap: false } });
+    await expect(instance.terminal(remoteKey, { terminalId: CHAT })).rejects.toMatchObject({ reason: "invalid-response" });
+  });
+
+  it("drops an old read when the same host is paired again with identical grants", async () => {
+    let release!: (value: { ok: boolean; result: unknown }) => void;
+    const waiting = new Promise<{ ok: boolean; result: unknown }>(resolve => { release = resolve; });
+    const { instance } = bridge({ commands: commands({ read: vi.fn(() => waiting) }) });
+    const read = instance.workspace(remoteKey);
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ pairing: "f".repeat(32) })] });
+    release({ ok: true, result: hostRead("workspace.get", 1) });
+    await expect(read).rejects.toMatchObject({ reason: "host-changed" });
+  });
+
   it("keeps a read whose host report did not change, while another host's did", async () => {
     let release: (value: { ok: boolean; result?: unknown }) => void = () => {};
     const { instance } = bridge({

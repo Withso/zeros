@@ -39,7 +39,7 @@ async function setup() {
     const request = await confirm();
     authority.approve(request.pairingId, views.at(-1)!.code, { repositories: { web: FULL } });
   };
-  return { ...c, controller, input, invitation, confirm, approve, views, h, authority, boot, cert };
+  return { ...c, port, controller, input, invitation, confirm, approve, views, h, authority, boot, cert };
 }
 
 it("confirms the code on the host, seals both generations of credentials and connects without SSH", async () => {
@@ -216,4 +216,39 @@ it("withholds the device signature and comparison when the pairing pass lacks th
   expect(c.views).toEqual([]);
   expect(c.controller.pendingRelayPairings()).toEqual([]);
   expect(c.authority.review()).toBeUndefined();
+});
+
+it("admits from the owning window's invitation and restores the Relay connection from disk", async () => {
+  const { dir, sealing, invitation, authority, port } = await setup();
+  const { internalController } = await import("../internal-controller");
+  const { RemoteHostsService } = await import("../service");
+  const owner = { contents: 1, document: 3, appWindow: true };
+  let code = "";
+  const service = new RemoteHostsService({
+    controller: account => internalController(dir, account, sealing, { port }),
+    identity: () => ({ account: "current", session: "1" }),
+    authorizer: { entitled: () => true },
+    emit(_, event) {
+      expect(JSON.stringify(event)).not.toContain(invitation.secret);
+      if (event.kind === "pairing" && event.progress.step === "confirm-code") code = event.progress.code.code;
+    },
+  });
+  onTestFinished(() => { service.setEnabled(owner, false); });
+  service.setEnabled(owner, true);
+  const result = service.startPairing(owner, {
+    carrier: "relay", invitation, controllerName: "Controller", label: "Linux", source: "copied-text",
+  });
+  expect(result.ok).toBe(true);
+  await expect.poll(() => code).toHaveLength(6);
+  expect(service.answerPairing({ ...owner, document: 4 }, result.pairingId!, true).ok).toBe(false);
+  expect(service.answerPairing(owner, result.pairingId!, true).ok).toBe(true);
+  await expect.poll(() => authority.review()).toMatchObject({ confirmed: true });
+  const offer = authority.review();
+  if (offer?.state !== "connected") throw new Error("missing offer");
+  authority.approve(offer.pairingId, code, { repositories: { web: FULL } });
+  await expect.poll(() => service.hosts(owner).hosts).toHaveLength(1);
+  service.setEnabled(owner, false);
+  service.setEnabled(owner, true);
+  expect(service.hosts(owner).hosts).toMatchObject([{ hostId: HOST, carrier: "relay", name: "Linux" }]);
+  expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
 });

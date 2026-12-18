@@ -338,6 +338,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
   Object.create(null) as Record<string, RemoteCapability>,
   {
     'checkout.list': 'read', 'checkout.read': 'read', 'checkout.write': 'edit',
+    'checkout.create': 'edit', 'checkout.rename': 'edit', 'checkout.delete': 'edit',
     'workspace.get': 'read', 'workspace.list': 'read',
     'chats.list': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',

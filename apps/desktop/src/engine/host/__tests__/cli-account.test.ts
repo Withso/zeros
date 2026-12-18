@@ -109,12 +109,11 @@ it("retains the local login on a failed logout and never follows redirects with 
   expect(await run("logout")).toBe(0);
 });
 
-it.each(["once", "continuous"])("connects one explicitly named Cloud workspace and releases its passive device (%s)", async mode => {
+async function mirrorFixture() {
   const { run, deps, lines, home, account, session } = setup();
   expect(await run("login")).toBe(0);
   const { runCloudCli } = await import("../../../cli-cloud");
   const { EventEmitter } = await import("node:events");
-  const { readFileSync } = await import("node:fs");
   const { createHash } = await import("node:crypto");
   const workspace = randomUUID(), folder = join(home, "copy");
   const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
@@ -154,14 +153,19 @@ it.each(["once", "continuous"])("connects one explicitly named Cloud workspace a
     throw new Error("unexpected network call");
   });
   const args = ["connect", "--cloud", workspace, "--preview", preview, "--folder", folder, "--once"];
+  return { args, account, deps, workspace, folder, runCloudCli, requests, dial, stop, round: () => round, text, grant, session, lines };
+}
+
+it.each(["once", "continuous"])("connects one explicitly named Cloud workspace and releases its passive device (%s)", async mode => {
+  const { args, deps, workspace, folder, runCloudCli, requests, dial, stop, round, text, grant, session, lines } = await mirrorFixture();
   for (const bad of [[...args, "--once"], [...args.slice(0, 2), "../escape", ...args.slice(3)], ["connect", "--cloud", workspace, "--preview", preview]])
     expect(await runCloudCli(bad, { ...deps, dial })).toBe(2);
   expect(deps.send).not.toHaveBeenCalled();
   const once = mode === "once";
   const file = join(folder, "readme.txt");
   expect(await runCloudCli(once ? args : args.slice(0, -1), { ...deps, dial, signal: stop.signal, wait: async () => {
-    expect(readFileSync(file, "utf8")).toBe(text + round);
-    if (round >= 2) stop.abort();
+    expect(readFileSync(file, "utf8")).toBe(text + round());
+    if (round() >= 2) stop.abort();
   } })).toBe(0);
   expect(requests).toEqual(once ? ["sync.snapshot", "sync.read"] : ["sync.snapshot", "sync.read", "sync.snapshot", "sync.read"]);
   expect(readFileSync(file, "utf8")).toBe(text + (once ? 1 : 2));
@@ -307,3 +311,138 @@ it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "r
     if (scenario === "two-files") expect(readFileSync(join(folder, "next"), "utf8")).toBe("a");
     if (scenario === "mid-read" || scenario === "two-files") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
   });
+
+it("mirrors only matching Cloud text files and stops on another writer or change of owner", async () => {
+  const { deps, run, account, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const org = randomUUID(), a = randomUUID(), b = randomUUID();
+  let source = "initial", destination = "initial", writes = 0, foreign = false, loseReply = false;
+  let dropSource = false, changedOwner = false;
+  const clone = ["connect", "--cloud", a, "--preview", preview, "--to-cloud", b, "--file", "src/test.txt", "--once"];
+  deps.send.mockImplementation(async (url, init) => {
+    expect(new Headers(init.headers).get("authorization")).toBeDefined();
+    const item = url.includes(a) ? a : b;
+    if (url.endsWith("/me")) return Response.json({ user: { id: account } });
+    if (url.endsWith(item)) return Response.json({ workspace: {
+      id: item, creatorUserId: account, organizationId: item === b && foreign ? randomUUID() : org,
+      state: "running", archivedAt: null, repository: "org/repository",
+    } });
+    expect(url.endsWith("/connect?wakePolicy=explicit")).toBe(true);
+    expect(init.body).toBe(JSON.stringify({ wake: false }));
+    return Response.json({
+      url: "wss://dev-api.zeros.build/p/" + preview + "/v2/cloud/workspaces/" + item + "/bridge",
+      protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(60000).toISOString(),
+    });
+  });
+  let concurrent = false;
+  const openEditor = vi.fn((url: string) => {
+    const events = new EventEmitter();
+    const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
+    reply({ type: "ENGINE_READY", protocolVersion: 1 });
+    return Object.assign(events, {
+      terminate: () => events.emit("close"),
+      send: (text: string) => {
+        const frame = JSON.parse(text);
+        if (frame.type === "CONNECTED") return;
+        expect(frame.params.path).toBe("src/test.txt");
+        let result: unknown;
+        if (frame.op === "file.write") {
+          expect(url).toContain(b);
+          expect(frame.params.expectedContent).toBe(destination);
+          destination = frame.params.mirrorText;
+          writes++;
+          if (loseReply) return queueMicrotask(() => events.emit("close"));
+          result = { kind: "success", path: frame.params.path, bytes: destination.length };
+        } else {
+          expect(frame.op).toBe("file.read");
+          if (url.includes(a) && concurrent) destination = "new edit";
+          if (url.includes(a) && changedOwner) foreign = true;
+          if (url.includes(a) && dropSource) queueMicrotask(() => queueMicrotask(() => events.emit("close")));
+          const content = url.includes(a) ? source : destination;
+          result = { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) };
+        }
+        reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result });
+      },
+    });
+  });
+  const sync = (args = clone) => runCloudCli(args, { ...deps, openEditor });
+  expect(await sync(clone.map(word => word === b ? a : word))).toBe(2);
+  expect(await sync(clone.map(word => word === "src/test.txt" ? ".env" : word))).toBe(2);
+  expect(await sync()).toBe(0);
+  concurrent = true;
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  concurrent = false;
+  destination = source;
+  source = "private file content";
+  changedOwner = true;
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  changedOwner = false;
+  foreign = false;
+  const original = destination;
+  destination = source;
+  source = "someone changed this";
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  destination = original;
+  source = "private file content";
+  dropSource = true;
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  dropSource = false;
+  loseReply = true;
+  expect(await sync()).toBe(1);
+  expect(destination).toBe(source);
+  expect(writes).toBe(1);
+  loseReply = false;
+  expect(await sync()).toBe(0);
+  expect(writes).toBe(1);
+  source = "next";
+  expect(await sync()).toBe(0);
+  expect(destination).toBe(source);
+  destination = "edited separately";
+  source = "new revision";
+  expect(await sync()).toBe(1);
+  expect(destination).toBe("edited separately");
+  expect(writes).toBe(2);
+  foreign = true;
+  openEditor.mockClear();
+  expect(await sync()).toBe(1);
+  expect(openEditor).not.toHaveBeenCalled();
+  expect(lines.join(" ")).not.toContain("private file content");
+}, process.platform === "win32" ? 240_000 : 60_000);
+
+it.each(["resume", "copied", "metadata", "unregistered"])("validates a saved mirror before connecting (%s)", async scenario => {
+  const { cpSync, renameSync, writeFileSync } = await import("node:fs");
+  const { args, deps, folder, runCloudCli, dial, text } = await mirrorFixture();
+  const file = join(folder, "readme.txt");
+  expect(await runCloudCli(scenario === "unregistered" ? args : [...args, "--remember"], { ...deps, dial })).toBe(0);
+  if (scenario === "copied") {
+    renameSync(folder, folder + "-saved");
+    cpSync(folder + "-saved", folder, { recursive: true });
+  }
+  if (scenario === "metadata") writeFileSync(join(folder, ".zeros-sync", "state.json"), "{}");
+  const ok = scenario === "resume";
+  expect(await runCloudCli([...args, "--resume"], { ...deps, dial })).toBe(ok ? 0 : 1);
+  expect(dial).toHaveBeenCalledTimes(ok ? 2 : 1);
+  expect(readFileSync(file, "utf8")).toBe(text + (ok ? 2 : 1));
+});
+
+it("resumes only engine-authored metadata if the last pull stops before vault confirmation", async () => {
+  const { SyncEngine } = await import("../../../../electron/workspace-sync/engine");
+  const { args, deps, folder, runCloudCli, dial, text } = await mirrorFixture();
+  const pull = SyncEngine.prototype.pull;
+  const interrupted = vi.spyOn(SyncEngine.prototype, "pull").mockImplementationOnce(async function(this: typeof SyncEngine.prototype, ...input) {
+    await pull.apply(this, input);
+    throw new Error("interrupted after state publication");
+  });
+  try {
+    expect(await runCloudCli([...args, "--remember"], { ...deps, dial })).toBe(1);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + 1);
+    expect(await runCloudCli([...args, "--resume"], { ...deps, dial })).toBe(0);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + 2);
+  } finally { interrupted.mockRestore(); }
+}, 60_000);

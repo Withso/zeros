@@ -1,0 +1,45 @@
+import { randomUUID } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { localCodingTool, selectedAgent } from "../installed-agent";
+import type { GenerateText } from "../text-turns";
+
+const scope = { controllerId: randomUUID(), profileId: randomUUID(), hostId: randomUUID(), grantEpoch: 2, repositoryId: "web" };
+const input = { turnId: randomUUID(), chatId: randomUUID(), prompt: "Inspect the file", authorize: () => true, mayRunCommand: () => true, scope };
+
+it("bounds a local agent to the approved controller, grant and repo and uses the isolated command result", async () => {
+  const execute = vi.fn(async () => ({ exitCode: 0, output: "from the workspace" }));
+  const emit = vi.fn();
+  const model: GenerateText = async function* ({ prompt, runCommand }) {
+    expect(runCommand).toBeUndefined();
+    yield prompt.includes("from the workspace") ? '{"reply":"complete"}' : '{"command":"cat sample.txt"}';
+  };
+  const agent = selectedAgent("opencode", model, emit, scope, true);
+  for (const field of Object.keys(scope)) {
+    expect(agent.start({ ...input, scope: { ...scope, [field]: field === "grantEpoch" ? 3 : randomUUID() }, command: execute })).toBe(false);
+  }
+  expect(agent.start({ ...input, command: execute })).toBe(true);
+  await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ kind: "done", stopReason: "end_turn", turnId: input.turnId }));
+  expect(emit).toHaveBeenCalledWith({ kind: "text", text: "complete", turnId: input.turnId });
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])("requires both command opt-in and live authority, opt-in %s", async optIn => {
+  const execute = vi.fn();
+  const emit = vi.fn();
+  const agent = selectedAgent("opencode", async function* () { yield '{"command":"pwd"}'; }, emit, scope, optIn);
+  expect(agent.start({ ...input, command: execute, mayRunCommand: () => !optIn })).toBe(true);
+  await vi.waitFor(() => expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "done" })));
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("never executes an ambiguous or repeated model command", async () => {
+  for (const value of ['{"reply":"ok","command":"whoami"}', '{"command":"pwd"}', "not-json"]) {
+    const execute = vi.fn(async () => ({ exitCode: 0, output: "cwd" }));
+    const run = localCodingTool(async function* () { yield value; });
+    const drain = async () => {
+      for await (const text of run({ signal: new AbortController().signal, runCommand: execute, prompt: "test" })) expect.fail(text);
+    };
+    await expect(drain()).rejects.toThrow();
+    expect(execute).toHaveBeenCalledTimes(value === '{"command":"pwd"}' ? 1 : 0);
+  }
+});

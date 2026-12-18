@@ -1,4 +1,4 @@
-import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "./terminal-contract";
+import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -28,7 +28,7 @@ import {
 import {
   checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CheckoutUncertain,
   type CheckoutRead, type CheckoutWrite,
-} from "./checkout-contract";
+} from "../../../shared/remote-checkout-contract";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
 import {
@@ -1242,9 +1242,15 @@ export class HostAdapter {
     if (Object.hasOwn(checkoutWrites, operation)) {
       const request = { operation, params } as CheckoutWrite;
       this.assertAccess(session, "read", target, workspaceId);
+      const switching = operation === "git.checkoutBranch";
+      if (switching) this.assertAccess(session, "edit", target, workspaceId);
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
+        (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&
         this.finalCheck(session, "read", target, workspaceId).ok;
-      const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize);
+      if (switching) this.membershipRevision++;
+      const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize).finally(() => {
+        if (switching) this.membershipRevision++;
+      });
       if (result == null) throw new HostFailure("host-operation-failed");
       const verified = checkoutWriteResults[request.operation].safeParse(result);
       if (!verified.success) throw new CheckoutUncertain();

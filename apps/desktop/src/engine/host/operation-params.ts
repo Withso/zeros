@@ -1,5 +1,5 @@
-import { terminalChanges, terminalQuery } from "./terminal-contract";
-import { checkoutReads, checkoutWrites } from "./checkout-contract";
+import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
+import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 
 /**

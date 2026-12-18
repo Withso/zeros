@@ -1,0 +1,17 @@
+import { app, safeStorage } from "electron";
+import { safeStorageSealing } from "./controller-identity";
+import { internalController } from "./internal-controller";
+import type { RemoteHostsServiceDeps } from "./service";
+
+declare const __ZEROS_INTERNAL_RELAY_PORT__: number;
+
+export const applicationController: RemoteHostsServiceDeps["controller"] = account => {
+  if (process.platform !== "darwin" || !app.isReady()) return null;
+  try {
+    return internalController(app.getPath("userData"), account, safeStorageSealing(safeStorage), {
+      port: __ZEROS_INTERNAL_RELAY_PORT__,
+    });
+  } catch {
+    return null;
+  }
+};

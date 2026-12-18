@@ -102,6 +102,7 @@ export class HostRelayAdmission {
     });
     this.attempt = undefined;
     a.finish(grant);
+    return { controllerId: grant.controllerId, grantEpoch: grant.epoch };
   }
 
   cancel(invitationId: string, reason: "refused" | "cancelled" = "refused") {

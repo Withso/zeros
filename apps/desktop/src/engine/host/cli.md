@@ -54,3 +54,60 @@ zeros agents login codex
 ```
 
 Doctor and list inspect standard install locations without running any provider. Status runs the provider's own check in an isolated temporary working directory. A status check can contact the provider. Login starts an interactive provider command on the host. Use a trusted installation. The provider stores its credentials under the host account. No controller receives those credentials or gains permission to use them from this command. The Cursor CLI login is separate from the SDK account selected in Zeros.
+
+## Internal standalone host
+
+On the target OS and architecture, use Node 24 with the frozen dependencies to build a new private directory. The second command runs a portable smoke check from scratch with a temporary home.
+
+```sh
+node scripts/build-internal-host.mjs <new-private-directory>
+node scripts/check-internal-host.mjs <private-directory>
+```
+
+Transfer the whole directory over a trusted channel and verify the printed SHA-256 of `zeros.cjs` independently before launch. Each internal build generates its own signing key and pins the public half in this launcher. It checks the platform and signed payloads before loading. This requires trusting the launcher. A replacement launcher could trust a different signing key. Keep these development bundles out of public distribution.
+
+The target needs Node 24 and Git. Use `node --no-global-search-paths /absolute/path/zeros.cjs` for `zeros` below. A direct host on macOS or Linux starts with an owner-only profile and an interactive unlock. Keep the phrase private. Losing it requires a new profile and new pairings.
+
+```sh
+zeros host init --profile <new-absolute-folder>
+zeros host start --profile <absolute-folder>
+```
+
+In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. The standalone host refuses agent turns without a configured provider. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+
+To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_PORT=<port> pnpm electron:compile`. The endpoint is loopback only. The normal account, window, role and feature gates still apply. Release builds reject this option.
+
+## Resume a verified Dev Cloud mirror
+
+Add `--remember` to the original Cloud connect command to seal a checkpoint under the current CLI login's unlock phrase. On a subsequent invocation replace `--remember` with `--resume`, keeping the same preview, account, workspace and physical directory. Either option can accompany `--once`. A successful resume still requires fresh server authorization. It never restores a saved access grant.
+
+Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground and stops at login expiry.
+
+## Synchronize one Cloud file to another workspace
+
+This Dev command runs under the signed-in creator's two editor connections. It requires two running single-repository workspaces in the same organization and preview. Start with matching UTF-8 text in each checkout at the same relative path. The maximum size is 96 KiB.
+
+```sh
+zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file src/example.ts
+```
+
+The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. It will stop on divergence, a missing file, access loss, sleep or disconnection. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access. Only use this for an explicitly selected, non-sensitive file.
+
+## Installed-host integration checks
+
+Run these on disposable profiles. The Relay check uses local workerd, a signed build of the actual CLI, an inherited control channel and an in-memory test key sealer. It opens no controller or admin socket. It pairs, creates and edits a workspace, verifies restart and revokes the device.
+
+```sh
+ZEROS_TEST_INSTALLED_RELAY=1 pnpm test:git installed-relay.test.ts
+ZEROS_TEST_INSTALLED_SSH=1 pnpm test:git installed-ssh.test.ts
+```
+
+The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler and a disposable private worktree. The native helper refuses unrelated folders.
+
+For an additional local model check set `ZEROS_TEST_OPENCODE` to a verified OpenCode 2.4.4 executable and `ZEROS_TEST_LOCAL_MODEL_PORT` to a private loopback inference server serving the qwenlocal alias. Verify the downloads independently first. The trusted parent pins both executables. It authorizes one controller, repository and grant epoch after pairing. The controller never supplies a binary, endpoint or credential. This check also requires the terminal option and an isolated Linux or macOS shell.
+
+### One-turn Cursor Auto check
+
+Only the internal build with `ZEROS_INTERNAL_CURSOR=1` includes the separate signed Cursor SDK payload. The trusted host launcher must send the key as a buffer over its inherited startup channel. Never pass it in command arguments or give it to the controller. Use a disposable home, a private temporary directory and an empty environment except for required OS paths in the host child.
+
+The host permits one SDK send per provisioned instance, with Auto, transport retries off, no external MCP servers or built-in file or shell tools, and one isolated workspace command. The device requires Run agent, Read, Edit and Terminal. The SDK limits steps and output but cannot enforce a dollar ceiling. Obtain separate operator approval for any paid turn.

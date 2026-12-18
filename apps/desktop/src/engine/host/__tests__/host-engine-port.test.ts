@@ -824,6 +824,34 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     expect(git(b.checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(branch);
   });
 
+  it.each([false, true])("repairs only the intended branch after a lost switch reply, unrelated switch %s", async moved => {
+    const b = await bound();
+    git(b.checkout, "restore", "README.md");
+    const from = git(b.checkout, "branch", "--show-current");
+    const sha = git(b.checkout, "rev-parse", "HEAD");
+    const name = "next-branch";
+    git(b.checkout, "branch", name);
+    const module = await import("../../git/git-exec");
+    const run = module.runGit;
+    const drop = vi.spyOn(module, "runGit").mockImplementation(async (...args) => {
+      const result = await run(...args);
+      if (args[1][0] === "switch") throw new Error("lost reply after switch");
+      return result;
+    });
+    try {
+      await expect(b.port.changeCheckout(b.native, "a", {
+        operation: "git.checkoutBranch", params: { name, expectedHead: sha, expectedTarget: sha },
+      }, () => true)).rejects.toThrow();
+    } finally { drop.mockRestore(); }
+    expect(git(b.checkout, "branch", "--show-current")).toBe(name);
+    if (moved) git(b.checkout, "switch", "-q", "-c", "unrelated");
+    const restarted = new RealHostEnginePort(b.w.repositories, () => {});
+    const read = await restarted.getWorkspace(b.native);
+    expect(read?.branch).toBe(moved ? undefined : name);
+    expect(getWorkspaceById(b.native)?.branch).toBe(moved ? from : name);
+    if (!moved) expect(await restarted.readCheckout(b.native, "a", { operation: "git.status", params: {} })).not.toBeNull();
+  });
+
   it("delivers no diff when the checkout switches branch while the diff is collected", async () => {
     const b = await bound();
     const port = b.port as unknown as { readDiff: (...args: unknown[]) => Promise<unknown> };

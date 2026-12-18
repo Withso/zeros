@@ -1,0 +1,167 @@
+import { lstatSync, mkdirSync, readdirSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { z } from "zod";
+import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
+import { deviceKey, encoded, uuid } from "@zeros/protocol/relay/credentials";
+import { RelayChildLink } from "../transport/relay-child";
+import { RelayIngress } from "../transport/relay-ingress";
+import { HostTerminals } from "./terminals";
+import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
+import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
+import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
+import { windowsWorkspaceShell } from "./windows-workspace-shell";
+import { RealHostEnginePort } from "./engine-port";
+import { protectedHostKeys } from "./protected-host";
+import {
+  assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
+  captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
+} from "./profile";
+import { hostServeSteps, serveHost } from "./serve";
+import { createPrivateWindowsProfile } from "./windows-profile";
+
+const request = z.strictObject({ channel: z.literal("host-admin"), id: z.uuid() });
+const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !path.includes("\0"));
+const repo = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
+const start = request.extend({
+  action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
+  terminal: z.boolean().default(false), agent: installedAgent.optional(), bubblewrap: hostExecutable.optional(),
+  unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
+  environment: z.enum(["dev", "staging"]), roomId: encoded(16), roomKey: deviceKey,
+});
+const command = z.discriminatedUnion("action", [
+  request.extend({ action: z.literal("publish") }),
+  request.extend({ action: z.literal("invite") }),
+  request.extend({ action: z.literal("review") }),
+  request.extend({ action: z.literal("approve-repository"), repositoryId: repo, root: folder }),
+  request.extend({ action: z.literal("retire-repository"), repositoryId: repo }),
+  request.extend({ action: z.literal("revoke"), controllerId: uuid }),
+  request.extend({
+    action: z.literal("approve"), pairingId: uuid, code: z.string().min(6).max(7),
+    repositories: z.record(repo, z.array(RemoteCapabilitySchema).min(1).max(16)),
+    expiresAt: z.int().positive().optional(),
+  }),
+]);
+
+function checkRoot({ root, mode }: z.infer<typeof start>) {
+  if (canonicalHostPath(root) !== root) throw new Error();
+  const layout = hostProfileLayout(root);
+  assertHostProfileIsolated(layout);
+  assertNoDesktopOverlap(layout, captureDesktopRoots());
+  if (mode === "provision") {
+    if (process.platform === "win32") createPrivateWindowsProfile(root);
+    else mkdirSync(root, { mode: 0o700 });
+  }
+  const expected = lstatSync(root, { bigint: true });
+  if (!expected.isDirectory()) throw new Error();
+  if (mode === "provision" && readdirSync(root).length) throw new Error();
+  assertHostProfilePathsSafe(layout);
+  if (mode === "resume" && (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()))
+    throw new Error();
+  return expected;
+}
+
+/** Only the parent process has this inherited channel. Socket traffic cannot submit admin commands. */
+export async function runInstalledRelay() {
+  if (!process.send || !process.connected) return 2;
+  try { return await runChild(); }
+  finally { if (process.connected) process.disconnect(); }
+}
+
+async function runChild() {
+  const input = await new Promise<unknown>(resolve => {
+    const disconnect = () => { process.off("message", received); resolve(null); };
+    const received = (value: unknown) => { process.off("disconnect", disconnect); resolve(value); };
+    process.once("disconnect", disconnect);
+    process.once("message", received);
+  });
+  const options = start.parse(input);
+  const { unlock } = options;
+  const link = new RelayChildLink(process);
+  try { return await serve(options, link); }
+  finally {
+    unlock.fill(0);
+    if (options.agent?.provider === "cursor") options.agent.credential.fill(0);
+    link.close();
+  }
+}
+
+async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
+  const { id, root, mode, unlock, environment, token, roomId, roomKey } = options;
+  let ingress!: RelayIngress;
+  const service = await serveHost(hostServeSteps({
+    root, expectRoot: checkRoot(options),
+    createPort: (repos, emit) => {
+      const provider = options.agent && installedTurns(options.agent, emit);
+      if (!options.terminal) {
+        if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
+        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null);
+      }
+      if (process.platform === "win32") {
+        if (options.agent?.commands) throw new Error("Agent commands unavailable");
+        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))));
+      }
+      if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand());
+      const binary = options.bubblewrap ? verifiedExecutable(options.bubblewrap) : () => "/usr/bin/bwrap";
+      return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+        new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
+        (...args) => linuxWorkspaceCommand(binary())(...args));
+    },
+    deviceAdmission(_, db) {
+      const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
+      return { store, relay: controllers => ingress = new RelayIngress({
+        link, enabled: true, token, environment, roomId, roomKey, db, controllers, invitationKey,
+      }) };
+    },
+  })).finally(() => unlock.fill(0));
+  const { admin } = service.services;
+  const reply = (id: string, data: Record<string, unknown>) => {
+    if (process.connected) process.send!({ channel: "host-admin", id, ...data });
+  };
+  const execute = async (message: z.infer<typeof command>) => {
+    switch (message.action) {
+      case "publish": await ingress.publish(); break;
+      case "invite": return { invitation: await ingress.authority.invite(await ingress.publish()) };
+      case "review": return { offer: ingress.authority.review() };
+      case "approve-repository": admin.approveRepository(message.repositoryId, message.root); break;
+      case "retire-repository": return { retired: admin.retireRepository(message.repositoryId) };
+      case "revoke": return { revoked: !!admin.revokeController(message.controllerId) };
+      case "approve":
+        return ingress.authority.approve(message.pairingId, message.code, {
+          repositories: message.repositories, ...(message.expiresAt && { expiresAt: message.expiresAt }),
+        });
+    }
+    return {};
+  };
+  let active: Promise<void> | undefined;
+  function receive(value: unknown) {
+    if (!value || typeof value !== "object" || !("channel" in value) || value.channel !== "host-admin") return;
+    const parsed = command.safeParse(value);
+    if (!parsed.success || active) {
+      if ("id" in value && typeof value.id === "string" && uuid.safeParse(value.id).success)
+        reply(value.id, { ok: false });
+      return;
+    }
+    const message = parsed.data;
+    active = execute(message).then(
+      data => reply(message.id, { ok: true, ...data }),
+      () => reply(message.id, { ok: false }),
+    ).finally(() => { active = undefined; });
+  }
+  try {
+    if (service.services.transport.socketPath !== null) throw new Error();
+    if (process.connected) {
+      process.on("message", receive);
+      const ended = new Promise<void>(resolve => process.once("disconnect", resolve));
+      reply(id, { ok: true, identity: service.profile.identity });
+      await ended;
+    }
+    return 0;
+  } finally {
+    process.off("message", receive);
+    link.close();
+    await active;
+    await service.stop();
+  }
+}
