@@ -258,7 +258,12 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "chats.list", "chats.upsert", "git.diff", "messages.window",
+      "AGENT_CANCEL", "AGENT_PROMPT", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "chats.list", "chats.upsert", "checkout.list", "checkout.read", "checkout.write",
+      "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
+      "git.commit", "git.createBranch", "git.diff", "git.hasChanges", "git.listAllBranches",
+      "git.log", "git.remoteBranches", "git.show", "git.stage", "git.status", "git.tagCreate", "git.tagList",
+      "git.unstage", "messages.window",
       "workspace.create", "workspace.get", "workspace.list",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS) expect(Object.hasOwn(REMOTE_OPERATIONS, name)).toBe(true);
@@ -277,6 +282,29 @@ describe("host adapter", () => {
     expect(host.port.calls).toEqual([]);
   });
 
+  it("rechecks file reads at delivery and records only one change per edit operation", async () => {
+    const host = setup();
+    const destination = ws(await createWorkspace(host));
+    const write = vi.fn(async () => ({ path: "file", digest: sha256("after") }));
+    const read = vi.fn(async () => {
+      host.grants[ME] = undefined;
+      return { path: "file", text: "secret", digest: sha256("secret") };
+    });
+    Object.assign(host.port, { changeCheckout: write, readCheckout: read });
+    const { input, params } = request("checkout.write", destination, { path: "file", expectedDigest: sha256("before"), text: "after" });
+    expect(await host.adapter.operate(me, input, params)).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    expect(write).not.toHaveBeenCalled();
+    expect(host.ledger.get(input.operationId)).toBeUndefined();
+    host.grants[ME] = grantFor(ME, { web: [...ALL, "edit"] });
+    expect(await host.adapter.operate(me, input, params)).toMatchObject({ ok: true });
+    expect(await host.adapter.operate(me, input, params)).toMatchObject({ ok: true, replayed: true });
+    expect(write).toHaveBeenCalledTimes(1);
+    const answer = await host.adapter.read(me, { principal: me, operation: "checkout.read", destination, params: { path: "file" } });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(answer.ok).toBe(false);
+    expect(JSON.stringify(answer)).not.toContain("secret");
+  });
+
   it("refuses params outside each operation's whitelist before a receipt is claimed", async () => {
     const host = setup();
     const workspaceId = await createWorkspace(host);
@@ -290,6 +318,14 @@ describe("host adapter", () => {
       ["AGENT_PROMPT", ws(workspaceId), { chatId: randomUUID(), prompt: "hi", workspaceId: "ws_abc123-web" }],
       ["AGENT_PROMPT", ws(workspaceId), { chatId: randomUUID(), prompt: "hi", cwd: "/Users/me/web" }],
       ["AGENT_CANCEL", ws(workspaceId), null],
+      ["git.commit", ws(workspaceId), { message: "missing index fingerprint" }],
+      ["git.stage", ws(workspaceId), { paths: ["ok", "../other"] }],
+      ["git.unstage", ws(workspaceId), { paths: [] }],
+      ["checkout.write", ws(workspaceId), { path: "file", text: "no hash" }],
+      ["checkout.write", ws(workspaceId), { path: "file", text: "界".repeat(32769), expectedDigest: sha256("") }],
+      ...["/a", "../x", "a/", "a//b", "a/./b", "dir/.GIT/config", ".zeros/state", "GIT~1/HEAD", "C:/f",
+        "NUL.txt", "name:stream", "dir\\file", "name.", "name ", "name\nfile"].map(name =>
+        ["checkout.write", ws(workspaceId), { path: name, text: "", expectedDigest: sha256("") }] as [string, RemoteDestination, unknown]),
       ["AGENT_CANCEL", ws(workspaceId), { chatId: randomUUID() }],
     ];
     for (const [name, destination, params] of cases) {

@@ -51,6 +51,10 @@ class ActingRelay extends FakeRelay {
   clientUsers = new Map<string, string>();
   terminalEnvironment?: unknown;
   bootstrapError?: unknown;
+  /** mcp-always-allow-v1: what the worker asked the control plane to save, and how it answers. */
+  alwaysAllowed: unknown[] = [];
+  alwaysAllow = async (_request: unknown): Promise<void> => {};
+  async mcpAlwaysAllow(request: unknown) { this.alwaysAllowed.push(request); await this.alwaysAllow(request); }
   mcpAuthorization = async (...args: unknown[]) => {
     this.authorizations.push(args.filter(arg => !(arg instanceof AbortSignal)));
     throw Object.assign(new Error("sign in"), { code: "mcp_auth_required" });
@@ -510,6 +514,61 @@ it("gives an activated turn its person's own MCP servers through a gateway that 
   await until(() => f.relay.calls.some(call => call.op === `execution-leases/${contextId}/retired`)).toBe(true);
   // The context's gateway is gone: its port refuses, or answers without serving.
   await expect(initialize().then(status => status === 200, () => false)).resolves.toBe(false);
+});
+
+it("offers Always allow on an activated turn's Ask card for the servers its lease names, saves it as that turn, and asks again after a failed save", async () => {
+  const f = await setup({ interactions: true });
+  await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID() });
+  const own = "88888888-8888-4888-8888-888888888888", shared = "99999999-9999-4999-8999-999999999999";
+  f.relay.leaseReply = body => ({ contextId: body.contextId, userId: ALEX, generation: body.generation, expiresAt: Date.now() + 30_000,
+    agents: { claude: { apiKey: "alex-personal-key-0000" } }, gitIdentity: null, mcpEditable: [own],
+    mcpServers: [{ id: own, name: "alex-tools", transport: "http", url: "https://mcp.example.test/key-in-path", tool_permissions: { v: 1, tools: { write: "ask" } } },
+      { id: shared, name: "org-tools", transport: "http", url: "https://org.example.test/mcp", tool_permissions: { v: 1, tools: { write: "ask" } } }] });
+  f.relay.deliver(delivery(ALEX));
+  await until(() => f.drivers[0]?.prompts.length ?? 0).toBe(1);
+  const contextId = f.relay.calls.find(call => call.op === "turn-lease")!.body.contextId;
+  const agents = (f.worker as unknown as { agents: { mcpApproval: (id: string, request: unknown, signal: AbortSignal) => Promise<string>; routes: Map<string, { mcpExecutionId?: string }> } }).agents;
+  const executionId = [...agents.routes.values()].find(route => route.mcpExecutionId)!.mcpExecutionId!;
+  const ask = (serverId: string, tool = "write") => agents.mcpApproval(executionId, { serverId, server: serverId === own ? "alex-tools" : "org-tools", tool, readOnly: false,
+    arguments: { path: "a" }, url: "https://mcp.example.test/key-in-path" }, new AbortController().signal);
+  const card = async (count: number) => {
+    await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(count);
+    return f.relay.bridge("AGENT_PERMISSION_REQUEST")[count - 1]!.frame as unknown as { permissionId: string; request: { options: { optionId: string }[]; executionId: string } };
+  };
+  const answer = async (frame: { permissionId: string; request: { executionId: string } }, optionId: string) => {
+    const reply = browserFrame("AGENT_PERMISSION_RESPONSE", { chatId: "chat", executionId: frame.request.executionId, permissionId: frame.permissionId,
+      response: { outcome: { outcome: "selected", optionId } } });
+    await f.relay.request(CLIENT_A, reply);
+    return f.relay.response(reply.id);
+  };
+  // A server the person may change: Always allow runs the call, saves the rule as this turn, and the next call runs.
+  const first = ask(own), offered = await card(1);
+  expect(offered.request.options.map(option => option.optionId)).toEqual(["allow_once", "allow_always", "deny"]);
+  await answer(offered, "allow_always");
+  expect(await first).toBe("allow");
+  await until(() => f.relay.alwaysAllowed.length).toBe(1);
+  expect(f.relay.alwaysAllowed[0]).toEqual({ contextId, serverId: own, tool: "write", readOnly: false });
+  expect(await ask(own)).toBe("allow");
+  expect(f.relay.bridge("AGENT_PERMISSION_REQUEST")).toHaveLength(1);
+  // A server the lease does not name: no Always allow, and that answer is refused.
+  const second = ask(shared), plain = await card(2);
+  expect(plain.request.options.map(option => option.optionId)).toEqual(["allow_once", "deny"]);
+  expect(await answer(plain, "allow_always")).toMatchObject({ type: "AGENT_ERROR" });
+  await answer(plain, "deny");
+  expect(await second).toBe("deny");
+  // A save the control plane refuses: the call the person allowed still runs, once; the next one asks again.
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.relay.alwaysAllow = async () => { throw Object.assign(new Error("forbidden"), { status: 403 }); };
+  const third = ask(own, "delete"), retry = await card(3);
+  await answer(retry, "allow_always");
+  expect(await third).toBe("allow");
+  await until(() => warn.mock.calls.length).toBe(1);
+  expect(String(warn.mock.calls[0]![0])).toContain("could not save Always allow");
+  expect(String(warn.mock.calls[0]![0])).not.toContain("key-in-path");
+  const fourth = ask(own, "delete");
+  await answer(await card(4), "deny");
+  expect(await fourth).toBe("deny");
+  f.drivers[0]!.complete();
 });
 
 it("gives an activated turn its person's own environment variables, with their values and file contents redacted from what the chat mirrors", async () => {

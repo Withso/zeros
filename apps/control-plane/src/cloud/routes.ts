@@ -102,6 +102,7 @@ export type CloudV2RouteDeps = {
   teamSharing?: CloudTeamSharing;
   execution?: CloudExecutionContexts;
   workspaceSync?: CloudWorkspaceSync;
+  cliMirrors?: boolean;
   workspaceGithubReadTokens?: CloudWorkspaceGithubReadTokens;
   localDevices?: CloudLocalDeviceRoutes;
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
@@ -238,7 +239,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
     { historyTailRange: deps.historyTailRange === true }));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
-  if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync));
+  if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync, deps.cliMirrors ? deps.localDevices?.devices : undefined));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens));
   if (deps.repositoryBehavior) app.route("/", deps.repositoryBehavior);
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));

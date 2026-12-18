@@ -1223,6 +1223,8 @@ export class CloudWorker {
       this.store = store; this.workspace = workspace; this.mcp = mcp; this.agents = agents; agents.setExecutionContexts(this.contexts, this.personal, this.options.log);
       agents.commitIdentity = (contextId, identity) => this.contextGit(contextId, identity); this.reviews = reviews;
       agents.turnsHeld = () => this.turnsHeld;
+      const transport = this.options.transport;
+      if (transport.mcpAlwaysAllow) agents.mcpAlwaysAllow = request => transport.mcpAlwaysAllow!(request);
       this.terminals = terminals; this.application = application; this.workspaceApi = workspaceApi; this.chats = chats; this.history = history; this.setup = setup; this.checkoutRefresh = refresh;
       this.unsubscribers.push(...unsubscribers); this.scope = scope; published = true;
       recordStartupTiming("worker_services", servicesStarted, timing);

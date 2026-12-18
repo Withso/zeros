@@ -92,6 +92,9 @@ interface Runtime {
   mcpFailures?: Set<string>;
   /** Organization servers this execution's driver received, by provider name, and the latest connection outcome of each. */
   mcpServers?: Map<string, { id: string; name: string }>;
+  /** Always allow (mcp-always-allow-v1) answered during this turn's context, by server ID and tool: its later calls run
+   * without asking. From the next turn the saved rule decides, so a rule made stricter since then asks again. */
+  mcpAlwaysAllowed?: { contextId: string; tools: Set<string> };
   mcpConnections?: Map<string, McpConnectionOutcome>;
   /** This execution's calls to Zeros servers, by tool call: the server's id and a name from its native key. */
   mcpCalls?: Map<string, { serverId: string; keyName?: string }>;
@@ -145,6 +148,8 @@ export class Agents {
   private readonly models: CodexModelAvailability;
   /** Set by the worker (creator-commit-identity-v1): a turn context's Git author env, following the Creator rule. */
   commitIdentity?: (contextId: string, identity: Parameters<typeof gitIdentityEnvironment>[0]) => Record<string, string>;
+  /** Set by the worker (mcp-always-allow-v1): saves Always allow through the control plane as the turn's person. */
+  mcpAlwaysAllow?: (request: { contextId: string; serverId: string; tool: string; readOnly: boolean }) => Promise<void>;
   /** Set by the worker: a recovery replacement holds new turns until its restored setup succeeds. */
   turnsHeld?: () => boolean;
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
@@ -238,7 +243,26 @@ export class Agents {
   async mcpApproval(executionId: string, request: McpToolApprovalRequest, signal: AbortSignal): Promise<McpToolDecision> {
     const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
     if (!route || route.closed || this.chats.get(route.chatId) !== route || !route.interactions) return "deny";
-    return mcpToolDecision(await route.interactions.permission(mcpToolPermissionRequest(request, route.id), signal));
+    const context = route.context, key = JSON.stringify([request.serverId, request.tool]);
+    if (context && route.mcpAlwaysAllowed?.contextId === context.id && route.mcpAlwaysAllowed.tools.has(key)) return "allow";
+    // Always allow (Cust-MCP-Chat #1), only where the control plane says the turn's person may change this server's
+    // rules; it checks again when saving. Without acting users there is nobody to save it as.
+    const alwaysAllow = Boolean(this.acting && this.mcpAlwaysAllow && context && !context.ended && context.lease.mcpEditable?.includes(request.serverId));
+    const answer = mcpToolDecision(await route.interactions.permission(mcpToolPermissionRequest(request, route.id, { alwaysAllow }), signal), { alwaysAllow });
+    if (answer !== "allow_always") return answer;
+    // The person allowed this call, so it runs even if saving fails; then nothing was saved, and the next call asks again.
+    if (context && route.context === context && !context.ended) {
+      const allowed = route.mcpAlwaysAllowed?.contextId === context.id ? route.mcpAlwaysAllowed : route.mcpAlwaysAllowed = { contextId: context.id, tools: new Set() };
+      allowed.tools.add(key);
+      void Promise.resolve().then(() => this.mcpAlwaysAllow!({ contextId: context.id, serverId: request.serverId, tool: request.tool, readOnly: request.readOnly }))
+        .catch((error: unknown) => {
+          allowed.tools.delete(key);
+          // Names only the server's ID and the failure's status: never arguments, headers or the server's URL.
+          const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? ` (${error.status})` : "";
+          console.warn(`[mcp] could not save Always allow for server ${request.serverId.slice(0, 8)}${status}; the next call asks again`);
+        });
+    }
+    return "allow";
   }
   /** The name the server was configured with, for the chat's note. */
   private mcpServerName(route: Runtime, serverId: string): string | undefined {

@@ -30,6 +30,11 @@ MAP = json.loads((IOS / "Tools/lucide-symbols.json").read_text())
 WIDTHS = [w * 1.5 / 1.7 for w in (0.9, 1.12, 1.4, 1.7, 1.85, 2.1, 2.35, 2.65, 2.9)]
 WEIGHTS = ["Ultralight", "Thin", "Light", "Regular", "Medium", "Semibold", "Bold", "Heavy", "Black"]
 SIZES = ["S", "M", "L"]
+# The boards draw a Lucide icon about 1.06 times the size of the text beside it (an 18 pt icon beside 17 pt text),
+# as the Mac does. A template's cap height is 100 units and SF Pro's cap height is 0.705 em, so the 24-unit
+# Lucide box spans 150 units, centred on the middle of the cap height like an SF Symbol.
+BOX = 150
+LIFT = (BOX - 100) / 2
 KEY = re.compile(r'([{,]\s*)([A-Za-z][\w-]*):')
 
 
@@ -53,7 +58,11 @@ def outline(nodes, width):
     union = pathops.Path()
     for path in svg.topicosvg().shapes():
         union = pathops.op(union, skia_path(path.as_cmd_seq(), path.fill_rule), pathops.PathOp.UNION)
-    d = "".join(cmd + " ".join(f"{v:.2f}".rstrip("0").rstrip(".") for v in args) for cmd, args in svg_commands(union))
+    # The union runs on the 96-unit drawing it was tuned on (at the final size it merges the globe's openings away);
+    # the outline is scaled to the box afterwards. Every command pathops writes is absolute, so each value scales.
+    grow = BOX / 96
+    d = "".join(cmd + " ".join(f"{v * grow:.2f}".rstrip("0").rstrip(".") for v in args)
+                for cmd, args in svg_commands(union))
     return d
 
 
@@ -67,7 +76,7 @@ def glyph(nodes):
     for i, size in enumerate(SIZES):
         top = 100 + i * 200
         for j, weight in enumerate(WEIGHTS):
-            masters += (f'<g id="{weight}-{size}" transform="translate({100 + j * 200} {top})">'
+            masters += (f'<g id="{weight}-{size}" transform="translate({100 + j * 200} {top - LIFT:g})">'
                         f'<path class="hierarchical-0:primary" d="{paths[j]}"/></g>\n')
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="700" viewBox="0 0 2000 700">\n'

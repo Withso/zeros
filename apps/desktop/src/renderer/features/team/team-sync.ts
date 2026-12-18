@@ -42,6 +42,7 @@ import {
   reconcilePersonalWorkspaceOwnership,
 } from "./organization-membership-history";
 import { desktopOrganizationChoices, isDeviceOrganizationEntry } from "./personal-organization";
+import { usableCloudOrganization } from "./cloud-owner";
 import {
   acceptOrganizationSnapshot,
   getOrganizationStoreGeneration,
@@ -251,6 +252,9 @@ export function useTeamEngineSync(): void {
         await bridgeTeamSetContext(bridge, {
           teamId: team.id,
           doc: settings.doc ?? null,
+          // Local chats in workspaces this Mac owns get the selection's Myself
+          // and organization servers, as Customize lists them for it.
+          mcpOrganizationId: usableCloudOrganization(team)?.id ?? null,
         });
         if (current() && write === contextWrite) {
           appliedOrganizationId = team.id;

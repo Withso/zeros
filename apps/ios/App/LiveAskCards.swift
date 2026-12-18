@@ -7,6 +7,7 @@ struct NeedsYouCard<Content: View>: View {
     let icon: String
     let title: LocalizedStringKey
     let waiting: Bool
+    var badge: LocalizedStringKey = "Needs you"
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -17,7 +18,7 @@ struct NeedsYouCard<Content: View>: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if waiting {
-                    Text("Needs you").font(.caption.weight(.semibold)).foregroundStyle(Color("orange-text"))
+                    Text(badge).font(.caption.weight(.semibold)).foregroundStyle(Color("orange-text"))
                 }
             }
             content
@@ -32,18 +33,19 @@ struct NeedsYouCard<Content: View>: View {
     }
 }
 
-/// Actions bottom right, stacked when they don't fit on one line.
+/// A card's actions across its full width, side by side and equally wide as on the Chat board, stacked when they
+/// don't fit on one line.
 struct CardActions<Content: View>: View {
     @ViewBuilder let content: Content
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if typeSize.isAccessibilitySize {
-            VStack(alignment: .trailing, spacing: 8) { content }
+            VStack(spacing: 8) { content }
         } else {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { Spacer(minLength: 0); content }
-                VStack(alignment: .trailing, spacing: 8) { content }
+                HStack(spacing: 8) { content }
+                VStack(spacing: 8) { content }
             }
         }
     }
@@ -58,6 +60,7 @@ struct ActionTitle: View {
 
     var body: some View {
         text.lineLimit(3).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 28)
     }
 }
 
@@ -139,19 +142,23 @@ struct QuestionCard: View {
                     }
                     Text(verbatim: item.prompt).font(.body).foregroundStyle(ZerosColor.ink)
                         .fixedSize(horizontal: false, vertical: true)
+                    // One row per choice with a hairline between, as on the Chat board.
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(item.options) { option in
+                            Divider().overlay(Color("border2"))
                             choice(item, selected: draft.picked[item.id]?.contains(option.id) == true, label: option.label,
                                    detail: option.description, recommended: item.defaults.contains(option.id)) {
                                 toggle(item, option.id)
                             }
                         }
                         if item.allowOther {
+                            Divider().overlay(Color("border2"))
                             choice(item, selected: draft.writing.contains(item.id), label: String(localized: "Something else…"),
-                                   detail: nil) { toggleWriting(item) }
-                            if draft.writing.contains(item.id) { field(item) }
+                                   detail: nil, other: true) { toggleWriting(item) }
+                            if draft.writing.contains(item.id) { field(item).padding(.bottom, 8) }
                         }
                     }
+                    .padding(.top, 8)
                 }
             }
             if question.blocking {
@@ -172,18 +179,18 @@ struct QuestionCard: View {
     }
 
     private func choice(_ item: LiveQuestion.Item, selected: Bool, label: String, detail: String?,
-                        recommended: Bool = false, action: @escaping () -> Void) -> some View {
+                        recommended: Bool = false, other: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(item.multiSelect ? (selected ? "lucide-square-check" : "lucide-square")
-                                       : (selected ? "lucide-circle-check" : "lucide-circle"))
-                    .foregroundStyle(selected ? ZerosColor.ink : ZerosColor.secondary)
-                    .accessibilityHidden(true)
+                mark(item, selected: selected, other: other)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(verbatim: label).foregroundStyle(ZerosColor.ink)
+                        Text(verbatim: label).foregroundStyle(other && !selected ? ZerosColor.secondary : ZerosColor.ink)
                         if recommended {
-                            Text("Recommended").font(.caption.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+                            // A tag, as on the board; the provider's pick also comes preselected.
+                            Text("Recommended").font(.caption.weight(.medium)).foregroundStyle(Color("accent-text"))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color("accent-bg"), in: .capsule)
                         }
                     }
                     if let detail, !detail.isEmpty {
@@ -198,6 +205,22 @@ struct QuestionCard: View {
         .buttonStyle(.plain)
         .disabled(sending)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// The choice's mark: a filled accent tick once chosen, an empty ring or box before, a pencil for your own words.
+    @ViewBuilder private func mark(_ item: LiveQuestion.Item, selected: Bool, other: Bool) -> some View {
+        Group {
+            if other {
+                Image("lucide-pencil").foregroundStyle(selected ? ZerosColor.ink : ZerosColor.secondary)
+            } else if selected {
+                Image(systemName: item.multiSelect ? "checkmark.square.fill" : "checkmark.circle.fill")
+                    .symbolRenderingMode(.palette).foregroundStyle(.white, Color("accent"))
+            } else {
+                Image(item.multiSelect ? "lucide-square" : "lucide-circle").foregroundStyle(ZerosColor.secondary)
+            }
+        }
+        .font(.title3)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder private func field(_ item: LiveQuestion.Item) -> some View {
@@ -296,11 +319,11 @@ struct ApprovalCard: View {
                 ForEach(approval.lasting) { option in
                     // The label carries the 44 pt height, so the whole row height is what you can tap.
                     Button { confirming = option } label: {
-                        Text(verbatim: option.name).multilineTextAlignment(.trailing)
-                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(.rect)
+                        Text(verbatim: option.name).multilineTextAlignment(.center)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                     }
-                    .buttonStyle(.borderless).font(.footnote).foregroundStyle(ZerosColor.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .buttonStyle(.borderless).font(.subheadline).foregroundStyle(Color("accent-text"))
+                    .frame(maxWidth: .infinity)
                 }
             }
             .confirmationDialog(confirming?.name ?? "", isPresented: Binding(get: { confirming != nil },

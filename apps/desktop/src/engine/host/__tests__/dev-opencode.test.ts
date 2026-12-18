@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,4 +153,29 @@ it.skipIf(process.platform === "win32")("keeps a provider shutdown failure visib
   expect(JSON.stringify(emit.mock.calls)).not.toMatch(/private process details|hello/);
   await expect(turns.stop()).rejects.toThrow("Provider shutdown unconfirmed");
   await expect(turns.stop()).rejects.toThrow("Provider shutdown unconfirmed");
+});
+
+it("keeps Windows OpenCode app data and temp storage in the empty turn home", async () => {
+  const { openCodeTestEnvironment } = await import("../dev-opencode");
+  const root = "C:\\scratch\\fresh";
+  const env = openCodeTestEnvironment(root, 9080, "win32", "C:\\Windows");
+  expect(env).toMatchObject({
+    USERPROFILE: root, HOME: root, TMP: root, TEMP: root, TMPDIR: root, PATH: "C:\\Windows\\System32",
+    APPDATA: root + "\\AppData\\Roaming", LOCALAPPDATA: root + "\\AppData\\Local",
+    XDG_CONFIG_HOME: root + "\\config", XDG_DATA_HOME: root + "\\data",
+  });
+  expect(() => openCodeTestEnvironment(root, 9080, "win32", "")).toThrow();
+});
+
+vi.mock("node:fs/promises", { spy: true });
+
+it.skipIf(process.platform === "win32")("waits for bounded removal of a provider home after process exit", async () => {
+  const { marker, generate } = fixture("reply");
+  const next = generate({ prompt: "test", signal: new AbortController().signal })[Symbol.asyncIterator]();
+  expect((await next.next()).value).toBe("hello");
+  const home = readMarker(marker);
+  expect(rm).toHaveBeenCalledWith(home, expect.objectContaining({
+    recursive: true, force: true, maxRetries: 6, retryDelay: 100,
+  }));
+  expect(existsSync(home)).toBe(false);
 });

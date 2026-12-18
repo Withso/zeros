@@ -7,7 +7,7 @@ import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 
 import { AgentGateway } from "../gateway";
 import { McpHostControl } from "../gateway/host-control";
-import { OrganizationMcpRuntime, organizationLocalServers } from "../gateway/organization-runtime";
+import { McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers } from "../gateway/organization-runtime";
 import { MCP_ROUTE_CAPABILITY_ENV, type McpRouteSpec } from "../gateway/server-routes";
 import type { UnavailableMcpServer } from "../mcp-registration";
 import { resolveMcpServersForRepo, type GatewayBackend } from "../mcp-registry";
@@ -84,7 +84,7 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     return ws;
   };
 
-  function fixture({ control, repository, bothRun }: { control?: McpHostControl; repository?: () => Promise<string>; bothRun?: boolean } = {}) {
+  function fixture({ control, repository, bothRun, mine }: { control?: McpHostControl; repository?: () => Promise<string>; bothRun?: boolean; mine?: string[] } = {}) {
     const gateway = new AgentGateway({
       projectRoot: root,
       executionBoundary: { ...testExecutionBoundary(), backend: "none" },
@@ -100,15 +100,20 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     const host = {
       generation: 0,
       isCurrent: () => true,
-      resolve: vi.fn(async () => ({ accountId: "account", servers: DELIVERED, ...(bothRun ? { bothRun: true as const } : {}) })),
+      resolve: vi.fn(async () => ({ accountId: "account", servers: DELIVERED, ...(bothRun ? { bothRun: true as const } : {}), ...(mine ? { mine } : {}) })),
       authorize: vi.fn(async () => ({ accountId: "account", headers: { Authorization: "org" } })),
     };
     const organizationGateways = new Map<string, GatewayBackend[]>();
+    // The selected organization (team.setContext), as the engine reads it.
+    const selection = { organizationId: null as string | null };
     const organization = new OrganizationMcpRuntime({
       host: control ?? host,
       workspace: (id) => {
         const row = getWorkspaceById(id);
-        return row ? { organizationId: row.organizationId, placement: row.placement, repoRoot: row.repoRoot, path: row.path } : undefined;
+        if (!row) return undefined;
+        const deviceOwned = !row.organizationId && row.placement !== "cloud";
+        return { organizationId: row.organizationId ?? (deviceOwned ? selection.organizationId : null), ...(deviceOwned ? { deviceOwned } : {}),
+          placement: row.placement, repoRoot: row.repoRoot, path: row.path };
       },
       repository: repository ?? (async () => "acme/web"),
       gateway: async (key, backends) => {
@@ -118,6 +123,7 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
       removeGateway: async (key) => { organizationGateways.delete(key); },
     });
     gateway.setOrganizationMcpResolver((id, env, signal, local, delivery) => organization.resolve(id, env, signal, local, delivery));
+    gateway.setLocalChatMcpOrganization(() => selection.organizationId);
     const projectGateways = new Map<string, GatewayBackend[]>();
     gateway.setScopedMcpGateway(async (projectRoot, backends) => {
       projectGateways.set(projectRoot, [...backends]);
@@ -128,7 +134,7 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     // What the engine runs after a This computer save or sign-in.
     const refresh = (force = true) =>
       organization.refreshLocal(async (checkout) => organizationLocalServers(await resolveMcpServersForRepo(checkout)), force);
-    return { gateway, host, organizationGateways, projectGateways, resolve, organization, refresh };
+    return { gateway, host, organizationGateways, projectGateways, resolve, organization, refresh, selection };
   }
 
   let settingsDir: string;
@@ -168,6 +174,57 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     expect(projectGateways.get(repoRoot)?.map((backend) => backend.name)).toEqual(["linear"]);
     expect(host.resolve).not.toHaveBeenCalled();
     expect(organizationGateways.size).toBe(0);
+  });
+
+  describe("in a Local workspace this Mac owns, with an organization selected", () => {
+    it("adds the selection's Myself servers and its organization's remote servers; only Myself commands start", async () => {
+      const setup = fixture({ mine: [SERVER[1]!] });
+      setup.selection.organizationId = ORG_A;
+      const local = workspace("ws_device", null);
+      const unavailable: UnavailableMcpServer[] = [];
+
+      expect(shape(await setup.resolve(local, {}, unavailable))).toEqual([
+        ["zeros-gateway", "http://127.0.0.1:4100/mcp"],
+        ["notes", "notes-mcp"],
+        ["shared", "local-shared"],
+        ["deploy", "deploy-mcp"],
+      ]);
+      expect(setup.host.resolve).toHaveBeenCalledWith(expect.objectContaining({ organizationId: ORG_A, repository: "acme/web" }), expect.any(AbortSignal));
+      expect(setup.organizationGateways.get(`organization:${local.id}`)!.map((backend) => backend.name)).toEqual(["linear", "docs"]);
+      expect(unavailable).toEqual([]);
+      await setup.organization.reset();
+    });
+
+    it("starts none of the organization's commands when the control plane names no owners", async () => {
+      const setup = fixture();
+      setup.selection.organizationId = ORG_A;
+      expect(shape(await setup.resolve(workspace("ws_device_old", null))).map(([name]) => name)).toEqual(["zeros-gateway", "notes", "shared"]);
+      await setup.organization.reset();
+    });
+
+    it("follows the selection, and keeps This computer's only with none", async () => {
+      const setup = fixture({ mine: [SERVER[1]!] });
+      const local = workspace("ws_device_switch", null);
+      setup.selection.organizationId = ORG_A;
+      await setup.resolve(local);
+      setup.selection.organizationId = ORG_B;
+      await setup.resolve(local);
+      expect(setup.host.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ organizationId: ORG_B }), expect.any(AbortSignal));
+      setup.selection.organizationId = null;
+      expect(shape(await setup.resolve(local)).map(([name]) => name)).toEqual(["zeros-gateway", "notes", "shared"]);
+      expect(setup.host.resolve).toHaveBeenCalledTimes(2);
+      await setup.organization.reset();
+    });
+
+    it("quietly keeps This computer's servers in a checkout with no GitHub origin", async () => {
+      const setup = fixture({ repository: async () => { throw new McpCheckoutNotOnGitHubError(); } });
+      setup.selection.organizationId = ORG_A;
+      const unavailable: UnavailableMcpServer[] = [];
+      expect(shape(await setup.resolve(workspace("ws_device_no_origin", null), {}, unavailable)).map(([name]) => name)).toEqual(["zeros-gateway", "notes", "shared"]);
+      expect(unavailable).toEqual([]);
+      expect(setup.host.resolve).not.toHaveBeenCalled();
+      await setup.organization.reset();
+    });
   });
 
   it("adds This computer servers to an organization-owned Local workspace, This computer winning a shared name", async () => {

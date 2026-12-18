@@ -15,6 +15,7 @@ import { decodeRelayFrame, RelayPump, RelayWire, requestLane } from "./relay-wir
 import type { ControllerListener, ControllerSessionHost } from "./remote-host";
 
 interface Options {
+  link?: import("./relay-child").RelayChildLink;
   environment?: "dev" | "staging";
   enabled: boolean;
   token: string;
@@ -41,6 +42,7 @@ export class RelayIngress implements ControllerListener {
 
   constructor(private readonly options: Options) {}
 
+  get relayOnly() { return !!this.options.link; }
   get connected() { return !!this.sockets?.connected; }
   get authority() { return this.admission ?? invalid(); }
 
@@ -53,7 +55,7 @@ export class RelayIngress implements ControllerListener {
     const room = { environment, roomId };
     this.keys = new RelayKeys(signer, room, time => reserveRelayGeneration(db, room, time));
     const broker = this.sockets = await HostRelaySockets.start({
-      enabled: true, environment, token, roomId, roomKey, runtimeDir, accept: peer => this.accept(peer, host),
+      enabled: true, environment, token, roomId, roomKey, runtimeDir, link: this.options.link, accept: peer => this.accept(peer, host),
     });
     this.admission = new HostRelayAdmission({
       enabled: true, environment, db, controllers, broker, now, roomId, signer, invitationKey,

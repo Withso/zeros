@@ -1,0 +1,309 @@
+import { mkdtempSync, readFileSync, realpathSync, rmSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { it, expect, onTestFinished, vi } from "vitest";
+import { runCliAccount } from "../../../cli-account";
+
+const preview = "zd-1234abcd/12345678abcd";
+// The real Windows vault inspects each ACL in a separate PowerShell process.
+if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000 });
+
+function setup() {
+  // Windows TEMP can be an 8.3 alias. Give the CLI the physical path it requires.
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-test-"));
+  onTestFinished(() => rmSync(home, { force: true, recursive: true }));
+  const lines: string[] = [];
+  const times: number[] = [];
+  let now = 100;
+  const account = randomUUID();
+  const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic",
+    accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 300000, name: null,
+    clientKind: "desktop" as const, authenticationMethod: null };
+  const grant = { device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device", interval: 5, expires_in: 300 };
+  const queue = [Response.json(grant), Response.json({ error: "authorization_pending" }, { status: 400 }),
+    Response.json({ error: "slow_down" }, { status: 400 }), Response.json({ fixture: true })];
+  const send = vi.fn(async (url: string, init: RequestInit) => {
+    expect(init.redirect).toBe("error");
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    if (url.endsWith("/v1/auth/sessions/end-current")) return new Response(null, { status: 204 });
+    return queue.shift()!;
+  });
+  const deps = {
+    home, send, out: (line: string) => lines.push(line), secret: async () => "synthetic phrase for tests",
+    now: () => now, wait: async (ms: number) => { times.push(ms); now += ms; },
+    client: { verifyIssuedSession: vi.fn(async () => session),
+      refresh: vi.fn(async () => ({ status: "active" as const, session: { ...session, expiresAt: 800000 } })) },
+  };
+  const run = (command: string, lease = preview) => runCliAccount([command, "--preview", lease], deps);
+  return { home, lines, times, deps, run, queue, grant, session, account, setTime: (value: number) => { now = value; } };
+}
+
+it("polls Dev with backoff, verifies the Zeros account and revokes only that login", async () => {
+  const { home, lines, times, deps, run, grant, session } = setup();
+  expect(await run("login")).toBe(0);
+  expect(times).toEqual([5000, 5000, 10000]);
+  expect(lines.join(" ")).toContain(grant.user_code);
+  expect(deps.client.verifyIssuedSession).toHaveBeenCalledOnce();
+  expect(await run("whoami")).toBe(0);
+  const file = readdirSync(home, { recursive: true, encoding: "utf8" }).find(f => f.endsWith(".sealed"))!;
+  const stored = readFileSync(join(home, file), "utf8");
+  for (const secret of [session.accessToken, session.refreshToken, grant.device_code]) {
+    expect(stored).not.toContain(secret);
+    expect(lines.join(" ")).not.toContain(secret);
+  }
+  expect(await run("login")).not.toBe(0);
+  expect(await run("whoami", "zd-1234abcd/ffffffffffff")).not.toBe(0);
+  expect(await run("logout")).toBe(0);
+  expect(deps.send.mock.calls.at(-1)?.[1].body).toBeUndefined();
+  expect(await run("whoami")).not.toBe(0);
+});
+
+it("refuses an untrusted target, an unverified login, or a different account after refresh", async () => {
+  const { run, deps, setTime } = setup();
+  expect(await run("login", "https://foreign.invalid")).not.toBe(0);
+  expect(deps.send).not.toHaveBeenCalled();
+  expect(await run("login")).toBe(0);
+  setTime(310000);
+  deps.send.mockResolvedValueOnce(Response.json({ user: { id: randomUUID() } }));
+  expect(await run("whoami")).not.toBe(0);
+  expect(deps.client.refresh).toHaveBeenCalledOnce();
+});
+
+it("will not authenticate on the wrong passphrase or forward server errors", async () => {
+  const { run, deps, lines } = setup();
+  expect(await run("login")).toBe(0);
+  deps.send.mockClear();
+  deps.secret = async () => "a different test phrase";
+  expect(await run("whoami")).not.toBe(0);
+  expect(deps.send).not.toHaveBeenCalled();
+  expect(lines.join(" ")).not.toContain("different");
+});
+
+it.each(["denied", "origin", "expired", "signature"])("never saves an incomplete device login (%s)", async kind => {
+  const { run, deps, grant, queue, lines, home } = setup();
+  if (kind === "origin") queue[0] = Response.json({ ...grant, verification_uri: "https://example.authkit.app.foreign.invalid/device" });
+  if (kind === "expired") queue[0] = Response.json({ ...grant, expires_in: 5 });
+  if (kind === "denied") queue[1] = Response.json({ error: "access_denied", error_description: "private detail" }, { status: 400 });
+  if (kind === "signature") deps.client.verifyIssuedSession.mockRejectedValue(new Error("private detail"));
+  expect(await run("login")).not.toBe(0);
+  expect(lines.join(" ")).not.toMatch(/private detail|foreign.invalid/);
+  expect(readdirSync(home, { recursive: true, encoding: "utf8" }).some(f => f.endsWith(".sealed"))).toBe(false);
+  if (kind === "expired" || kind === "origin") expect(deps.send).toHaveBeenCalledOnce();
+});
+
+it("does not publish a login that expired in flight and cleans up the verified session", async () => {
+  const { deps, run, setTime, session } = setup();
+  deps.client.verifyIssuedSession.mockImplementation(async () => { setTime(301000); return session; });
+  expect(await run("login")).not.toBe(0);
+  expect(deps.send.mock.calls.at(-1)?.[0]).toMatch(/end-current$/);
+  expect(await run("whoami")).not.toBe(0);
+});
+
+it("retains the local login on a failed logout and never follows redirects with a bearer", async () => {
+  const { run, deps } = setup();
+  expect(await run("login")).toBe(0);
+  deps.send.mockResolvedValueOnce(Response.redirect("https://foreign.invalid"));
+  expect(await run("logout")).not.toBe(0);
+  expect(await run("whoami")).toBe(0);
+  expect(await run("logout")).toBe(0);
+});
+
+it.each(["once", "continuous"])("connects one explicitly named Cloud workspace and releases its passive device (%s)", async mode => {
+  const { run, deps, lines, home, account, session } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const { readFileSync } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  const workspace = randomUUID(), folder = join(home, "copy");
+  const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
+  const grant = { url: "https://worker.example.test/", portAuth: "synthetic-auth-value", grant: "v1.payload.signature", expiresAt: new Date(60000).toISOString() };
+  const text = "synthetic host contents";
+  const stop = new AbortController();
+  let round = 0;
+  const requests: string[] = [];
+  const dial = vi.fn(() => {
+    const bytes = Buffer.from(text + ++round);
+    const entry = { path: "readme.txt", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), mode: 420, mtimeMs: 1 };
+    const events = new EventEmitter();
+    queueMicrotask(() => events.emit("open"));
+    return Object.assign(events, {
+      readyState: 1, close: () => { events.emit("close"); }, terminate: () => { events.emit("close"); },
+      send: (raw: string) => {
+        const req = JSON.parse(raw);
+        requests.push(req.op);
+        const result = req.op === "sync.snapshot" ? { full: [entry], seq: 1, epoch: randomUUID() }
+          : { bytes: bytes.length, base64: bytes.toString("base64") };
+        events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: req.id, source: "engine", result }), false);
+      },
+    });
+  });
+  deps.send.mockClear();
+  deps.send.mockImplementation(async (url, init) => {
+    expect(init.redirect).toBe("error");
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + session.accessToken);
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    expect(url).toContain("/p/" + preview + "/v1/cloud-v2/workspaces/" + workspace + "/sync/");
+    if (url.endsWith("/device")) return Response.json(device);
+    if (url.endsWith("/grant")) {
+      expect(new Headers(init.headers).get("x-zeros-device-id")).toBe(device.deviceId);
+      return Response.json(grant);
+    }
+    if (url.endsWith("/disconnect")) return new Response(null, { status: 204 });
+    throw new Error("unexpected network call");
+  });
+  const args = ["connect", "--cloud", workspace, "--preview", preview, "--folder", folder, "--once"];
+  for (const bad of [[...args, "--once"], [...args.slice(0, 2), "../escape", ...args.slice(3)], ["connect", "--cloud", workspace, "--preview", preview]])
+    expect(await runCloudCli(bad, { ...deps, dial })).toBe(2);
+  expect(deps.send).not.toHaveBeenCalled();
+  const once = mode === "once";
+  const file = join(folder, "readme.txt");
+  expect(await runCloudCli(once ? args : args.slice(0, -1), { ...deps, dial, signal: stop.signal, wait: async () => {
+    expect(readFileSync(file, "utf8")).toBe(text + round);
+    if (round >= 2) stop.abort();
+  } })).toBe(0);
+  expect(requests).toEqual(once ? ["sync.snapshot", "sync.read"] : ["sync.snapshot", "sync.read", "sync.snapshot", "sync.read"]);
+  expect(readFileSync(file, "utf8")).toBe(text + (once ? 1 : 2));
+  const calls = deps.send.mock.calls;
+  expect(calls.map(([url]) => url.split("/").at(-1))).toEqual(["me", "device", "grant", ...(once ? [] : ["grant"]), "disconnect"]);
+  expect(JSON.parse(String(calls.at(-1)![1].body))).toEqual({ requestId: JSON.parse(String(calls[1]![1].body)).requestId });
+  expect(lines.join(" ")).not.toContain(grant.portAuth);
+  expect(lines.join(" ")).not.toContain(text);
+  expect(lines.join(" ")).not.toContain(session.accessToken);
+  expect(await runCloudCli(["disconnect", "--cloud", workspace, "--preview", preview], deps)).toBe(0);
+  expect(deps.send.mock.calls.at(-1)![1].body).toBe("{}");
+});
+
+it.each(["denied", "expired", "malformed", "abort", "lost-ack", "busy"])("releases only its own mirror on %s, with no local checkout", async kind => {
+  const { run, deps, home, account, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { existsSync } = await import("node:fs");
+  const output = join(home, "new-folder");
+  const stop = new AbortController();
+  const dial = vi.fn(() => { throw new Error("unexpected socket"); });
+  const calls: string[] = [];
+  deps.send.mockImplementation(async url => {
+    const path = url.split("/").at(-1)!;
+    calls.push(path);
+    if (path === "me") return Response.json({ user: { id: account } });
+    if (path === "disconnect") return new Response(null, { status: 204 });
+    if (path === "device") {
+      if (kind === "busy") return Response.json({}, { status: 409 });
+      if (kind === "lost-ack") throw new Error("private details");
+      if (kind === "abort") stop.abort();
+      return Response.json({ deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() });
+    }
+    if (kind === "denied") return Response.json({ message: "private details" }, { status: 403 });
+    return Response.json({ url: kind === "malformed" ? "https://example.test/path" : "https://example.test/",
+      portAuth: "synthetic-auth-value", grant: "v1.payload.signature", expiresAt: new Date(kind === "expired" ? 1 : 60000).toISOString() });
+  });
+  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", output, "--once"],
+    { ...deps, dial, signal: stop.signal });
+  expect(code).toBe(kind === "abort" ? 0 : 1);
+  expect(calls).toContain("device");
+  expect(calls.filter(step => step === "disconnect")).toHaveLength(kind === "busy" ? 0 : 1);
+  expect(existsSync(output)).toBe(false);
+  expect(dial).not.toHaveBeenCalled();
+  expect(lines.join(" ")).not.toMatch(/private details|synthetic-auth/);
+});
+
+it("never adopts an existing folder or guesses another signed-in user's workspace", async () => {
+  const { run, home, deps } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  deps.send.mockClear();
+  const args = ["connect", "--cloud", randomUUID(), "--preview", preview, "--folder"];
+  expect(await runCloudCli([...args, home], deps)).toBe(1);
+  deps.send.mockImplementationOnce(async () => Response.json({ user: { id: randomUUID() } }));
+  expect(await runCloudCli([...args, join(home, "empty")], deps)).toBe(1);
+  expect(deps.send.mock.calls.every(([url]) => url.endsWith("/v1/me"))).toBe(true);
+});
+
+it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "replace", "stop", "exhaust", "once", "policy", "change", "offline", "sleep", "expired-asleep"])(
+  "keeps a passive registration bounded across a failed pull (%s)", async scenario => {
+    const { run, deps, home, account, setTime, lines } = setup();
+    expect(await run("login")).toBe(0);
+    const { runCloudCli } = await import("../../../cli-cloud");
+    const { EventEmitter } = await import("node:events");
+    const { mkdirSync, renameSync } = await import("node:fs");
+    const folder = join(home, "receiver");
+    const stop = new AbortController();
+    const calls: string[] = [], grants: string[] = [];
+    const delays: number[] = [];
+    let issued = 0;
+    deps.send.mockImplementation(async url => {
+      const op = url.split("/").at(-1)!;
+      calls.push(op);
+      if (op === "me") return Response.json({ user: { id: account } });
+      if (op === "device") return Response.json({ deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() });
+      if (op === "disconnect") return new Response(null, { status: 204 });
+      if (op !== "grant") throw Error();
+      issued++;
+      if (scenario === "revoke" && issued > 1) return Response.json({}, { status: 403 });
+      if (scenario === "proxy" && issued === 1) return new Response("<html>temporarily down</html>", { status: 503 });
+      if (scenario === "offline" && issued === 1) throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
+      return Response.json({ url: "https://worker.example.test/", portAuth: "synthetic-auth-value",
+        grant: "v1.payload" + issued + ".signature", expiresAt: new Date(60000).toISOString() });
+    });
+    const result = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", folder,
+      ...(scenario === "once" ? ["--once"] : [])], {
+      ...deps, signal: stop.signal,
+      wait: async ms => {
+        delays.push(ms);
+        if (ms === 30000 || scenario === "stop" || delays.length > 4) stop.abort();
+        if (scenario === "sleep") setTime(295000);
+        if (scenario === "expired-asleep") setTime(400000);
+        if (scenario === "replace") { renameSync(folder, folder + "-aside"); mkdirSync(folder); }
+      },
+      dial: (_url, _protocol, headers) => {
+        grants.push(headers["X-Zeros-Worker-Auth"]!);
+        const events = new EventEmitter();
+        queueMicrotask(() => events.emit("open"));
+        return Object.assign(events, {
+          readyState: 1, close() { events.emit("close", 1000); }, terminate() { events.emit("close", 1006); },
+          send(raw: string) {
+            const { id, op, params } = JSON.parse(raw);
+            if (scenario === "git-change" && issued === 1 && op === "sync.snapshot") {
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { full: [], seq: 1, epoch: randomUUID(), head: { branch: "main", sha: "a".repeat(40) } } }), false);
+            } else if ((scenario === "mid-read" || scenario === "two-files") && op === "sync.snapshot") {
+              const full = [{ path: "text", size: 1, sha256: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", mode: 420, mtimeMs: 1 }];
+              if (scenario === "two-files") full.push({ ...full[0]!, path: "next" });
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { full, seq: 1, epoch: randomUUID() } }), false);
+            } else if (scenario === "two-files" && issued === 1 && params.path === "next") {
+              void vi.waitFor(() => expect(readFileSync(join(folder, "text"), "utf8")).toBe("a"))
+                .then(() => events.emit("close", 1006), () => events.emit("close", 1008));
+            } else if ((scenario === "mid-read" && issued > 1 || scenario === "two-files") && op === "sync.read") {
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { bytes: 1, base64: "YQ==" } }), false);
+            } else if ((scenario === "change" || scenario === "git-change" && op === "sync.bootstrap") && issued === 1) {
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_ERROR", source: "engine", requestId: id, code: "SYNC_CHANGED" }), false);
+            } else if (issued === 1 || scenario === "exhaust") events.emit("close", scenario === "policy" ? 1008 : 1006);
+            else events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+              result: { full: [], seq: 1, epoch: randomUUID() } }), false);
+          },
+        });
+      },
+    });
+    const recovered = ["recover", "mid-read", "two-files", "proxy", "git-change", "change", "offline"].includes(scenario);
+    const retries = scenario === "exhaust" ? [1000, 3000, 10000] : ["once", "policy"].includes(scenario) ? [] : [1000];
+    expect(delays).toEqual(recovered ? [...retries, 30000] : retries);
+    expect(result).toBe(recovered || scenario === "stop" ? 0 : 1);
+    expect(calls.filter(op => op === "device")).toHaveLength(1);
+    if (scenario === "expired-asleep") {
+      expect(calls).toEqual(["me", "device", "grant"]);
+      expect(lines.at(-1)).toContain("zeros disconnect --cloud");
+    } else {
+      expect(calls.filter(op => op === "disconnect")).toHaveLength(1);
+      expect(calls.at(-1)).toBe("disconnect");
+    }
+    expect(issued).toBe(scenario === "exhaust" ? 4 : recovered || scenario === "revoke" ? 2 : 1);
+    expect(grants).toEqual(Array.from({ length: issued }, (_, i) => "v1.payload" + (i + 1) + ".signature")
+      .filter((_, i) => !(["offline", "proxy"].includes(scenario) && !i || scenario === "revoke" && i)));
+    if (scenario === "replace") expect(readdirSync(folder)).toEqual([]);
+    if (scenario === "two-files") expect(readFileSync(join(folder, "next"), "utf8")).toBe("a");
+    if (scenario === "mid-read" || scenario === "two-files") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
+  });

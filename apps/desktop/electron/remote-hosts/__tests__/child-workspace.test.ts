@@ -1,0 +1,247 @@
+import type { ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+import { startInstalledHost } from "../host-install";
+import { releaseFixture } from "./installation-fixtures";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished } from "vitest";
+import { randomToken } from "@zeros/protocol/relay/credentials";
+import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
+import { localRuntime } from "../../../../../apps/relay/test/workerd";
+import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { RelayChildLink } from "../../../src/engine/transport/relay-child";
+import { RemoteHostController, type RemoteHostEventView } from "../controller";
+import { DevControllerRelay } from "../controller-relay";
+import { registerDevRoom, RelayConnector } from "../relay-connector";
+import { hostLaunchKeys } from "../host-launch-keys";
+import { fixtureSealing, testController } from "./controller-fixtures";
+
+it("pairs, edits and resumes a workspace on an offline child without a local listener", async () => {
+  const hostKey = generateDeviceKey().signer;
+  const controllerKey = generateDeviceKey().signer;
+  const run = { ...provision("free"), participants: { host: hostKey.publicKey, controller: controllerKey.publicKey } };
+  const worker = await bundle(run);
+  const settings = config(run, true);
+  const runtime = localRuntime(worker.dir, readFileSync(join(worker.dir, settings.main), "utf8"), settings.vars);
+  onTestFinished(async () => { await runtime.dispose(); worker.dispose(); });
+  const { origin } = await runtime.ready;
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "h-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const profile = { userData: join(folder, "private"), account: "owner", installation: randomUUID(),
+    environment: "staging" as const, sealing: fixtureSealing() };
+  const keys = await hostLaunchKeys(profile, "provision");
+  const roomKey = keys.roomKey;
+  const slot = await rehearsal(origin, run).reserveFor(0, roomKey.publicKey);
+  const { roomId } = slot;
+  const bwrap = process.platform === "linux" ? process.env.ZEROS_TEST_BWRAP : undefined;
+  const macShell = process.platform === "darwin" && process.env.ZEROS_TEST_MAC_SHELL === "1";
+  const shellEnabled = !!bwrap || macShell;
+  const inference = process.env.ZEROS_TEST_LOCAL_MODEL_PORT;
+  const modelPort = inference === undefined ? undefined : Number(inference);
+  if (modelPort !== undefined && (!shellEnabled || !Number.isInteger(modelPort) || modelPort < 1024 || modelPort > 65535))
+    throw new Error("A local model test requires a loopback port and an isolated shell");
+  const reports: Record<string, unknown> = {};
+  let finish: (() => Promise<void>) | undefined;
+  onTestFinished(async () => {
+    try { await finish?.(); } finally { expect((await slot.remove()).status).toBe(204); }
+  });
+  // Sign the bundled engine with a fresh test key. The harness supplies
+  // trusted native modules from this checkout separately, as a package would.
+  const load = createRequire(import.meta.url);
+  const bundleHost = await build({
+    entryPoints: [join(__dirname, "../../../src/engine/transport/__tests__/relay-workspace-host.ts")],
+    bundle: true, platform: "node", format: "cjs", target: "node22", write: false,
+    define: { "import.meta.url": "entryUrl" },
+    banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
+    plugins: [{ name: "host-modules", setup(builder) {
+      builder.onResolve({ filter: /^(better-sqlite3|node-pty|@anthropic-ai\/claude-agent-sdk)$/ },
+        ({ path }) => ({ path: load.resolve(path), external: true }));
+    } }],
+  });
+  const installer = releaseFixture(bundleHost.outputFiles[0]!.text, 1, "staging");
+  const runHost = async (mode: "provision" | "resume", agentOwner?: import("@zeros/protocol/remote-host").RemotePrincipal) => {
+    const { roomKey, unlock } = mode === "provision" ? keys : await hostLaunchKeys(profile, mode);
+    const token = randomToken(32);
+    const stop = new AbortController();
+    for (const k of Object.keys(reports)) delete reports[k];
+    const initialize = (child: ChildProcess) => {
+      child.on("message", message => {
+        if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
+      });
+      child.send({ modelPort, agentOwner, bwrap, macShell, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode },
+        () => unlock.fill(0));
+    };
+    const host = await startInstalledHost({ ...installer, root: join(folder, "runtime"), environment: "staging",
+      signal: stop.signal, current: () => true, initialize });
+    const { child } = host;
+    const link = new RelayChildLink(child);
+    const connection: { current?: RelayConnector } = {};
+    finish = async () => {
+      stop.abort();
+      await connection.current?.ended;
+      const code = await host.stop();
+      link.close();
+      expect(code).toBe(0);
+    };
+    expect(installer.download).toHaveBeenCalledTimes(1);
+    const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
+      staging: { origin, signer: hostKey }, signal: stop.signal };
+    if (mode === "provision") await registerDevRoom(options, slot.ticket);
+    connection.current = await RelayConnector.connect(options);
+    child.send({ action: mode === "provision" ? "invite" : "publish" });
+    await expect.poll(() => !!(reports.invitation || reports.published)).toBe(true);
+    return child;
+  };
+  const child = await runHost("provision");
+  const open = () => { throw new Error("unexpected SSH"); };
+  const c = await testController(open);
+  const relay = new DevControllerRelay({ enabled: true, staging: { origin, signer: controllerKey },
+    keys: c.keys, store: c.store, sealing: c.sealing });
+  const client = new RemoteHostController({ ...c, open, relay });
+  onTestFinished(() => { client.shutdown(); rmSync(c.dir, { recursive: true, force: true }); });
+  let hostId = "";
+  const paired = await client.pairRelay({
+    invitation: reports.invitation, source: "copied-text", controllerName: "Controller", label: "Worker",
+    confirmCode: async view => {
+      hostId = view.hostId;
+      child.send({ action: "approve", controllerKey: view.controllerKey, code: view.code });
+      return true;
+    },
+  });
+  expect(paired.ok).toBe(true);
+  const events: RemoteHostEventView[] = [];
+  const connect = async () => {
+    const result = await client.connect(hostId, { onEvent: e => events.push(e) });
+    if (!result.ok) throw new Error(result.reading.cause);
+    return result.session;
+  };
+  const initial = await connect();
+  const created = await initial.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
+  expect(reports.diagnostic).toBeUndefined();
+  expect(created.ok).toBe(true);
+  const { workspaceId } = created.result as { workspaceId: string };
+  const dest = { kind: "workspace" as const, hostId, workspaceId };
+  const chatId = randomUUID();
+  expect((await initial.operate("chats.upsert", dest, { chat: { chatId } })).ok).toBe(true);
+  expect((await initial.operate("AGENT_PROMPT", dest, { chatId, prompt: "Fixture edit" })).ok).toBe(true);
+  await expect.poll(() => events.map(e => e.kind), { timeout: 8000 }).toContain("permission");
+  const prompt = events.find(e => e.kind === "permission");
+  if (!prompt || prompt.kind !== "permission") throw new Error("missing permission");
+  initial.close();
+  await initial.ended;
+  const resumed = await connect();
+  expect(resumed.mode).toBe("replayed");
+  const { kind, turnId, requestId, resolverEpoch } = prompt;
+  expect((await resumed.answer({ destination: { hostId, workspaceId }, kind, turnId, requestId, resolverEpoch },
+    { decision: "allow" })).ok).toBe(true);
+  await expect.poll(() => events.map(e => e.kind), { timeout: 8000 }).toContain("done");
+  expect(await resumed.read("git.diff", dest)).toMatchObject({ ok: true, result: { files: [{ path: "README.md" }] } });
+  expect(await resumed.read("checkout.list", dest)).toMatchObject({ ok: true, result: { paths: ["README.md"] } });
+  const file = await resumed.read("checkout.read", dest, { path: "README.md" });
+  expect(file).toMatchObject({ ok: true, result: { path: "README.md", text: expect.stringContaining("Zeros fixture") } });
+  const { digest } = file.result as { digest: string };
+  const save = { path: "README.md", text: modelPort ? randomUUID().slice(0, 8) + "\n" : "Edited from the controller.\n", expectedDigest: digest };
+  expect(await resumed.operate("checkout.write", dest, save)).toMatchObject({ ok: true });
+  expect(await resumed.operate("checkout.write", dest, { ...save, text: "stale" })).toMatchObject({ ok: false });
+  expect(await resumed.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
+  const status = async () => {
+    const result = await resumed.read("git.status", dest);
+    expect(result.ok).toBe(true);
+    return result.result as { indexFingerprint: string; files: unknown[] };
+  };
+  const changed = await status();
+  expect(changed.files).toEqual([{ path: save.path, index: " ", worktree: "M" }]);
+  const paths = [save.path];
+  const stage = async () => resumed.operate("git.stage", dest, { paths });
+  expect(await stage()).toMatchObject({ ok: true });
+  const staged = await status();
+  expect(await resumed.read("git.changeCounts", dest)).toMatchObject({
+    result: { all: 1, uncommitted: 1, staged: 1, unstaged: 0 },
+  });
+  expect(await resumed.read("git.changeLineCounts", dest)).toMatchObject({ result: { additions: 1, deletions: 1 } });
+  expect(staged.files).toEqual([{ path: save.path, index: "M", worktree: " " }]);
+  expect(await resumed.operate("git.unstage", dest, { paths })).toMatchObject({ ok: true });
+  expect((await status()).files).toEqual(changed.files);
+  expect(await stage()).toMatchObject({ ok: true });
+  const commit = (expectedIndexFingerprint: string) => resumed.operate("git.commit", dest, {
+    message: "Save changes", expectedIndexFingerprint,
+  });
+  expect(await commit(changed.indexFingerprint)).toMatchObject({ ok: false });
+  const published = await commit(staged.indexFingerprint);
+  expect(published).toMatchObject({ ok: true, result: { sha: expect.any(String) } });
+  const { sha } = published.result as { sha: string };
+  const selected = { sha, path: save.path };
+  expect(await resumed.read("git.show", dest, selected)).toMatchObject({ ok: true, result: { ...selected, text: save.text } });
+  expect(await resumed.read("git.show", dest, { ...selected, path: "../README.md" })).toMatchObject({ ok: false });
+  expect(await resumed.read("git.blame", dest, selected)).toMatchObject({ ok: true, result: {
+    ...selected, lines: [{ line: 1, sha }],
+  } });
+  for (const operation of ["git.createBranch", "git.tagCreate"]) {
+    expect(await resumed.operate(operation, dest, { name: "test..ref", expectedHead: sha })).toMatchObject({ ok: false });
+    const ref = { name: operation === "git.createBranch" ? "review/work" : "v1-candidate", expectedHead: sha };
+    expect(await resumed.operate(operation, dest, ref)).toMatchObject({ ok: true, result: { name: ref.name, sha } });
+    expect(await resumed.operate(operation, dest, { name: "stale", expectedHead: "a".repeat(40) })).toMatchObject({ ok: false });
+  }
+  expect(await resumed.read("git.listAllBranches", dest)).toMatchObject({ result: { local: { names: expect.arrayContaining(["review/work"]) },
+    remote: { names: [] } } });
+  expect(await resumed.read("git.remoteBranches", dest)).toMatchObject({ result: { names: [] } });
+  expect(await resumed.read("git.tagList", dest)).toMatchObject({ result: { names: ["v1-candidate"] } });
+  expect(await resumed.read("git.hasChanges", dest)).toMatchObject({ ok: true, result: { changed: false } });
+  expect(await resumed.read("git.log", dest, { limit: 1 })).toMatchObject({ result: { commits: [{ subject: "Save changes" }] } });
+  expect(await resumed.read("git.branches", dest)).toMatchObject({ ok: true });
+  expect(await resumed.read("git.tagList", dest)).toMatchObject({ ok: true });
+  if (shellEnabled) {
+    const created = await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
+    expect(created.ok).toBe(true);
+    const { terminalId } = created.result as { terminalId: string };
+    const output = async () => {
+      const read = await resumed.read("PTY_LIST", dest, { terminalId });
+      return (read.result as { output?: string } | undefined)?.output;
+    };
+    await expect.poll(output).toContain("bash-");
+    expect(await resumed.operate("PTY_WRITE", dest, { terminalId, data: "cat README.md\r" })).toMatchObject({ ok: true });
+    await expect.poll(output).toContain(save.text.trim());
+    expect(await resumed.operate("PTY_RESIZE", dest, { terminalId, cols: 100, rows: 32 })).toMatchObject({ ok: true });
+    expect(await resumed.operate("PTY_KILL", dest, { terminalId })).toMatchObject({ ok: true });
+    expect(await resumed.read("PTY_LIST", dest)).toMatchObject({ result: { terminals: [] } });
+  } else {
+    expect(await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 })).toMatchObject({ ok: false });
+  }
+  child.send({ action: "verify" });
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 14 : 10);
+  expect(reports.completions).toBe(1);
+  resumed.close();
+  await resumed.ended;
+  await finish!();
+  if (!paired.ok) throw new Error("pairing failed");
+  const { profileId, controllerId, grant } = paired.host;
+  const restarted = await runHost("resume", shellEnabled ? { hostId, profileId, controllerId, grantEpoch: grant.grantEpoch } : undefined);
+  const restored = await connect();
+  expect(restored.mode).toBe("resynced");
+  expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
+  restarted.send({ action: "verify" });
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 14 : 10);
+  expect(reports.completions).toBe(1);
+  if (shellEnabled) {
+    const toolChat = randomUUID();
+    expect(await restored.operate("chats.upsert", dest, { chat: { chatId: toolChat } })).toMatchObject({ ok: true });
+    const prompt = modelPort
+      ? "Call mcp__workspace__run exactly once with command `cat README.md`. The tool returns JSON with output and exitCode. Reply with only the exact eight characters in output, omitting the newline. /no_think"
+      : "Exercise the tool";
+    expect(await restored.operate("AGENT_PROMPT", dest, { chatId: toolChat, prompt })).toMatchObject({ ok: true });
+    await expect.poll(() => events.some(e => e.kind === "done" && e.chatId === toolChat && e.stopReason === "end_turn"),
+      { timeout: modelPort ? 95_000 : 8000 }).toBe(true);
+    const reply = events.map(e => e.kind === "text" && e.chatId === toolChat ? e.text : "").join("");
+    if (modelPort) {
+      expect(reports.toolCalls).toBe(1);
+      expect(reply.includes(save.text.trim())).toBe(true);
+    } else {
+      expect(reply).toBe("tool-check\n");
+      expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
+    }
+  }
+}, 180_000);

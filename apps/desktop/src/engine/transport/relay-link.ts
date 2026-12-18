@@ -1,6 +1,7 @@
 // Local-only connector protocol. The data socket never interprets application
 // frames, and the control socket has no command that can call the adapter.
 import { lstatSync } from "node:fs";
+import type { Duplex } from "node:stream";
 import { createConnection, type Socket } from "node:net";
 import path from "node:path";
 import { z } from "zod";
@@ -46,13 +47,13 @@ export function packetRoute(bytes: Buffer): Route {
   return { stream: bytes.toString("base64url", 4, 12), generation: bytes.readUInt32BE(12) };
 }
 
-export function sendLocal(socket: Socket, frame: unknown) {
+export function sendLocal(socket: Duplex, frame: unknown) {
   if (socket.destroyed || !socket.writable || socket.writableLength > MAX_QUEUED)
     throw new Error("Relay link unavailable");
   socket.write(encodeRemoteFrame(frame));
 }
 
-export function localFrames(socket: Socket, receive: (value: unknown) => void) {
+export function localFrames(socket: Duplex, receive: (value: unknown) => void) {
   const decoder = new RemoteFrameDecoder(2048);
   socket.on("error", () => socket.destroy());
   socket.on("data", (chunk: Buffer) => {
@@ -70,7 +71,7 @@ export function localFrames(socket: Socket, receive: (value: unknown) => void) {
 }
 
 /** Length-delimited binary records. Bound before allocation even for a one-byte trickle. */
-export function records(socket: Socket, receive: (bytes: Buffer) => void) {
+export function records(socket: Duplex, receive: (bytes: Buffer) => void) {
   let frame: Buffer | undefined;
   const header = Buffer.alloc(4);
   let offset = 0;
@@ -98,7 +99,7 @@ export function records(socket: Socket, receive: (bytes: Buffer) => void) {
   };
 }
 
-export function sendPacket(socket: Socket, info: Route, packet: Uint8Array, flushed?: () => void) {
+export function sendPacket(socket: Duplex, info: Route, packet: Uint8Array, flushed?: () => void) {
   const bytes = Buffer.from(packet.buffer, packet.byteOffset, packet.byteLength);
   if (keyOf(packetRoute(bytes)) !== keyOf(info) || !socket.writable || socket.writableLength > MAX_QUEUED)
     throw new Error("Relay stream unavailable");

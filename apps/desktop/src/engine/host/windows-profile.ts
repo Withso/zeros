@@ -1,0 +1,107 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+
+// Windows chmod, uid and mode bits do not describe the access list. The
+// headless host accepts only a pre-created, private folder on local NTFS.
+export function localWindowsPath(file: string): boolean {
+  return /^[a-z]:\\/i.test(file) && file.slice(3).split("\\").every(part =>
+    part.length > 0 && !/[. ]$/.test(part) && !/[<>:"/|?*]/.test(part) &&
+    !Array.from(part).some(c => c.charCodeAt(0) < 32) &&
+    !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
+}
+
+const base = String.raw`
+$ErrorActionPreference = 'Stop'
+$inputPaths = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$root = $inputPaths.root
+$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { throw 'unsupported drive' }
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$parent = [IO.Directory]::GetParent($root)
+while ($null -ne $parent) {
+  if (!$parent.Exists -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'indirect parent' }
+  $parent = $parent.Parent
+}
+`;
+
+const create = String.raw`
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($me)
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+$temp = $inputPaths.paths[0]
+$null = [IO.Directory]::CreateDirectory($temp, $acl)
+try { [IO.Directory]::Move($temp, $root) }
+catch { [IO.Directory]::Delete($temp, $false); throw }
+`;
+
+const inspect = String.raw`
+foreach ($item in (@($root) + $inputPaths.paths)) {
+  $attributes = [IO.File]::GetAttributes($item)
+  if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'indirect entry' }
+  $directory = $attributes -band [IO.FileAttributes]::Directory
+  if ($directory) { $acl = [IO.Directory]::GetAccessControl($item) }
+  else { $acl = [IO.File]::GetAccessControl($item) }
+  $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($item -eq $root) {
+    if (!$directory -or !$acl.AreAccessRulesProtected -or $owner -ne $me.Value) { throw 'unowned root' }
+  } elseif ($owner -ne $me.Value -and $owner -ne 'S-1-5-32-544') {
+    # Children created with an elevated token can be owned by BUILTIN\Administrators.
+    throw 'unowned child'
+  }
+  $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+  if ($rules.Count -ne 1) { throw 'unexpected ACL' }
+  $rule = $rules[0]
+  if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -ne $me.Value -or
+      $rule.FileSystemRights -ne 'FullControl' -or $rule.PropagationFlags -ne 'None') { throw 'not private' }
+  if ($directory -and [int]$rule.InheritanceFlags -ne 3) { throw 'children not protected' }
+}
+`;
+
+// Node cannot fsync a directory on Windows. Move only within the checked
+// private directory, with MOVEFILE_WRITE_THROUGH and without replacing a file.
+const publish = String.raw`
+Add-Type -Namespace Zeros -Name Publish -MemberDefinition '
+  [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+  public static extern bool MoveFileEx(string from, string to, int flags);
+'
+if (![Zeros.Publish]::MoveFileEx($inputPaths.paths[0], $inputPaths.paths[1], 8)) { throw 'failed to publish' }
+`;
+
+function run(action: typeof inspect | typeof create | typeof publish, root: string, paths: string[]) {
+  const system = process.env.SystemRoot;
+  if (process.platform !== "win32" || !system || !/^[a-z]:\\Windows$/i.test(system) ||
+      ![root, ...paths].every(localWindowsPath)) throw new Error("Unsupported Windows host location.");
+  const bin = path.join(system, "System32");
+  const shell = path.join(bin, "WindowsPowerShell", "v1.0");
+  const temp = action === publish ? root : bin;
+  try {
+    // Fixed program and script. Paths arrive solely as data on stdin.
+    const result = execFileSync(path.join(shell, "powershell.exe"), [
+      "-NoProfile", "-NonInteractive", "-NoLogo", "-Command",
+      "[Console]::InputEncoding = [Text.Encoding]::UTF8\n" + base + action + "\n[Console]::Write('OK')",
+    ], {
+      env: { SystemRoot: system, WINDIR: system, PATH: bin, PSModulePath: path.join(shell, "Modules"), TEMP: temp, TMP: temp },
+      cwd: bin, windowsHide: true, timeout: 15_000, maxBuffer: 4096, encoding: "utf8",
+      input: JSON.stringify({ root, paths }), stdio: ["pipe", "pipe", "pipe"],
+    });
+    if (result.trim() === "OK") return;
+  } catch { /* Never expose shell diagnostics or profile contents. */ }
+  throw new Error("Windows could not verify or provision private host storage.");
+}
+
+/** Source harness only. The normal host never changes an existing ACL. */
+export function createPrivateWindowsProfile(root: string): void {
+  run(create, root, [path.join(path.dirname(root), ".host-" + randomUUID())]);
+  assertWindowsStorage(root, []);
+}
+
+export function assertWindowsStorage(root: string, children: string[]): void {
+  run(inspect, root, children);
+}
+
+export function publishWindowsLedger(temporary: string, file: string): void {
+  if (path.dirname(temporary) !== path.dirname(file)) throw new Error("Invalid host ledger destination.");
+  run(publish, path.dirname(file), [temporary, file]);
+}

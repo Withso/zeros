@@ -487,6 +487,8 @@ export interface LocalSource {
   refreshGateway: () => void;
   /** Reads the layer again, such as after a check the engine kept. */
   refreshLayer: () => void;
+  /** Reads this Mac's start failures and logs again, such as after a Retry. */
+  refreshLogs: () => void;
 }
 
 /** One local settings layer: the user layer, or a repository's personal
@@ -544,7 +546,7 @@ export function useLocalMcpSource(input: {
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true, layerLoaded: !!layer,
     gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined,
     gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null,
-    gatewayError: gatewayRead.data?.error ?? null, callbackUrl: gatewayRead.data?.callbackUrl ?? null, refreshGateway, refreshLayer,
+    gatewayError: gatewayRead.data?.error ?? null, callbackUrl: gatewayRead.data?.callbackUrl ?? null, refreshGateway, refreshLayer, refreshLogs,
   };
 }
 

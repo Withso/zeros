@@ -3,7 +3,8 @@
 // the room signing key, connector token and opaque routing metadata.
 import { relayEndpoint, relayHeaders, type TestRelayTarget } from "./relay-target";
 import { WebSocket } from "ws";
-import type { Socket } from "node:net";
+import type { Duplex } from "node:stream";
+import type { RelayChildLink } from "../../src/engine/transport/relay-child";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { PassPublisher, type Pass } from "@zeros/protocol/relay/passes";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
@@ -15,6 +16,7 @@ import {
 export interface DevConnectorOptions extends TestRelayTarget {
   enabled: boolean;
   runtimeDir: string;
+  link?: RelayChildLink;
   token: string;
   roomId: string;
   slot: string;
@@ -53,7 +55,7 @@ function completion() {
   const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-type Link = { socket: Socket; first?: Buffer; attached: boolean };
+type Link = { socket: Duplex; first?: Buffer; attached: boolean };
 const maxBuffered = 9 * MAX_QUEUED;
 
 /** One connector run. Closing either side ends every associated stream.
@@ -61,7 +63,7 @@ const maxBuffered = 9 * MAX_QUEUED;
 export class RelayConnector {
   private readonly links = new Map<string, Link>();
   private readonly replies = new Map<string, { command: string; waiting: Reply[] }>();
-  private control?: Socket;
+  private control?: Duplex;
   private session?: string;
   private publisher?: PassPublisher;
   private heartbeat?: NodeJS.Timeout;
@@ -146,6 +148,10 @@ export class RelayConnector {
     this.ws.send(value);
   }
 
+  private open(name: "relay.sock" | "relay-control.sock", connected: (s: Duplex) => void) {
+    return this.options.link?.open(name, connected) ?? openPrivateLink(this.options.runtimeDir, name, connected);
+  }
+
   private notice(text: string, deadline: NodeJS.Timeout) {
     if (text === "pong" && this.missed > 0) {
       this.missed = 0;
@@ -154,9 +160,9 @@ export class RelayConnector {
     const notice = roomNotice.parse(JSON.parse(text));
     if (!this.publisher) {
       if (notice.kind !== "ready") throw unavailable();
-      const { roomKey, roomId, runtimeDir, token } = this.options;
+      const { roomKey, roomId, token } = this.options;
       this.publisher = new PassPublisher(roomKey, roomId, notice.epoch, notice.challenge);
-      const control = openPrivateLink(runtimeDir, "relay-control.sock", s =>
+      const control = this.open("relay-control.sock", s =>
         sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch }));
       this.control = control;
       control.once("close", this.stop);
@@ -249,7 +255,7 @@ export class RelayConnector {
       this.send(JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation }));
       return;
     }
-    const socket = openPrivateLink(this.options.runtimeDir, "relay.sock", s => {
+    const socket = this.open("relay.sock", s => {
       if (this.stopped || !s.writable) return s.destroy();
       sendLocal(s, { kind: "attach", token, ...info });
       link.attached = true;

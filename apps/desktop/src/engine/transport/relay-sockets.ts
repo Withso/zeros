@@ -1,7 +1,9 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { createServer, type Server, type Socket } from "node:net";
+import type { Duplex } from "node:stream";
+import { createServer, type Server } from "node:net";
 import { encoded, randomToken, signedBytes, validSignature, type RelayCertificate } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
+import type { RelayChildLink } from "./relay-child";
 import { preparePrivateSocket, assertPrivateSocket } from "./remote-host";
 import {
   connectorReply, controlHello, dataHello, keyOf, localFrames, packetRoute, records,
@@ -26,6 +28,7 @@ export interface HostLinkOptions {
   environment?: "dev" | "staging";
   enabled: boolean;
   runtimeDir: string;
+  link?: RelayChildLink;
   token: string;
   roomId: string;
   roomKey: string;
@@ -43,10 +46,10 @@ const matches = (a: string, b: string) => timingSafeEqual(Buffer.from(a), Buffer
 /** Owned by the running host profile. No network imports or outbound connections. */
 export class HostRelaySockets {
   private readonly listeners: Server[] = [];
-  private readonly sockets = new Set<Socket>();
-  private readonly streams = new Map<string, { socket: Socket; info: StreamInfo }>();
+  private readonly sockets = new Set<Duplex>();
+  private readonly streams = new Map<string, { socket: Duplex; info: StreamInfo }>();
   private readonly questions = new Map<string, Question>();
-  private control?: { socket: Socket; dataToken: string; epoch: number };
+  private control?: { socket: Duplex; dataToken: string; epoch: number };
   private running = false;
   private constructor(private readonly options: HostLinkOptions) {}
 
@@ -56,8 +59,11 @@ export class HostRelaySockets {
       throw offline();
     const instance = new HostRelaySockets({ ...options });
     try {
-      await instance.listen("relay.sock");
-      await instance.listen("relay-control.sock");
+      if (options.link) options.link.listen((name, socket) => instance.accept(name, socket));
+      else {
+        await instance.listen("relay.sock");
+        await instance.listen("relay-control.sock");
+      }
       instance.running = true;
       return instance;
     } catch (error) {
@@ -68,20 +74,23 @@ export class HostRelaySockets {
 
   get connected() { return !!this.control && !this.control.socket.destroyed; }
 
+  private accept(name: string, socket: Duplex) {
+    if (!this.running || this.sockets.size >= 16) return socket.destroy();
+    this.sockets.add(socket);
+    const deadline = setTimeout(() => socket.destroy(), 5_000);
+    socket.once("close", () => {
+      clearTimeout(deadline);
+      this.sockets.delete(socket);
+      if (this.control?.socket === socket) this.disconnect();
+    });
+    if (name === "relay-control.sock") this.acceptControl(socket, deadline);
+    else this.acceptData(socket, deadline);
+  }
+
   private async listen(name: string) {
     const location = preparePrivateSocket(this.options.runtimeDir, "remote", name, name);
-    const server = createServer(socket => {
-      if (!this.running || this.sockets.size >= 16) return socket.destroy();
-      this.sockets.add(socket);
-      const deadline = setTimeout(() => socket.destroy(), 5_000);
-      socket.once("close", () => {
-        clearTimeout(deadline);
-        this.sockets.delete(socket);
-        if (this.control?.socket === socket) this.disconnect();
-      });
-      if (name === "relay-control.sock") this.acceptControl(socket, deadline);
-      else this.acceptData(socket, deadline);
-    });
+    const server = createServer(socket => this.accept(name, socket));
+
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(location.socketPath, () => {
@@ -93,7 +102,7 @@ export class HostRelaySockets {
     assertPrivateSocket(location, name);
   }
 
-  private acceptControl(socket: Socket, deadline: NodeJS.Timeout) {
+  private acceptControl(socket: Duplex, deadline: NodeJS.Timeout) {
     localFrames(socket, value => {
       if (this.control?.socket !== socket) {
         const hello = controlHello.parse(value);
@@ -116,7 +125,7 @@ export class HostRelaySockets {
     });
   }
 
-  private acceptData(socket: Socket, deadline: NodeJS.Timeout) {
+  private acceptData(socket: Duplex, deadline: NodeJS.Timeout) {
     let info: StreamInfo | undefined;
     let handler: RelayReceiver | undefined;
     const control = this.control;
@@ -221,6 +230,7 @@ export class HostRelaySockets {
   async stop() {
     this.running = false;
     this.disconnect();
+    this.options.link?.close();
     await Promise.all(this.listeners.splice(0).map(s => new Promise<void>(resolve => s.close(() => resolve()))));
   }
 }

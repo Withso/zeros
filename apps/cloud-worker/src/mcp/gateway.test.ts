@@ -641,6 +641,18 @@ describe("worker MCP gateway tool permissions (B16)", () => {
     await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
   });
 
+  it("names the server's account on the approval it asks for (mcp-tool-account-v1)", async () => {
+    const remote = await annotated(), id = randomUUID(), executionId = randomUUID();
+    const approve = vi.fn<NonNullable<ConstructorParameters<typeof McpGateway>[0]["approve"]>>(async () => "allow");
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "annotated", transport: "http", url: remote.url, account: "ada@acme.example",
+      tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+    const client = await connect(gateway, executionId);
+    expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
+    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" },
+      url: remote.url, account: "ada@acme.example" }, expect.any(AbortSignal));
+  });
+
   it("refuses an Ask tool when no chat can answer", async () => {
     const remote = await annotated(), approve = vi.fn(async () => "allow" as const);
     const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());

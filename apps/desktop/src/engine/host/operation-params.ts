@@ -1,3 +1,5 @@
+import { terminalChanges, terminalQuery } from "./terminal-contract";
+import { checkoutReads, checkoutWrites } from "./checkout-contract";
 import { z } from "zod";
 
 /**
@@ -39,6 +41,8 @@ const HostAgentSchema = z.enum(["fixture"]);
 const EmptyParams = z.object({}).strict();
 
 export const HOST_OPERATION_PARAMS = {
+  ...checkoutWrites,
+  ...terminalChanges,
   "workspace.create": z.object({
     baseBranch: branchName.optional(),
     prompt: text(32_000).optional(),
@@ -58,6 +62,8 @@ export const HOST_OPERATION_PARAMS = {
 } as const;
 
 export const HOST_READ_PARAMS = {
+  ...checkoutReads,
+  PTY_LIST: terminalQuery,
   "workspace.get": EmptyParams,
   "workspace.list": EmptyParams,
   "chats.list": EmptyParams,

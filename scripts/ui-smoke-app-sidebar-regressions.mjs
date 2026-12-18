@@ -917,6 +917,15 @@ export async function checkShellEdges({ page, check, harnessBase }) {
   const lineOpacity = () => railLine.evaluate((node) => getComputedStyle(node).opacity);
   await expect.poll(lineOpacity).toBe("1");
   expect(await railLine.evaluate((node) => getComputedStyle(node).maskImage)).toContain("25%");
+  // At rest the line is no brighter than --border1 (Arun, 18 Dec).
+  expect(await railLine.evaluate((node) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--border1)";
+    node.parentElement.append(probe);
+    const border1 = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return getComputedStyle(node).backgroundColor === border1;
+  })).toBe(true);
   await page.keyboard.press("Meta+b");
   await expect.poll(lineOpacity).toBe("0");
   await page.keyboard.press("Meta+b");

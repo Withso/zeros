@@ -25,6 +25,7 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
     BEGIN IMMEDIATE;
     DROP TRIGGER IF EXISTS host_relay_controller_revoked;
     DROP TABLE IF EXISTS host_relay_routes;
+    DROP TABLE IF EXISTS host_sealed_keys;
     DROP TABLE IF EXISTS host_relay_generations;
     DELETE FROM schema_migrations WHERE version >= 9;
     DROP TRIGGER host_transcript_appended; DROP TRIGGER host_transcript_fixed; DROP TRIGGER host_transcript_kept;

@@ -1,0 +1,245 @@
+// Development-only ConPTY helper for a private, disposable NTFS worktree.
+// Compile with the trusted .NET Framework x64 compiler. No inherited shell
+// environment, application handles, network capabilities or profile reuse.
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+using P = System.IntPtr;
+
+internal static class WorkspaceTerminal {
+    const string Kernel = "kernel32.dll";
+    const string Security = "advapi32.dll";
+    const string Profile = "userenv.dll";
+    [StructLayout(LayoutKind.Sequential)]
+    struct Capabilities { public P sid, list; public uint count, reserved; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo { public P process, thread; public uint pid, tid; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Startup {
+        public int cb;
+        public P reserved, desktop, title;
+        public uint x, y, width, height, charsX, charsY, fill, flags;
+        public ushort show, extra;
+        public P reserved2, stdin, stdout, stderr, attributes;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Limits {
+        public long processTime, jobTime;
+        public uint flags;
+        public UIntPtr min, max;
+        public uint active;
+        public UIntPtr affinity;
+        public uint priority, scheduling;
+        public ulong ro, wo, oo, rb, wb, ob;
+        public UIntPtr processMemory, jobMemory, processPeak, jobPeak;
+    }
+    [DllImport(Profile, CharSet=CharSet.Unicode)] static extern int CreateAppContainerProfile(string name, string display, string description, P caps, int count, out P sid);
+    [DllImport(Profile, CharSet=CharSet.Unicode)] static extern int DeleteAppContainerProfile(string name);
+    [DllImport(Profile, CharSet=CharSet.Unicode)]
+    static extern int GetAppContainerFolderPath(string sid, out P folder);
+    [DllImport(Security)] static extern P FreeSid(P sid);
+    [DllImport(Security, SetLastError=true)] static extern bool OpenProcessToken(P process, int access, out P token);
+    [DllImport(Security, SetLastError=true)] static extern bool GetTokenInformation(P token, int type, P value, int size, out int length);
+    [DllImport(Security)] static extern bool EqualSid(P left, P right);
+    [DllImport(Kernel, SetLastError=true)] static extern bool CreatePipe(out P read, out P write, P sa, int size);
+    [DllImport(Kernel)] static extern int CreatePseudoConsole(int size, P read, P write, int flags, out P console);
+    [DllImport(Kernel)] static extern int ResizePseudoConsole(P console, int size);
+    [DllImport(Kernel)] static extern void ClosePseudoConsole(P console);
+    [DllImport(Kernel, SetLastError=true)] static extern P CreateJobObject(P sa, string name);
+    [DllImport(Kernel, SetLastError=true)] static extern bool SetInformationJobObject(P job, int cls, ref Limits limits, int length);
+    [DllImport(Kernel, SetLastError=true)] static extern bool InitializeProcThreadAttributeList(P list, int count, int flags, ref P length);
+    [DllImport(Kernel, SetLastError=true)] static extern bool UpdateProcThreadAttribute(P list, int flags, P attr, P value, P length, P previous, P returned);
+    [DllImport(Kernel)] static extern void DeleteProcThreadAttributeList(P list);
+    [DllImport(Kernel, CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool CreateProcessW(string app, StringBuilder command, P process, P thread, bool inherit, uint flags,
+        P env, string cwd, ref Startup startup, out ProcessInfo info);
+    [DllImport(Kernel, SetLastError=true)] static extern bool AssignProcessToJobObject(P job, P process);
+    [DllImport(Kernel, SetLastError=true)] static extern bool TerminateProcess(P process, uint exitCode);
+    [DllImport(Kernel, SetLastError=true)] static extern uint ResumeThread(P thread);
+    [DllImport(Kernel)] static extern uint WaitForSingleObject(P handle, uint ms);
+    [DllImport(Kernel)] static extern bool CloseHandle(P handle);
+
+    static int stage = 0;
+    static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    static void Close(ref P handle) { if (handle != P.Zero) CloseHandle(handle); handle = P.Zero; }
+    static int Size(string x, string y) {
+        int cols = Int32.Parse(x), rows = Int32.Parse(y);
+        if (cols < 2 || rows < 2 || cols > 500 || rows > 200) throw new InvalidDataException();
+        return cols | (rows << 16);
+    }
+    static void Install(P list, int name, P value, int length) {
+        Check(UpdateProcThreadAttribute(list, 0, (P)name, value, (P)length, P.Zero, P.Zero));
+    }
+    // Only the installation's fresh package SID gets this temporary ACE.
+    // Never grant the account, all packages, or everyone additional rights.
+    static void Access(string root, SecurityIdentifier sid, string original, bool add) {
+        var file = Path.Combine(root, ".git");
+        var dir = Directory.GetAccessControl(root);
+        var metadata = File.GetAccessControl(file);
+        var deny = new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Deny);
+        var grant = new FileSystemAccessRule(sid, FileSystemRights.Modify,
+            InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit, PropagationFlags.None, AccessControlType.Allow);
+        if (add) {
+            // AppContainer must never inherit the worktree grant on .git.
+            metadata.SetAccessRuleProtection(true, true);
+            metadata.AddAccessRule(deny);
+            File.SetAccessControl(file, metadata);
+            dir.AddAccessRule(grant);
+            Directory.SetAccessControl(root, dir);
+        } else {
+            dir.RemoveAccessRuleSpecific(grant);
+            Directory.SetAccessControl(root, dir);
+            metadata.SetSecurityDescriptorSddlForm(original, AccessControlSections.Access);
+            File.SetAccessControl(file, metadata);
+        }
+    }
+    static void Run(string root, int size) {
+        P input = P.Zero, write = P.Zero, output = P.Zero, read = P.Zero, console = P.Zero;
+        P job = P.Zero, sid = P.Zero, token = P.Zero, env = P.Zero, cap = P.Zero;
+        var name = "Zeros.Workspace." + Guid.NewGuid().ToString("N");
+        // Explicit null standard handles keep ConPTY separate from the
+        // launcher's private command pipe on Windows Server.
+        var startup = new Startup { cb = Marshal.SizeOf(typeof(Startup)), flags = 0x100 };
+        var original = File.GetAccessControl(Path.Combine(root, ".git")).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        var child = new ProcessInfo();
+        SecurityIdentifier package = null;
+        bool attrs = false;
+        try {
+            stage = 1;
+            // Windows resolves the container from the launcher's local app
+            // data. The child receives only its own newly created profile.
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (String.IsNullOrEmpty(local)) throw new InvalidDataException();
+            Environment.SetEnvironmentVariable("LOCALAPPDATA", local);
+            Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name, name, name, P.Zero, 0, out sid));
+            package = new SecurityIdentifier(sid);
+            stage = 2;
+            Access(root, package, original, true);
+            stage = 3;
+            Check(CreatePipe(out input, out write, P.Zero, 0));
+            Check(CreatePipe(out read, out output, P.Zero, 0));
+            Marshal.ThrowExceptionForHR(CreatePseudoConsole(size, input, output, 0, out console));
+            Close(ref input);
+            Close(ref output);
+            stage = 4;
+            job = CreateJobObject(P.Zero, null);
+            Check(job != P.Zero);
+            var limits = new Limits { flags = 0x2000 | 0x8, active = 32 };
+            Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(Limits))));
+            P bytes = P.Zero;
+            InitializeProcThreadAttributeList(P.Zero, 2, 0, ref bytes);
+            startup.attributes = Marshal.AllocHGlobal(bytes);
+            Check(InitializeProcThreadAttributeList(startup.attributes, 2, 0, ref bytes));
+            attrs = true;
+            var caps = new Capabilities { sid = sid };
+            int length = Marshal.SizeOf(caps);
+            cap = Marshal.AllocHGlobal(length);
+            Marshal.StructureToPtr(caps, cap, false);
+            Install(startup.attributes, 0x20009, cap, length);
+            Install(startup.attributes, 0x20016, console, P.Size);
+            stage = 5;
+            string bin = Environment.SystemDirectory;
+            string cmd = Path.Combine(bin, "cmd.exe");
+            P location;
+            Marshal.ThrowExceptionForHR(GetAppContainerFolderPath(package.Value, out location));
+            string appData = Marshal.PtrToStringUni(location);
+            Marshal.FreeCoTaskMem(location);
+            string temp = Path.Combine(appData, "Temp");
+            string block = "ComSpec=" + cmd + "\0LOCALAPPDATA=" + appData + "\0PATH=" + bin +
+                "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0TEMP=" + temp + "\0TMP=" + temp + "\0\0";
+            env = Marshal.StringToHGlobalUni(block);
+            var command = new StringBuilder("cmd.exe /D /Q /K echo ZEROS_READY");
+            Check(CreateProcessW(cmd, command, P.Zero, P.Zero, false, 0x80000 | 0x400 | 4, env, root, ref startup, out child));
+            // The process cannot execute until we verify its actual AppContainer SID.
+            stage = 6;
+            Check(AssignProcessToJobObject(job, child.process));
+            Check(OpenProcessToken(child.process, 8, out token));
+            int lengthNeeded;
+            GetTokenInformation(token, 31, P.Zero, 0, out lengthNeeded);
+            Check(lengthNeeded > P.Size && lengthNeeded <= 1024);
+            P info = Marshal.AllocHGlobal(lengthNeeded);
+            try {
+                int returned;
+                Check(GetTokenInformation(token, 31, info, lengthNeeded, out returned));
+                P actual = Marshal.ReadIntPtr(info);
+                Check(actual != P.Zero && EqualSid(actual, sid));
+            } finally { Marshal.FreeHGlobal(info); }
+            stage = 7;
+            var source = new FileStream(new SafeFileHandle(read, false), FileAccess.Read);
+            var sink = new FileStream(new SafeFileHandle(write, false), FileAccess.Write);
+            var done = new ManualResetEvent(false);
+            var reader = new Thread(() => {
+                try { source.CopyTo(Console.OpenStandardOutput(), 4096); } catch (IOException) {}
+                finally { done.Set(); }
+            }) { IsBackground = true };
+            reader.Start();
+            var writer = new Thread(() => {
+                try {
+                    string line;
+                    while ((line = Console.ReadLine()) != null) {
+                        if (line.StartsWith("W ")) {
+                            var data = Convert.FromBase64String(line.Substring(2));
+                            sink.Write(data, 0, data.Length);
+                            sink.Flush();
+                        } else {
+                            var parts = line.Split(' ');
+                            if (parts.Length != 3 || parts[0] != "S") break;
+                            Marshal.ThrowExceptionForHR(ResizePseudoConsole(console, Size(parts[1], parts[2])));
+                        }
+                    }
+                } catch (Exception) {} finally { done.Set(); }
+            }) { IsBackground = true };
+            writer.Start();
+            Check(ResumeThread(child.thread) != UInt32.MaxValue);
+            while (!done.WaitOne(100) && WaitForSingleObject(child.process, 0) == 258) {}
+        } finally {
+            if (child.process != P.Zero) TerminateProcess(child.process, 1);
+            Close(ref job);
+            if (child.process != P.Zero) WaitForSingleObject(child.process, 3000);
+            Close(ref token); Close(ref child.process); Close(ref child.thread);
+            Close(ref input); Close(ref output); Close(ref write);
+            if (console != P.Zero) ClosePseudoConsole(console);
+            Close(ref read);
+            if (attrs) DeleteProcThreadAttributeList(startup.attributes);
+            Marshal.FreeHGlobal(startup.attributes); Marshal.FreeHGlobal(env);
+            Marshal.FreeHGlobal(cap);
+            try {
+                if (package != null) Access(root, package, original, false);
+            } finally {
+                if (sid != P.Zero) { FreeSid(sid); Marshal.ThrowExceptionForHR(DeleteAppContainerProfile(name)); }
+            }
+        }
+    }
+    static int Main(string[] args) {
+        try {
+            if (args.Length != 3 || !Environment.Is64BitProcess) return 2;
+            string root = Path.GetFullPath(args[0]);
+            if (root != args[0] || root.StartsWith(@"\\") || !File.Exists(Path.Combine(root, ".git"))) return 2;
+            // The harness owns this disposable folder. Never change the ACL of
+            // an existing user checkout, even if the helper is run directly.
+            var work = new DirectoryInfo(root);
+            var owner = work.Parent;
+            if (work.Name != "work tree") {
+                while (owner != null && owner.Name != "workspaces") owner = owner.Parent;
+                if (owner != null) owner = owner.Parent;
+            }
+            if (owner == null || owner.Name != "private" || owner.Parent == null ||
+                !owner.Parent.Name.StartsWith("win-shell-") || !owner.GetAccessControl().AreAccessRulesProtected ||
+                (File.GetAttributes(Path.Combine(root, ".git")) & FileAttributes.ReparsePoint) != 0) return 2;
+            for (var dir = new DirectoryInfo(root); dir != null; dir = dir.Parent)
+                if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return 2;
+            Run(root, Size(args[1], args[2]));
+            return 0;
+        } catch (Exception error) {
+            var win = error as Win32Exception;
+            Console.Error.WriteLine("terminal setup {0} ({1:X8})", stage, win == null ? error.HResult : win.NativeErrorCode);
+            return 1;
+        }
+    }
+}

@@ -1,0 +1,147 @@
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, win32 } from "node:path";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { discoverHostCliLogin } from "./host-cli-login";
+import { windowsProviderEnvironment } from "./windows-provider-env";
+import { localWindowsPath } from "./windows-profile";
+import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
+import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
+
+const providers = z.enum(["claude", "codex", "cursor", "opencode", "antigravity"]);
+type Provider = z.infer<typeof providers>;
+const commands = {
+  claude: ["claude", "auth", "login"],
+  codex: ["codex", "login"],
+  cursor: ["cursor-agent", "login"],
+  opencode: ["opencode", "auth", "login"],
+  antigravity: ["agy", "acp", "--login"],
+} as const;
+const usage = "Usage: zeros agents list [--json] | status <provider> | login <provider>";
+type IO = { home: string; out(line: string): void; interactive: boolean };
+const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
+const windows = process.platform === "win32";
+
+// These extra locations are only probed by doctor. Provider login never
+// searches directories supplied by ProgramFiles or the caller's PATH.
+export function windowsGitDirs(home: string, env: Readonly<Record<string, string | undefined>>) {
+  const roots = [env.ProgramFiles, env.ProgramW6432, env["ProgramFiles(x86)"]];
+  const dirs = new Set<string>();
+  if (localWindowsPath(home)) dirs.add(win32.join(home, "AppData", "Local", "Programs", "Git", "cmd"));
+  for (const base of roots) {
+    if (base && localWindowsPath(base)) dirs.add(win32.join(base, "Git", "cmd"));
+  }
+  return [...dirs];
+}
+
+// Ignore PATH entries from the checkout. Only follow a launcher into a
+// private user installation or a system installation.
+async function locate(home: string, name: string) {
+  const node = dirname(process.execPath);
+  const dirs = [join(home, ".local", "bin"), join(home, ".opencode", "bin"),
+    ...(windows && name === "git" ? windowsGitDirs(home, process.env) : []),
+    ...(windows ? [join(home,"AppData","Local","Programs",name), join(home,"AppData","Local","Microsoft","WinGet","Links")]
+      : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]),
+    ...(basename(process.execPath) === "node" ? [node] : [])];
+  for (const dir of dirs) {
+    try {
+      const filename = await realpath(join(dir, windows ? name + ".exe" : name));
+      if (!isAbsolute(filename) || (windows && (!localWindowsPath(filename) || basename(filename).toLowerCase() !== name + ".exe"))) continue;
+      const info = await stat(filename);
+      if (!info.isFile()) continue;
+      if (!windows) {
+        if (!(info.mode & 0o111)) continue;
+        for (let path = filename; ; path = dirname(path)) {
+          const file = await stat(path);
+          if ((file.uid !== 0 && file.uid !== process.getuid?.()) || ((file.mode & 0o022) && !(file.isDirectory() && (file.mode & 0o1000))))
+            throw new Error("Shared executable");
+          if (path === dirname(path)) break;
+        }
+      }
+      return filename;
+    } catch { /* Skip unavailable or untrusted binaries. */ }
+  }
+  return null;
+}
+
+async function inventory(home: string) {
+  return Promise.all(providers.options.map(async provider => ({
+    provider, installed: !!await locate(home, commands[provider][0]),
+  })));
+}
+
+export async function hostDoctor(args: readonly string[], io = stdio()) {
+  if (args.length && (args.length !== 1 || args[0] !== "--json")) {
+    io.out("Usage: zeros host doctor [--json]");
+    return 2;
+  }
+  const report = { platform: process.platform, arch: process.arch, node: process.versions.node,
+    git: !!await locate(io.home,"git"), agents: await inventory(io.home), productionAdmission: false };
+  io.out(args.length ? JSON.stringify(report) : [
+    `${report.platform} ${report.arch} · Node ${report.node}`,
+    report.git ? "Git found" : "Git unavailable in standard locations",
+    ...report.agents.map(a => a.provider + (a.installed ? " CLI found" : " CLI unavailable")),
+    "Production admission disabled",
+  ].join("\n"));
+  return 0;
+}
+
+async function providerCommand(provider: Provider, login: boolean, io: IO) {
+  const [name, ...args] = commands[provider];
+  const executable = await locate(io.home, name);
+  if (!executable) { io.out(provider + " CLI unavailable in standard locations"); return 1; }
+  const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-cli-"));
+  try {
+    const nodeDir = dirname(process.execPath);
+    const paths = windows ? windowsProviderEnvironment(io.home, scratch, process.env.SystemRoot)
+      : { PATH: (basename(process.execPath) === "node" && !nodeDir.includes(":") ? nodeDir + ":" : "") + "/usr/bin:/bin" };
+    if (!paths) return 1;
+    const env = { ...paths, HOME: io.home, TMPDIR: scratch, TERM: "xterm-256color", LANG: "C",
+      OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
+    let version = "";
+    if (provider === "opencode" || provider === "antigravity") {
+      const { stdout } = await promisify(execFile)(executable, ["--version"], {
+        cwd: scratch, env, encoding: "utf8", timeout: 8000, maxBuffer: 4096, windowsHide: true,
+      });
+      version = /(?:^|\s)v?(\d+\.\d+\.\d+)(?:$|\s)/.exec(stdout.trim())?.[1] ?? "";
+      if (provider === "opencode" ? version !== openCodeRuntime.version : !antigravitySupportsUsage(version))
+        throw new Error("Unsupported CLI");
+    }
+    if (login) {
+      if (provider === "cursor") io.out("This signs in to Cursor CLI only. The Zeros SDK connection is separate.");
+      return await new Promise<number>(resolve => {
+        const child = spawn(executable, args, { cwd: scratch, env, stdio: "inherit", shell: false });
+        child.once("error", () => resolve(1));
+        child.once("exit", code => resolve(code === 0 ? 0 : 1));
+      });
+    }
+    if (provider === "cursor") {
+      io.out("Cursor SDK status requires its own credential store.");
+      return 1;
+    }
+    const target = { executable, home: io.home };
+    const result = await discoverHostCliLogin(provider === "claude" || provider === "codex"
+      ? { ...target, provider } : { ...target, provider, version });
+    io.out(provider + " " + result.status);
+    return ["unverified","unavailable"].includes(result.status) ? 1 : 0;
+  } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 4 }); }
+}
+
+export async function agentCli(args: readonly string[], io = stdio()) {
+  const [command, name] = args;
+  if (args.length === 1 && command === "--help") { io.out(usage); return 0; }
+  if (command === "list" && (args.length === 1 || (args.length === 2 && name === "--json"))) {
+    const rows = await inventory(io.home);
+    io.out(name ? JSON.stringify(rows) : rows.map(row => row.provider + (row.installed ? " CLI found" : " CLI unavailable")).join("\n"));
+    return 0;
+  }
+  const parsed = providers.safeParse(name);
+  if (!parsed.success || args.length !== 2 || (command !== "login" && command !== "status")) {
+    io.out(usage);
+    return 2;
+  }
+  if (command === "login" && !io.interactive) { io.out("Login needs an interactive terminal."); return 2; }
+  return providerCommand(parsed.data, command === "login", io);
+}

@@ -60,6 +60,23 @@ describe("private MCP host control", () => {
     expect(control.isCurrent(0, "cancelled")).toBe(false);
     control.close();
   });
+  it("passes on the servers the person may change, and saves Always allow only as the account that resolved them", async () => {
+    const { control, sent, reply } = setup();
+    const serverId = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
+    const resolved = control.resolve(admission);
+    reply(0, { accountId: "one", servers: [], editable: [serverId] });
+    await expect(resolved).resolves.toEqual({ accountId: "one", servers: [], editable: [serverId] });
+    await expect(control.allowTool({ organizationId: admission.organizationId, serverId, tool: "create" }, "two")).rejects.toThrow("MCP request could not complete.");
+    expect(sent).toHaveLength(1);
+    const allowed = control.allowTool({ organizationId: admission.organizationId, serverId, tool: "create", readOnly: false }, "one");
+    expect(sent[1]).toMatchObject({ action: "allow", accountId: "one", organizationId: admission.organizationId, serverId, tool: "create", readOnly: false });
+    reply(1, { accountId: "one", ok: true });
+    await expect(allowed).resolves.toBeUndefined();
+    const refused = control.allowTool({ organizationId: admission.organizationId, serverId, tool: "create" }, "one");
+    control.accept({ type: "host.mcp.response", requestId: sent[2]!.requestId, error: "MCP request could not complete." });
+    await expect(refused).rejects.toThrow("MCP request could not complete.");
+    control.close();
+  });
   it("creates and removes a Myself server, answering only refusals a person can act on", async () => {
     const { control, sent, reply } = setup();
     const serverId = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";

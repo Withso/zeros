@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { McpConfigSchema, legacyRuntimeMcpServers, mcpBothRunNames, mcpOrganizationNameSuffix, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
   reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS, assertMcpCommandRunsInCloud,
-  foldMemberToolPermissions, memberToolPermissionsFrom, strictestToolPermissions } from "./model.js";
+  foldMemberToolPermissions, memberToolPermissionsFrom, strictestToolPermissions, workerRuntimeMcpServers } from "./model.js";
 
 describe("organization MCP configuration", () => {
   it("seals every new variable/header and retains only explicit same-row references", () => {
@@ -327,5 +327,17 @@ describe("member tool rules (U9)", () => {
     const many = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [`a${i}`, "off" as Mode]));
     const more = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [`b${i}`, "off" as Mode]));
     expect(foldMemberToolPermissions([{ ...remote({ tools: many }), member_tool_permissions: { v: 1, tools: more } }], { prompts: true })).toEqual([]);
+  });
+});
+
+describe("workerRuntimeMcpServers account (mcp-tool-account-v1)", () => {
+  const server = { id: "11111111-1111-4111-8111-111111111111", name: "linear", transport: "http" as const, url: "https://a.test/mcp",
+    tool_permissions: { v: 1 as const }, account: "ada@acme.example" };
+  it("sends the account's name only to a worker that reads it, whatever else it applies", () => {
+    const { account: _account, ...unnamed } = server, { tool_permissions: _permissions, ...legacy } = unnamed;
+    expect(workerRuntimeMcpServers([server], { toolPermissions: true, memberToolRules: true, account: true })).toEqual([server]);
+    expect(workerRuntimeMcpServers([server], { toolPermissions: true, memberToolRules: true })).toEqual([unnamed]);
+    expect(workerRuntimeMcpServers([server], { toolPermissions: true, memberToolRules: false })).toEqual([unnamed]);
+    expect(workerRuntimeMcpServers([server], { toolPermissions: false, memberToolRules: false })).toEqual([legacy]);
   });
 });

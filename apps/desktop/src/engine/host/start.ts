@@ -1,10 +1,11 @@
 import type Database from "better-sqlite3";
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
 import { hostGitEnvironment, setHostGitEnvironment } from "../git/host-git-environment";
 import { HostLedgerMismatchError, HostLedgerMissingError, openHostStateDb, readHostLedgerId } from "./host-db";
+import { localWindowsPath, publishWindowsLedger } from "./windows-profile";
 import { acquireHostProfileLock } from "./profile-lock";
 import {
   applyHostProfile,
@@ -96,6 +97,7 @@ function writeLedgerMarker(file: string, bootId: string, ledgerId: string): void
     closeSync(fd);
   }
   try {
+    if (process.platform === "win32") return publishWindowsLedger(temporary, file);
     renameSync(temporary, file);
   } catch (error) {
     rmSync(temporary, { force: true });
@@ -132,7 +134,9 @@ function assertEffectiveRoots(layout: HostProfileLayout): void {
  * this engine cannot identify, stops startup unmigrated.
  */
 export function openHostProfile({ root }: { root: string }, deps: OpenHostProfileDeps = {}): OpenHostProfile {
+  if (process.platform === "win32" && !localWindowsPath(root)) throw new HostProfileError("A Windows host needs a local folder.");
   const layout = hostProfileLayout(canonicalHostPath(hostProfileLayout(root).root));
+  if (process.platform === "win32" && (realpathSync(root) !== root || !localWindowsPath(layout.root))) throw new HostProfileError("Use the physical Windows profile path.");
   const env = deps.env ?? process.env;
   assertHostProfileIsolated(layout, deps.isolation);
   const desktopRoots = Object.freeze(captureDesktopRoots(env, deps.desktop));

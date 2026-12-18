@@ -20,8 +20,10 @@ export function SeamLine({
   return <SeamLineDrag orientation={orientation} className={className} />;
 }
 
-/** The same faded line at rest, for an edge that always needs one (the icon
- * rail beside the docked sidebar). Not a resize handle. */
+/** A quieter faded line at rest, for an edge that always needs one (the icon
+ * rail beside the docked sidebar): --border1 at its brightest, so it
+ * separates without competing with the hover and drag line. Not a resize
+ * handle. */
 export function RestingSeamLine({ shown, className }: { shown: boolean; className?: string }) {
   return (
     <div
@@ -29,7 +31,7 @@ export function RestingSeamLine({ shown, className }: { shown: boolean; classNam
       data-seam-line="resting"
       data-shown={shown || undefined}
       className={cn(
-        "bg-border4 seam-fade-y pointer-events-none absolute w-px opacity-0 transition-opacity duration-slow ease-move motion-reduce:transition-none data-[shown]:opacity-100",
+        "bg-border1 seam-fade-y pointer-events-none absolute w-px opacity-0 transition-opacity duration-slow ease-move motion-reduce:transition-none data-[shown]:opacity-100",
         className,
       )}
     />

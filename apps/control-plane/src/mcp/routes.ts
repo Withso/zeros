@@ -24,7 +24,12 @@ const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted
  * answer says `bothRun: true` when both run applied, so the Mac also runs
  * its This computer server beside a Zeros server of the same name (D49).
  * `mcp-labels-v1`: `labels` names, by ID, each server delivered under a
- * generated name, "Linear · Acme", for the chat's Tools list (D21). */
+ * generated name, "Linear · Acme", for the chat's Tools list (D21).
+ * `mcp-owners-v1`: `mine` lists, by ID, the delivered servers the caller owns
+ * (Myself), so a Local workspace the Mac owns starts only those commands.
+ * `mcp-editable-v1`: `editable` lists, by ID, the delivered servers whose tool
+ * rules the caller may change (McpResolution.editable), so a chat's Ask card
+ * offers Always allow (`POST …/:id/mcp/always-allow`) only for those. */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 /** `tool-permissions-v1`, on resolve: the desktop asks before a tool set to
  * Ask runs, so it gets `tool_permissions` and Ask is left out of
@@ -70,7 +75,9 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     return c.json({ servers: toolPermissions ? servers : legacyRuntimeMcpServers(servers),
       ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}),
       ...(features.has("both-run-local-v1") && store.bothRun && features.has("both-run-v1") ? { bothRun: true } : {}),
-      ...(features.has("mcp-labels-v1") && resolution.labels.size ? { labels: Object.fromEntries(resolution.labels) } : {}) });
+      ...(features.has("mcp-labels-v1") && resolution.labels.size ? { labels: Object.fromEntries(resolution.labels) } : {}),
+      ...(features.has("mcp-owners-v1") ? { mine: [...resolution.mine] } : {}),
+      ...(features.has("mcp-editable-v1") ? { editable: [...resolution.editable] } : {}) });
   });
   app.post(`${base}/mcp/probe`, rateLimit("mcp-probe", 10, 60_000), async c =>
     c.json(await probeMcp(store, oauth, c.req.param("organization"), c.get("user").id, await c.req.json().catch(() => null), c.req.raw.signal)));
@@ -102,6 +109,9 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     c.json(await store.setUse(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/tool-rules`, async c =>
     c.json(await store.setMemberToolRules(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
+  // Always allow from a chat's Ask card: one tool to Allow, for whoever may change the server's rules.
+  app.post(`${base}/:id/mcp/always-allow`, async c =>
+    c.json(await store.allowTool(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/logo`, async c =>
     c.json(await store.setLogo(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/required`, async c =>

@@ -463,7 +463,7 @@ export function createApp(
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));
   app.route("/", createAccountRecoveryRoutes(pool));
-  app.route("/", createAccountSessionRoutes(pool, workosProvider));
+  app.route("/", createAccountSessionRoutes(pool, workosProvider, !!config.previewWorkOS));
   if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {

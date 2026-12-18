@@ -5,6 +5,9 @@ import type { RawSettingsDoc } from "./schema";
 type TeamContext = {
   teamId: string | null;
   doc: RawSettingsDoc | null;
+  /** The selected organization's cloud, when it has one: Local chats in
+   * workspaces this Mac owns get its Myself and organization MCP servers. */
+  mcpOrganizationId: string | null;
 };
 
 /** The owner a resolve is for: an organization id, or null for Personal. */
@@ -12,21 +15,32 @@ export type SettingsOwner = { organizationId?: string | null };
 
 type SettingsOwnerLookup = (workspacePath: string) => SettingsOwner | null;
 
-let context: TeamContext = { teamId: null, doc: null };
+let context: TeamContext = { teamId: null, doc: null, mcpOrganizationId: null };
 let ownerLookup: SettingsOwnerLookup | null = null;
 
 export function setTeamContext(next: {
   teamId?: string | null;
   doc?: RawSettingsDoc | null;
+  mcpOrganizationId?: string | null;
 }): void {
+  const teamId = next.teamId ?? null;
   context = {
-    teamId: next.teamId ?? null,
+    teamId,
     doc: next.doc ?? null,
+    // Only the selected organization's own cloud; never another owner's.
+    mcpOrganizationId: teamId !== null && next.mcpOrganizationId === teamId ? teamId : null,
   };
 }
 
 export function clearTeamContext(): void {
-  context = { teamId: null, doc: null };
+  context = { teamId: null, doc: null, mcpOrganizationId: null };
+}
+
+/** The organization whose Myself and organization MCP servers Local chats in a
+ * workspace this Mac owns get, or null (no selection, the device entry, or a
+ * selection without a cloud). */
+export function getLocalChatMcpOrganizationId(): string | null {
+  return context.mcpOrganizationId;
 }
 
 export function getTeamDoc(): RawSettingsDoc | null {

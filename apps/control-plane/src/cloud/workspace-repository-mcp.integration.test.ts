@@ -11,7 +11,7 @@ import { McpStore } from "../mcp/store.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudV2Store, type CloudV2Workspace } from "./store.js";
-import { authorizeWorkspaceMcpServer, keptForSignIn, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
+import { authorizeWorkspaceMcpServer, keptForSignIn, resolveWorkspaceMcpConfiguration, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const config = { name: "service", transport: "http" as const, url: "https://mcp.example.test/mcp", auth: "oauth" as const };
@@ -165,6 +165,20 @@ d("MCP sign-in for a workspace of several repositories", () => {
     await expect(authorize(target, id)).rejects.toMatchObject({ code: "mcp_auth_required" });
     await mcp.store.setAccountRepository(org, owner, id, { repository: "fixture/web", accountId: second });
     expect((await authorize(target, id)).headers.Authorization).toBe("Bearer fixture-access");
+  });
+
+  it("names, in an older workspace's configuration, the account each server signs in with through its delivering repository (mcp-tool-account-v1)", async () => {
+    const api = await signedIn("fixture/api", "api-service"), web = await signedIn("fixture/web", "web-service"), target = await workspace("two");
+    const second = randomUUID();
+    await pool.query("UPDATE organization_mcp_accounts SET identity='ada@acme.example' WHERE extension_id=$1 AND owner_user_id=$2 AND is_default", [api, owner]);
+    await pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label,identity) VALUES($1,$2,$3,$4,false,'Work',$5)",
+      [second, web, org, owner, `ada\u0007 ${"x".repeat(200)}`]);
+    await mcp.store.setAccountRepository(org, owner, web, { repository: "fixture/web", accountId: second });
+    const configured = await withSystemTx(pool, tx => resolveWorkspaceMcpConfiguration(mcp.store, tx, target, owner, { repositoryId: "42" }));
+    const accounts = Object.fromEntries(configured.servers.map(server => [server.id, server.account]));
+    // The provider's address first, else the label, without control characters and at most 128 long.
+    expect(accounts[api]).toBe("ada@acme.example");
+    expect(accounts[web]).toBe(`ada ${"x".repeat(124)}`);
   });
 
   describe("both run (D2, D57)", () => {

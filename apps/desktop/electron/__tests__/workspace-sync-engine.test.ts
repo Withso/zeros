@@ -473,3 +473,69 @@ describe("sync engine", () => {
     expect(await readFile(join(s.root, "big.bin"), "utf8")).toHaveLength(5 * 1024 * 1024);
   });
 });
+
+describe("connected device access during a pull", () => {
+  it("keeps the earlier inventory when a full snapshot arrives after access ended", async () => {
+    const { root } = await sandbox();
+    const first = cloud({ "doc.txt": "confirmed" });
+    const engine = await SyncEngine.open(root, identity);
+    await engine.pull(first.source);
+    let current = true;
+    const next = await SyncEngine.open(root, identity, { isCurrent: () => current });
+    await expect(next.pull({
+      ...first.source, snapshot: async () => {
+        current = false;
+        return { epoch: EPOCH, seq: 42, full: [] };
+      },
+    })).rejects.toThrow();
+    expect(await readFile(join(root, "doc.txt"), "utf8")).toBe("confirmed");
+    expect((await SyncEngine.open(root, identity)).position.seq).toBe(0);
+  });
+
+  it("withdraws an in-flight chunk before replacing a local edit", async () => {
+    const { root } = await sandbox();
+    const signal = new AbortController();
+    const engine = await SyncEngine.open(root, identity, { signal: signal.signal });
+    const data = cloud({ "doc.txt": "initial" });
+    await engine.pull(data.source);
+    await writeFile(join(root, "doc.txt"), "edit from this device");
+    data.set({ "doc.txt": "new cloud version" });
+    await expect(engine.pull({ ...data.source, read: async request => {
+      const result = await data.source.read(request);
+      signal.abort();
+      return result;
+    } })).rejects.toThrow();
+    expect(await readFile(join(root, "doc.txt"), "utf8")).toBe("edit from this device");
+    expect(await readdir(join(root, ".zeros-sync", "overwritten"))).toEqual([]);
+  });
+
+  it("drops a batch when the current account changes before delivery", async () => {
+    const { root } = await sandbox();
+    let current = true;
+    const engine = await SyncEngine.open(root, identity, { isCurrent: () => current });
+    const data = cloud({ "next.txt": "not for the new account" });
+    await expect(engine.pull({ ...data.source, batching: () => true, readBatch: async () => {
+      current = false;
+      const bytes = Buffer.from("not for the new account");
+      return { entries: [{ path: "next.txt", bytes: bytes.length, base64: bytes.toString("base64") }] };
+    } })).rejects.toThrow();
+    expect(await readdir(root)).toEqual([".zeros-sync"]);
+  });
+});
+
+it("keeps the last saved cursor when a pull cannot publish its new state", async () => {
+  const { root } = await sandbox();
+  const engine = await open(root);
+  const data = cloud();
+  await engine.pull(data.source);
+  const file = join(root, ".zeros-sync", "state.json");
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  data.replies.push({ epoch: EPOCH, seq: 4, full: [] });
+  await expect(engine.pull(data.source)).rejects.toThrow();
+  await rmdir(file);
+  await rename(file + ".saved", file);
+  const snapshot = vi.fn(data.source.snapshot);
+  await engine.pull({ ...data.source, snapshot });
+  expect(snapshot.mock.calls[0]?.[0]).toEqual({ epoch: EPOCH, seq: 0 });
+});

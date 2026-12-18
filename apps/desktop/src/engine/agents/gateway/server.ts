@@ -58,6 +58,7 @@ import { re2CompatibleTools } from "./re2-schema";
 import { reportedServerIcons, type McpServerIcon } from "./server-icons";
 import { gatewayToolMode, isReadOnlyTool, type McpToolMode } from "./tool-permissions";
 import { McpGatewayCallers, type McpGatewayCaller } from "./callers";
+import { isLostMcpSession } from "./lost-session";
 
 type BackendTransport = StreamableHTTPClientTransport | SSEClientTransport;
 
@@ -216,6 +217,8 @@ export class McpGateway {
   /** Backend MCP clients, keyed by backend name (the routing target). */
   private readonly backendClients = new Map<string, Client>();
   private readonly connectingClients = new Set<Client>();
+  /** One reconnect per lost backend session (reopenBackend). */
+  private readonly reopening = new Map<Client, Promise<Client | null>>();
   private backendCatalogs = new Map<string, BackendCatalog>();
   private connectionAbort: AbortController | null = null;
   /** Per-backend call serialization (single-flight). The SDK refreshes tokens
@@ -609,6 +612,70 @@ export class McpGateway {
     }
   }
 
+  /** A new session to one backend whose server lost the gateway's session,
+   * replacing `stale` in place: other backends, routes and this generation's
+   * Always allow answers stay. Calls that find the same stale client share
+   * one attempt. Null when the server still can't be reached. */
+  private reopenBackend(name: string, stale: Client): Promise<Client | null> {
+    const current = this.backendClients.get(name);
+    if (current && current !== stale) return Promise.resolve(current);
+    const inFlight = this.reopening.get(stale);
+    if (inFlight) return inFlight;
+    const attempt = this.openBackendAgain(name, stale).finally(() => this.reopening.delete(stale));
+    this.reopening.set(stale, attempt);
+    return attempt;
+  }
+
+  private async openBackendAgain(name: string, stale: Client): Promise<Client | null> {
+    const catalog = this.backendCatalogs.get(name);
+    if (!catalog || catalog.client !== stale || !this.catalogCurrent(catalog)) return null;
+    const b = catalog.backend;
+    const client = new CatalogClient({ name: GATEWAY_NAME, version: GATEWAY_VERSION });
+    const next: BackendCatalog = { ...catalog, client, dirty: false, refreshing: false };
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      next.dirty = true;
+      void this.refreshBackendCatalog(next);
+    });
+    const transport = b.authorization || b.auth === "header"
+      ? this.backendTransport(b, {}, catalog.signal)
+      : this.backendTransport(b, { authProvider: this.providerFor(b) }, catalog.signal);
+    this.connectingClients.add(client);
+    try {
+      const { tools } = await this.runOnBackend(name, async () => {
+        catalog.signal.throwIfAborted();
+        await this.connectBackend(client, transport);
+        return client.getServerCapabilities()?.tools ? client.listTools(undefined, { signal: catalog.signal, timeout: 12_000 }) : { tools: [] };
+      });
+      // A reload or sign-in replaced the backend meanwhile: that one wins.
+      if (this.backendCatalogs.get(name) !== catalog || this.backendClients.get(name) !== stale || !this.catalogCurrent(catalog)) {
+        this.connectingClients.delete(client);
+        await client.close().catch(() => {});
+        return this.backendClients.get(name) ?? null;
+      }
+      this.connectingClients.delete(client);
+      next.tools = tools;
+      next.available = true;
+      this.backendCatalogs.set(name, next);
+      this.backendClients.set(name, client);
+      this.statuses = this.statuses.map((status) => status.name === name ? {
+        name: status.name, url: status.url, state: "connected",
+        toolCount: tools.filter((tool) => this.toolMode(b, tool) !== "off").length,
+        tools: tools.map((tool) => tool.name),
+        ...readOnlyToolNames(tools),
+        ...(status.icons ? { icons: status.icons } : {}),
+      } : status);
+      this.publishCatalog();
+      void stale.close().catch(() => {});
+      console.warn(`[mcp-gateway] backend "${name}" lost its session; reconnected`);
+      return client;
+    } catch (error) {
+      this.connectingClients.delete(client);
+      await client.close().catch(() => {});
+      console.warn(`[mcp-gateway] backend "${name}" lost its session and could not reconnect: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
   private catalogCurrent(catalog: BackendCatalog): boolean {
     return !catalog.signal.aborted && catalog.revision === this.connectionRevision &&
       this.backendCatalogs.get(catalog.backend.name) === catalog &&
@@ -888,7 +955,8 @@ export class McpGateway {
     const tool = catalog?.tools.find((row) => row.name === route.tool) ?? { name: route.tool };
     if (this.toolMode(backend, tool) !== "ask") return null;
     if (!caller) return toolText(`${backend.name} needs your approval for ${route.tool}, and this call didn't come from a Zeros chat. It did not run.`);
-    const canAlwaysAllow = Boolean(this.saveAlwaysAllow && backend.storeId);
+    // This computer servers save in zeros.db; Zeros servers in the control plane, only where the person may change them.
+    const canAlwaysAllow = Boolean(backend.alwaysAllow || (this.saveAlwaysAllow && backend.storeId));
     const title = toolTitle(tool);
     let decision: Awaited<ReturnType<McpGatewayCallers["approve"]>>;
     try {
@@ -910,8 +978,13 @@ export class McpGateway {
       const allowed = this.alwaysAllowed.get(backend.name) ?? new Set<string>();
       allowed.add(route.tool);
       this.alwaysAllowed.set(backend.name, allowed);
-      void this.saveAlwaysAllow!(backend, route.tool).catch((error: unknown) =>
-        console.warn(`[mcp-gateway] could not save Always allow for "${backend.name}": ${error instanceof Error ? error.message : String(error)}`));
+      // The chat keeps the tool allowed while it saves. The person allowed this call, so it runs even if saving
+      // fails; then nothing was saved, and the next call asks again.
+      const readOnly = isReadOnlyTool(tool);
+      void Promise.resolve().then(() => backend.alwaysAllow ? backend.alwaysAllow(route.tool, readOnly) : this.saveAlwaysAllow!(backend, route.tool)).catch((error: unknown) => {
+        if (this.alwaysAllowed.get(backend.name) === allowed) allowed.delete(route.tool);
+        console.warn(`[mcp-gateway] could not save Always allow for "${backend.name}": ${error instanceof Error ? error.message : String(error)}`);
+      });
       return null;
     }
     if (decision === "allow_always") return null;
@@ -936,12 +1009,24 @@ export class McpGateway {
       // The backend set can change while a person answers; route again.
       const r = this.route.get(req.params.name);
       if (!r || r.server !== asked.server || r.tool !== asked.tool) throw new Error(this.unroutedToolMessage(req.params.name));
-      const client = this.backendClients.get(r.server);
+      let client = this.backendClients.get(r.server);
       if (!client) throw new Error(`backend "${r.server}" is not connected`);
       try {
-        return (await this.runOnBackend(r.server, () =>
-          client.callTool({ name: r.tool, arguments: args }),
-        )) as never;
+        try {
+          return (await this.runOnBackend(r.server, () =>
+            client!.callTool({ name: r.tool, arguments: args }),
+          )) as never;
+        } catch (error) {
+          // The server restarted since this chat connected (task 9, 1.8):
+          // open a new session to it, then send the call once more.
+          if (!isLostMcpSession(error)) throw error;
+          const reopened = await this.reopenBackend(r.server, client);
+          if (!reopened) throw error;
+          client = reopened;
+          return (await this.runOnBackend(r.server, () =>
+            reopened.callTool({ name: r.tool, arguments: args }),
+          )) as never;
+        }
       } catch (error) {
         // A live token can be revoked after initial discovery. Retired clients
         // must not overwrite a newer authorized connection's status.

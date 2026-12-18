@@ -10,6 +10,7 @@
 // A name configured in any of the repositories wins over a name both run
 // generated in another: the generated one moves on to its next free name.
 import { withSystemTx, type Tx } from "../db.js";
+import { withMcpAccountNames } from "../mcp/accounts.js";
 import { mcpNameNamespace, mcpOrganizationAlias } from "../mcp/model.js";
 import type { McpAuthorization, McpOAuth } from "../mcp/oauth.js";
 import { mcpConfiguredName, mcpGeneratedSuffix, mcpNotFound, uuid, withMcpGeneratedName, type CloudMcpRepositoryTarget, type McpStore } from "../mcp/store.js";
@@ -86,7 +87,9 @@ export async function resolveWorkspaceMcpConfiguration(store: Pick<McpStore, "re
   for (const other of await otherRepositories(tx, workspace))
     perRepository.push({ repository: other.repository,
       ...await store.resolution(workspace.organizationId, userId, other.repository, { repositoryId: other.repositoryId }, tx, CLOUD_DELIVERY) });
-  const servers = perRepository.length === 1 ? perRepository[0]!.servers.slice() : mergeRepositoryMcpServers(perRepository, log);
+  const entries = perRepository.length === 1 ? perRepository[0]!.servers.map(server => ({ server, source: perRepository[0]! })) : merged(perRepository, log ?? (() => {}));
+  // mcp-tool-account-v1: each server names the creator's account its delivering repository signs in with.
+  const servers = await withMcpAccountNames(tx, userId, entries.map(entry => entry.server), accountsOf(entries)) ?? entries.map(entry => entry.server);
   const delivered = new Set(servers.map(server => server.id));
   const leftOut = [...new Set(perRepository.flatMap(source => source.omitted.map(entry => entry.id)))].filter(id => !delivered.has(id));
   const running = new Set(servers.map(server => server.name.toLowerCase()));
@@ -107,12 +110,17 @@ export async function resolveWorkspaceMcpTurn(store: Pick<McpStore, "resolution"
     perRepository.push({ repository: other.repository,
       ...await store.resolution(workspace.organizationId, userId, other.repository, { repositoryId: other.repositoryId }, tx, CLOUD_DELIVERY) });
   const entries = perRepository.length === 1 ? perRepository[0]!.servers.map(server => ({ server, source: perRepository[0]! })) : merged(perRepository, log ?? (() => {}));
+  return { servers: entries.map(entry => entry.server), accounts: accountsOf(entries) };
+}
+
+/** The account each delivered server signs in with, by server ID: its delivering repository's; absent for none. */
+function accountsOf(entries: readonly { server: RuntimeMcpServer; source: { accounts: ReadonlyMap<string, string> } }[]): Record<string, string> {
   const accounts: Record<string, string> = {};
   for (const { server, source } of entries) {
     const account = source.accounts.get(server.id);
     if (account) accounts[server.id] = account;
   }
-  return { servers: entries.map(entry => entry.server), accounts };
+  return accounts;
 }
 
 /** The repository whose server `id` resolveWorkspaceMcpServers delivers, or none when it does not deliver it.

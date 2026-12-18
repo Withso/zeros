@@ -3,15 +3,16 @@ import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { HostAgentEvent } from "./adapter";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
-import { HostTextTurns, type GenerateText } from "./text-turns";
+import { HOST_TEXT_PROVIDERS, HostTextTurns, type GenerateText, type HostTextProvider } from "./text-turns";
 
 const scopeSchema = RemotePrincipalSchema.extend({ repositoryId: z.string().min(1).max(256) });
 type Scope = z.infer<typeof scopeSchema>;
-type Provider = "claude" | "codex" | "cursor";
+const hostProvider = z.enum(HOST_TEXT_PROVIDERS);
+const cloudProvider = hostProvider.extract(["claude", "codex", "cursor"]);
 type Login =
-  | { source: "host"; scope: Scope; provider: Provider | "opencode"; generate: GenerateText }
+  | { source: "host"; scope: Scope; provider: HostTextProvider; generate: GenerateText; agentCommands?: boolean }
   | {
-      source: "cloud"; scope: Scope; provider: Provider; model: string; signer: RemoteDeviceSigner;
+      source: "cloud"; scope: Scope; provider: z.infer<typeof cloudProvider>; model: string; signer: RemoteDeviceSigner;
       grantId: string; expiresAt: number;
       execute(request: unknown, signal: AbortSignal): Promise<unknown>;
     };
@@ -22,10 +23,13 @@ export function devAgentLogin(login: Login, emit: (event: HostAgentEvent) => voi
   const scope = scopeSchema.parse(login.scope);
   const matches = (actual?: Scope) => !!actual && scopeSchema.keyof().options.every(k => scope[k] === actual[k]);
   if (login.source === "host") {
-    const { generate } = login;
-    return new HostTextTurns(login.provider, ({ prompt, signal }) => generate({ prompt, signal }), emit, matches);
+    const { generate, agentCommands } = login;
+    return new HostTextTurns(hostProvider.parse(login.provider), ({ prompt, signal, runCommand }) =>
+      generate({ prompt, signal, ...(agentCommands === true && runCommand ? { runCommand } : {}) }), emit, matches);
   }
-  const { grantId, expiresAt, provider, model, signer, execute } = login;
+  if (login.source !== "cloud") throw new Error("Unknown remote login source");
+  const { grantId, expiresAt, model, signer, execute } = login;
+  const provider = cloudProvider.parse(login.provider);
   return new HostTextTurns(provider, async function* ({ prompt, signal, turnId }) {
     signal.throwIfAborted();
     const bytes = JSON.stringify(["zeros.remote.agent-text.v1", grantId, scope.hostId, scope.profileId,
