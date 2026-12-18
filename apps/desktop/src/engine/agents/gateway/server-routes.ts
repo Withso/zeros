@@ -38,6 +38,7 @@ import {
   McpError,
   ResultSchema,
   ToolSchema,
+  type ClientCapabilities,
   type Notification,
   type Request as McpRequest,
   type Result,
@@ -48,6 +49,7 @@ import { re2CompatibleTools } from "./re2-schema";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
 import { childProcessLauncher, McpProcessTransport, type McpProcessLauncher, type McpProcessSpec } from "./process-transport";
 import { mcpSecretForms } from "./secret-forms";
+import { isLostMcpSession } from "./lost-session";
 
 /** The session env variable that carries an execution's route capability. */
 export const MCP_ROUTE_CAPABILITY_ENV = "ZEROS_MCP_ROUTE_CAPABILITY";
@@ -95,6 +97,10 @@ interface Route { id: string; owner: Owner; spec: McpRouteSpec; controller: Abor
 interface Session {
   route: Route;
   client: Client<McpRequest, Notification, Result>;
+  /** What the agent said it can do, for a new upstream session (reopen). */
+  capabilities: ClientCapabilities;
+  /** A new upstream session in flight after the server lost the last one. */
+  reopening?: Promise<Client<McpRequest, Notification, Result> | null>;
   server?: Server<McpRequest, Notification, Result>;
   transport?: StreamableHTTPServerTransport;
   /** A command server's process, owned by this connection. */
@@ -244,6 +250,7 @@ export class McpServerRoutes implements McpServerRouter {
       controller: new AbortController(),
       // The upstream sees the agent's own capabilities (elicitation, roots, sampling).
       client: new Client({ name: "zeros-gateway", version: "1.0.0" }, { capabilities: initialize.data.params.capabilities }),
+      capabilities: initialize.data.params.capabilities,
     };
     this.pending.add(session);
     route.sessions.add(session);
@@ -317,6 +324,13 @@ export class McpServerRoutes implements McpServerRouter {
    * instructions and forwards every request and notification both ways. */
   private mirror(session: Session, dialect: McpSchemaDialect | undefined): Server<McpRequest, Notification, Result> {
     const { route, client } = session;
+    const forward = (request: McpRequest, extra: { signal: AbortSignal; sendNotification: (notification: never) => Promise<void> }, upstream: Client<McpRequest, Notification, Result>, timeout: number, token: string | number | undefined) =>
+      upstream.request(request, ResultSchema, {
+        signal: extra.signal, timeout, maxTotalTimeout: timeout,
+        ...(token !== undefined ? {
+          onprogress: (progress) => { void extra.sendNotification({ method: "notifications/progress", params: { ...progress, progressToken: token } } as never).catch(() => {}); },
+        } : {}),
+      });
     const disabled = new Set(route.spec.disabledTools ?? []);
     // The upstream's own serverInfo (title, icons) reaches the agent unchanged.
     const server = new Server<McpRequest, Notification, Result>(client.getServerVersion() ?? { name: route.spec.name, version: "1.0.0" }, {
@@ -332,12 +346,17 @@ export class McpServerRoutes implements McpServerRouter {
       // forward each update back under the token the agent chose.
       const token = (request.params?._meta as { progressToken?: string | number } | undefined)?.progressToken;
       try {
-        const result = await client.request(request, ResultSchema, {
-          signal: extra.signal, timeout, maxTotalTimeout: timeout,
-          ...(token !== undefined ? {
-            onprogress: (progress) => { void extra.sendNotification({ method: "notifications/progress", params: { ...progress, progressToken: token } } as never).catch(() => {}); },
-          } : {}),
-        });
+        let result: Result;
+        try {
+          result = await forward(request, extra as never, session.client, timeout, token);
+        } catch (error) {
+          // The server restarted since this chat connected (task 9, 1.8): a
+          // new upstream session, then the request once more.
+          if (!isLostMcpSession(error) || route.spec.upstream.transport === "stdio") throw error;
+          const reopened = await this.reopen(session);
+          if (!reopened) throw error;
+          result = await forward(request, extra as never, reopened, timeout, token);
+        }
         if (request.method !== "tools/list") return this.redact(route, result);
         const list = this.usableTools(result);
         const tools = list.tools.filter((tool) => !disabled.has(tool.name));
@@ -347,12 +366,48 @@ export class McpServerRoutes implements McpServerRouter {
         throw failed();
       }
     };
-    // What the server asks the agent (elicitation, sampling) is redacted like its results.
+    server.fallbackNotificationHandler = async (notification) => { await session.client.notification(notification).catch(() => {}); };
+    this.relayUpstream(session, client, server);
+    return server;
+  }
+
+  /** What the server sends the agent (elicitation, sampling, notifications)
+   * is redacted like its results. */
+  private relayUpstream(session: Session, client: Client<McpRequest, Notification, Result>, server: Server<McpRequest, Notification, Result>): void {
+    const { route } = session;
     client.fallbackRequestHandler = async (request, extra) =>
       server.request(this.redact(route, request), ResultSchema, { signal: extra.signal, timeout: REQUEST_TIMEOUT_MS });
-    server.fallbackNotificationHandler = async (notification) => { await client.notification(notification).catch(() => {}); };
     client.fallbackNotificationHandler = async (notification) => { await server.notification(this.redact(route, notification)).catch(() => {}); };
-    return server;
+  }
+
+  /** A new upstream session for an HTTP or SSE server that lost the last one,
+   * shared by the requests that found it lost. Null when it still can't be
+   * reached; the agent's own session stays either way. */
+  private reopen(session: Session): Promise<Client<McpRequest, Notification, Result> | null> {
+    const stale = session.client;
+    if (session.reopening) return session.reopening;
+    const attempt = (async () => {
+      const client = new Client<McpRequest, Notification, Result>({ name: "zeros-gateway", version: "1.0.0" }, { capabilities: session.capabilities });
+      const deadline = this.options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+      const signal = AbortSignal.any([session.route.controller.signal, session.controller.signal, AbortSignal.timeout(deadline)]);
+      try {
+        await client.connect(this.upstream(session), { signal, timeout: deadline });
+        signal.throwIfAborted();
+      } catch {
+        await client.close().catch(() => {});
+        return null;
+      }
+      if (session.closed || session.client !== stale || !session.server) { await client.close().catch(() => {}); return null; }
+      this.relayUpstream(session, client, session.server);
+      client.onclose = () => { if (session.client === client) void this.closeSession(session); };
+      session.client = client;
+      stale.onclose = undefined;
+      void stale.close().catch(() => {});
+      console.warn(`[mcp-gateway] route for "${session.route.spec.name}" lost its upstream session; reconnected`);
+      return client;
+    })().finally(() => { session.reopening = undefined; });
+    session.reopening = attempt;
+    return attempt;
   }
 
   /** One malformed tool leaves out that tool, not the server's whole list. */

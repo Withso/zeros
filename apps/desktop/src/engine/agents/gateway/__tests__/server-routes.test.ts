@@ -37,7 +37,7 @@ interface Upstream {
 }
 
 /** A real Streamable HTTP MCP server with tools, resources and prompts. */
-async function upstream(opts: { secretEcho?: string; hangList?: boolean; tools?: { name: string; inputSchema?: Record<string, unknown> }[] } = {}): Promise<Upstream> {
+async function upstream(opts: { secretEcho?: string; hangList?: boolean; tools?: { name: string; inputSchema?: Record<string, unknown> }[]; port?: number } = {}): Promise<Upstream> {
   // Tool "fail" errors with the echo, tool "ask" asks the agent with it.
   const headers: Record<string, string | undefined>[] = [];
   const closedSessions: string[] = [];
@@ -79,7 +79,7 @@ async function upstream(opts: { secretEcho?: string; hangList?: boolean; tools?:
       await transport.handleRequest(req, res);
     })();
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, "127.0.0.1", () => resolve()));
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`,
     headers,
@@ -140,6 +140,29 @@ describe("McpServerRoutes: one transparent gateway route per server", () => {
     cleanups.push(() => client.close());
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["search", "delete_all"]);
     expect(await client.callTool({ name: "search", arguments: {} })).toMatchObject({ content: [{ type: "text", text: "called search" }] });
+  });
+
+  it("opens a new upstream session when the server restarted, in the same agent session", async () => {
+    let backend = await upstream();
+    const port = Number(new URL(backend.url).port);
+    cleanups.push(() => backend.close());
+    const env: Record<string, string> = {};
+    const [registration] = await routes().admit("exec-1", [{ name: "fixture", upstream: { transport: "http", url: backend.url } }], env);
+    const client = await agent(registration!, env);
+    cleanups.push(() => client.close());
+    expect(await client.callTool({ name: "search", arguments: {} })).toMatchObject({ content: [{ text: "called search" }] });
+
+    // Restarted on the same port: it forgot every session.
+    await backend.close();
+    backend = await upstream({ port });
+    expect(await client.callTool({ name: "search", arguments: {} })).toMatchObject({ content: [{ text: "called search" }] });
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["search", "delete_all"]);
+
+    // While it is down the call fails; once it's back the next one works.
+    await backend.close();
+    await expect(client.callTool({ name: "search", arguments: {} })).rejects.toThrow(/could not reach this MCP server/);
+    backend = await upstream({ port });
+    expect(await client.callTool({ name: "search", arguments: {} })).toMatchObject({ content: [{ text: "called search" }] });
   });
 
   it("forwards resources and prompts, not only tools", async () => {
