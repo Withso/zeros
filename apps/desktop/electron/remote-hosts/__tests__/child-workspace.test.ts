@@ -144,6 +144,10 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   const stage = async () => resumed.operate("git.stage", dest, { paths });
   expect(await stage()).toMatchObject({ ok: true });
   const staged = await status();
+  expect(await resumed.read("git.changeCounts", dest)).toMatchObject({
+    result: { all: 1, uncommitted: 1, staged: 1, unstaged: 0 },
+  });
+  expect(await resumed.read("git.changeLineCounts", dest)).toMatchObject({ result: { additions: 1, deletions: 1 } });
   expect(staged.files).toEqual([{ path: save.path, index: "M", worktree: " " }]);
   expect(await resumed.operate("git.unstage", dest, { paths })).toMatchObject({ ok: true });
   expect((await status()).files).toEqual(changed.files);

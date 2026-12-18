@@ -70,6 +70,7 @@ export async function stageArguments(root: string, paths: string[], stage: boole
 
 export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
+  floor: () => Promise<string>,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
   const refs = async (namespace: "heads" | "remotes" | "tags") => {
@@ -79,6 +80,38 @@ export async function readCheckout(
     return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
   };
   switch (request.operation) {
+    case "git.changeCounts":
+    case "git.changeLineCounts": {
+      const before = await gitIndexFingerprint(root);
+      const base = await floor();
+      const diff = (...args: string[]) => read("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "-z", ...args, "--");
+      if (request.operation === "git.changeLineCounts") {
+        let additions = 0, deletions = 0;
+        const rows = (await diff("--numstat", "--find-renames", base)).split("\0");
+        for (let i = 0; i < rows.length - 1; i++) {
+          const row = rows[i]!;
+          const fields = /^(\d+|-)\t(\d+|-)\t/.exec(row);
+          if (!fields) throw new Error("Unavailable comparison");
+          // With -z a renamed file has two separate NUL-terminated paths.
+          if (fields[0] === row) {
+            if (!rows[i + 1] || !rows[i + 2]) throw new Error("Unavailable comparison");
+            i += 2;
+          }
+          if (fields[1] !== "-") additions += Number(fields[1]);
+          if (fields[2] !== "-") deletions += Number(fields[2]);
+        }
+        if (before !== await gitIndexFingerprint(root)) throw new Error("Changed index");
+        return { additions, deletions };
+      }
+      // Each comparison has its own path set. A file added to the index
+      // then deleted on disk belongs only to the staged and unstaged sets.
+      const count = async (...args: string[]) => (await diff("--name-only", "--find-renames", ...args)).split("\0").filter(Boolean).length;
+      const [all, uncommitted, staged, unstaged] = await Promise.all([
+        count(base), count("HEAD"), count("--cached", "HEAD"), count(),
+      ]);
+      if (before !== await gitIndexFingerprint(root)) throw new Error("Changed index");
+      return { all, uncommitted, staged, unstaged };
+    }
     case "git.show":
     case "git.blame": {
       // Never accept a raw object lookup, a symbolic path, or another

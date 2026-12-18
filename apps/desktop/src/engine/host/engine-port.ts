@@ -5,6 +5,7 @@ import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSyn
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "./checkout-contract";
 import { readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
+import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { runGit, runGitRead } from "../git/git-exec";
@@ -334,7 +335,11 @@ export class RealHostEnginePort implements HostEnginePort {
     const index = worktreeIndexIdentity(proof);
     const current = () => !!index && this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index;
     if (!current()) return null;
-    const result = await readCheckout(proof.path, request, current, (fd, full) => this.openedAt(fd, full));
+    const result = await readCheckout(proof.path, request, current, (fd, full) => this.openedAt(fd, full), async () => {
+      const ws = getWorkspaceById(nativeWorkspaceId);
+      if (!ws || !current()) throw new HostEnginePortError("Checkout changed.");
+      return allChangesFloor(ws);
+    });
     return this.stillOwned(proof) && current() ? result : null;
   }
 

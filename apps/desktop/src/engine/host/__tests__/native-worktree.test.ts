@@ -59,6 +59,14 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
     } finally { await port.stopTurns(); }
     expect(await port.workspaceCreation(reservation)).toBe("complete");
   }
+  const checkout = getWorkspaceById(nativeWorkspaceId)!.path;
+  const transient = join(checkout, "transient");
+  writeFileSync(transient, "staged only");
+  git("-C", checkout, "add", "transient");
+  unlinkSync(transient);
+  expect(await port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "git.changeCounts", params: {} }))
+    .toEqual({ all: 0, uncommitted: 0, staged: 1, unstaged: 1 });
+  git("-C", checkout, "restore", "--staged", "transient");
   const chatId = randomUUID();
   await port.upsertChatIfOwnedOrAbsent(nativeWorkspaceId, { chatId });
   const authorize = () => true;
@@ -73,9 +81,10 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
   const filename = join(getWorkspaceById(nativeWorkspaceId)!.path, "README.md");
   const read = () => port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "checkout.read", params: { path: "README.md" } });
   const file = await read();
-  if (!file || !("digest" in file)) throw new Error("missing file");
+  if (!file || !("digest" in file) || typeof file.digest !== "string" || typeof file.text !== "string") throw new Error("missing file");
+  const expectedDigest = file.digest;
   const write = (allowed: () => boolean) => port.changeCheckout(nativeWorkspaceId, repositoryId, {
-    operation: "checkout.write", params: { path: "README.md", text: "new", expectedDigest: file.digest },
+    operation: "checkout.write", params: { path: "README.md", text: "new", expectedDigest },
   }, allowed);
   let checks = 0;
   expect(await write(() => ++checks === 1)).toBeNull();
@@ -100,6 +109,13 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
     .toEqual({ paths });
   expect(await status()).toMatchObject({ files: [{ path: paths[0], index: " ", worktree: "D" }] });
   writeFileSync(filename, file.text);
+  git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "unrelated");
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  for (const operation of ["git.show", "git.blame"] as const) {
+    await expect(port.readCheckout(nativeWorkspaceId, repositoryId, {
+      operation, params: { path: "README.md", sha },
+    })).rejects.toThrow();
+  }
   const outside = join(folder, "outside");
   writeFileSync(outside, file.text);
   for (const link of (process.platform === "win32" ? [linkSync] : [linkSync, symlinkSync])) {

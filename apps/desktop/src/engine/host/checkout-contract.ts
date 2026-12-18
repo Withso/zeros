@@ -29,9 +29,12 @@ const newRef = z.string().min(1).max(160).regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/)
     part && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock")));
 const createRef = z.strictObject({ name: newRef, expectedHead: oid });
 const createdRef = z.strictObject({ name: newRef, sha: oid });
+const count = z.int().nonnegative();
 const positive = z.int().min(1).max(1000000);
 
 export const checkoutReads = {
+  "git.changeCounts": empty,
+  "git.changeLineCounts": empty,
   "git.show": revisionFile,
   "git.blame": revisionFile.extend({ start: positive.optional(), limit: z.int().min(1).max(MAX_ENTRIES).optional() }),
   "git.remoteBranches": empty,
@@ -58,6 +61,8 @@ export const checkoutWrites = {
 };
 
 export const checkoutReadResults = {
+  "git.changeCounts": z.strictObject({ all: count, uncommitted: count, staged: count, unstaged: count }),
+  "git.changeLineCounts": z.strictObject({ additions: count, deletions: count }),
   "git.show": revisionFile.extend({ text: utf8, digest }),
   "git.blame": revisionFile.extend({
     lines: z.array(z.strictObject({ sha: oid, line: positive })).max(MAX_ENTRIES), truncated: z.boolean(),
