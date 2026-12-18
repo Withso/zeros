@@ -553,6 +553,8 @@ async function editHeading() {
   act(() => changeField(control("Text content"), "Updated"));
   act(() => changeField(control("Text color"), "currentcolor"));
   expect(vm.layers).toHaveBeenCalledTimes(1);
+  expect(control("Choose Design directory")?.closest("[inert]")).toBeTruthy();
+  expect(control("Frame")?.closest("[inert]")).toBeTruthy();
 }
 
 it("loads one active frame and saves a checked text and style change in one direct edit", async () => {
@@ -577,6 +579,8 @@ it("holds a conflicted edit for recovery and never retries it after an agent upd
   await agentFinished();
   expect((control("Text content") as HTMLTextAreaElement).value).toBe("Updated");
   expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect((control("Text content") as HTMLTextAreaElement).readOnly).toBe(true);
+  expect((control("Text content") as HTMLTextAreaElement).disabled).toBe(false);
   expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/changed/i);
   expect(container.textContent).not.toContain("private");
   expect(vm.layers).toHaveBeenCalledTimes(2);

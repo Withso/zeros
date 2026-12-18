@@ -95,6 +95,9 @@ export function DesignPictureCanvas({
   }, [editor.editing]);
   const togglePanel = useCallback(() => setPanel(value => !value), []);
   const label = count > 1 ? count + " selected" : selected ? scene.byFile.get(selected)?.title : "Find frame";
+  const navigationControl = (control: React.ReactNode) => (
+    <div className="contents" {...(editor.blocked ? { inert: "", "aria-disabled": true } : {})}>{control}</div>
+  );
   return (
     <DesignCanvasSurface
       surfaceRef={surface}
@@ -104,10 +107,11 @@ export function DesignPictureCanvas({
       panelVisible={panel}
       onTogglePanel={togglePanel}
       navigation={{
-        directory: { menu: editor.blocked ? <span className="truncate text-xs">{name}</span> : navigation },
-        page: editor.blocked ? <span className="truncate text-xs">{page.title}</span> : pageMenu,
-        afterPage: editor.blocked ? <span className="truncate text-xs">{label}</span>
-          : <DesignFramePicker items={page.frames} value={selected ?? ""} label={label} onChange={revealFrame} />,
+        directory: { menu: navigationControl(navigation) },
+        page: navigationControl(pageMenu),
+        afterPage: navigationControl(
+          <DesignFramePicker items={page.frames} value={selected ?? ""} label={label} onChange={revealFrame} />,
+        ),
         zoomActionsRef: actions,
         cameraZoom: status.zoom,
         actions: (

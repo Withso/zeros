@@ -40,7 +40,7 @@ function LayerFields({ layer, patch, disabled, update }: {
     <>
       {layer.text !== undefined && (
         <InspectorGroup label="Text">
-          <Textarea aria-label="Text content" disabled={disabled} rows={3} maxLength={16_384}
+          <Textarea aria-label="Text content" readOnly={disabled} rows={3} maxLength={16_384}
             value={patch.text ?? layer.text} onChange={event => {
               const text = event.target.value;
               update(text === layer.text ? { styles: patch.styles } : { ...patch, text });
@@ -59,7 +59,7 @@ function LayerFields({ layer, patch, disabled, update }: {
           .map(([property, label]) => (
             <label key={property} className="text-fg2 grid grid-cols-2 items-center gap-2 text-xs">
               {label}
-              <Input aria-label={label} value={value(property)} disabled={disabled}
+              <Input aria-label={label} value={value(property)} readOnly={disabled}
                 placeholder={property === "font-weight" ? "400" : "Hex color"}
                 aria-invalid={!!patch.styles?.[property] && !validLayerValue(property, value(property))}
                 onChange={event => change(property, event.target.value)} />
