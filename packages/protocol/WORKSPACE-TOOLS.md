@@ -80,8 +80,9 @@ organization, actor and target access, including after a long wait.
 
 Ship the additive Cloud migration and control plane before the worker. On a
 staged deployment, enable `CLOUD_V2_PROMPT_OUTBOX_ENABLED` after publishing the
-matching worker. Hosted Dev previews currently set this flag to `false`
-in Zeros Internal. The organization’s Workspace API toggle grants API access
+matching worker. Hosted Dev previews default to `false`. Request
+`prompt_delivery: true` when creating a preview with `zeros_dev_up` to test
+delegation. The organization’s Workspace API toggle grants API access
 independently of deployment-wide prompt delivery. With delivery off, workers
 still support discovery, history, artifacts and agent decisions. Both catalogs
 mark session creation, cancellation, sends and forwarding unavailable. The
@@ -92,3 +93,22 @@ worker uses the existing v0 workspace, prompt and history routes plus
 `GET .../records/events` and `GET .../records/:record`. Independent control
 plane validation is exercised by the [parity tests](../../apps/cloud-worker/src/__tests__/cloud-api-parity.test.ts).
 Local database migration 56 creates the corresponding session records.
+
+### Testing delegation across two Dev VMs
+
+In a preview with prompt delivery enabled, sign in as the assigned fixture
+user and enable Workspace API access. Prepare the provider connections before
+connecting the fixture repository so its short-lived GitHub grant covers both boots.
+
+1. Use the desktop's authenticated `POST /v1/cloud-v2/workspaces` with the
+   fixture organization, assigned repository, a name and an `Idempotency-Key`.
+2. Repeat the request with a different name and key, adding
+   `devFixturePeerOf` set to the first response's `workspace.id`. The same
+   creator can request one peer for this run. Retries reuse the exact body and key.
+3. Confirm both workspaces are running on distinct VMs. Start the source
+   agent in the first workspace and target the second workspace ID with
+   `session.create`. Verify delivery in the second session's history.
+
+The VMs have separate checkouts of the same assigned Git branch. Avoid
+concurrent pushes. Deleting a workspace does not reopen its slot. Tear down
+the preview with `zeros_dev_down` when finished.
