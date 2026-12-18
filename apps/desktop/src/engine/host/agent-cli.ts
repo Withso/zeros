@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { discoverHostCliLogin } from "./host-cli-login";
@@ -24,11 +24,24 @@ type IO = { home: string; out(line: string): void; interactive: boolean };
 const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
 const windows = process.platform === "win32";
 
+// These extra locations are only probed by doctor. Provider login never
+// searches directories supplied by ProgramFiles or the caller's PATH.
+export function windowsGitDirs(home: string, env: Readonly<Record<string, string | undefined>>) {
+  const roots = [env.ProgramFiles, env.ProgramW6432, env["ProgramFiles(x86)"]];
+  const dirs = new Set<string>();
+  if (localWindowsPath(home)) dirs.add(win32.join(home, "AppData", "Local", "Programs", "Git", "cmd"));
+  for (const base of roots) {
+    if (base && localWindowsPath(base)) dirs.add(win32.join(base, "Git", "cmd"));
+  }
+  return [...dirs];
+}
+
 // Ignore PATH entries from the checkout. Only follow a launcher into a
 // private user installation or a system installation.
 async function locate(home: string, name: string) {
   const node = dirname(process.execPath);
   const dirs = [join(home, ".local", "bin"), join(home, ".opencode", "bin"),
+    ...(windows && name === "git" ? windowsGitDirs(home, process.env) : []),
     ...(windows ? [join(home,"AppData","Local","Programs",name), join(home,"AppData","Local","Microsoft","WinGet","Links")]
       : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]),
     ...(basename(process.execPath) === "node" ? [node] : [])];

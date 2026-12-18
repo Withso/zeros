@@ -48,3 +48,31 @@ it.skipIf(process.platform === "win32")("rejects a shared writable provider and 
   chmodSync(file,0o777);
   expect(await agentCli(["status","claude"],options)).not.toBe(0);
 });
+
+it("limits Windows Git discovery to local, absolute program and user installation directories", async () => {
+  const { windowsGitDirs } = await import("../agent-cli");
+  const dirs = windowsGitDirs("D:\\home", {
+    ProgramFiles: "C:\\Program Files", ProgramW6432: "C:\\Program Files",
+    "ProgramFiles(x86)": "D:\\Program Files (x86)", PATH: "C:\\shared",
+  });
+  expect(dirs).toContain("C:\\Program Files\\Git\\cmd");
+  expect(dirs).toContain("D:\\Program Files (x86)\\Git\\cmd");
+  expect(dirs).toContain("D:\\home\\AppData\\Local\\Programs\\Git\\cmd");
+  expect(new Set(dirs).size).toBe(dirs.length);
+  expect(windowsGitDirs("D:\\home", {
+    ProgramFiles: "..\\relative", ProgramW6432: "\\\\server\\share",
+    "ProgramFiles(x86)": "C:\\dynamic\\..\\bin", PATH: "C:\\shared",
+  })).toEqual(["D:\\home\\AppData\\Local\\Programs\\Git\\cmd"]);
+});
+
+it.runIf(process.platform === "win32")("recognizes Git for Windows in Program Files without running it", async () => {
+  const { options, lines } = harness();
+  const programs = join(options.home, "Program Files");
+  const git = join(programs, "Git", "cmd");
+  mkdirSync(git, { recursive: true });
+  writeFileSync(join(git, "git.exe"), "not executable");
+  for (const name of ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]) vi.stubEnv(name, programs);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  expect(await hostDoctor(["--json"], options)).toBe(0);
+  expect(JSON.parse(lines[0]!)).toMatchObject({ git: true });
+});
