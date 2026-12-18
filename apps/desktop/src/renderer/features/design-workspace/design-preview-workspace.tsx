@@ -1,3 +1,4 @@
+import type { BoardHistory } from "./design-board-editor";
 import { useDocumentActive } from "../../state/use-document-active";
 import type { DesignPreviewHost } from "./design-workspace-client";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -94,6 +95,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
   // Metadata-only replacements must not restart reads or evict the picture cache.
   const [client] = useState(() => host.open(repository));
   const { folder, repositories } = host;
+  const history = useRef<BoardHistory>();
   const [selection, select] = useState<{ directory?: string; page?: string; frame?: string }>({});
   const [directoryMenu, setDirectoryMenu] = useState(false);
   const [pageMenu, setPageMenu] = useState(false);
@@ -109,7 +111,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     // Conflict markers can invalidate registration. Keep a suspended editor
     // bound to the last confirmed directory until Git has resolved the files.
     if (next.conflicts && known) return { ...known, conflicts: next.conflicts };
-    if (!known || next.sheets !== known.sheets) return next;
+    if (!known || next.liveApp !== known.liveApp || next.interaction !== known.interaction || next.board !== known.board || next.sheets !== known.sheets) return next;
     // Keep the spatial index when only HTML or a shared dependency changed.
     // A capability change can add placements without changing the canvas hash.
     const directories = next.directories.map((entry, i) => {
@@ -128,7 +130,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
   const page = directory?.pages.find(item => item.id === selection.page) ?? directory?.pages[0];
   const frame = page?.frames.find(item => item.id === selection.frame) ?? page?.frames[0];
   const name = directory?.directory, directoryId = directory?.directoryId, revision = directory?.revision, frameId = frame?.id;
-  const canvas = !!page?.frames.length && page.frames.every(item => item.placement);
+  const canvas = !!page && (!!page.frames.length || !!catalog.value?.board) && page.frames.every(item => item.placement);
   const imageKey = frame && !canvas ? JSON.stringify([folder, repository, name, directoryId, revision, page?.id, frameId]) : null;
   const [pictures] = useState(() => new DesignPictureCache<DesignPreviewImage>());
   useEffect(() => { if (!active) pictures.clear(); }, [active, pictures]);
@@ -162,7 +164,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     <>
     {pause}
     <div className={conflicts ? "hidden" : "contents"}>
-    <DesignPictureCanvas active={active && !conflicts} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
+    <DesignPictureCanvas liveApp={catalog.value?.liveApp} history={history} visitPage={page => select({ directory: name, page })} interaction={catalog.value?.interaction} board={catalog.value?.board} active={active && !conflicts} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
       workspaceId={folder} client={client} pageMenu={pagePicker} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
       editable={catalog.value?.layers === true} confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
     </div>

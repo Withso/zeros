@@ -5,6 +5,8 @@ import { registeredFrameSource } from "./canvas-file";
 
 export interface DesignFileHost {
   read(path: string): Promise<string>;
+  create?(path: string, content: string): Promise<boolean>;
+  remove?(path: string, expected: string): Promise<boolean>;
   replace(path: string, expected: string, content: string): Promise<boolean>;
 }
 
@@ -17,7 +19,7 @@ async function resolveFrame(host: DesignFileHost, target: DesignSourceRequest["p
   const canvas = await host.read(`${directory}/meta/${manifest.canvas}`);
   if ("revision" in target && createHash("sha256").update(canvas).digest("hex") !== target.revision)
     throw new DesignSourceConflict();
-  return `${directory}/${registeredFrameSource(canvas, frameId)}`;
+  return { path: `${directory}/${registeredFrameSource(canvas, frameId)}`, canvas };
 }
 
 export class DesignSourceConflict extends Error {}
@@ -39,11 +41,11 @@ export class DesignSourceStore {
     host: DesignFileHost,
     target: DesignSourceRequest["params"] | DesignLayerRequest["params"],
     live: () => boolean,
-    apply: (current: DesignSource, snapshot: (text: string) => DesignSource, file: string) => { result: T; source?: string } | Promise<{ result: T; source?: string }>,
+    apply: (current: DesignSource, snapshot: (text: string) => DesignSource, file: string, canvas: string) => { result: T; source?: string } | Promise<{ result: T; source?: string }>,
   ): Promise<T> {
     const run = async () => {
       if (!live()) throw new Error("Design session ended.");
-      const path = await resolveFrame(host, target);
+      const { path, canvas } = await resolveFrame(host, target);
       const source = await host.read(path);
       if (!live()) throw new Error("Design session ended.");
       if (source.length > DESIGN_LIMITS.source || source.includes("\0")) throw new Error("Invalid Design source.");
@@ -51,14 +53,18 @@ export class DesignSourceStore {
       const snapshot = (text: string) => ({ source: text, revision: createHash("sha256").update(identity).update(text).digest("hex") });
       const current = snapshot(source);
       if ("expectedRevision" in target && target.expectedRevision !== current.revision) throw new DesignSourceConflict();
-      const edit = await apply(current, snapshot, path.slice(target.directory.length + 1));
+      const edit = await apply(current, snapshot, path.slice(target.directory.length + 1), canvas);
       if (edit.source === undefined) return edit.result;
-      if (!("expectedRevision" in target) || await resolveFrame(host, target) !== path) throw new DesignSourceConflict();
+      if (!("expectedRevision" in target) || (await resolveFrame(host, target)).path !== path) throw new DesignSourceConflict();
       if (!live()) throw new Error("Design session ended.");
       if (source !== edit.source && !await host.replace(path, source, edit.source)) throw new DesignSourceConflict();
       return edit.result;
     };
     if (!("expectedRevision" in target)) return run();
+    return this.serialize(run);
+  }
+
+  protected serialize<T>(run: () => Promise<T>): Promise<T> {
     const next = this.writes.then(run);
     this.writes = next.then(() => {}, () => {});
     return next;

@@ -1,5 +1,16 @@
+import { useDesignScenePlayback } from "./design-scene-playback";
+import { useWorkspaceStore } from "../../state/workspace-store";
+import { dispatchFocusedDesignHistory, isNativeHistoryTarget, markDesignHistoryPortal, registerDesignHistoryCommand } from "./state/design-history-commands";
+import { resolveDesignWorkspaceShortcut } from "./design-workspace-shortcuts";
+import { presentCloudSelection } from "./state/visible-design-canvas";
+import { DesignVmLivePages } from "./design-canvas-live-page";
+import { type BoardHistory, useDesignBoard } from "./design-board-editor";
+import { DesignCanvasItemsLayer, type DesignCanvasItemsHandle } from "./design-canvas-items";
+import { DesignPageTools, useDesignCanvasAsk } from "./design-page-tools";
+import { DesignInlineTextEditor, type NewInlineTextEdit } from "./design-inline-text-editor";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Button } from "../../shared/ui/primitives";
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { Check, Maximize, Pencil, RefreshCw } from "lucide-react";
+import { Check, Component, Maximize, Pencil, RefreshCw } from "lucide-react";
 import type { DesignPreviewClient, PreviewDirectory, PreviewPage } from "./design-preview-client";
 import { SceneSheetCache } from "./design-scene-cache";
 import { DesignPictureSelection } from "./design-picture-selection";
@@ -8,7 +19,7 @@ import { DesignCanvasSurface } from "./design-canvas-surface";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { DesignOpeningFrame } from "./design-opening-frame";
 import { DesignFramePicker, DesignFrameList } from "./design-frame-picker";
-import { DesignCanvasTools, DesignDrawingTools } from "./design-canvas-controls";
+import { DesignCanvasTools, DesignDrawingTools, DesignFramePresets } from "./design-canvas-controls";
 import { DesignSceneInspector } from "./design-scene-inspector";
 import { DesignToolbarButton } from "./design-inspector-kit";
 import { DesignScene } from "./design-scene";
@@ -16,11 +27,16 @@ import { attachDesignScene, type SceneStatus, type SceneView } from "./design-sc
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 
 export function DesignPictureCanvas({
-  active, editable, opening, onReveal, workspaceId, client, directory, page, sheets, navigation, pageMenu,
+  active, editable, history, visitPage, liveApp = false, interaction = false, board = false, opening, onReveal, workspaceId, client, directory, page, sheets, navigation, pageMenu,
   confirmedRefresh, refreshing, catalogError, onRefresh,
 }: {
   active: boolean;
   editable: boolean;
+  history: React.MutableRefObject<BoardHistory | undefined>;
+  visitPage(page: string): void;
+  board?: boolean;
+  interaction?: boolean;
+  liveApp?: boolean;
   opening: boolean;
   onReveal: () => void;
   workspaceId: string;
@@ -52,6 +68,51 @@ export function DesignPictureCanvas({
     client.pictures({ directory: name, directoryId, revision }, page.id),
     [client, name, directoryId, revision, page.id]);
 
+  const liveReader = useCallback<React.ComponentProps<typeof DesignVmLivePages>["read"]>((item, signal, input) => {
+    if (!client.live) return Promise.reject(new Error("Preview unavailable."));
+    return client.live({ directory: name, directoryId, revision, pageId: page.id, itemId: item.id, url: item.url, ...(input ? { input } : {}) }, signal);
+  }, [client, name, directoryId, revision, page.id]);
+  const items = useRef<DesignCanvasItemsHandle>(null);
+  const world = useRef<HTMLDivElement>(null);
+  const [itemId, setItemId] = useState<string | null>(null);
+  const selectItem = useCallback((id: string | null) => {
+    setItemId(id);
+    if (id && !state.current.editing && state.current.selection.length) {
+      state.current.selection = [];
+      driver.current?.requestPaint();
+    }
+  }, []);
+  const focus = useCallback(() => element.current?.focus({ preventScroll: true }), []);
+  const chatId = useWorkspaceStore(store => active && board && store.activeChatId &&
+    store.chats.some(chat => chat.id === store.activeChatId && chat.folder === workspaceId) ? store.activeChatId : null);
+  const ask = useDesignCanvasAsk(workspaceId, active && board, focus, chatId);
+  const journal = useDesignBoard(client, { directory: name, directoryId, revision }, page.id, active && board, onRefresh, confirmedRefresh, state.current,
+    { cache: history, visit: visitPage, selectItem });
+  const storage = {
+    ...journal.storage,
+    refreshing: journal.busy,
+    async put(input: Parameters<typeof journal.storage.put>[0]) {
+      const camera = state.current.camera;
+      const result = await journal.storage.put(input);
+      // Reveal the whole new page, including the preview controls. Respect
+      // any camera gesture made while waiting for the worker.
+      if (!input.id && input.kind === "live" && camera === state.current.camera)
+        driver.current?.fit([input]);
+      return result;
+    },
+  };
+  const [textEdit, setTextEdit] = useState<NewInlineTextEdit>();
+  const draft = useRef("");
+  const finishing = useRef(false);
+  const finishText = (_: unknown, size: { width: number; height: number }) => {
+    if (!textEdit || finishing.current || !active) return;
+    if (!draft.current.trim()) { setTextEdit(undefined); return; }
+    finishing.current = true;
+    void journal.apply({ kind: "create", tool: "text", text: draft.current, fixedSize: textEdit.width !== undefined, x: textEdit.x, y: textEdit.y,
+      width: textEdit.width ?? size.width, height: textEdit.height ?? size.height })
+      .then(() => setTextEdit(undefined), () => {}).finally(() => { finishing.current = false; });
+  };
+  const enabled = board && !textEdit && editable && !catalogError && active && !journal.busy;
   const previousScene = useRef(scene);
   const confirmed = useRef<number>();
   useLayoutEffect(() => {
@@ -89,20 +150,71 @@ export function DesignPictureCanvas({
       // clipboard command to this canvas without a second click.
       if (active && layers && !visible) element.current?.focus({ preventScroll: true });
       setLayers(visible);
-    }, onRefresh);
+    }, onRefresh, board ? journal : undefined);
   useLayoutEffect(() => {
-    state.current.lockSelection = editor.blocked;
-  }, [editor.blocked]);
+    state.current.lockSelection = editor.blocked || journal.busy || !!textEdit;
+  }, [editor.blocked, journal.busy, textEdit]);
   useLayoutEffect(() => {
     const previous = state.current.editing;
     state.current.editing = editor.canvas;
-    if (!editor.canvas?.draw && state.current.tool !== "select" && state.current.tool !== "hand") {
+    journal.revalidate.current = editor.reload;
+    journal.restoreLayer.current = editor.restoreLayer;
+    state.current.world = world.current;
+    state.current.hasItems = !!page.items?.length || !!textEdit;
+    state.current.clearItem = itemId ? () => selectItem(null) : undefined;
+    state.current.place = enabled && !editor.blocked ? (tool, start, end) => {
+      if (tool === "note" || tool === "live") {
+        items.current?.place(tool, start);
+        driver.current?.requestPaint();
+        return;
+      }
+      const x = Math.round(Math.min(start.x, end?.x ?? start.x)), y = Math.round(Math.min(start.y, end?.y ?? start.y));
+      const width = end ? Math.max(1, Math.round(Math.abs(end.x - start.x))) : 100;
+      const height = end ? Math.max(1, Math.round(Math.abs(end.y - start.y))) : 100;
+      if (tool === "text") {
+        draft.current = "";
+        const id = "text-" + crypto.randomUUID();
+        setTextEdit({ id, nodeId: id, kind: "new", owner: "canvas", initialText: "", status: "editing",
+          canvasX: x, canvasY: y, x, y, ...(end ? { width, height } : {}), frame: null, sourceVersion: null,
+          parentNodeId: null, previousFrame: null, previousNodeId: null, previousNodeIds: [],
+          placement: "absolute", parentNeedsPosition: false, inheritedStyles: {} });
+      } else void journal.apply({ kind: "create", tool, x, y, width, height }).catch(() => {});
+    } : undefined;
+    if (!state.current.place && !editor.canvas?.draw && state.current.tool !== "select" && state.current.tool !== "hand") {
       state.current.tool = "select";
       driver.current?.requestPaint();
     }
     if (previous?.typing !== editor.canvas?.typing || previous?.selectedLayers !== editor.canvas?.selectedLayers || previous?.layer !== editor.canvas?.layer || previous?.move !== editor.canvas?.move || previous?.rect !== editor.canvas?.rect)
       driver.current?.requestPaint();
   });
+  const layer = editor.canvas?.layer, selectedLayers = editor.canvas?.selectedLayers;
+  useLayoutEffect(() => {
+    if (!active || !interaction || catalogError || itemId || textEdit || journal.busy || !client.identity || !status.selection.length) return;
+    const layers = selectedLayers?.length ? selectedLayers : layer ? [layer] : [];
+    const items = status.selection.flatMap(frameId => {
+      const frame = page.frames.find(item => item.id === frameId);
+      if (!frame?.file) return [];
+      const ref = { workspaceId, directoryId, pageId: page.id, frameId, frame: frame.file, pageTitle: page.title };
+      return layers.length && status.selection.length === 1
+        ? layers.map(item => ({ ...ref, label: frame.title + " / " + item.title, nodeId: item.id }))
+        : [{ ...ref, label: frame.title }];
+    });
+    if (items.length) return presentCloudSelection({ cwd: workspaceId, ...client.identity, directory: name, revision, items });
+  }, [active, interaction, catalogError, itemId, textEdit, journal.busy, client, status.selection, layer, selectedLayers,
+    page, workspaceId, name, directoryId, revision]);
+  const historyAction = useRef(journal.step);
+  useLayoutEffect(() => { historyAction.current = journal.step; });
+  const historyEnabled = active && board && !catalogError && !editor.blocked && !textEdit;
+  useLayoutEffect(() => {
+    const root = surface.current;
+    if (!root || !historyEnabled) return;
+    return registerDesignHistoryCommand({
+      workspaceId, root, isCurrent: () => !document.activeElement?.closest("[data-design-canvas-ask], [data-design-live-body]"),
+      run: direction => historyAction.current(direction),
+    });
+  }, [historyEnabled, workspaceId]);
+  const playback = useDesignScenePlayback(client, state, driver, liveApp && enabled && !editor.editing && !itemId && panel && !layers
+    ? frame?.file : undefined, name, directoryId, revision, confirmedRefresh);
   const previousCamera = useRef<SceneView["camera"]>();
   useLayoutEffect(() => {
     if (!editor.editing || !state.current.camera) return;
@@ -112,11 +224,25 @@ export function DesignPictureCanvas({
   const togglePanel = useCallback(() => setPanel(value => !value), []);
   const label = count > 1 ? count + " selected" : selected ? scene.byFile.get(selected)?.title : "Find frame";
   const navigationControl = (control: React.ReactNode) => (
-    <div className="contents" {...(editor.blocked ? { inert: "", "aria-disabled": true } : {})}>{control}</div>
+    <div className="contents" {...(editor.blocked || journal.busy || textEdit ? { inert: "", "aria-disabled": true } : {})}>{control}</div>
   );
   return (
     <DesignCanvasSurface
       surfaceRef={surface}
+      onFocusCapture={event => { if (historyEnabled) markDesignHistoryPortal(workspaceId, event.currentTarget, event.target); }}
+      onPointerDownCapture={event => { if (historyEnabled) markDesignHistoryPortal(workspaceId, event.currentTarget, event.target); }}
+      onKeyDown={event => {
+        if (textEdit || !board || !active || event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey ||
+            event.nativeEvent.isComposing || event.repeat) return;
+        const key = event.key.toLowerCase();
+        if (key === "l" && !event.shiftKey && ask.activeChatId && ask.askHostAvailable) {
+          event.preventDefault();
+          ask.toggleAsk();
+        }
+        const direction = resolveDesignWorkspaceShortcut(event.nativeEvent, isNativeHistoryTarget(event.target));
+        if (historyEnabled && (direction === "undo" || direction === "redo") && dispatchFocusedDesignHistory(direction))
+          event.preventDefault();
+      }}
       workspaceId={workspaceId}
       active={active}
       aria-busy={refreshing || status.busy}
@@ -132,10 +258,18 @@ export function DesignPictureCanvas({
         cameraZoom: status.zoom,
         actions: (
           <>
-            {editor.history}
+            {board ? journal.controls(editor.blocked || !enabled) : editor.history}
+            {board && editor.canLink && !page.frames.find(item => item.id === selected)?.component && page.frames.some(item => item.component && item.id !== selected) && (
+              <DropdownMenu><DropdownMenuTrigger asChild>
+                <Button variant="ghost" aria-label="Insert component"><Component /></Button>
+              </DropdownMenuTrigger><DropdownMenuContent>
+                {page.frames.filter(item => item.component && item.id !== selected).map(item =>
+                  <DropdownMenuItem key={item.id} onSelect={() => editor.link(item.id)}>{item.title}</DropdownMenuItem>)}
+              </DropdownMenuContent></DropdownMenu>
+            )}
             {editable && frame && (
               <DesignToolbarButton label={editor.editing ? "Finish editing" : "Edit frame"}
-                pressed={editor.editing} disabled={!active || editor.blocked || (!editor.editing && catalogError)}
+                pressed={editor.editing} disabled={!active || editor.blocked || !!textEdit || journal.busy || (!editor.editing && catalogError)}
                 onClick={() => {
                   if (editor.editing) {
                     editor.close();
@@ -163,17 +297,43 @@ export function DesignPictureCanvas({
           </div>
         )),
         inspector: (
-          <DesignSceneInspector details={editor.details} code={editor.code} setCode={editor.setCode} workspaceId={workspaceId} page={page} selection={status.selection}
+          <DesignSceneInspector playback={playback} details={editor.details} code={editor.code} setCode={editor.setCode} workspaceId={workspaceId} page={page} selection={status.selection}
             frame={frame} layers={layers} setLayers={value => { if (!editor.blocked) setLayers(value); }}>
             {editor.inspector}
           </DesignSceneInspector>
         ),
       } : null}
     >
-      <div data-design-scene="" aria-label={editable ? "Design canvas" : "Read-only Design canvas"} className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
-        <canvas ref={element} onCopy={editor.copy} onPaste={editor.paste} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
+      <div data-design-scene="" aria-label={editable ? "Design canvas" : "Read-only Design canvas"} className="relative isolate min-h-0 min-w-0 flex-1 overflow-clip">
+        <canvas ref={element} onCopy={editor.copy} onCut={board ? event => editor.copy(event, true) : undefined} onPaste={editor.paste} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
           style={{ backgroundColor: "var(--design-canvas-bg)" }} tabIndex={active ? 0 : -1}
           aria-label={page.title + ", " + page.frames.length + " frames. Use the frame picker to navigate."} />
+        {board && active && (
+          <div ref={world} className="pointer-events-none absolute inset-0 origin-top-left">
+            {textEdit && <DesignInlineTextEditor edit={{ ...textEdit, initialText: draft.current, status: journal.busy ? "committing" : "editing" }}
+              details={null} onMounted={() => {}} onDraft={(_, value) => { draft.current = value; }}
+              onEscape={finishText} onCommit={finishText} />}
+            <DesignVmLivePages liveApp={liveApp} read={liveReader} interactive={interaction} select={selectItem}>
+            <DesignCanvasItemsLayer ref={items} workspaceId={workspaceId} pageId={page.id} folder={null}
+              items={page.items ?? []} world={world} active={active} editable={enabled && !editor.blocked}
+              view={state.current.camera ?? { zoom: 1, panX: 0, panY: 0 }} viewport={state.current.viewportSize ?? { width: 0, height: 0 }}
+              selectedId={itemId} onSelect={selectItem} zoom={() => state.current.camera?.zoom ?? 1}
+              liveAskAgent={ask.liveAskAgent}
+              onMakeFrame={async (item, capture) => {
+                if (!enabled || editor.blocked) return false;
+                try {
+                  await journal.apply({ kind: "create", tool: "frame", x: item.x + item.width + 64, y: item.y,
+                    width: capture.width, height: capture.height, fragment: capture.html });
+                  selectItem(null);
+                  return true;
+                } catch { return false; }
+              }}
+              focusCanvas={focus} panning={() => !!state.current.panning} storage={storage} />
+            </DesignVmLivePages>
+          </div>
+        )}
+        {board && ask.askRequested && <div ref={ask.setAskSlot} data-design-controls="" data-design-canvas-ask=""
+          className="zd-design-ask-slot pointer-events-auto absolute" />}
         {editor.inlineText && (
           <div ref={node => { state.current.textHost = node; }} className="pointer-events-none absolute left-0 top-0 origin-top-left">
             {editor.inlineText}
@@ -193,12 +353,25 @@ export function DesignPictureCanvas({
           </div>
         )}
         {active && (
-          <DesignCanvasTools activeTool={status.tool} activateTool={tool => driver.current?.setTool(tool)} disabled={!active}>
-            {editor.structure && <DesignDrawingTools activeTool={status.tool}
-              disabled={!editor.canvas?.draw} activateTool={tool => driver.current?.setTool(tool)} />}
+          <DesignCanvasTools presets={board && !editor.editing && status.tool === "frame" ?
+            <DesignFramePresets disabled={!enabled} create={(preset, width, height) => {
+              driver.current?.setTool("select");
+              focus();
+              const x = scene.frames.length ? Math.max(...scene.frames.map(item => item.x + item.width)) + 64 : 0;
+              void journal.apply({ kind: "create", tool: "frame", preset, width, height, x, y: frame?.y ?? 0 }).catch(() => {});
+            }} /> : null}
+            activeTool={status.tool} activateTool={tool => driver.current?.setTool(tool)} disabled={!active}>
+            {(editor.structure || board) && <DesignDrawingTools activeTool={status.tool}
+              disabled={editor.editing ? !editor.canvas?.draw || journal.busy : !enabled} activateTool={tool => driver.current?.setTool(tool)} />}
+            {board ? <DesignPageTools workspaceId={workspaceId} activeTool={status.tool}
+              activateTool={tool => driver.current?.setTool(tool)}
+              itemsUnavailable={!enabled || editor.blocked ? "Finish the current edit" : null}
+              activeChatId={ask.activeChatId} askHostAvailable={ask.askHostAvailable}
+              askRequested={ask.askRequested} toggleAsk={ask.toggleAsk} /> : <>
             <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
             <DesignToolbarButton label="Fit all frames" shortcut="⇧1" tooltipSide="top"
               onClick={() => actions.current?.zoomToFit()}><Maximize /></DesignToolbarButton>
+            </>}
           </DesignCanvasTools>
         )}
         {(catalogError || status.failed) && <div role="alert" className="absolute inset-x-0 top-0 bg-bg2 px-3 py-2 text-xs text-fg2">

@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { dispatchFocusedDesignHistory } from "../state/design-history-commands";
+import { readCanvasComposer, registerCanvasComposerHost } from "../../agent/canvas-composer-slot";
+import { useWorkspaceStore } from "../../../state/workspace-store";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -11,7 +14,7 @@ import { DesignFrameList } from "../design-frame-picker";
 import { DesignScene } from "../design-scene";
 import { attachDesignScene, type SceneView } from "../design-scene-viewport";
 
-const vm = vi.hoisted(() => ({ layers: vi.fn(), catalog: vi.fn(), preview: vi.fn(), active: true }));
+const vm = vi.hoisted(() => ({ live: vi.fn(), board: vi.fn(), layers: vi.fn(), catalog: vi.fn(), preview: vi.fn(), active: true }));
 const firstWorkspace = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
 const agentFinished = (folder = firstWorkspace) => act(async () => { refreshGitAfterAgentTurns([folder]); });
 vi.mock("../design-workspace", () => ({
@@ -23,7 +26,7 @@ vi.mock("../../../shell/workbench/tab-status", () => ({
 }));
 vi.mock("../../../platform/bridge/direct-design", () => ({
   cloudDesignTarget: (folder: string) => ({ key: folder, repositories: ["org/app"] }),
-  directDesignLayers: vm.layers, directDesignCatalog: vm.catalog, directDesignPreview: vm.preview, directDesignPicture: vm.preview,
+  directDesignLive: vm.live, directDesignBoard: vm.board, directDesignLayers: vm.layers, directDesignCatalog: vm.catalog, directDesignPreview: vm.preview, directDesignPicture: vm.preview,
 }));
 
 const scene = { directories: [{ directory: "Design", directoryId: "design_one", revision: "a".repeat(64), pages: [
@@ -519,14 +522,15 @@ const layerDoc = { revision: "b".repeat(64), layers: [
   { id: "heading", tag: "h1", depth: 1, title: "Title", text: "Original", styles: { color: "transparent" } },
 ] };
 
-async function selectPlacedFrame(editable = true, two = false) {
+async function selectPlacedFrame(editable = true, two = false, board = false, twoPages = false) {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(600);
   const dir = scene.directories[0]!, page = dir.pages[0]!;
-  vm.catalog.mockResolvedValue({ ...(editable ? { layers: true } : {}), directories: [{ ...dir, pages: [
+  vm.catalog.mockResolvedValue({ ...(board ? { board: true } : {}), ...(editable ? { layers: true } : {}), directories: [{ ...dir, pages: [
     { ...page, frames: [{ ...page.frames[0]!, placement: { x: 0, y: 0, z: 0 } },
       ...(two ? [{ ...page.frames[0]!, id: "two", title: "Second", placement: { x: 900, y: 0, z: 0 } }] : [])] },
+    ...(twoPages ? [{ id: "other", title: "Other", frames: [] }] : []),
   ] }] });
   vm.preview.mockImplementation(() => new Promise(() => {}));
   await render();
@@ -1049,4 +1053,287 @@ it("nudges a selection from its own offsets and publishes just one update on sav
   expect(vm.layers.mock.calls[1]?.[3].patch.updates).toEqual(expect.arrayContaining([
     { nodeId: "heading", styles: { translate: "10px -1px" } }, { nodeId: "subtitle", styles: { translate: "15px -3px" } },
   ]));
+});
+
+it("offers the shared page tools on capable workers and commits a new frame only on release", async () => {
+  vm.board.mockReset();
+  await selectPlacedFrame(true, false, true);
+  for (const label of ["Frame tool", "Rectangle tool", "Text tool", "Note tool", "Live page tool", "Ask agent"])
+    expect(control(label), label).toBeTruthy();
+  const canvas = container.querySelector("canvas")!;
+  act(() => control("Frame tool").click());
+  act(() => {
+    canvas.dispatchEvent(new MouseEvent("pointerdown", { clientX: 250, clientY: 150 }));
+    canvas.dispatchEvent(new MouseEvent("pointermove", { clientX: 400, clientY: 300 }));
+  });
+  expect(vm.board).not.toHaveBeenCalled();
+  vm.board.mockResolvedValueOnce({ canvasRevision: "f".repeat(64), restore: crypto.randomUUID() });
+  await act(async () => { canvas.dispatchEvent(new MouseEvent("pointerup", { clientX: 400, clientY: 300 })); });
+  expect(vm.board).toHaveBeenCalledOnce();
+  expect(vm.board.mock.calls[0]?.[1]).toMatchObject({ pageId: "home", revision: "a".repeat(64),
+    action: { kind: "create", tool: "frame", width: expect.any(Number) } });
+  // Another writer restored the original canvas before our catalog read finished.
+  expect((control("Frame tool") as HTMLButtonElement).disabled).toBe(false);
+  expect(control("Undo edit")).toBeNull();
+});
+
+it("defers a cut until paste and sends both checked frame references together", async () => {
+  vm.board.mockReset();
+  vm.layers.mockResolvedValueOnce(editableDoc);
+  await selectPlacedFrame(true, true, true);
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  const data = new Map<string, string>();
+  const send = async (type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: (k: string) => data.get(k), setData: (k: string, v: string) => data.set(k, v) } });
+    await act(async () => { document.activeElement!.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  expect(await send("cut")).toBe(true);
+  expect(vm.board).not.toHaveBeenCalled();
+  await act(async () => control("Finish editing").click());
+  const canvas = container.querySelector("canvas")!;
+  for (const type of ["pointerdown", "pointerup"])
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 580, clientY: 300 })); });
+  const second = { ...editableDoc, revision: "f".repeat(64) };
+  vm.layers.mockResolvedValueOnce(second);
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Container");
+  vm.board.mockResolvedValueOnce({ canvasRevision: "a".repeat(64), restore: crypto.randomUUID() });
+  expect(await send("paste")).toBe(true);
+  expect(vm.board.mock.calls[0]?.[1].action).toEqual({ kind: "move", ids: ["heading"], parent: "root",
+    from: "one", to: "two", sourceRevision: editableDoc.revision, destinationRevision: second.revision });
+});
+
+it("keeps a saved in-view note visible after a catalog refresh without loading a Mac iframe", async () => {
+  await selectPlacedFrame(true, false, true);
+  const dir = scene.directories[0]!, page = dir.pages[0]!;
+  const frames = [{ ...page.frames[0]!, placement: { x: 0, y: 0, z: 0 } }];
+  const items = [{ id: "memo", kind: "note", text: "Keep me visible", x: 60, y: 60, width: 210, height: 140 },
+    { id: "site", kind: "live", url: "http://localhost:5173", x: 400, y: 20, width: 360, height: 200 }];
+  vm.catalog.mockResolvedValue({ layers: true, board: true, directories: [
+    { ...dir, revision: "d".repeat(64), pages: [{ ...page, frames, items }] },
+  ] });
+  await agentFinished();
+  expect(container.textContent).toContain("Keep me visible");
+  expect(container.textContent).toContain("Preview in VM");
+  expect(container.querySelector("iframe")).toBeNull();
+});
+
+it("undos the latest frame layer after leaving its editor on a page with shared history", async () => {
+  vm.layers.mockResolvedValueOnce(editableDoc);
+  await selectPlacedFrame(true, false, true);
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  act(() => changeField(control("Text content"), "Updated"));
+  const restore = crypto.randomUUID();
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, revision: "d".repeat(64), restore });
+  await act(async () => control("Save changes").click());
+  await act(async () => control("Finish editing").click());
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, restore: crypto.randomUUID() });
+  await act(async () => control("Undo edit").click());
+  expect(vm.layers.mock.calls[2]?.[3].patch).toEqual({ restore });
+  expect(control("Redo edit")).toBeTruthy();
+});
+
+it("uses frame presets and defers a top-level text file until its inline draft commits", async () => {
+  vm.board.mockReset();
+  await selectPlacedFrame(true, false, true);
+  act(() => control("Frame tool").click());
+  expect(control("Frame presets")).toBeTruthy();
+  act(() => control("Text tool").click());
+  const canvas = container.querySelector("canvas")!;
+  for (const type of ["pointerdown", "pointerup"])
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 320, clientY: 190 })); });
+  expect(vm.board).not.toHaveBeenCalled();
+  const editor = control("New canvas text");
+  editor.innerText = "First title";
+  act(() => { editor.dispatchEvent(new Event("input", { bubbles: true })); });
+  vm.board.mockResolvedValueOnce({ canvasRevision: "e".repeat(64), restore: crypto.randomUUID() });
+  await act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); });
+  expect(vm.board.mock.calls[0]?.[1].action).toMatchObject({ kind: "create", tool: "text", text: "First title" });
+});
+
+it("returns the active chat composer when the Cloud canvas hides", async () => {
+  const { chats, activeChatId } = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ activeChatId: "cloud-chat", chats: [{ id: "cloud-chat", folder: firstWorkspace } as typeof chats[number]] });
+  const release = registerCanvasComposerHost("cloud-chat");
+  try {
+    await selectPlacedFrame(true, false, true);
+    await act(async () => control("Ask agent").click());
+    expect(readCanvasComposer()).toMatchObject({ owner: firstWorkspace, chatId: "cloud-chat" });
+    expect(readCanvasComposer()?.element).toBe(container.querySelector("[data-design-canvas-ask]"));
+    vm.active = false;
+    await render();
+    expect(readCanvasComposer()).toBeNull();
+  } finally {
+    act(() => { release(); useWorkspaceStore.setState({ chats, activeChatId }); });
+  }
+});
+
+it("keeps only the most recent explicit Live Page preview and releases it when hidden", async () => {
+  vm.live.mockReset().mockResolvedValue({ png: "picture" });
+  await selectPlacedFrame(true, false, true);
+  const dir = scene.directories[0]!, page = dir.pages[0]!;
+  const items = ["first", "second"].map((id, i) => ({
+    id, kind: "live", url: "http://localhost:5173/" + id, x: i * 400, y: 10, width: 360, height: 200,
+  }));
+  vm.catalog.mockResolvedValue({ layers: true, board: true, directories: [
+    { ...dir, revision: "d".repeat(64), pages: [{ ...page, frames: [], items }] },
+  ] });
+  await agentFinished();
+  expect(vm.live).not.toHaveBeenCalled();
+  const preview = () => Array.from(container.querySelectorAll("button")).find(node => node.textContent === "Preview in VM")!;
+  await act(async () => preview().click());
+  expect(vm.live.mock.calls[0]?.[1]).toMatchObject({ itemId: "first", url: items[0]!.url, pageId: "home" });
+  await act(async () => preview().click());
+  expect(vm.live).toHaveBeenCalledTimes(2);
+  expect(container.querySelectorAll('img[alt="VM page"]')).toHaveLength(1);
+  vm.active = false;
+  await render();
+  expect(container.querySelector('img[alt="VM page"]')).toBeNull();
+});
+
+it("routes the native Edit menu to the active Cloud canvas and serializes rapid undo then redo", async () => {
+  vm.layers.mockResolvedValueOnce(editableDoc);
+  await selectPlacedFrame(true, false, true);
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  act(() => changeField(control("Text content"), "New heading"));
+  const restore = crypto.randomUUID(), redo = crypto.randomUUID();
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, revision: "d".repeat(64), restore });
+  await act(async () => control("Save changes").click());
+  await act(async () => control("Finish editing").click());
+  const canvas = container.querySelector("canvas")!;
+  act(() => canvas.focus());
+  let finish!: (value: unknown) => void;
+  vm.layers.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, revision: "d".repeat(64), restore: crypto.randomUUID() });
+  await act(async () => {
+    expect(dispatchFocusedDesignHistory("undo")).toBe(true);
+    expect(dispatchFocusedDesignHistory("redo")).toBe(true);
+  });
+  expect(vm.layers.mock.calls[2]?.[3].patch).toEqual({ restore });
+  expect(vm.layers).toHaveBeenCalledTimes(3);
+  await act(async () => finish({ ...editableDoc, restore: redo }));
+  expect(vm.layers.mock.calls[3]?.[3].patch).toEqual({ restore: redo });
+  vm.active = false;
+  await render();
+  expect(dispatchFocusedDesignHistory("undo")).toBe(false);
+});
+
+it("follows undo to the owning page and keeps redo through a page switch", async () => {
+  vm.layers.mockResolvedValueOnce(editableDoc);
+  await selectPlacedFrame(true, false, true, true);
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  act(() => changeField(control("Text content"), "First change"));
+  const restore = crypto.randomUUID();
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, revision: "d".repeat(64), restore });
+  await act(async () => control("Save changes").click());
+  await act(async () => control("Finish editing").click());
+  const selectPage = async () => {
+    const trigger = container.querySelector<HTMLElement>("[data-design-page-trigger]")!;
+    await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const other = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(item => item.textContent === "Other");
+    await act(async () => other!.click());
+  };
+  await selectPage();
+  expect(control("Page: Other")).toBeTruthy();
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, restore: crypto.randomUUID() });
+  await act(async () => control("Undo edit").click());
+  expect(vm.layers.mock.calls[2]?.[3].patch).toEqual({ restore });
+  expect(control("Page: Home")).toBeTruthy();
+  expect(control("Redo edit")).toBeTruthy();
+});
+
+it("focuses a VM page on open, keeps Backspace inside it, and retires input on hide", async () => {
+  vm.board.mockReset();
+  const session = crypto.randomUUID();
+  vm.live.mockReset().mockResolvedValue({ png: "page", session });
+  await selectPlacedFrame(true, false, true);
+  const dir = scene.directories[0]!, page = dir.pages[0]!;
+  const items = [{ id: "site", kind: "live", url: "http://localhost:5173/demo", x: 0, y: 0, width: 360, height: 200 }];
+  vm.catalog.mockResolvedValue({ layers: true, board: true, interaction: true, directories: [
+    { ...dir, revision: "d".repeat(64), pages: [{ ...page, frames: [], items }] },
+  ] });
+  await agentFinished();
+  const open = Array.from(container.querySelectorAll("button")).find(node => node.textContent === "Preview in VM")!;
+  await act(async () => open.click());
+  const app = control("Interact with VM page");
+  expect(app).toBeTruthy();
+  await act(async () => {
+    app.focus();
+    app.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+  });
+  expect(vm.board).not.toHaveBeenCalled();
+  expect(vm.live.mock.calls[1]?.[1].input).toMatchObject({ kind: "key", key: "Backspace", session });
+  let resume!: (response: unknown) => void;
+  vm.live.mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }));
+  act(() => {
+    for (const key of "hello") app.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  expect(vm.live).toHaveBeenCalledTimes(3);
+  await act(async () => resume({ png: "page", session }));
+  expect(vm.live).toHaveBeenCalledTimes(4);
+  expect(vm.live.mock.calls.at(-1)?.[1].input).toEqual({ kind: "type", text: "ello", session });
+  vm.active = false;
+  await render();
+  expect(vm.live.mock.calls.at(-1)?.[1].input).toMatchObject({ kind: "close", session });
+});
+
+it("will not lend a different workspace's writable chat to the VM picker", async () => {
+  const { chats, activeChatId } = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ activeChatId: "foreign", chats: [{ id: "foreign", folder: "/local/workspace" } as typeof chats[number]] });
+  const release = registerCanvasComposerHost("foreign");
+  try {
+    await selectPlacedFrame(true, false, true);
+    await act(async () => control("Ask agent").click());
+    expect(readCanvasComposer()).toBeNull();
+  } finally { act(() => { release(); useWorkspaceStore.setState({ chats, activeChatId }); }); }
+});
+
+it("retires an invalid history branch when the worker rejects an exact source revision", async () => {
+  vm.layers.mockResolvedValueOnce(editableDoc);
+  await selectPlacedFrame(true, false, true);
+  await act(async () => control("Edit frame").click());
+  await pickEditableLayer("Title");
+  act(() => changeField(control("Text content"), "Edited heading"));
+  vm.layers.mockResolvedValueOnce({ ...editableDoc, revision: "d".repeat(64), restore: crypto.randomUUID() });
+  await act(async () => control("Save changes").click());
+  await act(async () => control("Finish editing").click());
+  vm.layers.mockRejectedValueOnce(Object.assign(new Error("changed"), { code: "conflict" }));
+  await act(async () => control("Undo edit").click());
+  expect(control("Undo edit")).toBeNull();
+  expect(control("Redo edit")).toBeNull();
+  expect(vm.layers).toHaveBeenCalledTimes(3);
+});
+
+it("receives changed VM frames without a timer and drops a late picture on hide", async () => {
+  const session = crypto.randomUUID();
+  let finish!: (image: { png: string }) => void;
+  vm.live.mockReset().mockResolvedValueOnce({ png: "first", session })
+    .mockResolvedValueOnce({ png: "updated" }).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue(undefined);
+  await selectPlacedFrame(true, false, true);
+  const dir = scene.directories[0]!, page = dir.pages[0]!;
+  const items = [{ id: "site", kind: "live", url: "http://localhost:5173/demo", x: 0, y: 0, width: 360, height: 200 }];
+  vm.catalog.mockResolvedValue({ layers: true, board: true, interaction: true, liveApp: true, directories: [
+    { ...dir, revision: "d".repeat(64), pages: [{ ...page, frames: [], items }] },
+  ] });
+  await agentFinished();
+  expect(vm.live).not.toHaveBeenCalled();
+  const open = Array.from(container.querySelectorAll("button")).find(node => node.textContent === "Preview in VM")!;
+  await act(async () => open.click());
+  expect(vm.live.mock.calls[0]?.[1].input).toEqual({ kind: "open", app: true });
+  expect(vm.live.mock.calls[1]?.[1].input).toEqual({ kind: "next", session });
+  expect(container.querySelector('img[alt="VM page"]')?.getAttribute("src")).toContain("updated");
+  expect(vm.live).toHaveBeenCalledTimes(3);
+  vm.active = false;
+  await render();
+  expect(vm.live.mock.calls[2]?.[2].aborted).toBe(true);
+  await act(async () => finish({ png: "late" }));
+  expect(container.querySelector('img[alt="VM page"]')).toBeNull();
+  expect(vm.live.mock.calls.at(-1)?.[1].input).toEqual({ kind: "close", session });
 });

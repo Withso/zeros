@@ -288,3 +288,20 @@ it("refuses to copy frame-bound components or unsafe dependencies into another d
     expect(replace).not.toHaveBeenCalled();
   }
 });
+
+it("matches Local history depth for small edits while retaining exact source", async () => {
+  const f = fixture('<h1 data-oid="title">Original</h1>');
+  const undo: string[] = [], redo: string[] = [];
+  let doc = await f.read();
+  for (let i = 0; i < 100; i++) {
+    doc = await f.edit(doc.revision, "title", { text: "Title " + i });
+    undo.push(doc.restore!);
+  }
+  for (const restore of undo.reverse()) {
+    doc = await f.edit(doc.revision, "title", { restore });
+    redo.push(doc.restore!);
+  }
+  expect(f.source()).toBe('<h1 data-oid="title">Original</h1>');
+  for (const restore of redo.reverse()) doc = await f.edit(doc.revision, "title", { restore });
+  expect(f.source()).toBe('<h1 data-oid="title">Title 99</h1>');
+});

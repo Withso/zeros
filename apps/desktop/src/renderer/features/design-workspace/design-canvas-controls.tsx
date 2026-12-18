@@ -113,6 +113,20 @@ export function DesignDrawingTools({ activeTool, activateTool, disabled, creatin
   );
 }
 
+export function DesignFramePresets({ disabled, create }: {
+  disabled: boolean;
+  create(name: "Desktop" | "Tablet" | "Phone", width: number, height: number): void;
+}) {
+  return (
+    <Toolbar aria-label="Frame presets" data-design-controls className="zd-design-floating-toolbar zd-design-frame-presets pointer-events-auto flex-col">
+      {([["Desktop", 1440, 900], ["Tablet", 768, 1024], ["Phone", 393, 852]] as const).map(([name, w, h]) =>
+        <Button key={name} variant="ghost" disabled={disabled} onClick={() => create(name, w, h)}>
+          {name} · {w} × {h}
+        </Button>)}
+    </Toolbar>
+  );
+}
+
 export function DesignCanvasTools({ activeTool, activateTool, disabled, children, presets }: {
   children?: React.ReactNode;
   presets?: React.ReactNode;

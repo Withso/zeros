@@ -1,3 +1,4 @@
+import { paintDesignCanvasCamera } from "./design-canvas-camera";
 import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
 import type { DesignDrawingTool } from "./design-canvas-controls";
 import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
@@ -20,7 +21,8 @@ const CAMERA_REST_MS = 150;
 const DENSE_PAGE_THRESHOLD = 64;
 const MAX_CANVAS_PIXELS = 4_000_000;
 type Point = { x: number; y: number };
-type Tool = "select" | "hand" | DesignDrawingTool;
+type PageTool = DesignDrawingTool | "note" | "live";
+type Tool = "select" | "hand" | PageTool;
 type LayerSelection = {
   frameId: string;
   document: DesignLayers;
@@ -44,9 +46,17 @@ type LayerDrag = {
 };
 
 type Drawing = { layer: DesignLayer; document: DesignLayers; tool: DesignDrawingTool; frame: SceneFrame };
-type Drag = { drawing?: Drawing; layer?: LayerDrag; id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
+type Drag = { pageTool?: PageTool; drawing?: Drawing; layer?: LayerDrag; id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
 
 export interface SceneView {
+  playback?: { file: string; image?: HTMLImageElement; stop(): void };
+  world?: HTMLDivElement | null;
+  hasItems?: boolean;
+  fitCreated?: string;
+  viewportSize?: { width: number; height: number };
+  place?(tool: PageTool, start: Point, end?: Point): void;
+  clearItem?(): void;
+  panning?: boolean;
   camera?: DesignViewport;
   sheets?: SceneSheetCache;
   selection: string[];
@@ -103,10 +113,15 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     const view = state.camera;
     if (!view || !context) return;
     const { zoom, panX, panY } = view;
+    if (state.world && (state.hasItems || state.world.childElementCount)) {
+      paintDesignCanvasCamera(state.world, view, !!drag || rest !== undefined, size);
+      state.world.style.setProperty("--design-canvas-zoom", String(zoom));
+      state.world.style.setProperty("--design-canvas-inverse-zoom", String(1 / zoom));
+    }
     // The complete page already fits in this backing store. Move only the
     // painted content, leaving the event target fixed. Never slide clipped
     // frames, a hover label or a marquee into the viewport.
-    if (!state.editing && overview?.zoom === zoom && (rest !== undefined || drag?.pan) && !hovered && !marquee) {
+    if (!state.playback && !state.editing && overview?.zoom === zoom && (rest !== undefined || drag?.pan) && !hovered && !marquee) {
       canvas.style.objectPosition = `${panX - overview.panX}px ${panY - overview.panY}px`;
       return;
     }
@@ -114,6 +129,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, size.width, size.height);
     const frames = scene.visible(view, size);
+    if (state.playback && !frames.some(frame => frame.file === state.playback?.file)) state.playback.stop();
     const selection = new Set(state.selection);
     const dense = frames.length > DENSE_PAGE_THRESHOLD;
     let complete = dense && !hovered && !marquee && frames.length === scene.frames.length;
@@ -123,7 +139,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       const x = panX + frame.x * zoom, y = panY + frame.y * zoom;
       const width = frame.width * zoom, height = frame.height * zoom;
       if (complete && (x < 2 || y < 24 || x + width > size.width - 2 || y + height > size.height - 2)) complete = false;
-      const bitmap = pictures.get(frame.file);
+      const bitmap = (state.playback?.file === frame.file && state.playback.image) || pictures.get(frame.file);
       const error = pictures.error(frame.file);
       failed ||= error;
       const selected = selection.has(frame.file);
@@ -248,7 +264,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }
 
   const insets = () => measureDesignCanvasInsets(canvas.closest<HTMLElement>("[data-design-canvas-area]"));
-  function fit(frames: readonly SceneFrame[]) {
+  function fit(frames: readonly DesignCanvasRect[]) {
     revealCanvas();
     const next = fitDesignRects(frames, size, undefined, insets());
     if (next) { hovered = undefined; state.camera = next; settle(); }
@@ -275,14 +291,18 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       state.camera.panX += (width - size.width) / 2;
       state.camera.panY += (height - size.height) / 2;
     }
+    state.viewportSize = { width, height };
     size.width = width;
     size.height = height;
     ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (width * height)));
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
+    const created = state.fitCreated && scene.byFile.get(state.fitCreated);
+    state.fitCreated = undefined;
+    if (created) state.camera = fitDesignRects([created], size, undefined, insets()) ?? state.camera;
     if (!state.camera) {
       const first = scene.frames[0]!;
-      const fitted = fitDesignRects(scene.frames, size, 48)!;
+      const fitted = fitDesignRects(scene.frames, size, 48) ?? { zoom: 1, panX: 0, panY: 0 };
       // On a large page, begin at a readable neighbourhood rather than a wall of tiny frames.
       if (fitted.zoom < 0.25) state.camera = { zoom: 0.25, panX: 56 - first.x / 4, panY: 72 - first.y / 4 };
       else state.camera = fitted.zoom > 1 ? zoomDesignViewportAtPoint(fitted, 1, { x: width / 2, y: height / 2 }) : fitted;
@@ -306,6 +326,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   });
 
   function cursor() {
+    state.panning = !!drag?.pan || space || state.tool === "hand";
     if (space || state.tool !== "select") hover();
     canvas.style.cursor = drag?.pan ? "grabbing" : space || state.tool === "hand" ? "grab"
       : state.tool === "select" ? "default" : "crosshair";
@@ -344,7 +365,10 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       canvas.focus({ preventScroll: true });
       return;
     }
-    if (!pan && editing) {
+    if (!pan && !state.lockSelection) state.clearItem?.();
+    const pageTool = !pan && state.place && state.tool !== "select" && state.tool !== "hand" &&
+      (!editing || state.tool === "note" || state.tool === "live") ? state.tool : undefined;
+    if (!pan && editing && !pageTool) {
       const hit = scenePoint(state.camera, start);
       const frame = scene.hit(hit);
       if (frame?.file === editing.frameId) {
@@ -370,19 +394,19 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
           }
         }
         if (!selected) return;
-        if (editing.draw && state.tool !== "select" && state.tool !== "hand")
+        if (editing.draw && state.tool !== "select" && state.tool !== "hand" && state.tool !== "live" && state.tool !== "note")
           drawing = { layer: selected, document: editing.document, tool: state.tool, frame };
         else if (!layer) layer = { layer: selected, document: editing.document,
           start: selected === editing.layer && editing.move ? editing.move : selected.box?.offset };
       }
     }
-    if (!pan && state.tool !== "select" && !drawing) return;
+    if (!pan && state.tool !== "select" && !drawing && !pageTool) return;
     if (state.lockSelection && !pan && !layer) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
     hover();
     canvas.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, start, layer, drawing, clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
+    drag = { id: event.pointerId, start, layer, drawing, pageTool, clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
       pan, additive: event.shiftKey || event.metaKey || event.ctrlKey };
     cursor();
   }
@@ -427,7 +451,11 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }, options);
   canvas.addEventListener("pointerup", event => {
     if (!drag || drag.id !== event.pointerId) return;
-    if (drag.drawing) {
+    if (drag.pageTool) {
+      if (state.place && state.tool === drag.pageTool && !state.lockSelection)
+        state.place(drag.pageTool, scenePoint(drag.view, drag.start), drag.moved ? scenePoint(drag.view, point(event)) : undefined);
+      state.tool = "select";
+    } else if (drag.drawing) {
       const { document, frame, layer, tool } = drag.drawing;
       if (state.editing?.document === document && state.editing.draw && state.tool === tool) {
         const toFrame = (pt: Point) => {
@@ -471,7 +499,12 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     }
     state.editing?.historyKey(event);
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
-    if (state.editing?.draw && !event.shiftKey && !drag) {
+    if (state.place && event.shiftKey && !drag && matchesShortcutLetter(event, "n")) {
+      setTool("note");
+      event.preventDefault();
+      return;
+    }
+    if ((state.editing?.draw || state.place) && !event.shiftKey && !drag) {
       const tool = matchesShortcutLetter(event, "f") ? "frame" : matchesShortcutLetter(event, "t") ? "text"
         : matchesShortcutLetter(event, "r") ? "rectangle" : undefined;
       if (tool) {
@@ -485,6 +518,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     switch (shortcut ?? event.code) {
       case "Space": space = true; cursor(); break;
       case "Escape":
+        if (state.playback) { state.playback.stop(); break; }
         if (state.tool !== "select") state.tool = "select";
         else if (!state.lockSelection) state.selection = [];
         cancelDrag();
@@ -510,6 +544,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   cursor();
   return {
     actions,
+    fit,
     requestPaint,
     setTool,
     restoreCamera(view: DesignViewport) {

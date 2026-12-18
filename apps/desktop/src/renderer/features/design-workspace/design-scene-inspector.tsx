@@ -3,10 +3,11 @@ import { Frame, Image, Spline, Type } from "lucide-react";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 import { Tabs, TabsContent, TabsTrigger } from "../../shared/ui/primitives";
 import { InspectorSection } from "./design-inspector-kit";
-import { DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
+import { DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 import type { SceneFrame } from "./design-scene";
 
-export function DesignSceneInspector({ workspaceId, page, selection, frame, layers, setLayers, details, code, setCode, children }: {
+export function DesignSceneInspector({ playback, workspaceId, page, selection, frame, layers, setLayers, details, code, setCode, children }: {
+  playback?: { playing: boolean; toggle(file: string): void };
   children?: React.ReactNode;
   details?: DesignRuntimeNodeDetails;
   code: boolean;
@@ -25,6 +26,15 @@ export function DesignSceneInspector({ workspaceId, page, selection, frame, laye
   return (
     <Tabs data-design-inspector="" value={layers ? "layers" : mode}
       onValueChange={tab => { if (tab !== "layers") setCode(tab === "css"); setLayers(tab === "layers"); }} className="flex min-h-0 flex-1 flex-col">
+      {!layers && playback && frame && <section className="border-border1 shrink-0 border-b">
+        <DesignSelectionHeader type="Frame">
+          <Frame className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+          <span data-design-inspector-title="" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">{frame.title}</span>
+          {playback.playing && <span data-design-frame-playing-status="" className="text-fg3 text-3xxs">Playing</span>}
+          <DesignPlaybackButton file={frame.file} stop={playback.playing} label={(playback.playing ? "Stop " : "Play ") + frame.title}
+            toggle={playback.toggle} />
+        </DesignSelectionHeader>
+      </section>}
       {!layers && type && details && <section className="border-border1 shrink-0 border-b">
         <DesignSelectionHeader type={type}>
           <Glyph className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />

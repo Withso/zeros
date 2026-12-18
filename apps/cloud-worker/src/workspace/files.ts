@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, readdir, rename, rm } from "node:fs/promises";
+import { link, lstat, open, readdir, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
@@ -117,6 +117,33 @@ export class FileService {
       if (paths.size === 64) break;
     }
     return [...paths];
+  }
+
+  async changeDesignFrame(path: string, source: string, create: boolean, live: () => boolean): Promise<boolean> {
+    if (!live() || (await this.designConflicts()).length || !live()) return false;
+    const { parent, mode } = await this.checked.writeParent(path);
+    const temporary = `${descriptorPath(parent)}/.zeros-create-${randomUUID()}`;
+    const target = `${descriptorPath(parent)}/${basename(path)}`;
+    try {
+      if (create) {
+        const handle = await open(temporary, "wx", mode);
+        try { await handle.writeFile(source); await handle.sync(); } finally { await handle.close(); }
+      }
+      await this.checked.assertExact(parent, dirname(path));
+      if (!live()) return false;
+      if (create) await link(temporary, target);
+      else {
+        if (await currentText(target) !== source || !live()) return false;
+        await rm(target);
+      }
+      await parent.sync();
+      this.changed();
+      return true;
+    } catch { return false; }
+    finally {
+      if (create) await rm(temporary, { force: true }).catch(() => {});
+      await parent.close();
+    }
   }
 
   async replaceDesignText(path: string, expected: string, content: string, live: () => boolean): Promise<boolean> {

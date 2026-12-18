@@ -1,3 +1,4 @@
+import { designCaptureFrameSource } from "@zeros/design-runtime/frame-capture";
 import { DESIGN_RUNTIME_DOCUMENT_BODY_ID } from "@zeros/protocol/design-runtime";
 import { escapeAttribute, escapeText } from "./source";
 import { carryDesignStyles } from "@zeros/design-runtime/layer-relocation";
@@ -51,8 +52,6 @@ import {
   mutateDesignNodeStyles,
   validateDesignCssValue,
   rebaseDesignHtmlReferences,
-  designNodeHtmlInsertion,
-  healDesignHtmlIdentities,
 } from "@zeros/design-web";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { designNodeIdSchema } from "@zeros/design-core";
@@ -134,14 +133,6 @@ export interface DesignFrameCreateInput {
 /** Captured markup is checked like any authored fragment; past this it is
  * refused rather than cut. */
 export const DESIGN_CAPTURE_HTML_MAX = 400_000;
-
-/** A new frame whose root holds captured markup. The fragment passes the same
- * checks as any HTML write (no scripts, handlers or outside references), and
- * only the new elements take layer ids. */
-function designCaptureFrameSource(seed: string, rootId: string, html: string, file: string): string {
-  const inserted = designNodeHtmlInsertion(seed, rootId, html, "replace-inner", file);
-  return healDesignHtmlIdentities(inserted.source, { within: inserted }).source;
-}
 
 const TEXT_SEED_TYPOGRAPHY = new Set(["font-family", "font-size", "font-weight", "font-style", "letter-spacing", "line-height"]);
 

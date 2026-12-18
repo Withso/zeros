@@ -1,3 +1,4 @@
+import { DESIGN_HISTORY_ENTRY_LIMIT } from "@zeros/protocol/design-runtime";
 import type { DesignLocalHistoryCheckpoint } from "@zeros/design-web";
 import type { DesignCatalogChange } from "./page-history";
 import {
@@ -54,7 +55,7 @@ export interface WorkspaceDesignHistoryState {
 }
 
 export const MAX_DESIGN_HISTORY_WORKSPACES = 16;
-export const MAX_DESIGN_HISTORY_ENTRIES = 100;
+export const MAX_DESIGN_HISTORY_ENTRIES = DESIGN_HISTORY_ENTRY_LIMIT;
 export const MAX_DESIGN_HISTORY_BYTES = 16 * 1024 * 1024;
 
 export function catalogDesignHistoryBytes(entry: Extract<WorkspaceDesignHistoryEntry, { kind: "catalog" }>): number {

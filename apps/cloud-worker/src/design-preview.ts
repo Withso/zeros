@@ -1,3 +1,6 @@
+import { readLiveResource } from "./design-live-network";
+import type { LiveRequest } from "./design-live";
+import { readDesignCanvasPageItems } from "@zeros/protocol/design-canvas-items";
 import { createHash } from "node:crypto";
 import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
 import { PreviewDependencies } from "@zeros/design-runtime/preview-dependencies";
@@ -18,11 +21,25 @@ import type { FileService } from "./workspace/files";
 export type SheetItem = DesignBatchCaptureRequest["items"][number];
 export interface PreviewHost {
   warm?(): void;
+  interact?(request: LiveRequest, signal: AbortSignal): Promise<DesignPreviewImage>;
+  play?(owner: string, source: string, viewport: { width: number; height: number }, signal: AbortSignal): Promise<DesignPreviewImage>;
+  next?(owner: string, token: string, signal: AbortSignal): Promise<DesignPreviewImage | undefined>;
+  release?(owner: string, token: string): Promise<void>;
   inspect?(html: string, viewport: { width: number; height: number }, signal: AbortSignal, tools: boolean | 2):
     Promise<{ boxes: (DesignLayerBox & { id: string })[]; styleTable?: DesignLayers["styleTable"] }>;
   captureSheet?(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal): Promise<Buffer>;
   capture(html: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension?: number): Promise<Buffer>;
   dispose(): Promise<void>;
+}
+
+function previewViewport(frame: { width: number; height: number }) {
+  const viewport = { width: Math.round(frame.width), height: Math.round(frame.height) };
+  if (viewport.width * viewport.height > 16_777_216) throw new Error("Frame too large.");
+  return viewport;
+}
+
+function checkSurface<T extends { imageBytes: number; nodes: number }>(cost: T | null): asserts cost is T {
+  if (!cost || cost.imageBytes > 64 * 1024 * 1024 || cost.nodes > 50_000) throw new Error("Frame exceeds preview budget.");
 }
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -34,7 +51,7 @@ async function registration(files: FileService, directory: string) {
   return { directoryId: manifest.id, revision: digest(canvas), canvas };
 }
 
-async function catalog(files: FileService, check: () => void, includePlacement: boolean): Promise<DesignPreviewCatalog> {
+async function catalog(files: FileService, check: () => void, includePlacement: boolean, board = false, interaction = false): Promise<DesignPreviewCatalog> {
   const directories: DesignPreviewCatalog["directories"] = [];
   let bytes = 0;
   for (const directory of await files.designDirectories()) {
@@ -42,7 +59,23 @@ async function catalog(files: FileService, check: () => void, includePlacement: 
     if (sanitizeDesignDirectoryName(directory) !== directory || directory.includes(":") || directory.length > 512) continue;
     try {
       const { canvas, ...identity } = await registration(files, directory);
-      const { pages } = previewScene(canvas, includePlacement);
+      const scene = previewScene(canvas, includePlacement);
+      const pages: DesignPreviewCatalog["directories"][number]["pages"] = scene.pages;
+      if (board) {
+        const doc = JSON.parse(canvas);
+        const reserved = new Set(Object.keys(doc.frames));
+        const registry = designComponentRegistry({ frame_info: scene.components });
+        for (const [index, page] of pages.entries()) {
+          const items = readDesignCanvasPageItems(doc.pages[index].items, reserved).items
+            .filter(item => item.kind === "note" || item.kind === "live");
+          if (items.length) page.items = items;
+          for (const frame of page.frames) {
+            if (interaction) frame.file = doc.frames[frame.id].source;
+            const name = doc.frames[frame.id]?.component;
+            if (typeof name === "string" && registry.files.get(name) === doc.frames[frame.id].source) frame.component = name;
+          }
+        }
+      }
       const entry = { directory, ...identity, pages };
       bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
       directories.push(entry);
@@ -136,8 +169,7 @@ function prepareFrames(files: FileService, canvas: string, target: {
     check();
     const file = registeredFrameSource(canvas, frameId);
     const frame = frames.get(frameId)!;
-    const viewport = { width: Math.round(frame.width), height: Math.round(frame.height) };
-    if (viewport.width * viewport.height > 16_777_216) throw new Error("Frame too large.");
+    const viewport = previewViewport(frame);
     const design = inputs.cell(), stylesheets = repo.cell();
     const source = await design.readText(file);
     if (source === null) throw new Error("Frame missing.");
@@ -169,7 +201,7 @@ function prepareFrames(files: FileService, canvas: string, target: {
     });
     const { sanitized, surfaceCost, instances } = await runtime.prepare(file, source, viewport);
     check();
-    if (!surfaceCost || surfaceCost.imageBytes > 64 * 1024 * 1024 || surfaceCost.nodes > 50_000) throw new Error("Frame exceeds preview budget.");
+    checkSurface(surfaceCost);
     const version = digest(JSON.stringify([workspaceId, repository, directory, directoryId, revision, frameId, viewport, ...(maxDimension ? [maxDimension] : [])]) + sanitized);
     // Keep only dependency hashes. The next viewport can group a cell with
     // different neighbours, so the complete sheet key alone cannot verify it.
@@ -316,6 +348,27 @@ export class DesignPreviews {
 
   async run(files: FileService, request: DesignPreviewRequest, live: () => boolean, signal: AbortSignal):
     Promise<DesignPreviewCatalog | DesignPreviewSheet | DesignPreviewImage | { revision: string; unchanged: true }> {
+    const liveOwner = request.op === "design.preview.live" ? JSON.stringify([request.params.workspaceId, request.params.repository,
+      request.params.directory, request.params.directoryId, request.params.pageId, request.params.revision, request.params.itemId, request.params.url])
+      : request.op === "design.preview.render" && request.params.playback ? JSON.stringify([request.params.workspaceId, request.params.repository,
+        request.params.directory, request.params.directoryId, request.params.revision, request.params.frameId]) : undefined;
+    const command = request.op === "design.preview.live" ? request.params.input
+      : request.op === "design.preview.render" ? request.params.playback : undefined;
+    // A waiting picture cannot hold the queue that admits user input.
+    // The ticket pins the previously checked page, even during teardown.
+    if (liveOwner && command && (command.kind === "next" || command.kind === "close") && "revision" in request.params) {
+      if (!live()) throw new DesignSourceConflict();
+      const unchanged = { unchanged: true, revision: request.params.revision } as const;
+      if (command.kind === "close") {
+        await this.host.release?.(liveOwner, command.session);
+        return unchanged;
+      }
+      if (!this.host.next) throw new DesignSourceConflict();
+      const picture = await this.host.next(liveOwner, command.session,
+        AbortSignal.any([signal, this.stop.signal, AbortSignal.timeout(6000)]));
+      if (!live()) throw new DesignSourceConflict();
+      return picture ?? unchanged;
+    }
     const small = request.op === "design.preview.sheet" && request.params.maxDimension <= 64;
     return this.schedule(live, signal, small, async (check, deadline, acquireCapture) => {
       if (request.op === "design.preview.catalog") {
@@ -324,7 +377,11 @@ export class DesignPreviews {
           check();
           if (conflicts.length) return { directories: [], conflicts };
         }
-        const result = await catalog(files, check, request.params.canvas === true);
+        const interaction = !!(request.params.interaction && request.params.board && this.host.interact);
+        const result = await catalog(files, check, request.params.canvas === true, request.params.board, interaction);
+        if (interaction) result.interaction = true;
+        if (interaction && this.host.next && request.params.liveApp) result.liveApp = true;
+        if (request.params.board) result.board = true;
         if (request.params.sheets && this.host.captureSheet) result.sheets = true;
         if (request.params.canvas && request.params.layers) result.layers = true;
         check();
@@ -340,6 +397,42 @@ export class DesignPreviews {
       const { directory, directoryId, revision } = request.params;
       const identity = await registration(files, directory);
       if (identity.directoryId !== directoryId || identity.revision !== revision) throw new DesignSourceConflict();
+      if (request.op === "design.preview.live") {
+        const { pageId, itemId, url } = request.params;
+        const doc = JSON.parse(identity.canvas);
+        const page = doc.pages.find((entry: { id: string }) => entry.id === pageId);
+        const item = readDesignCanvasPageItems(page?.items, new Set(Object.keys(doc.frames))).items.find(item => item.id === itemId);
+        if (item?.kind !== "live" || item.url !== url) throw new DesignSourceConflict();
+        check();
+        const viewport = previewViewport(item);
+        const { input } = request.params;
+        let html: string | undefined, cookies: string[] | undefined;
+        if (!input || input.kind === "open") {
+          const initial = await readLiveResource(item.url, deadline, DESIGN_LIMITS.source, true);
+          html = initial.body.toString("utf8");
+          cookies = initial.cookies;
+          check();
+          const { designSurfaceCost } = await import("@zeros/design-runtime/surface-document");
+          checkSurface(designSurfaceCost(html));
+          check();
+        }
+        if (input) {
+          if (!this.host.interact) throw new Error("Interactive preview unavailable.");
+          const reply = await this.host.interact({ owner: liveOwner!, url, viewport, html, cookies, input }, deadline);
+          check();
+          return reply;
+        }
+        const bytes = await this.host.capture(html!, viewport, deadline, 1280);
+        check();
+        if (bytes.length * 4 > DESIGN_LIMITS.pngChars * 3) throw new Error("Page preview too large.");
+        return { png: bytes.toString("base64"), revision: digest(html!) };
+      }
+      if (request.op === "design.preview.render" && request.params.playback?.kind === "start") {
+        if (!this.host.play || !liveOwner) throw new DesignSourceConflict();
+        const frame = await prepareFrames(files, identity.canvas, request.params, check, this.cells).prepare(request.params.frameId);
+        check();
+        return this.host.play(liveOwner, frame.sanitized, frame.viewport, deadline);
+      }
       const { workspaceId, repository, maxDimension } = request.params;
       const ids = request.op === "design.preview.sheet" ? request.params.items.map(item => item.frameId).sort() : request.params.frameId;
       const key = JSON.stringify([workspaceId, repository, directory, directoryId, revision, ids, maxDimension]);

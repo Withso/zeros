@@ -1,5 +1,6 @@
+import { Play, Square } from "lucide-react";
 import type { ReactNode } from "react";
-import { PanelHeader, TabsList, TabsTrigger } from "../../shared/ui/primitives";
+import { IconButton, Tooltip, PanelHeader, TabsList, TabsTrigger } from "../../shared/ui/primitives";
 import { PanelHeaderActions } from "../../shared/ui/primitives/panel-header";
 import { designLayersTabIds } from "./design-floating-panel";
 
@@ -49,5 +50,41 @@ export function DesignBaseCssContext({ label }: { label: string }) {
         <div className="truncate">{label}</div>
       </div>
     </div>
+  );
+}
+
+export function DesignPlaybackButton({ file, label, stop, disabled, toggle }: {
+  file: string; label: string; stop: boolean; disabled?: boolean; toggle(file: string): void;
+}) {
+  return (
+    <Tooltip label={stop ? "Stop playback" : "Play frame"} shortcut={stop ? "Esc" : undefined}>
+      <IconButton
+        size="compact"
+        data-design-frame-play={file}
+        label={label}
+        aria-pressed={stop}
+        disabled={!stop && disabled}
+        onClick={(event) => {
+          const focused = document.activeElement === event.currentTarget;
+          // The header stays mounted across the Play/Stop swap; a hidden
+          // retained workspace may show the same file in its own header.
+          const header = event.currentTarget.closest("[data-design-inspector-header]");
+          toggle(file);
+          // Play and Stop are different headers: the playing frame's, and the
+          // frame's again once Stop selects it. Keyboard focus follows the
+          // toggle to its other side once that header has rendered.
+          if (!focused || !header) return;
+          const selector = `[data-design-frame-play="${CSS.escape(file)}"][aria-pressed="${!stop}"]`;
+          const follow = (frames: number) => requestAnimationFrame(() => {
+            const next = header.querySelector<HTMLButtonElement>(selector);
+            if (next) next.focus({ preventScroll: true });
+            else if (frames > 1) follow(frames - 1);
+          });
+          follow(10);
+        }}
+      >
+        {stop ? <Square className="fill-current" /> : <Play />}
+      </IconButton>
+    </Tooltip>
   );
 }

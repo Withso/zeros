@@ -23,7 +23,7 @@ The existing workspace catalog advertises `designPreview: 1` to the creator.
 The legacy `design: false` relay contract stays unchanged. A running, writable
 creator workspace can also offer layer editing through the direct socket.
 Older preview workers keep read-only viewing. Team execution, Remote,
-browser automation and agent selection attachment remain unavailable.
+and general browser automation remain unavailable.
 Local keeps its native editing backend.
 
 Select a repository, directory, page and HTML frame. Discovery includes tracked
@@ -42,7 +42,8 @@ and preview sizes. Scroll to pan, pinch to zoom, drag with Space or H, and
 use V to select. Shift-click or drag a marquee to select up to 32 frames.
 Double-click or use Shift+2 to fit a selection, Shift+1 for the page and
 Shift+0 for actual size. The searchable frame picker jumps to any frame.
-Selection is transient and never changes the checkout or a chat request.
+Selection is transient. Sending a message can attach the visible selection
+on workers with interaction support.
 
 The desktop composites cached pictures while the camera moves. If a dense
 page fits entirely on screen, panning can slide the painted overview without
@@ -243,7 +244,8 @@ resets it to the inherited value. Slot structure, easing curves, generated
 children and changes to a component definition through an instance are excluded.
 
 Each change returns an opaque reference to an exact inverse in the VM.
-The editor keeps up to 24 steps per frame. A worker retains at most 64 inverses and 4 MiB of source string data.
+The older editor keeps up to 24 steps per frame. The current worker retains
+at most 100 layer inverses and 4 MiB of source string data.
 Expired or conflicting inverses require a reload. History is never written
 to the project, control plane or database. A worker without measurements
 continues to support the operations it advertises.
@@ -261,8 +263,8 @@ outside the table retain the previous property fields.
 VM inspector changes are staged for Save changes. A paste or a drop into
 another container in the same HTML file is a single revision-checked edit.
 Clipboard data contains only an opaque token. The source stays in its checkout.
-Replacing the page or workspace retires its clipboard. Cut and moving a
-layer between files remain Local features.
+Replacing the page or workspace retires its clipboard. Moving a layer
+between files requires the page editing capability below.
 
 Unmerged index entries pause the affected repository on catalog refresh.
 A checked write also examines the index before publication. The actor resolves
@@ -289,11 +291,86 @@ select a destination and paste. The VM looks up both registered frame IDs in
 the same repository and Design directory. It checks both source revisions
 and the canvas revision, assigns new IDs and writes only the destination.
 The destination cascade applies. Local stylesheet dependencies and asset
-references follow the source. A component tied to the source frame must
-be detached first. A changed source requires a fresh copy.
+references follow the source. A link must resolve to a unique component registered in the directory.
+The receiving frame must be an ordinary frame. A changed source requires a fresh copy.
 
-Returning to a frame on that page restores its undo and redo tokens if both
+On workers with only per-frame history, returning to a frame on that
+page restores its undo and redo tokens if both
 revisions still match. The desktop retains tokens for up to 16 frames within
 the mounted page. The VM's shared inverse budget still applies. A retired
 token cannot overwrite a changed file. Older workers keep their previous
 editor and clipboard scope.
+
+### Page editing
+
+A worker advertising `direct-design-board-v1` accepts page edits and
+explicit Live Page preview requests over the grant-bound Design socket.
+The catalog includes notes, Live Page cards and component names only when
+the desktop asks for page editing. Older workers keep their existing tools.
+The desktop shares the drawing toolbar, presets, inline text editor,
+note controls and Ask agent composer slot with Local. Only the visible
+workspace can borrow its active writable chat's composer. Selection attachments require the interaction capability described below.
+
+Draw on the page to create a frame or enter Edit frame to draw inside it.
+New documents use the same frame and text templates as Local, including
+relative stylesheet links. A preset also brings the new frame into view.
+Cut leaves the source untouched until paste. A cross-frame move checks
+both source revisions on the same page, publishes the destination first,
+then removes the original. Insert component writes a registered instance
+into the selected container. Moving a linked instance retains its options.
+
+The worker serializes these edits with source and layer writes. It checks
+the registration and file contents and attempts checked rollback on a
+partial failure. Publication across files can be interrupted. After a
+disconnect inspect the checkout before retrying. Do not replay a write
+on a replacement connection.
+
+### History
+
+The native Edit menu, canvas shortcuts and toolbar act on the focused
+Design surface. Text fields and the chat composer keep their own undo.
+Page and layer changes share a chronological history across pages in one
+mounted repository and Design directory. Undo follows the affected page.
+The desktop keeps opaque tokens and selection metadata for up to 100 steps,
+the same entry limit as Local. Small edits can use all 100. The VM keeps
+the existing 4 MiB budget for each of the page and layer stores. A successful
+restore exchanges its consumed token for one inverse. A new edit drops redo.
+Large changes, a worker restart, switching owners or a conflicting external
+edit can shorten the available history.
+
+### Live Pages and selection attachments
+
+Only a worker and desktop that negotiate `direct-design-interaction-v1`
+exchange registered frame paths and interactive Live Page commands. A
+board-only worker continues to provide manual static HTML previews. A
+shared canvas file cannot open a server. The user must choose Preview in VM.
+
+The initial document comes from the exact registered HTTP loopback address
+and explicit port on the VM. It has a four-second fetch timeout and 256 KiB
+limit. Credentials, redirects, privileged ports and the worker port are
+rejected. Live apps run in a separate sandboxed Chromium context. Its network
+is offline. The worker fulfills same-origin GET requests with a 12 MiB total
+resource budget and a 128-request limit. Worker credentials, server cookies,
+WebSockets, form submission, other origins and embedded documents are
+unavailable. Normal Design frame rendering still disables authored scripts.
+
+One live app at a time can receive clicks, scrolling, text and navigation
+keys. The VM returns a bounded PNG and a new ticket for each interaction.
+The browser freezes between inputs and the session expires after 30 seconds
+of inactivity. Reload starts a new session. Hiding the surface releases
+the picture and requests closure. No video stream or polling is involved.
+Apps that need continuous updates, sign-in, cross-origin assets or API
+writes may not work in this mode.
+
+Pick a part inspects an element without clicking it. Ask agent stages the
+element details in the exact workspace's writable composer. Make frame
+captures supported computed styles and markup, removes active content and
+validates the fragment before saving it into the shared frame template.
+Raster media, pseudo-elements and shadow DOM are outside the capture format.
+
+Send freezes visible frame and layer references before asynchronous work.
+The ordinary Cloud attachment pipeline stages a small selection file with
+the repository, directory, page, paths, IDs and canvas revision. The agent
+reads the working files in the VM. Selecting or dismissing a frame alone
+does not send chat traffic. Prompt delivery and grant renewal still use
+the existing service paths.

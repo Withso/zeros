@@ -18,6 +18,7 @@ export const DESIGN_RUNTIME_VERSION = 2;
 export const DESIGN_RUNTIME_DOCUMENT_BODY_ID = "::zeros-document-body";
 /** Shared renderer/engine bound for one additive design selection. */
 export const DESIGN_SELECTION_NODE_LIMIT = 32;
+export const DESIGN_HISTORY_ENTRY_LIMIT = 100;
 export const DESIGN_RUNTIME_AUDIT_WARNING_LIMIT = 128;
 export const DESIGN_RUNTIME_TREE_NODE_LIMIT = 20000;
 export const DESIGN_RUNTIME_TREE_DEPTH_LIMIT = 64;

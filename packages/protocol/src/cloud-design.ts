@@ -1,6 +1,7 @@
+import { isDesignCanvasItemSummary, type DesignCanvasItem } from "./design-canvas-items";
 import { DESIGN_RUNTIME_STYLE_PROPERTIES } from "./design-style-properties";
 export { DESIGN_RUNTIME_STYLE_PROPERTIES };
-import { DESIGN_DIRECTORY_ID_PATTERN, sanitizeDesignDirectoryName } from "./design-path";
+import { designFrameFileSchema, DESIGN_DIRECTORY_ID_PATTERN, sanitizeDesignDirectoryName } from "./design-path";
 import { z } from "zod";
 
 export const DESIGN_BRIDGE_PATH = "/v2/worker/design";
@@ -8,6 +9,9 @@ export const DESIGN_BRIDGE_PROTOCOL = "zeros.worker.design.v1";
 export const DIRECT_DESIGN_FEATURE = "direct-design-v1";
 export const DESIGN_PREVIEW_FEATURE = "direct-design-preview-v1";
 export const DESIGN_CANVAS_FEATURE = "direct-design-canvas-v1";
+export const DESIGN_APP_FEATURE = "direct-design-app-v1";
+export const DESIGN_INTERACTION_FEATURE = "direct-design-interaction-v1";
+export const DESIGN_BOARD_FEATURE = "direct-design-board-v1";
 export const DESIGN_STRUCTURE_FEATURE = "direct-design-tools-v3";
 export const DESIGN_COMPACT_TOOLS_FEATURE = "direct-design-tools-v2";
 export const DESIGN_TOOLS_FEATURE = "direct-design-tools-v1";
@@ -32,12 +36,17 @@ const title = z.string().max(120);
 const dimension = z.number().min(1).max(16_384);
 const coordinate = z.number().finite().min(-1_000_000).max(1_000_000);
 const placement = z.object({ x: coordinate, y: coordinate, z: z.number().int().min(0).max(1000) }).strict();
-const frame = z.object({ id: key, title, width: dimension, height: dimension, placement: placement.optional() }).strict();
-const page = z.object({ id: key, title, frames: z.array(frame).max(1000) }).strict()
+const item = z.custom<DesignCanvasItem>(value => isDesignCanvasItemSummary(value) &&
+  value.kind !== "link" && value.kind !== "section");
+const frame = z.object({ file: designFrameFileSchema.optional(), component: key.optional(), id: key, title, width: dimension, height: dimension, placement: placement.optional() }).strict();
+const page = z.object({ items: z.array(item).max(256).optional(), id: key, title, frames: z.array(frame).max(1000) }).strict()
   .refine(({ frames }) => new Set(frames.map(item => item.id)).size === frames.length);
 const conflictPath = z.string().min(1).max(4096).refine(path =>
   !/[\\:\u0000-\u001f]/.test(path) && !path.split("/").some(part => !part || part === "." || part === ".."));
 const catalog = z.object({
+  liveApp: z.literal(true).optional(),
+  interaction: z.literal(true).optional(),
+  board: z.literal(true).optional(),
   conflicts: z.array(conflictPath).min(1).max(64).optional(),
   layers: z.literal(true).optional(),
   sheets: z.literal(true).optional(),
@@ -72,7 +81,29 @@ const sheet = z.object({
 export { sheet as DesignPreviewSheetSchema };
 export type DesignPreviewSheet = z.infer<typeof sheet>;
 export type DesignSheetTarget = z.infer<typeof sheetTarget>;
-const preview = z.object({ revision, png }).strict();
+const position = z.number().min(0).max(16_384);
+const point = { x: position, y: position };
+const liveInput = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("open"), app: z.literal(true).optional() }).strict(),
+  z.object({ kind: z.literal("next"), session: id }).strict(),
+  z.object({ kind: z.literal("close"), session: id }).strict(),
+  z.object({ kind: z.literal("pick"), session: id, ...point }).strict(),
+  z.object({ kind: z.literal("click"), session: id, ...point }).strict(),
+  z.object({ kind: z.literal("scroll"), session: id, ...point, dx: z.number().min(-4096).max(4096), dy: z.number().min(-4096).max(4096) }).strict(),
+  z.object({ kind: z.literal("type"), session: id, text: z.string().min(1).max(256).regex(/^[^\u0000-\u001f\u007f]+$/) }).strict(),
+  z.object({ kind: z.literal("key"), session: id, key: z.union([z.string().length(1).regex(/^[^\u0000-\u001f]$/),
+    z.enum(["Backspace", "Enter", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape", "Tab"])]) }).strict(),
+  z.object({ kind: z.literal("capture"), session: id, point: z.object(point).strict().optional() }).strict(),
+]);
+export type DesignLiveInput = z.infer<typeof liveInput>;
+const pick = z.object({ selector: z.string().max(1024).optional(), tag: z.string().max(80), x: coordinate, y: coordinate, width: dimension, height: dimension }).strict();
+const playback = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("start") }).strict(),
+  z.object({ kind: z.literal("next"), session: id }).strict(),
+  z.object({ kind: z.literal("close"), session: id }).strict(),
+]);
+export type DesignPlayback = z.infer<typeof playback>;
+const preview = z.object({ revision, png, session: id.optional(), pick: pick.optional(), fragment: source.optional() }).strict();
 const unchanged = z.object({ revision, unchanged: z.literal(true) }).strict();
 const sourceResult = z.object({ revision, source }).strict();
 const nodeId = z.string().min(1).max(256).regex(/^[^\u0000-\u001f]+$/u);
@@ -148,11 +179,28 @@ export const DesignLayersSchema = z.object({
 export type DesignLayers = z.infer<typeof DesignLayersSchema>;
 export type DesignLayer = DesignLayers["layers"][number];
 const layerTarget = target.extend({ revision, layout: z.literal(true).optional(), tools: z.union([z.literal(true), z.literal(2), z.literal(3)]).optional() }).strict();
+const boardAction = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("create"), x: coordinate, y: coordinate, width: dimension, height: dimension,
+    tool: z.enum(["frame", "text", "rectangle"]), preset: z.enum(["Desktop", "Tablet", "Phone"]).optional(), fragment: source.optional(), fixedSize: z.boolean().optional(), text: layerText.optional() }).strict(),
+  z.object({ kind: z.literal("put"), item, create: z.boolean() }).strict(),
+  z.object({ kind: z.literal("remove"), id: key }).strict(),
+  z.object({ kind: z.literal("restore"), token: id }).strict(),
+  z.object({ kind: z.literal("move"), from: key, to: key, sourceRevision: revision, destinationRevision: revision,
+    parent: nodeId, ids: z.array(nodeId).min(1).max(32).refine(ids => new Set(ids).size === ids.length) }).strict(),
+  z.object({ kind: z.literal("link"), from: key, to: key, parent: nodeId, destinationRevision: revision }).strict(),
+]);
+const boardResult = z.object({ canvasRevision: revision, restore: id, frameId: key.optional(), itemId: key.optional() }).strict();
+export type BoardAction = z.infer<typeof boardAction>;
+export type BoardResult = z.infer<typeof boardResult>;
 const request = { type: z.literal("WORKSPACE_REQUEST"), id };
 export const DesignRequestSchema = z.discriminatedUnion("op", [
-  z.object({ ...request, op: z.literal("design.preview.catalog"), params: target.pick({ workspaceId: true, repository: true }).extend({ canvas: z.literal(true).optional(), tools: z.literal(true).optional(), layers: z.literal(true).optional(), sheets: z.literal(true).optional() }).strict() }).strict(),
+  z.object({ ...request, op: z.literal("design.canvas.apply"), params: target.omit({ frameId: true })
+    .extend({ revision, pageId: key, action: boardAction }).strict() }).strict(),
+  z.object({ ...request, op: z.literal("design.preview.catalog"), params: target.pick({ workspaceId: true, repository: true }).extend({ liveApp: z.literal(true).optional(), interaction: z.literal(true).optional(), board: z.literal(true).optional(), canvas: z.literal(true).optional(), tools: z.literal(true).optional(), layers: z.literal(true).optional(), sheets: z.literal(true).optional() }).strict() }).strict(),
+  z.object({ ...request, op: z.literal("design.preview.live"), params: target.omit({ frameId: true })
+    .extend({ revision, pageId: key, itemId: key, url: z.string().max(2048), input: liveInput.optional() }).strict() }).strict(),
   z.object({ ...request, op: z.literal("design.preview.sheet"), params: sheetTarget }).strict(),
-  z.object({ ...request, op: z.literal("design.preview.render"), params: target.extend({ revision, knownRevision: revision.optional(), maxDimension: previewSize.optional() }).strict() }).strict(),
+  z.object({ ...request, op: z.literal("design.preview.render"), params: target.extend({ revision, playback: playback.optional(), knownRevision: revision.optional(), maxDimension: previewSize.optional() }).strict() }).strict(),
   z.object({ ...request, op: z.literal("design.layers.read"), params: layerTarget }).strict(),
   z.object({ ...request, op: z.literal("design.layers.apply"), params: layerTarget.extend({
     expectedRevision: revision, nodeId, patch: DesignLayerPatchSchema,
@@ -162,15 +210,16 @@ export const DesignRequestSchema = z.discriminatedUnion("op", [
 ]);
 export const DesignCancelSchema = z.object({ type: z.literal("DESIGN_CANCEL"), id }).strict();
 export const DesignReplySchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("WORKSPACE_RESPONSE"), requestId: id, result: z.union([sourceResult, catalog, preview, unchanged, sheet, DesignLayersSchema]) }).strict(),
+  z.object({ type: z.literal("WORKSPACE_RESPONSE"), requestId: id, result: z.union([sourceResult, catalog, preview, unchanged, sheet, boardResult, DesignLayersSchema]) }).strict(),
   z.object({ type: z.literal("WORKSPACE_ERROR"), requestId: id, code: z.enum(["unavailable", "conflict", "busy"]) }).strict(),
 ]);
 export type DesignRequest = z.infer<typeof DesignRequestSchema>;
 export type DesignReply = z.infer<typeof DesignReplySchema>;
 export type DesignSourceRequest = Extract<DesignRequest, { op: "design.source.read" | "design.source.write" }>;
 export type DesignLayerRequest = Extract<DesignRequest, { op: "design.layers.read" | "design.layers.apply" }>;
-export type DesignPreviewRequest = Exclude<DesignRequest, DesignSourceRequest | DesignLayerRequest>;
+export type DesignBoardRequest = Extract<DesignRequest, { op: "design.canvas.apply" }>;
+export type DesignPreviewRequest = Exclude<DesignRequest, DesignSourceRequest | DesignLayerRequest | DesignBoardRequest>;
 export type DesignSource = z.infer<typeof sourceResult>;
 export type DesignPreviewCatalog = z.infer<typeof catalog>;
 export type DesignPreviewImage = z.infer<typeof preview>;
-export type DesignResult = DesignLayers | DesignPreviewSheet | DesignSource | DesignPreviewCatalog | DesignPreviewImage | z.infer<typeof unchanged>;
+export type DesignResult = BoardResult | DesignLayers | DesignPreviewSheet | DesignSource | DesignPreviewCatalog | DesignPreviewImage | z.infer<typeof unchanged>;

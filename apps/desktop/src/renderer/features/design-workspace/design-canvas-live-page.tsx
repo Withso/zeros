@@ -1,14 +1,4 @@
-// ============================================
-// COMPONENT: DesignCanvasLivePage
-// PURPOSE: A running page on the Design canvas (the Browser tab's Canvas
-//          mode, moved here): the live page in a Browser frame, so the
-//          picker works in it; Pick chooses a part, and Make frame turns that
-//          part (or the whole page) into an editable Design frame.
-//          The address check covers the first load only: the page may
-//          navigate or redirect anywhere after that, like any Browser tab.
-// USED IN: DesignCanvasItemsLayer
-// ============================================
-
+import type { DesignLiveInput, DesignPreviewImage } from "@zeros/protocol/cloud-design";
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { MousePointerClick, RotateCw, Sparkles, SquarePlus, Unplug } from "lucide-react";
 import type { DesignCanvasLiveItem } from "@zeros/protocol/design-canvas-items";
@@ -192,11 +182,205 @@ function isAppOrigin(url: string): boolean {
   }
 }
 
+type LiveRead = (item: DesignCanvasLiveItem, signal: AbortSignal, input?: DesignLiveInput) => Promise<DesignPreviewImage | undefined>;
+const DesignLiveReader = React.createContext<{
+  interactive: boolean;
+  liveApp: boolean;
+  read: LiveRead;
+  current?: string;
+  claim: (id: string) => void;
+} | null>(null);
+
+// Only the last explicitly loaded VM page retains a decoded picture. Local
+// pages continue to own their webviews and navigation state independently.
+export function DesignVmLivePages({ read, children, interactive, select, liveApp }: React.PropsWithChildren<{ liveApp: boolean; read: LiveRead; interactive: boolean; select(id: string): void }>) {
+  const [current, setCurrent] = useState<string>();
+  const claim = useCallback((id: string) => { setCurrent(id); if (interactive) select(id); }, [interactive, select]);
+  const value = React.useMemo(() => ({ read, current, claim, interactive, liveApp }), [read, current, interactive, claim, liveApp]);
+  return <DesignLiveReader.Provider value={value}>{children}</DesignLiveReader.Provider>;
+}
+
+type Command = DesignLiveInput extends infer T ? T extends { session: string } ? Omit<T, "session"> : T : never;
+type Point = { x: number; y: number };
+
+function VmLivePage({ item, active, selected, editable, onEditAddress, onMakeFrame, askAgent }: DesignCanvasLivePageProps) {
+  const { read, current, claim, interactive, liveApp } = React.useContext(DesignLiveReader)!;
+  const [png, setPng] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<{ rect: NonNullable<DesignPreviewImage["pick"]>; point: Point }>();
+  const token = useRef<string>();
+  const stream = useRef<AbortController>();
+  const pending = useRef<AbortController>();
+  const queue = useRef<Command[]>([]);
+  const retained = active && current === item.id;
+  const release = useCallback(() => {
+    stream.current?.abort();
+    queue.current = [];
+    pending.current?.abort();
+    pending.current = undefined;
+    const session = token.current;
+    token.current = undefined;
+    if (session) void read(item, AbortSignal.timeout(2000), { kind: "close", session }).catch(() => {});
+  }, [read, item]);
+  useEffect(() => {
+    setBusy(false);
+    setPicking(false);
+    setPicked(undefined);
+    setPng(undefined);
+    return release;
+  }, [release]);
+  useEffect(() => {
+    if (retained) return;
+    release();
+    setBusy(false);
+    setPng(undefined);
+  }, [release, retained]);
+  useEffect(() => {
+    if (!selected || !retained) { setPicking(false); setPicked(undefined); }
+  }, [selected, retained]);
+
+  // The worker holds one read until the compositor has new pixels. Its
+  // idle response ends the stream; only another user action can restart it.
+  const follow = async (session: string) => {
+    const controller = stream.current = new AbortController();
+    try {
+      while (!controller.signal.aborted && token.current === session) {
+        const picture = await read(item, controller.signal, { kind: "next", session });
+        if (!picture || controller.signal.aborted || token.current !== session) break;
+        setPng(picture.png);
+      }
+    } catch {
+      // A lost picture must not replay an app input or clear the last image.
+    } finally {
+      if (stream.current === controller) stream.current = undefined;
+    }
+  };
+
+  const send = async (command: Command) => {
+    if (!active || (command.kind !== "open" && !token.current)) return;
+    if (pending.current) {
+      const previous = queue.current.at(-1);
+      if (command.kind === "scroll" && previous?.kind === "scroll") {
+        previous.dx = Math.max(-4096, Math.min(4096, previous.dx + command.dx));
+        previous.dy = Math.max(-4096, Math.min(4096, previous.dy + command.dy));
+      } else if (command.kind === "key" && command.key.length === 1 && previous?.kind === "type" && previous.text.length < 256) {
+        previous.text += command.key;
+      } else if (queue.current.length < 64 && (command.kind === "key" || command.kind === "scroll")) {
+        queue.current.push(command.kind === "key" && command.key.length === 1 ? { kind: "type", text: command.key } : command);
+      }
+      return;
+    }
+    stream.current?.abort();
+    claim(item.id);
+    const controller = pending.current = new AbortController();
+    setBusy(true);
+    setFailed(false);
+    try {
+      let next: Command | undefined = command;
+      do {
+        const input: DesignLiveInput | undefined = !interactive ? undefined
+          : next.kind === "open" ? next : { ...next, session: token.current! };
+        const result = await read(item, controller.signal, input);
+        controller.signal.throwIfAborted();
+        if (!result) throw new Error("Missing page preview.");
+        token.current = result.session;
+        setPng(result.png);
+        setPicked(next.kind === "pick" && result.pick ? { rect: result.pick, point: { x: next.x, y: next.y } } : undefined);
+        if (next.kind === "capture" && result.fragment && result.pick) {
+          await onMakeFrame(item, { title: "Captured page", html: result.fragment, width: result.pick.width, height: result.pick.height });
+        }
+        next = queue.current.shift();
+      } while (next && !controller.signal.aborted);
+      if (liveApp && !controller.signal.aborted && token.current && command.kind !== "capture" && command.kind !== "pick")
+        void follow(token.current);
+    } catch {
+      if (!controller.signal.aborted) {
+        token.current = undefined;
+        queue.current = [];
+        setPicked(undefined);
+        setFailed(true);
+      }
+    } finally {
+      if (controller === pending.current) { pending.current = undefined; setBusy(false); }
+    }
+  };
+
+  const load = () => void send(liveApp ? { kind: "open", app: true } : { kind: "open" });
+  const point = (event: React.MouseEvent) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return { x: (event.clientX - bounds.left) * item.width / bounds.width, y: (event.clientY - bounds.top) * item.height / bounds.height };
+  };
+  const makeFrame = () => void send({ kind: "capture", ...(picked ? { point: picked.point } : {}) });
+  const makeDisabled = !editable || !active || busy || failed;
+  const controls = interactive && !!png && selected && retained;
+  const ask = () => {
+    if (!picked) return;
+    const { rect, point } = picked;
+    const url = new URL(item.url);
+    url.search = url.hash = "";
+    if (askAgent.ask([{ tag: rect.tag, selector: rect.selector ?? rect.tag, rect, click: point, altKey: false,
+      hasShadowRoot: false, href: url.href }], url.href)) setPicked(undefined);
+  };
+  return (
+    <>
+      <DesignLivePageLabel item={item} status={failed ? "down" : png ? "running" : "waiting"} selected={selected}
+        reserve={controls ? LIVE_CHROME_WIDTH : 0} />
+      {controls && <LiveControls item={item} picking={picking} picked={!!picked} active={active && !busy}
+        blocked={failed} reload={load} setDesignMode={value => { setPicking(value); setPicked(undefined); }}
+        makeDisabled={makeDisabled} makeFrame={makeFrame} />}
+      <div data-design-live-body="" className="zd-canvas-live-body">
+        {png && <img alt={item.title || "VM page"} draggable={false} className="size-full object-contain" src={`data:image/png;base64,${png}`} />}
+        {controls && !failed && (
+          <div role="application" aria-label="Interact with VM page" tabIndex={0}
+            className={cn("absolute inset-0 outline-none", picking && "cursor-crosshair")}
+            onPointerDown={event => { event.stopPropagation(); event.currentTarget.focus({ preventScroll: true }); }}
+            onDoubleClick={event => event.stopPropagation()}
+            onClick={event => { event.stopPropagation(); void send({ kind: picking ? "pick" : "click", ...point(event) }); }}
+            onWheel={event => {
+              if (event.ctrlKey || event.metaKey) return;
+              event.stopPropagation();
+              void send({ kind: "scroll", ...point(event), dx: Math.max(-4096, Math.min(4096, event.deltaX)),
+                dy: Math.max(-4096, Math.min(4096, event.deltaY)) });
+            }}
+            onKeyDown={event => {
+              if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
+              if (event.key.length !== 1 && !["Backspace", "Enter", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape"].includes(event.key)) return;
+              event.stopPropagation();
+              event.preventDefault();
+              void send({ kind: "key", key: event.key });
+            }}
+          />
+        )}
+        {picked && controls && <div className="pointer-events-none absolute border-2 border-[var(--design-selection-stroke)]"
+          style={{ left: picked.rect.x, top: picked.rect.y, width: picked.rect.width, height: picked.rect.height }} />}
+        {(!interactive || !png || failed) && <div className="absolute inset-x-0 bottom-0 flex justify-center" onPointerDown={event => event.stopPropagation()}>
+          <div className="flex shrink-0 origin-bottom flex-col items-center gap-1 bg-bg1 p-2"
+            style={{ width: `calc(${item.width}px * var(--design-canvas-zoom))`, transform: `scale(${DESIGN_CANVAS_INVERSE_ZOOM})` }}>
+            <div className="flex gap-2">
+              <Button size="compact" variant="secondary" disabled={!active || busy} loading={busy} onClick={load}>
+                {png ? "Refresh preview" : "Preview in VM"}
+              </Button>
+              <Button size="compact" variant="ghost" disabled={!editable} onClick={() => onEditAddress(item, load)}>Edit address</Button>
+            </div>
+            <span className="text-fg3 text-xs">{failed ? "Check the VM server and reload." : liveApp ? "Runs this app with read and write access to its server" : interactive ? "Runs this app in the VM" : "Static HTML preview"}</span>
+          </div>
+        </div>}
+      </div>
+      {picked && controls && <PickedControls item={item} rect={picked.rect} makeDisabled={makeDisabled}
+        makeFrame={makeFrame} active={active && !busy} disabledReason={askAgent.disabledReason} ask={ask} />}
+    </>
+  );
+}
+
 export const DesignCanvasLivePage = React.memo(function DesignCanvasLivePage(props: DesignCanvasLivePageProps) {
   const { workspaceId, item, active } = props;
   const key = loadedKey(workspaceId, item.id, item.url);
   const loaded = useSyncExternalStore(subscribeLoaded, () => loadedLivePages.has(key));
   const appOrigin = isAppOrigin(item.url);
+  const vm = React.useContext(DesignLiveReader);
+  if (vm) return <VmLivePage key={key} {...props} />;
   if (loaded && !appOrigin) return <DesignCanvasLivePageLoaded {...props} />;
   return (
     <>
@@ -286,47 +470,11 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
     if (askAgent.ask(webview.selectedElements, webview.state.currentUrl || item.url)) webview.clearSelectedElements();
   };
   const makeDisabled = !active || !editable || making || webview.forkPending;
-  // The bar sits under the pick, inside the page and at screen size.
-  const pickedBarTop = picked ? Math.min(item.height, Math.max(0, picked.rect.y + picked.rect.height)) : 0;
-  const pickedBarLeft = picked ? Math.min(item.width, Math.max(0, picked.rect.x)) : 0;
-
   return (
     <>
       <DesignLivePageLabel item={item} status={problem ? "down" : "running"} selected={selected} reserve={selected ? LIVE_CHROME_WIDTH : 0} />
-      {selected ? (
-        <DesignLivePageChrome width={item.width}>
-          <Tooltip label={picking ? "Stop picking" : "Pick a part"} side="top">
-            <IconButton
-              label="Pick a part"
-              size="compact"
-              aria-pressed={picking}
-              data-design-live-pick=""
-              disabled={!active || problem !== null}
-              onClick={() => setDesignMode(!picking)}
-            >
-              <MousePointerClick />
-            </IconButton>
-          </Tooltip>
-          <Tooltip label="Reload" side="top">
-            <IconButton label="Reload page" size="compact" disabled={!active} onClick={webview.reload}>
-              <RotateCw />
-            </IconButton>
-          </Tooltip>
-          {picked ? null : (
-            <Tooltip label="Make a frame of the whole page" side="top">
-              <IconButton
-                label="Make frame of page"
-                size="compact"
-                data-design-live-make-frame=""
-                disabled={makeDisabled || problem !== null}
-                onClick={() => void makeFrame()}
-              >
-                <SquarePlus />
-              </IconButton>
-            </Tooltip>
-          )}
-        </DesignLivePageChrome>
-      ) : null}
+      {selected && <LiveControls item={item} picking={picking} picked={!!picked} active={active} blocked={problem !== null}
+        reload={webview.reload} setDesignMode={setDesignMode} makeDisabled={makeDisabled} makeFrame={makeFrame} />}
       <div data-design-live-body="" className="zd-canvas-live-body">
         <iframe
           key={webview.frameNavigationKey}
@@ -361,40 +509,90 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
           </DesignLivePageState>
         ) : null}
       </div>
-      {picked && selected && !problem ? (
-        <div
-          data-design-controls=""
-          data-design-live-picked=""
-          className="bg-bg2 border-border1 absolute flex origin-top-left items-center gap-0.5 rounded-md border p-0.5 shadow-[var(--shadow-dropdown)]"
-          style={{
-            // Under the pick, kept inside the page's right edge.
-            left: `max(0px, min(${pickedBarLeft}px, calc(${item.width}px - ${LIVE_PICKED_BAR_WIDTH}px * var(--design-canvas-inverse-zoom))))`,
-            top: pickedBarTop,
-            transform: `translateY(${designCanvasScreenPixels(4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
-          }}
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          <Button size="compact" variant="ghost" data-design-live-make-frame="" disabled={makeDisabled} onClick={() => void makeFrame()}>
-            <SquarePlus />
-            Make frame
-          </Button>
-          <Tooltip label={askAgent.disabledReason ?? "Send this part to the agent"} side="bottom">
-            <span className="inline-flex">
-              <Button
-                size="compact"
-                variant="ghost"
-                data-design-live-ask=""
-                disabled={!active || askAgent.disabledReason !== null}
-                className="disabled:pointer-events-none"
-                onClick={ask}
-              >
-                <Sparkles />
-                Ask agent
-              </Button>
-            </span>
-          </Tooltip>
-        </div>
-      ) : null}
+      {picked && selected && !problem && <PickedControls item={item} rect={picked.rect} makeDisabled={makeDisabled}
+        makeFrame={makeFrame} active={active} disabledReason={askAgent.disabledReason} ask={ask} />}
     </>
+  );
+}
+
+function LiveControls({ item, active, picking, picked, setDesignMode, blocked, reload, makeDisabled, makeFrame }: {
+  item: DesignCanvasLiveItem; active: boolean; picking: boolean; picked: boolean; setDesignMode(value: boolean): void;
+  blocked: boolean; reload(): void; makeDisabled: boolean; makeFrame(): void;
+}) {
+  return (
+    <DesignLivePageChrome width={item.width}>
+      <Tooltip label={picking ? "Stop picking" : "Pick a part"} side="top">
+        <IconButton
+          label="Pick a part"
+          size="compact"
+          aria-pressed={picking}
+          data-design-live-pick=""
+          disabled={!active || blocked}
+          onClick={() => setDesignMode(!picking)}
+        >
+          <MousePointerClick />
+        </IconButton>
+      </Tooltip>
+      <Tooltip label="Reload" side="top">
+        <IconButton label="Reload page" size="compact" disabled={!active} onClick={reload}>
+          <RotateCw />
+        </IconButton>
+      </Tooltip>
+      {picked ? null : (
+        <Tooltip label="Make a frame of the whole page" side="top">
+          <IconButton
+            label="Make frame of page"
+            size="compact"
+            data-design-live-make-frame=""
+            disabled={makeDisabled || blocked}
+            onClick={() => void makeFrame()}
+          >
+            <SquarePlus />
+          </IconButton>
+        </Tooltip>
+      )}
+    </DesignLivePageChrome>
+  );
+}
+
+function PickedControls({ item, rect, makeDisabled, makeFrame, active, disabledReason, ask }: {
+  item: DesignCanvasLiveItem; rect: SelectedElement["rect"]; makeDisabled: boolean; makeFrame(): void;
+  active: boolean; disabledReason: string | null; ask(): void;
+}) {
+  const pickedBarTop = Math.min(item.height, Math.max(0, rect.y + rect.height));
+  const pickedBarLeft = Math.min(item.width, Math.max(0, rect.x));
+  return (
+    <div
+      data-design-controls=""
+      data-design-live-picked=""
+      className="bg-bg2 border-border1 absolute flex origin-top-left items-center gap-0.5 rounded-md border p-0.5 shadow-[var(--shadow-dropdown)]"
+      style={{
+        // Under the pick, kept inside the page's right edge.
+        left: `max(0px, min(${pickedBarLeft}px, calc(${item.width}px - ${LIVE_PICKED_BAR_WIDTH}px * var(--design-canvas-inverse-zoom))))`,
+        top: pickedBarTop,
+        transform: `translateY(${designCanvasScreenPixels(4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <Button size="compact" variant="ghost" data-design-live-make-frame="" disabled={makeDisabled} onClick={() => void makeFrame()}>
+        <SquarePlus />
+        Make frame
+      </Button>
+      <Tooltip label={disabledReason ?? "Send this part to the agent"} side="bottom">
+        <span className="inline-flex">
+          <Button
+            size="compact"
+            variant="ghost"
+            data-design-live-ask=""
+            disabled={!active || disabledReason !== null}
+            className="disabled:pointer-events-none"
+            onClick={ask}
+          >
+            <Sparkles />
+            Ask agent
+          </Button>
+        </span>
+      </Tooltip>
+    </div>
   );
 }

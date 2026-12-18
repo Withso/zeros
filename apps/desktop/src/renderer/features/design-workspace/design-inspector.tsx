@@ -16,9 +16,7 @@ import {
   Frame as FrameIcon,
   Image as ImageIcon,
   Layers,
-  Play,
   Spline,
-  Square,
   Type,
 } from "lucide-react";
 import React, {
@@ -262,7 +260,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { DesignBaseCssContext, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
+import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -3793,35 +3791,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       }
     : null;
   const playbackButton = (file: string, label: string, stop: boolean) => (
-    <Tooltip label={stop ? "Stop playback" : "Play frame"} shortcut={stop ? "Esc" : undefined}>
-      <IconButton
-        size="compact"
-        data-design-frame-play={file}
-        label={label}
-        aria-pressed={stop}
-        disabled={!stop && playback?.disabled}
-        onClick={(event) => {
-          const focused = document.activeElement === event.currentTarget;
-          // The header stays mounted across the Play/Stop swap; a hidden
-          // retained workspace may show the same file in its own header.
-          const header = event.currentTarget.closest("[data-design-inspector-header]");
-          playback?.toggle(file);
-          // Play and Stop are different headers: the playing frame's, and the
-          // frame's again once Stop selects it. Keyboard focus follows the
-          // toggle to its other side once that header has rendered.
-          if (!focused || !header) return;
-          const selector = `[data-design-frame-play="${CSS.escape(file)}"][aria-pressed="${!stop}"]`;
-          const follow = (frames: number) => requestAnimationFrame(() => {
-            const next = header.querySelector<HTMLButtonElement>(selector);
-            if (next) next.focus({ preventScroll: true });
-            else if (frames > 1) follow(frames - 1);
-          });
-          follow(10);
-        }}
-      >
-        {stop ? <Square className="fill-current" /> : <Play />}
-      </IconButton>
-    </Tooltip>
+    <DesignPlaybackButton file={file} label={label} stop={stop} disabled={playback?.disabled} toggle={file => playback?.toggle(file)} />
   );
   const inspectorSelectionHeader = (
     <section className="border-border1 shrink-0 border-b">

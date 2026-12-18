@@ -805,3 +805,53 @@ it.each([true, 2, 3] as const)("requests only the supported layer encoding (tool
   await pending;
   f.reads.dispose();
 });
+
+it.each([false, true])("negotiates page editing on the current Design socket (board=%s)", async board => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", ...(board ? ["direct-design-board-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, canvas: true, layers: true, ...(board ? { board } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  const target = { ...params, directory: "Design", directoryId: "design_one", pageId: "home", revision: "a".repeat(64) };
+  if (!board) {
+    for (const request of [
+      { ...frame, op: "design.canvas.apply", params: { ...target, action: { kind: "remove", id: "note" } } },
+      { ...frame, op: "design.preview.live", params: { ...target, itemId: "demo", url: "http://localhost:5173/" } },
+    ]) {
+      expect(await f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame: request })).toEqual({ relay: "invalid" });
+    }
+    expect(socket.requests()).toHaveLength(1);
+  }
+  f.reads.dispose();
+});
+
+it.each([false, true])("negotiates interaction without sending unsupported live commands (interactive=%s)", async interactive => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", "direct-design-board-v1",
+    ...(interactive ? ["direct-design-interaction-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const catalog = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const input = { workspaceId: W, instanceId: INSTANCE, keep: true };
+  const pending = f.reads.request({ ...input, frame: catalog });
+  expect(socket.requests()).toEqual([{ ...catalog, params: { ...params, canvas: true, layers: true, board: true,
+    ...(interactive ? { interaction: true } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  const frame = { ...catalog, op: "design.preview.live", params: { ...params, directory: "Design", directoryId: "design_one",
+    pageId: "home", revision: "a".repeat(64), itemId: "site", url: "http://localhost:5173/", input: { kind: "open" } } };
+  const live = f.reads.request({ ...input, frame });
+  if (interactive) {
+    expect(socket.requests().at(-1)).toEqual(frame);
+    f.reads.cancel({ workspaceId: W, id: W2 });
+    await live;
+  } else {
+    expect(await live).toEqual({ relay: "invalid" });
+    expect(socket.requests()).toHaveLength(1);
+  }
+  f.reads.dispose();
+});

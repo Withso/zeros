@@ -2,14 +2,12 @@ import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { rebaseDesignHtmlReferences } from "@zeros/design-web";
 import { elementRecords, insertDesignHeadMarkup } from "./source";
 
-/** A relocation moves authored markup to another parent or frame, where the
- * ordinary cascade applies to it as to any layer there: contextual
- * selectors, media queries and viewport units are the destination's to
- * resolve, exactly as in the source. What cannot travel is a component
- * instance inside the moving layer, whose definition is expanded per frame. */
+/** A linked host can travel only when the destination resolves it from
+ * the same checked registry. Generated instance internals cannot travel. */
 export function assertDesignRelocationSource(
   source: string | DefaultTreeAdapterTypes.Document,
   nodeId: string,
+  components?: ReadonlyMap<string, string>,
 ): void {
   const moving = elementRecords(typeof source === "string" ? parse(source) : source).find(({ element }) =>
     element.attrs.some(({ name, value }) => name === "data-oid" && value === nodeId),
@@ -19,7 +17,7 @@ export function assertDesignRelocationSource(
   while (pending.length) {
     const element = pending.pop()!;
     if (
-      element.tagName.includes("-") ||
+      (element.tagName.includes("-") && !(element.tagName.startsWith("zd-") && components?.has(element.tagName.slice(3)))) ||
       element.attrs.some(({ name }) => name === "data-zid")
     )
       throw new Error(

@@ -101,6 +101,11 @@ function sectionText(value: string): string {
 }
 
 export interface DesignCanvasItemsLayerProps {
+  storage?: {
+    refreshing: boolean;
+    put(input: DesignCanvasItemInput): Promise<{ itemId?: string }>;
+    remove(id: string): Promise<unknown>;
+  };
   workspaceId: string;
   pageId: string;
   folder: string | null;
@@ -189,21 +194,26 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     // Escape or a new page ends an edit, a pick or a held preview.
     useEffect(() => { setEditing(null); setPicking(null); setAddressing(null); setPending(null); }, [owner]);
     useEffect(() => {
-      if (selectedId && !items.some((item) => item.id === selectedId)) onSelect(null);
-    }, [items, onSelect, selectedId]);
+      if (!props.storage?.refreshing && selectedId && !items.some((item) => item.id === selectedId)) onSelect(null);
+    }, [items, onSelect, selectedId, props.storage?.refreshing]);
     useEffect(() => {
       if (!pending) return;
       const item = items.find((candidate) => candidate.id === pending.id);
       if (!item || sameGeometry(item, pending.geometry)) setPending(null);
     }, [items, pending]);
 
+    const put = useCallback((input: DesignCanvasItemInput) => {
+      const storage = propsRef.current.storage;
+      return storage ? storage.put(input) : putDesignCanvasItemCached(workspaceId, pageId, input);
+    }, [workspaceId, pageId]);
+
     const write = useCallback((input: DesignCanvasItemInput, label: string) => {
       const writeOwner = ownerRef.current;
-      return putDesignCanvasItemCached(workspaceId, pageId, input).catch((error: unknown) => {
+      return put(input).catch((error: unknown) => {
         if (ownerRef.current === writeOwner) toast.error(label, { description: errorMessage(error) });
         throw error;
       });
-    }, [pageId, workspaceId]);
+    }, [put]);
 
     useImperativeHandle(ref, () => ({
       place(kind, point) {
@@ -251,7 +261,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       if (!propsRef.current.editable) return "Canvas items are read-only while history or the active view is changing.";
       const writeOwner = ownerRef.current;
       try {
-        const result = await putDesignCanvasItemCached(workspaceId, pageId, input);
+        const result = await put(input);
         if (ownerRef.current !== writeOwner) return null;
         close();
         if (draft.id === null && result.itemId) propsRef.current.onSelect(result.itemId);
@@ -259,7 +269,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       } catch (error) {
         return errorMessage(error);
       }
-    }, [pageId, workspaceId]);
+    }, [put]);
 
     const pickFile = useCallback((target: string) => {
       const at = picking;
@@ -287,7 +297,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
           return;
         }
         // A new address loads at once: the person typed it here.
-        markDesignLivePageLoaded(propsRef.current.workspaceId, current.id, url);
+        if (!propsRef.current.storage) markDesignLivePageLoaded(propsRef.current.workspaceId, current.id, url);
         // The old page's title would name the wrong page.
         void write({ id: current.id, kind: "live", x: current.x, y: current.y, width: current.width, height: current.height, url },
           "Couldn’t change the live page address").catch(() => {});
@@ -297,7 +307,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         .then((result) => {
           if (!result.itemId) return;
           // Placed here, so it loads without the click a shared canvas file needs.
-          markDesignLivePageLoaded(propsRef.current.workspaceId, result.itemId, url);
+          if (!propsRef.current.storage) markDesignLivePageLoaded(propsRef.current.workspaceId, result.itemId, url);
           if (ownerRef.current === writeOwner) propsRef.current.onSelect(result.itemId);
         })
         .catch(() => {});
@@ -319,7 +329,8 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
 
     const remove = useCallback((id: string) => {
       const writeOwner = ownerRef.current;
-      void deleteDesignCanvasItemCached(workspaceId, pageId, id).catch((error: unknown) => {
+      const storage = propsRef.current.storage;
+      void (storage ? storage.remove(id) : deleteDesignCanvasItemCached(workspaceId, pageId, id)).catch((error: unknown) => {
         if (ownerRef.current === writeOwner) toast.error("Couldn’t delete the item", { description: errorMessage(error) });
       });
     }, [pageId, workspaceId]);
@@ -340,9 +351,9 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         if (propsRef.current.panGesture?.()) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
-        // A live page's own buttons keep Enter and Delete.
-        if (target?.closest("[data-design-canvas-item] button")) return;
-        const viewport = propsRef.current.world.current?.closest("[data-design-canvas-viewport]");
+        // The live app and its controls own their keyboard while focused.
+        if (target?.closest("[data-design-canvas-item] button, [data-design-live-body] [role=application]")) return;
+        const viewport = propsRef.current.world.current?.closest("[data-design-canvas-viewport], [data-design-scene]");
         if (!viewport?.contains(document.activeElement)) return;
         const item = propsRef.current.items.find((candidate) => candidate.id === selectedId);
         if (!item) return;
@@ -447,10 +458,11 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     const cancelPick = useCallback(() => { setPicking(null); propsRef.current.focusCanvas(); }, []);
     const focusCanvas = useCallback(() => propsRef.current.focusCanvas(), []);
 
+    const keepLiveWebviews = !props.storage;
     const visible = useMemo(() => items.length
       // A live page stays mounted off screen: unmounting it would reload the page.
-      ? items.filter((item) => item.kind === "live" || shown.has(item.id) || item.id === selectedId || item.id === editing?.id || item.id === pending?.id)
-      : EMPTY, [editing?.id, items, pending?.id, selectedId, shown]);
+      ? items.filter((item) => (keepLiveWebviews && item.kind === "live") || shown.has(item.id) || item.id === selectedId || item.id === editing?.id || item.id === pending?.id)
+      : EMPTY, [editing?.id, items, pending?.id, selectedId, shown, keepLiveWebviews]);
 
     if (!items.length && !editing && !picking && !addressing) return null;
     return (

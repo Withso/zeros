@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -417,4 +417,153 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("shares style records for hundr
   const styles = { ...result.styleTable![last.styleBase!], ...result.styleTable![last.styleIndex!] };
   expect(styles).toMatchObject({ height: "320px", display: "block" });
   expect(Buffer.byteLength(JSON.stringify(result.styleTable))).toBeLessThan(100 * 1024);
+});
+
+it("projects live cards only to capable desktops and captures on explicit request inside the VM", async () => {
+  const path = join(directory, "meta/canvas.json");
+  const canvas = JSON.parse(await readFile(path, "utf8"));
+  const url = "http://localhost:5173/demo";
+  canvas.pages[0].items = [{ kind: "live", id: "site", x: 12, y: 14, width: 640, height: 480, url }];
+  await writeFile(path, JSON.stringify(canvas));
+  const fetchPage = vi.fn(async () => new Response("<main>Preview</main>", { headers: { "Content-Type": "text/html" } }));
+  vi.stubGlobal("fetch", fetchPage);
+  try {
+    const old = await previews.run(files, catalog, live, signal);
+    expect(JSON.stringify(old)).not.toContain("localhost");
+    const result = await previews.run(files, { ...catalog, params: { ...params, canvas: true, board: true } }, live, signal);
+    if (!("directories" in result)) throw Error();
+    expect(result.board).toBe(true);
+    expect(result.directories[0]?.pages[0]?.items?.[0]?.kind).toBe("live");
+    expect(fetchPage).not.toHaveBeenCalled();
+    const { directory: folder, directoryId, revision } = result.directories[0]!;
+    const input = { ...params, directory: folder, directoryId, revision, pageId: "home", itemId: "site", url };
+    const request = { ...base, op: "design.preview.live", params: input } as const;
+    await expect(previews.run(files, { ...request, params: { ...input, url: "http://localhost:9999" } }, live, signal)).rejects.toThrow();
+    expect(fetchPage).not.toHaveBeenCalled();
+    await previews.run(files, request, live, signal);
+    expect(fetchPage).toHaveBeenCalledWith(new URL("http://127.0.0.1:5173/demo"), expect.objectContaining({ redirect: "error" }));
+    expect(capture.mock.calls[0]?.[0]).toContain("Preview");
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it.each([
+  ["http://localhost:41783/", 600],
+  ["http://127.0.0.1:80/", 600],
+  ["https://localhost:5173/", 600],
+  ["http://localhost:5173/", 16_384],
+] as const)("rejects unavailable Live Page targets before fetching (%s, %i)", async (url, width) => {
+  const path = join(directory, "meta/canvas.json");
+  const canvas = JSON.parse(await readFile(path, "utf8"));
+  canvas.pages[0].items = [{ kind: "live", id: "site", x: 0, y: 0, width, height: 2048, url }];
+  await writeFile(path, JSON.stringify(canvas));
+  const result = await previews.run(files, { ...catalog, params: { ...params, canvas: true, board: true } }, live, signal);
+  if (!("directories" in result)) throw Error();
+  const { directory: folder, directoryId, revision } = result.directories[0]!;
+  const fetchPage = vi.fn();
+  vi.stubGlobal("fetch", fetchPage);
+  try {
+    await expect(previews.run(files, { ...base, op: "design.preview.live",
+      params: { ...params, directory: folder, directoryId, revision, pageId: "home", itemId: "site", url } }, live, signal)).rejects.toThrow();
+    expect(fetchPage).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("only removes the exact created HTML and refuses an occupied or redirected path", async () => {
+  const path = "nested/Design/pages/created.html";
+  const newFrame = "<main>Created</main>";
+  expect(await files.changeDesignFrame(path, newFrame, true, live)).toBe(true);
+  expect(await files.changeDesignFrame(path, "other", true, live)).toBe(false);
+  expect(await files.changeDesignFrame(path, newFrame, false, () => false)).toBe(false);
+  expect(await files.changeDesignFrame(path, "other", false, live)).toBe(false);
+  expect(await files.readDesignText(path)).toBe(newFrame);
+  expect(await files.changeDesignFrame(path, newFrame, false, live)).toBe(true);
+  await symlink("main.html", join(root, path));
+  const main = "nested/Design/pages/main.html";
+  const before = await files.readDesignText(main);
+  await expect(files.changeDesignFrame(path, before, false, live).catch(() => false)).resolves.toBe(false);
+  expect(await files.readDesignText(main)).toBe(before);
+});
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("interacts with one explicit VM page, picks without clicking and rejects retired inputs", async () => {
+  const { createServer } = await import("node:http");
+  const hits: string[] = [];
+  const server = createServer((req, res) => {
+    hits.push(req.url!);
+    if (req.url === "/app.js") {
+      res.setHeader("content-type", "application/javascript");
+      res.end('document.querySelector("button").onclick = e => { e.target.textContent = "Done"; }; setInterval(() => fetch("/pulse"), 75);');
+    } else {
+      res.setHeader("content-type", "text/html");
+      res.end('<style>body{padding:12px;font-size:22px}button{font-size:18px}</style><button style="display:block;width:160px;height:100px">Save</button><script src="/app.js"></script><img src="http://localhost:41783/block"><iframe src="/frame"></iframe>');
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw Error();
+    const url = "http://localhost:" + addr.port + "/";
+    const path = join(directory, "meta/canvas.json");
+    const canvas = JSON.parse(await readFile(path, "utf8"));
+    canvas.pages[0].items = [{ kind: "live", id: "site", x: 0, y: 0, width: 640, height: 480, url }];
+    await writeFile(path, JSON.stringify(canvas));
+    previews = new DesignPreviews(new ChromiumPreview());
+    const result = await previews.run(files, { ...catalog, params: { ...params, canvas: true, board: true, interaction: true } }, live, signal);
+    if (!("directories" in result)) throw Error();
+    const { directory: folder, directoryId, revision } = result.directories[0]!;
+    expect(result.interaction).toBe(true);
+    expect(result.directories[0]?.pages[0]?.frames[0]?.file).toBe("pages/main.html");
+    expect(hits).toEqual([]);
+    const issue = async (input: unknown) => {
+      const request = DesignRequestSchema.parse({ ...base, op: "design.preview.live",
+        params: { ...params, directory: folder, directoryId, revision, pageId: "home", itemId: "site", url, input } });
+      if (request.op !== "design.preview.live") throw Error();
+      const reply = await previews.run(files, request, live, signal);
+      DesignReplySchema.parse({ type: "WORKSPACE_RESPONSE", requestId: base.id, result: reply });
+      return reply;
+    };
+    const send = async (input: unknown) => {
+      const reply = await issue(input);
+      if (!("png" in reply)) throw Error();
+      return reply;
+    };
+    const first = await send({ kind: "open" });
+    expect(first.session).toBeTruthy();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const atRest = hits.length;
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(hits).toHaveLength(atRest);
+    const point = { x: 40, y: 30 };
+    const picked = await send({ kind: "pick", session: first.session, ...point });
+    expect(picked.png === first.png).toBe(true);
+    expect(picked.pick).toMatchObject({ tag: "button", width: 160, height: 100 });
+    const clicked = await send({ kind: "click", session: picked.session, ...point });
+    expect(clicked.png === first.png).toBe(false);
+    await expect(send({ kind: "click", session: picked.session, ...point })).rejects.toThrow();
+    const snap = await send({ kind: "capture", session: clicked.session, point });
+    expect(snap.fragment).toContain("Done");
+    expect(snap.fragment).not.toMatch(/padding:\s*12px/);
+    expect(snap.fragment).toContain("font-size: 18px");
+    expect(snap.fragment).not.toContain("<script");
+    expect(hits.filter(path => path !== "/pulse")).toEqual(["/", "/app.js"]);
+    expect(await issue({ kind: "close", session: snap.session })).toEqual({ unchanged: true, revision });
+    await expect(send({ kind: "pick", session: snap.session, ...point })).rejects.toThrow();
+  } finally { server.closeAllConnections(); server.close(); }
+});
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("plays authored CSS on one registered frame and retires its stream on Stop", async () => {
+  previews = new DesignPreviews(new ChromiumPreview());
+  await writeFile(join(directory, "pages/main.html"), '<style>@keyframes pulse{from{background:red}to{background:blue}}body{animation:pulse 1s infinite alternate}</style><script>document.body.style.animation="none"</script>');
+  const req = await renderRequest();
+  const play = async (playback: unknown) => {
+    const parsed = DesignRequestSchema.parse({ ...req, params: { ...req.params, playback } });
+    if (parsed.op !== "design.preview.render") throw Error();
+    return previews.run(files, parsed, live, signal);
+  };
+  const first = await play({ kind: "start" });
+  if (!("png" in first) || !first.session) throw Error();
+  const next = await play({ kind: "next", session: first.session });
+  expect("png" in next && next.png !== first.png).toBe(true);
+  await play({ kind: "close", session: first.session });
+  await expect(play({ kind: "next", session: first.session })).rejects.toThrow();
 });

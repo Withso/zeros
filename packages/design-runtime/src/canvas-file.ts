@@ -244,7 +244,8 @@ export function decodeCanvasFile(source: string, options?: { version: 1 | 2 }): 
 /** Read one registered HTML path without constructing mutable canvas geometry. */
 export function registeredFrameSource(source: string, frameId: string): string {
   const { frames } = validatedCanvas(source, { version: 2 });
-  if (!Object.hasOwn(frames, frameId) || frames[frameId]?.kind !== "html") throw new Error("Unknown Design frame.");
+  // Both frame kinds use the same validated, registered .html source paths.
+  if (!Object.hasOwn(frames, frameId)) throw new Error("Unknown Design frame.");
   return frames[frameId]!.source;
 }
 
@@ -262,10 +263,10 @@ export function previewScene(source: string, includePlacement = false) {
     components: Object.fromEntries(Object.values(frames).filter(frame => frame.kind === "html" && frame.component !== undefined)
       .map(frame => [frame.source, { component: frame.component }])),
     pages: pages!.map(({ id, title, frames: ids }) => ({
-      id, title, frames: ids.flatMap((frameId, order) => {
+      id, title, frames: ids.map((frameId, order) => {
         const frame = frames[frameId]!;
-        return frame.kind === "html" ? [{ id: frameId, title: frame.title, width: frame.width, height: frame.height,
-          ...(includePlacement ? { placement: { x: frame.x, y: frame.y, z: frame.z ?? order } } : {}) }] : [];
+        return { id: frameId, title: frame.title, width: frame.width, height: frame.height,
+          ...(includePlacement ? { placement: { x: frame.x, y: frame.y, z: frame.z ?? order } } : {}) };
       }),
     })),
   };

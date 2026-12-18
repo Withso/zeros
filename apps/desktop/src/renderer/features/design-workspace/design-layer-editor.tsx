@@ -1,3 +1,4 @@
+import type { DesignBoardEditor } from "./design-board-editor";
 import { Redo2, Undo2 } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -27,7 +28,7 @@ type Target = PreviewRevision & { frameId: string };
 type HistoryEntry = { nodeId: string; restore: string; selection: string[] };
 type StructureChange = { nodeId: string; structure: DesignStructure; selection: string[] };
 type FrameHistory = { revision: string; canvas: string; undo?: HistoryEntry[]; redo?: HistoryEntry[] };
-type LayerCopy = { token: string; ids: string[]; frameId: string; revision: string; canvas: string; structure: boolean };
+type LayerCopy = { cut?: boolean; token: string; ids: string[]; frameId: string; revision: string; canvas: string; structure: boolean };
 type Transfer = NonNullable<DesignLayerPatch["transfer"]> & { nodeId: string };
 type Step = "undo" | "redo";
 type Session = {
@@ -135,7 +136,7 @@ function LayerFields({ layer, patch, disabled, update, children }: {
 /** An edit belongs to the frame the user opened, even if a catalog refresh
  * arrives while they type. Only a checked reply advances its base revision. */
 export function useLayerEditor(workspaceId: string, client: DesignPreviewClient, active: boolean, target: Target | undefined,
-  showLayers: (visible: boolean) => void, refresh: () => void) {
+  showLayers: (visible: boolean) => void, refresh: () => void, board?: DesignBoardEditor) {
   const [session, setSession] = useState<Session>();
   const clipboard = useRef<LayerCopy>();
   const histories = useRef(new Map<string, FrameHistory>());
@@ -167,7 +168,7 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
 
   const selection = current?.selection ?? (current?.nodeId ? [current.nodeId] : []);
   const run = async (saving: boolean, step?: Step, transfer?: Transfer, change?: StructureChange) => {
-    if (!active || !target || pending.current) return;
+    if (!active || !target || pending.current || (saving && board?.busy)) return;
     const entry = step && current?.[step]?.at(-1);
     if (step && !entry) return;
     const nodeId = change?.nodeId ?? transfer?.nodeId ?? entry?.nodeId ?? current?.nodeId;
@@ -200,7 +201,9 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
         const clip = clipboard.current;
         if (clip?.frameId === frameId && clip.revision === current.document?.revision &&
             (transfer?.duplicate || change?.structure.kind === "paste")) clip.revision = document.revision;
-        if (document.restore) {
+        if (document.restore && board) board.record({ token: document.restore,
+          layer: { frameId, nodeId, expectedRevision: document.revision, before: selection, after: next.selection } });
+        else if (document.restore) {
           const inverse = { nodeId, restore: document.restore, selection };
           const undo = current.undo ?? [], redo = current.redo ?? [];
           next.undo = step === "undo" ? undo.slice(0, -1) : [...undo, inverse].slice(-24);
@@ -231,6 +234,10 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
   const saving = current?.status === "saving";
   const dirty = !!current && (!!current.typing || current.patch.text !== undefined || !!current.patch.move || !!current.patch.updates?.length ||
     !!Object.keys(current.patch.styles ?? {}).length || !!Object.keys(current.patch.options ?? {}).length);
+  useLayoutEffect(() => {
+    if (board && active && target && current?.status === "ready" && !dirty && current.target.revision !== target.revision)
+      setSession(previous => previous === current ? { ...current, target } : previous);
+  }, [active, board, target, current, dirty]);
   const valid = !dirty || !!current?.typing || DesignLayerPatchSchema.safeParse(current?.patch).success;
   const error = current?.status === "conflict" ? "The frame changed. Reloading discards your edits."
     : current?.status === "uncertain" ? "Save unconfirmed. Reload to check the file."
@@ -273,7 +280,7 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
       return { ...previous, patch: { ...previous.patch, updates: Array.from(updates, ([nodeId, styles]) => ({ nodeId, styles })) } };
     });
   };
-  const canTransfer = active && !dirty && !saving && !error && !!measured;
+  const canTransfer = !board?.busy && active && !dirty && !saving && !error && !!measured;
   const multiple = selection.length > 1;
   const selectedLayers = useMemo(() => {
     if (!multiple || !current?.document) return [];
@@ -368,12 +375,26 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
     ),
     measured: active && !typing && !saving && !error && !multiple ? measured : undefined,
     editingClient: editing,
-    copy(event: React.ClipboardEvent) {
+    restoreLayer(frameId: string, document: DesignLayers, ids: string[]) {
+      if (current?.target.frameId !== frameId || dirty || saving) return;
+      const restored = ids.filter(id => document.layers.some(layer => layer.id === id));
+      setSession({ target: current.target, status: "ready", document, patch: {}, selection: restored,
+        nodeId: restored[0], code: current.code && restored.length === 1 });
+    },
+    reload() { if (current && !dirty && !saving) void run(false); },
+    link(from: string) {
+      if (!board || !canTransfer || !current?.document || multiple || !measured) return;
+      const parent = designPasteParent(measured.details, false, canInsertDesignFrame(measured.details));
+      if (parent) void board.apply({ kind: "link", from, to: current.target.frameId,
+        destinationRevision: current.document.revision, parent }).catch(() => {});
+    },
+    canLink: canTransfer && !multiple,
+    copy(event: React.ClipboardEvent, cut = false) {
       if (!canTransfer || !layer || !current?.document || !measured?.parent || event.defaultPrevented || window.getSelection()?.toString()) return;
       const token = crypto.randomUUID();
       const ids = copyable();
       if (!ids.length) return;
-      clipboard.current = { token, ids, frameId: current.target.frameId, canvas: current.target.revision,
+      clipboard.current = { cut, token, ids, frameId: current.target.frameId, canvas: current.target.revision,
         revision: current.document.revision, structure };
       writeDesignClipboardToken(event.clipboardData, token);
       event.preventDefault();
@@ -387,6 +408,19 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
       const parentId = designPasteParent(measured.details, same && clip.ids.includes(layer!.id), canInsertDesignFrame(measured.details));
       if (!parentId) return;
       event.preventDefault();
+      if (clip.cut) {
+        if (!board) return;
+        if (same) {
+          if (clip.ids.length === 1) void run(true, undefined, { nodeId: clip.ids[0]!, parentId });
+        } else {
+          void board.apply({ kind: "move", from: clip.frameId, to: current.target.frameId,
+            sourceRevision: clip.revision, destinationRevision: current.document.revision,
+            ids: clip.ids, parent: parentId }).then(() => {
+              if (clipboard.current === clip) clipboard.current = undefined;
+            }).catch(() => {});
+        }
+        return;
+      }
       const items = copies(clip.ids);
       if (same && items.length === 1) void run(true, undefined, { ...items[0]!, parentId });
       else if (structure) submit({ nodeId: parentId, selection: items.map(item => item.duplicate),

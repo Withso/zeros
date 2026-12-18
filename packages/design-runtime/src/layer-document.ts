@@ -1,3 +1,6 @@
+import { DESIGN_HISTORY_ENTRY_LIMIT } from "@zeros/protocol/design-runtime";
+import { previewScene } from "./canvas-file";
+import { designComponentRegistry } from "./component-registry";
 import { requireContainer, structureEdit } from "./layer-structure";
 import { randomUUID } from "node:crypto";
 import { componentInheritedValues, parseComponentOptionValue, readComponentDeclaration } from "@zeros/design-core/component-options";
@@ -28,7 +31,7 @@ function inlineStyles(css: string | undefined) {
 
 /** Only authored HTML is selectable. Never resolve external resources, run
  * scripts or expose generated component children as editable source. */
-function readLayerDocument(source: string, revision: string): DesignLayers {
+export function readLayerDocument(source: string, revision: string): DesignLayers {
   if (source.length > DESIGN_LIMITS.source) throw new Error("Frame exceeds edit limit.");
   const document = parse(source, { sourceCodeLocationInfo: true });
   const elements = designNodeElements(document).filter(element => element.sourceCodeLocation?.startTag);
@@ -140,7 +143,7 @@ export class DesignLayerStore extends DesignSourceStore {
     const declared = edit?.patch.options && inspect ? await inspect(true) : undefined;
     let inverse: Inverse | undefined;
     let published = "";
-    const result = await this.access<DesignLayers>(host, params, live, async (current, snapshot, file) => {
+    const result = await this.access<DesignLayers>(host, params, live, async (current, snapshot, file, canvas) => {
       published = current.source;
       const before = readLayerDocument(current.source, current.revision);
       if (!edit) return { result: before };
@@ -161,7 +164,9 @@ export class DesignLayerStore extends DesignSourceStore {
         if (origin.revision !== expected) throw new DesignSourceConflict();
         from = { file: origin.file, source: origin.source, document: frameId === params.frameId ? before : readLayerDocument(origin.source, expected) };
       }
-      const change = action && structureEdit({ file, source: current.source, document: before }, nodeId, action, from);
+      const components = from && from.file !== file && from.source.includes("<zd-") ? previewScene(canvas).components : undefined;
+      const links = components && !Object.hasOwn(components, file) ? designComponentRegistry({ frame_info: components }).files : undefined;
+      const change = action && structureEdit({ file, source: current.source, document: before }, nodeId, action, from, false, links);
       let source = change?.source ?? restore?.source ?? editLayerDocument(current.source, before, nodeId, patch, declared?.instances);
       if (action?.kind === "insert" && action.positionParent)
         source = applyInlineStyles(source, nodeId, { position: "relative" });
@@ -191,10 +196,15 @@ export class DesignLayerStore extends DesignSourceStore {
       return { result, source };
     });
     if (inverse) {
+      if (edit?.patch.restore) {
+        const consumed = this.history.get(edit.patch.restore);
+        if (consumed) this.retained -= consumed.source.length * 2;
+        this.history.delete(edit.patch.restore);
+      }
       result.restore = randomUUID();
       this.history.set(result.restore, inverse);
       this.retained += inverse.source.length * 2;
-      while (this.history.size > 64 || this.retained > 4 * 1024 * 1024) {
+      while (this.history.size > DESIGN_HISTORY_ENTRY_LIMIT || this.retained > 4 * 1024 * 1024) {
         const [key, record] = this.history.entries().next().value!;
         this.history.delete(key);
         this.retained -= record.source.length * 2;

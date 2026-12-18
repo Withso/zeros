@@ -1,3 +1,4 @@
+import type { DesignPlayback, BoardAction, BoardResult, DesignLiveInput } from "@zeros/protocol/cloud-design";
 import { DesignReplySchema, DesignRequestSchema, type DesignLayerPatch, type DesignLayers, type DesignSource, type DesignResult, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewSize, type DesignSheetTarget } from "@zeros/protocol/cloud-design";
 import type { CloudReadDialReply } from "../../../../shared/cloud-reads";
 import { getActiveWorkspaceFolder, onActiveWorkspaceChange } from "../../state/active-workspace-folder";
@@ -17,10 +18,12 @@ export interface LayerEdit {
   nodeId: string;
   patch: DesignLayerPatch;
 }
-type PreviewOperation = { op: "design.layers.read"; params: LayerTarget } |
+type BoardTarget = Omit<LayerTarget, "frameId"> & { pageId: string; action: BoardAction };
+type LiveTarget = Omit<LayerTarget, "frameId"> & { pageId: string; itemId: string; url: string; input?: DesignLiveInput };
+type PreviewOperation = { op: "design.preview.live"; params: LiveTarget } | { op: "design.canvas.apply"; params: BoardTarget } | { op: "design.layers.read"; params: LayerTarget } |
   { op: "design.layers.apply"; params: LayerTarget & LayerEdit } | { op: "design.preview.catalog"; params: { repository: string } } |
   { op: "design.preview.sheet"; params: Omit<DesignSheetTarget, "workspaceId"> } |
-  { op: "design.preview.render"; params: SourceTarget & { revision: string; maxDimension?: DesignPreviewSize; knownRevision?: string } };
+  { op: "design.preview.render"; params: SourceTarget & { revision: string; playback?: DesignPlayback; maxDimension?: DesignPreviewSize; knownRevision?: string } };
 
 function identity(folder: string, repository: string, preview = false) {
   const target = parseCloudWorkspaceKey(folder);
@@ -53,6 +56,26 @@ export function cloudDesignTarget(folder: string) {
 export async function directDesignSource(folder: string, operation: SourceOperation, signal: AbortSignal): Promise<DesignSource> {
   const result = await directDesign(folder, operation, signal);
   if (!("source" in result)) throw new Error("Mismatched Design response.");
+  return result;
+}
+
+export async function directDesignLive(folder: string, params: LiveTarget, signal: AbortSignal): Promise<DesignPreviewImage | undefined> {
+  const result = await directDesign(folder, { op: "design.preview.live", params }, signal);
+  if ((params.input?.kind === "close" || params.input?.kind === "next") && "unchanged" in result) return;
+  if (!("png" in result)) throw new Error("Mismatched Design response.");
+  return result;
+}
+
+export async function directDesignPlayback(folder: string, params: LayerTarget & { playback: DesignPlayback }, signal: AbortSignal) {
+  const result = await directDesign(folder, { op: "design.preview.render", params }, signal);
+  if ("unchanged" in result && params.playback.kind !== "start") return;
+  if (!("png" in result)) throw new Error("Mismatched playback response.");
+  return result;
+}
+
+export async function directDesignBoard(folder: string, params: BoardTarget, signal: AbortSignal): Promise<BoardResult> {
+  const result = await directDesign(folder, { op: "design.canvas.apply", params }, signal);
+  if (!("canvasRevision" in result)) throw new Error("Mismatched Design response.");
   return result;
 }
 

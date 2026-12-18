@@ -34,7 +34,7 @@ function selectedSubtrees(doc: DesignLayers, ids: string[]) {
 
 type Frame = { file: string; source: string; document: DesignLayers };
 
-export function structureEdit(target: Frame, nodeId: string, action: DesignStructure, from: Frame = target) {
+export function structureEdit(target: Frame, nodeId: string, action: DesignStructure, from: Frame = target, moving = false, components?: ReadonlyMap<string, string>) {
   const { source, document } = target;
   const removed = new Set<string>();
   const created: string[] = [];
@@ -58,10 +58,15 @@ export function structureEdit(target: Frame, nodeId: string, action: DesignStruc
     const nodes = selectedSubtrees(from.document, action.items.map(item => item.nodeId));
     added = nodes.size;
     const original = healDesignHtmlIdentities(from.source, { native: true, only: nodes }).source;
-    // All offsets refer to one immutable input. Apply duplicates from the end
-    // so earlier spans and their descendants keep their exact authored bytes.
+    // Apply offsets from the end so earlier spans keep their authored bytes.
     const duplicate = designDuplicateReader(original);
+    const retainIds = moving && !document.layers.some(layer => nodes.has(layer.id));
     const copies = action.items.map(item => {
+      if (retainIds) {
+        const { span, offset } = duplicate(item.nodeId, item.duplicate);
+        created.push(item.nodeId);
+        return { span, offset, fragment: original.slice(span.startOffset, span.endOffset) };
+      }
       created.push(item.duplicate);
       return duplicate(item.nodeId, item.duplicate);
     }).sort((a, b) => a.offset - b.offset);
@@ -69,7 +74,7 @@ export function structureEdit(target: Frame, nodeId: string, action: DesignStruc
       const parent = healDesignHtmlIdentities(source, { native: true, only: new Set([nodeId]) }).source;
       const crossFrame = from.file !== target.file;
       const document = crossFrame ? parse(original, { sourceCodeLocationInfo: true }) : undefined;
-      if (document) for (const item of action.items) assertDesignRelocationSource(document, item.nodeId);
+      if (document) for (const item of action.items) assertDesignRelocationSource(document, item.nodeId, components);
       const markup = copies.map(item => item.fragment).join("");
       const fragment = crossFrame ? rebaseDesignHtmlReferences(markup, from.file, target.file, { strict: true }) : markup;
       next = mutateDesignNodeHtmlSource(parent, nodeId, fragment, "append", target.file);

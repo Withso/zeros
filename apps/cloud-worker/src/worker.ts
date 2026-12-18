@@ -1,4 +1,4 @@
-import { DesignLayerStore } from "@zeros/design-runtime/layer-document";
+import { DesignBoardStore } from "@zeros/design-runtime/board";
 import { ChromiumPreview } from "./design-chromium";
 import { DesignPreviews } from "./design-preview";
 import { designFiles } from "./design";
@@ -285,7 +285,7 @@ export class CloudWorker {
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
   private readonly previews = new DesignPreviews(new ChromiumPreview());
-  private readonly designSources = new DesignLayerStore();
+  private readonly designSources = new DesignBoardStore();
   private activeMutations = 0;
   private heartbeat?: ReturnType<typeof setInterval>;
   private unsubscribers: Array<() => void> = [];
@@ -320,15 +320,16 @@ export class CloudWorker {
       const service = secondary ? runtime?.service : this.workspace;
       if (!service) throw new Error("Design repository unavailable.");
       const leave = await this.runtimeGate.admit();
-      const writing = frame.op === "design.source.write" || frame.op === "design.layers.apply";
+      const writing = frame.op === "design.canvas.apply" || frame.op === "design.source.write" || frame.op === "design.layers.apply";
       if (writing) this.activeMutations++;
       try {
         if (writing) {
           if (secondary) await runtime?.refresh?.touch();
           else await this.touchCheckout();
         }
-        if (frame.op === "design.preview.catalog" || frame.op === "design.preview.render" || frame.op === "design.preview.sheet")
+        if (frame.op === "design.preview.catalog" || frame.op === "design.preview.live" || frame.op === "design.preview.render" || frame.op === "design.preview.sheet")
           return await this.previews.run(service.files, frame, live, signal);
+        if (frame.op === "design.canvas.apply") return await this.designSources.board(designFiles(service, live), frame, live);
         if (frame.op === "design.layers.read" || frame.op === "design.layers.apply")
           return await this.designSources.layers(designFiles(service, live), frame, live,
             optionsOnly => this.previews.inspect(service.files, frame.params, live, signal, optionsOnly));

@@ -482,3 +482,25 @@ files byte for byte and retry after an independent change to each. Include a
 relative image, a local stylesheet and a component tied to the source frame.
 Count calls at the direct bridge. A pointer sample or text keystroke should
 never send a write.
+
+## Page tools on a remote renderer
+
+Start with the inspector open and the page zoomed in. After saving a note,
+wait for its text on the canvas as well as the change on disk. Create a Live
+Page larger than the viewport and click its preview control without scrolling
+the window. Verify that opening and panning issue no Live Page reads, loading
+a second card releases the first picture, and hiding the tab cancels work.
+After undoing a preset, check the frame picker and the camera. Also simulate
+an external revert before the post-save read. The original hash can be a
+fresh answer and should release the toolbar without reviving stale history.
+
+## Live interaction and capture
+
+Use a loopback test app with a button that changes a heading and body
+padding larger than the heading. Click, type and erase in a field, then
+pick the heading. Verify the VM kept the changed text, the picked element
+did not receive a click, and the resulting frame actually paints text.
+Saved markup alone cannot reveal a crop displaced by the app's body styles.
+Check a retired input ticket and verify that a writable chat on another
+workspace cannot receive a pick. Exercise a complete undo and redo cycle
+at the entry limit with small edits before testing byte eviction.

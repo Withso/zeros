@@ -1,3 +1,4 @@
+import type { DesignPlayback, BoardAction, BoardResult, DesignLiveInput } from "@zeros/protocol/cloud-design";
 import type { DesignLayerPatch, DesignLayers, DesignPreviewCatalog, DesignPreviewImage } from "@zeros/protocol/cloud-design";
 import type { ScenePictureReader, SceneSheetReader } from "./design-scene-pictures";
 
@@ -13,6 +14,10 @@ export interface LayerChange {
 
 /** Only a catalog that opted into layer editing may expose these operations. */
 export interface DesignPreviewClient {
+  identity?: { owner: string; repository: string };
+  play?(target: PreviewRevision & { frameId: string; playback: DesignPlayback }, signal: AbortSignal): Promise<DesignPreviewImage | undefined>;
+  live?(target: PreviewRevision & { pageId: string; itemId: string; url: string; input?: DesignLiveInput }, signal: AbortSignal): Promise<DesignPreviewImage | undefined>;
+  board?(target: PreviewRevision & { pageId: string; action: BoardAction }, signal: AbortSignal): Promise<BoardResult>;
   layers(target: PreviewRevision & { frameId: string }, signal: AbortSignal, edit?: LayerChange): Promise<DesignLayers>;
   catalog(signal: AbortSignal): Promise<DesignPreviewCatalog>;
   image(target: PreviewRevision & { frameId: string }, signal: AbortSignal, known?: DesignPreviewImage): Promise<DesignPreviewImage>;

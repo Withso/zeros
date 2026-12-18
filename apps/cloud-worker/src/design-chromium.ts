@@ -1,5 +1,8 @@
+import { randomUUID, createHash } from "node:crypto";
+import { DesignLiveFeed } from "./design-live-feed";
+import { LiveBrowser, type LiveRequest } from "./design-live";
 import { existsSync } from "node:fs";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import { DESIGN_LIMITS, DESIGN_LAYER_PROPERTIES, DESIGN_RUNTIME_STYLE_PROPERTIES, type DesignLayers, type DesignLayerBox } from "@zeros/protocol/cloud-design";
 import { DESIGN_SURFACE_STATIC_CSS } from "@zeros/protocol/design-surface";
 import { designCaptureSheetDocument, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
@@ -16,6 +19,70 @@ export function previewExecutable() {
 /** The Cloud Computer image supplies Chromium. No downloads, debug ports, user
  * profiles, checkout URLs or inherited provider environment. Called serially. */
 export class ChromiumPreview implements PreviewHost {
+  private readonly live = new LiveBrowser();
+
+  private playing?: { owner: string; token: string; context: BrowserContext; feed: DesignLiveFeed; expiry?: NodeJS.Timeout };
+
+  async next(owner: string, token: string, signal: AbortSignal) {
+    const playing = this.playing;
+    if (playing?.owner !== owner || playing.token !== token) return this.live.next(owner, token, signal);
+    clearTimeout(playing.expiry);
+    playing.expiry = setTimeout(() => { void this.release(owner, token); }, 9000).unref();
+    this.retireWhenIdle();
+    return playing.feed.next(signal);
+  }
+
+  private async stopPlayback() {
+    const previous = this.playing;
+    this.playing = undefined;
+    if (previous) {
+      clearTimeout(previous.expiry);
+      previous.feed.reset();
+      await previous.context.close().catch(() => {});
+    }
+  }
+
+  async release(owner: string, token: string) {
+    if (this.playing?.owner === owner && this.playing.token === token) return this.stopPlayback();
+    await this.live.release(owner, token);
+  }
+
+  interact(request: LiveRequest, signal: AbortSignal) {
+    return this.withBrowser(signal, async browser => {
+      if (request.input.kind === "open") await this.stopPlayback();
+      return this.live.apply(browser, request, signal);
+    });
+  }
+
+  play(owner: string, source: string, viewport: { width: number; height: number }, signal: AbortSignal) {
+    return this.withBrowser(signal, async browser => {
+      await this.stopPlayback();
+      await this.live.close();
+      const { sanitizeDesignFrameMarkup } = await import("@zeros/design-runtime/source");
+      const html = sanitizeDesignFrameMarkup(source);
+      const context = await browser.newContext({ viewport, javaScriptEnabled: false, serviceWorkers: "block", offline: true,
+        acceptDownloads: false, deviceScaleFactor: Math.min(1, 1280 / Math.max(viewport.width, viewport.height)) });
+      const cancel = () => { void context.close().catch(() => {}); };
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        signal.throwIfAborted();
+        await context.route("**/*", route => route.abort());
+        const page = await context.newPage();
+        await page.setContent(html, { timeout: 4000 });
+        const bytes = await page.screenshot({ type: "png", timeout: 4000 });
+        if (bytes.length * 4 > DESIGN_LIMITS.pngChars * 3) throw new Error("Animation too large.");
+        const feed = new DesignLiveFeed(await context.newCDPSession(page));
+        await feed.start();
+        signal.throwIfAborted();
+        const token = randomUUID();
+        const expiry = setTimeout(() => { void this.release(owner, token); }, 9000).unref();
+        this.playing = { owner, token, feed, context, expiry };
+        return { session: token, revision: createHash("sha256").update(bytes).digest("hex"), png: bytes.toString("base64") };
+      } catch (error) { cancel(); throw error; }
+      finally { signal.removeEventListener("abort", cancel); }
+    });
+  }
+
   private browser?: Browser;
   private starting?: Promise<Browser>;
   private idle?: NodeJS.Timeout;
@@ -176,6 +243,8 @@ export class ChromiumPreview implements PreviewHost {
 
   async dispose() {
     clearTimeout(this.idle);
+    await this.live.close();
+    await this.stopPlayback();
     if (this.starting) await this.starting.catch(() => {});
     const browser = this.browser;
     this.browser = undefined;

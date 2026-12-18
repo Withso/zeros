@@ -31,3 +31,20 @@ export function visibleCanvasFrames(snapshot: DesignWorkspaceSnapshotWire): Visi
   }
   return frames;
 }
+
+interface CloudSelection {
+  cwd: string;
+  owner: string;
+  repository: string;
+  directory: string;
+  revision: string;
+  items: import("@zeros/protocol/agent-messages").MessageDesignFrame[];
+}
+export const visibleCloudSelection = createStore<{ selection: CloudSelection | null }>(() => ({ selection: null }));
+
+export function presentCloudSelection(selection: CloudSelection) {
+  visibleCloudSelection.setState({ selection });
+  return () => {
+    if (visibleCloudSelection.getState().selection === selection) visibleCloudSelection.setState({ selection: null });
+  };
+}

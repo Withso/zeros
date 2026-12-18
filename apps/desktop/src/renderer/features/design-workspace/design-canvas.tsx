@@ -1,5 +1,5 @@
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
-import { DesignCanvasTools, DesignDrawingTools } from "./design-canvas-controls";
+import { DesignCanvasTools, DesignDrawingTools, DesignFramePresets } from "./design-canvas-controls";
 import { LocalDesignOpening } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
@@ -18,13 +18,10 @@ import {
 // --- IMPORTS ---
 
 import {
-  AppWindow,
   Component as ComponentGlyph,
   Diamond,
   Frame,
   Image as ImageIcon,
-  StickyNote,
-  Sparkles,
   SwatchBook,
   Type,
 } from "lucide-react";
@@ -39,8 +36,8 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
-import { useActiveChatId } from "@/renderer/state/workspace-store";
-import { closeCanvasComposer, openCanvasComposer, useCanvasComposerHostAvailable, useCanvasComposerOpen } from "../agent/canvas-composer-slot";
+import { useActiveChatId } from "../../state/workspace-store";
+import { DesignPageTools, useDesignCanvasAsk } from "./design-page-tools";
 
 import {
   DESIGN_FRAME_COORDINATE_LIMIT,
@@ -76,8 +73,7 @@ import {
 import { designCanvasItemsPageId, designPageItems } from "./state/design-canvas-items";
 import { setDesignCanvasItemSelection, useDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DESIGN_CANVAS_ITEMS_CAPABILITY, type DesignCanvasLiveItem } from "@zeros/protocol/design-canvas-items";
-import type { DesignLiveAskAgent, DesignLiveCapture } from "./design-canvas-live-page";
-import { stageSelectedElementsInComposer } from "../browser/element-composer-staging";
+import type { DesignLiveCapture } from "./design-canvas-live-page";
 
 /** A captured part keeps its size on the page, within what a frame can hold. */
 const LIVE_FRAME_MIN_SIZE = 40;
@@ -92,9 +88,7 @@ import {
 } from "../../shared/ui/primitives/context-menu";
 import {
   Input,
-  Button,
   IconButton,
-  Toolbar,
   Tooltip,
   toast,
 } from "../../shared/ui/primitives";
@@ -257,7 +251,6 @@ import { designClipboardFollowedFrame, designClipboardPasteAllowed, designPasteP
 import { DesignThemeEditor } from "./design-theme-editor";
 import { captureDeferredFocus } from "../../shared/ui/deferred-focus";
 import { designThemeView, effectiveDesignTheme } from "./design-themes";
-import { DesignToolbarButton } from "./design-inspector-kit";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 import { useDesignWorkspaceDisclosure } from "./state/design-layer-disclosure";
 import {
@@ -1664,62 +1657,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const panGestureActive = useCallback(() => panGestureRef.current, []);
   const focusCanvas = useCallback(() => viewportRef.current?.focus({ preventScroll: true }), []);
 
-  // Ask agent: the active chat's composer over the canvas (same chat, same
-  // draft). Hidden, the canvas gives it back to the chat column.
   const activeChatId = useActiveChatId();
-  // The chat Ask agent opened for; switching chats closes it rather than
-  // pulling another chat's composer onto the canvas mid-click.
-  const [askChatId, setAskChatId] = useState<string | null>(null);
-  const askRequested = askChatId !== null;
-  const [askSlot, setAskSlot] = useState<HTMLDivElement | null>(null);
-  const askOpen = useCanvasComposerOpen(workspaceId);
-  // A subagent tab or a read-only chat has no composer to lend.
-  const askHostAvailable = useCanvasComposerHostAvailable(activeChatId);
-  useEffect(() => {
-    if (askChatId && (askChatId !== activeChatId || !askHostAvailable)) setAskChatId(null);
-  }, [activeChatId, askChatId, askHostAvailable]);
-  useEffect(() => {
-    if (!askChatId || !active || !askSlot || !workspaceId) return;
-    openCanvasComposer({ owner: workspaceId, chatId: askChatId, element: askSlot });
-    return () => closeCanvasComposer(workspaceId);
-  }, [active, askChatId, askSlot, workspaceId]);
-  // Bring back in the chat, or hiding the canvas, closes it here too.
-  const askWasOpenRef = useRef(false);
-  useEffect(() => {
-    if (askOpen) askWasOpenRef.current = true;
-    else if (askWasOpenRef.current) {
-      askWasOpenRef.current = false;
-      setAskChatId(null);
-    }
-  }, [askOpen]);
-  // Closing from the toolbar or ⌘L hands the keyboard back to the canvas,
-  // before the composer leaves it.
-  const askRefocusRef = useRef(false);
-  useEffect(() => {
-    if (askRequested || !askRefocusRef.current) return;
-    askRefocusRef.current = false;
-    focusCanvas();
-  }, [askRequested, focusCanvas]);
-  const toggleAsk = useCallback(() => {
-    if (askChatId) {
-      askRefocusRef.current = true;
-      setAskChatId(null);
-    } else if (activeChatId && workspaceId && askHostAvailable) {
-      setAskChatId(activeChatId);
-    }
-  }, [activeChatId, askChatId, askHostAvailable, workspaceId]);
-
-  // Ask agent on a live page's pick: the pick goes into the same composer,
-  // which comes onto the canvas if it is not there yet.
-  const liveAskAgent = useMemo<DesignLiveAskAgent>(() => ({
-    disabledReason: !activeChatId ? "Open a chat to ask the agent" : askHostAvailable ? null : "Show the chat's conversation to ask the agent",
-    ask: (elements, url) => {
-      if (!activeChatId || !workspaceId || !askHostAvailable) return false;
-      if (!stageSelectedElementsInComposer({ elements, prompt: "", tabUrl: url, activeChatId }).ok) return false;
-      setAskChatId(activeChatId);
-      return true;
-    },
-  }), [activeChatId, askHostAvailable, workspaceId]);
+  const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
+    useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId);
 
   /** With an item tool, a press places that item at the pointer. */
   const startCanvasItemPlacement = useCallback((event: React.PointerEvent<HTMLElement>) => {
@@ -10131,62 +10071,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ) : null}
         <DesignCanvasTools activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId}
           presets={activeTool === "frame" ? (
-            <Toolbar aria-label="Frame presets" data-design-controls className="zd-design-floating-toolbar zd-design-frame-presets pointer-events-auto flex-col">
-              {([["Desktop", 1440, 900], ["Tablet", 768, 1024], ["Phone", 393, 852]] as const).map(([name, w, h]) =>
-                <Button key={name} variant="ghost" disabled={creatingFrame} onClick={() => {
-                  activateTool("select");
-                  focusCanvas();
-                  void createFrame({ x: frameViews.length ? Math.max(...frameViews.map(f => f.x + f.width)) + 64 : 0,
-                    y: selectedDescription?.y ?? 0, w, h, z: Math.min(DESIGN_MAX_FRAMES_PER_PAGE, Math.max(0, ...frameViews.map(f => f.z + 1))) }, name, true);
-                }}>{name} · {w} × {h}</Button>)}
-            </Toolbar>
+            <DesignFramePresets disabled={creatingFrame} create={(name, w, h) => {
+              activateTool("select");
+              focusCanvas();
+              void createFrame({ x: frameViews.length ? Math.max(...frameViews.map(f => f.x + f.width)) + 64 : 0,
+                y: selectedDescription?.y ?? 0, w, h, z: Math.min(DESIGN_MAX_FRAMES_PER_PAGE, Math.max(0, ...frameViews.map(f => f.z + 1))) }, name, true);
+            }} />
           ) : null}
         >
           <DesignDrawingTools activeTool={activeTool} activateTool={activateTool}
             disabled={!workspaceId} creatingFrame={creatingFrame} />
-          {/* Notes and live pages are canvas items. Where they can't be
-              written the tools stay, inert, and their tooltip says why. */}
-          <DesignToolbarButton
-            label="Note tool"
-            tooltip={itemsUnavailable ?? "Note"}
-            shortcut={itemsUnavailable ? undefined : "⇧N"}
-            tooltipSide="top"
-            tool
-            pressed={activeTool === "note"}
-            aria-disabled={itemsUnavailable ? true : undefined}
-            aria-keyshortcuts={itemsUnavailable ? undefined : "Shift+N"}
-            onClick={() => { if (!itemsUnavailable) activateTool("note"); }}
-          >
-            <StickyNote />
-          </DesignToolbarButton>
-          <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
-          <DesignToolbarButton
-            label="Live page tool"
-            tooltip={itemsUnavailable ?? "Live page"}
-            tooltipSide="top"
-            tool
-            pressed={activeTool === "live"}
-            aria-disabled={itemsUnavailable ? true : undefined}
-            onClick={() => { if (!itemsUnavailable) activateTool("live"); }}
-          >
-            <AppWindow />
-          </DesignToolbarButton>
-          <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
-          <DesignToolbarButton
-            label="Ask agent"
-            tooltip={!activeChatId ? "Open a chat to ask the agent" : askHostAvailable ? "Ask agent" : "Show the chat's conversation to ask the agent"}
-            shortcut={activeChatId && askHostAvailable ? "⌘L" : undefined}
-            tooltipSide="top"
-            pressed={askRequested}
-            disabled={!activeChatId || !workspaceId || (!askRequested && !askHostAvailable)}
-            aria-keyshortcuts="Meta+L"
-            data-design-ask-agent=""
-            className="zd-canvas-ask-tool"
-            onClick={toggleAsk}
-          >
-            <Sparkles />
-            <span>Ask agent</span>
-          </DesignToolbarButton>
+          <DesignPageTools activeTool={activeTool} activateTool={activateTool} itemsUnavailable={itemsUnavailable}
+            workspaceId={workspaceId} activeChatId={activeChatId} askHostAvailable={askHostAvailable}
+            askRequested={askRequested} toggleAsk={toggleAsk} />
         </DesignCanvasTools>
         {headerActions ? createPortal(
           <Tooltip label={`Themes · ${themeView.label(view.activeTheme)}`} shortcut="⌥T" side="bottom" disabled={themeEditorOpen}>
