@@ -43,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -309,6 +310,7 @@ it("finishes an in-flight catalog and folds a burst of agent events into one tra
 });
 
 it("preserves camera and selection across agent layout changes and drops removed IDs", async () => {
+  vi.useFakeTimers();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -333,7 +335,8 @@ it("preserves camera and selection across agent layout changes and drops removed
   expect(panel()?.textContent).toContain("800");
   act(() => { canvas.dispatchEvent(new KeyboardEvent("keydown", { code: "Equal" })); });
   const zoom = () => container.textContent!.match(/\d+%/)?.[0];
-  await vi.waitFor(() => expect(zoom()).toBe("101%"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  expect(zoom()).toBe("101%");
   for (const [rev, id] of [["b", "one"], ["c", "two"]] as const) {
     const reads = vm.preview.mock.calls.length;
     vm.catalog.mockResolvedValue(catalog(rev, id));
