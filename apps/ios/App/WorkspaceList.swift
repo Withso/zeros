@@ -112,7 +112,17 @@ struct WorkspaceList: View {
             }
         }
         .navigationTitle(title)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
+            // As on the board: the list's own way to start a workspace, beside the View menu.
+            if list != .archived, let newWorkspace {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: newWorkspace) { Label("New Workspace", image: "lucide-square-pen") }
+                        .accessibilityIdentifier("list-new-workspace")
+                }
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 if page?.value?.nextCursor != nil && page?.failed != true {
@@ -226,7 +236,9 @@ struct WorkspaceRowLink: View {
             if let action {
                 Button(action: action) { label }.buttonStyle(.plain)
             } else {
+                // No chevron, as on the board: the time sits at the row's end.
                 NavigationLink(value: Route.workspace(scope.key.workspace(row.id))) { label }
+                    .navigationLinkIndicatorVisibility(.hidden)
             }
         }
         .accessibilityElement(children: .combine)
@@ -244,8 +256,9 @@ struct WorkspaceRowLink: View {
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if let date = row.activityDate {
-                Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                Text(verbatim: RowAge.text(date))
                     .font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .accessibilityLabel(Text(date, format: .relative(presentation: .named)))
             }
         }
         .padding(.vertical, 2)
@@ -417,5 +430,19 @@ struct LoadMoreButton: View {
         Button("Load more") { Task { await load() } }
             .buttonStyle(.glass)
             .tint(Color(uiColor: .label))
+    }
+}
+
+/// A row's age as the boards write it: "now", "3m", "5h", "2d", then the date.
+nonisolated enum RowAge {
+    static func text(_ date: Date, now: Date = Date()) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        switch seconds {
+        case ..<60: return String(localized: "now")
+        case ..<3600: return "\(Int(seconds / 60))m"
+        case ..<86_400: return "\(Int(seconds / 3600))h"
+        case ..<(7 * 86_400): return "\(Int(seconds / 86_400))d"
+        default: return date.formatted(.dateTime.day().month(.abbreviated))
+        }
     }
 }
