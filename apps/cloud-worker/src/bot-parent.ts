@@ -54,8 +54,11 @@ async function files(scope: WorkspaceScope, index: number, signal: AbortSignal) 
   const entries = new Map<string, string>();
   for (const row of (await git("ls-tree", "-rz", "--full-tree", revision)).split("\0")) {
     const match = /^100(?:644|755) blob ([0-9a-f]{40})\t([^\p{Cc}]+)$/u.exec(row);
-    if (!match || match[2].length > 1024 || /(?:^|\/)(?:\.|credentials?\b|secrets?\b|id_rsa|id_ed25519)|\.(?:pem|key|p12|pfx|env)$/i.test(match[2])) continue;
-    entries.set(match[2], match[1]);
+    if (!match || match[2].length > 1024) continue;
+    const path = match[2];
+    if (path.split("/").some(part => /^(?:\.|credentials?\b|secrets?\b|id_rsa|id_ed25519)/i.test(part))) continue;
+    if (/\.(?:pem|key|p12|pfx|env)(?:\.[^/]*)?$/i.test(path)) continue;
+    entries.set(path, match[1]);
   }
   return { repository, revision, entries, git };
 }

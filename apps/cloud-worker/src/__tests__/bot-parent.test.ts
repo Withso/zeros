@@ -44,12 +44,13 @@ describe("parent execution grant", () => {
   it("reads only committed regular blobs, without traversal, links, credentials or untracked content", async () => {
     const { root, git, call } = await setup();
     await symlink("/etc/passwd", join(root, "public.txt"));
-    await writeFile(join(root, ".env"), "fixture");
+    const privateFiles = [".env", "config.env.local", "credentials.json", "private.KEY", "server.pem", "keystore.pfx", "id_ed25519"];
+    for (const file of privateFiles) await writeFile(join(root, file), "fixture");
     await git("add", "."); await git("commit", "-m", "fixture");
     await writeFile(join(root, "extra.txt"), "untracked");
     await writeFile(join(root, "readme.txt"), "changed on disk");
     const repository = "fixture/repo";
-    for (const path of ["../readme.txt", "/etc/passwd", "public.txt", ".env", ".git/config", "extra.txt"])
+    for (const path of ["../readme.txt", "/etc/passwd", "public.txt", ...privateFiles, ".git/config", "extra.txt"])
       expect((await call("ReadProjectFile", { repository, path })).isError).toBe(true);
     expect((await call("ReadProjectFile", { repository: "other/repo", path: "readme.txt" })).isError).toBe(true);
     expect((await call("ReadProjectFile", { repository, path: "readme.txt" })).content[0].text).toContain("initial");
