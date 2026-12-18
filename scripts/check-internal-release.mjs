@@ -12,7 +12,8 @@ const profile = join(dir, "profile");
 const key = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
 const approved = key();
 const clean = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, TMP: dir, TEMP: dir, USERPROFILE: dir,
-  ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot }) };
+  ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, ProgramFiles: process.env.ProgramFiles,
+    ProgramW6432: process.env.ProgramW6432, "ProgramFiles(x86)": process.env["ProgramFiles(x86)"] }) };
 const build = (n, name, signer = approved) => {
   const folder = join(dir, name);
   const child = spawnSync(process.execPath, ["scripts/build-internal-release.mjs", String(n), folder], {
