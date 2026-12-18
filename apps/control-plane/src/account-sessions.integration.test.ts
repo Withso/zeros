@@ -44,7 +44,7 @@ describe.skipIf(!url)("Account sessions", () => {
     );
     return { id: rows[0]!.id, providerId };
   }
-  function routes(user: AuthedUser, active: Set<string>, fail?: string) {
+  function routes(user: AuthedUser, active: Set<string>, fail?: string, preview = false) {
     const revokeSession = vi.fn(async (id: string) => {
       if (id === fail) throw new Error("unavailable");
       active.delete(id);
@@ -75,11 +75,26 @@ describe.skipIf(!url)("Account sessions", () => {
         return c.json({ error: { code: error.code } }, error.status);
       throw error;
     });
-    app.route("/", createAccountSessionRoutes(pool, provider));
+    app.route("/", createAccountSessionRoutes(pool, provider, preview));
     const call = (suffix = "", method = "GET") =>
       app.request(`/v1/auth/sessions${suffix}`, { method });
     return { call, provider, costs };
   }
+
+  it("retires the current Dev CLI session without touching another login", async () => {
+    const caller = f.owner.authentication.sessionId!;
+    const another = await addSession(f.owner, "desktop");
+    const { call, provider } = routes(f.owner, new Set([caller, another.providerId]), undefined, true);
+    expect((await call("/end-current", "POST")).status).toBe(204);
+    expect(provider.revokeSession).not.toHaveBeenCalled();
+    expect((await call()).status).toBe(401);
+    const result = await pool.query(
+      "SELECT provider_session_id FROM auth_sessions WHERE user_id=$1 AND status='active'",
+      [f.owner.id],
+    );
+    expect(result.rows.map(row => row.provider_session_id)).toContain(another.providerId);
+    expect(result.rows.map(row => row.provider_session_id)).not.toContain(caller);
+  });
 
   it("sends the list and the authorized target lookup in one database query apiece", async () => {
     const { call, costs } = routes(f.owner, new Set([f.owner.authentication.sessionId!]));

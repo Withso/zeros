@@ -8,7 +8,7 @@ import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
 import { callHostAdmin, HostAdminChannel, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
-import { HOST_CLI_EXIT, parseHostArgs, runHostCli } from "../cli";
+import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, latestHostSchemaVersion, readHostIdentity } from "../host-db";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
@@ -586,6 +586,50 @@ describe("zeros host pairing review and repositories", () => {
     }
     throw new Error("The pairing was never confirmed.");
   }
+
+  it("connects only a pending device after interactive review, then lists and disconnects that device", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const host = await startHost(profile);
+    const lines: string[] = [];
+    const answers = ["read", "yes"];
+    const prompt = vi.fn(async () => answers.shift() ?? "");
+    const run = (...args: string[]) => runDeviceCli([...args, "--profile", profile], {
+      prompt, io: { out: s => lines.push(s), err: s => lines.push(s) },
+    });
+    expect(await run("connect", "sensitive-input")).toBe(HOST_CLI_EXIT.usage);
+    expect(lines.join("")).not.toContain("sensitive-input");
+    expect(await run("connect", "123456")).toBe(HOST_CLI_EXIT.failed);
+    const pairing = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    expect(await run("connect", pairing.code, "--yes")).toBe(HOST_CLI_EXIT.usage);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(await run("connect", pairing.code)).toBe(0);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(lines.join("")).not.toContain(pairing.code);
+    const verdict = await pairing.verdict();
+    if (!verdict.ok || verdict.verdict.kind !== "approved") throw new Error("Missing approval");
+    const id = verdict.verdict.controllerId;
+    expect(await run("connect", pairing.code)).toBe(HOST_CLI_EXIT.failed);
+    expect(await run("devices", "--json")).toBe(0);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ grants: expect.arrayContaining([expect.objectContaining({ controllerId: id })]) });
+    expect(await run("disconnect", id)).toBe(0);
+    expect(await run("devices", "--json")).toBe(0);
+    expect(lines.at(-1)).not.toContain(id);
+    await pairing.client.close();
+  });
+
+  it("stops only the serving host via its own authenticated admin channel", async () => {
+    const profile = tempProfile();
+    expect((await cli("stop", "--profile", profile)).code).toBe(HOST_CLI_EXIT.notRunning);
+    expect(fs.existsSync(profile)).toBe(false);
+    provision(profile);
+    const host = await startHost(profile);
+    expect((await cli("stop", "--profile", profile)).code).toBe(0);
+    await vi.waitFor(() => expect(host.out.join(" ")).toContain("Zeros host stopped."));
+    expect(fs.existsSync(hostProfileLayout(profile).lockFile)).toBe(false);
+    expect(await host.end()).toBe(0);
+  });
 
   it("approves only after the owner types the controller's code and picks capabilities from nothing", async () => {
     process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
