@@ -451,24 +451,17 @@ private struct RepositoryPicker: View {
                 case .listing(let listing):
                     if let rows = listing.repositories {
                         let matches = rows.filter { search.isEmpty || $0.repository.localizedStandardContains(search) }
-                        ForEach(matches) { row in
-                            Button {
-                                choose(row)
-                                dismiss()
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(row.repository)
-                                        if let branch = row.defaultBranch {
-                                            Text(branch).font(.subheadline)
-                                        }
-                                    }
-                                    Spacer()
-                                    if selection?.id == row.id { Image(systemName: "checkmark").accessibilityHidden(true) }
-                                }
-                            }
-                            .accessibilityAddTraits(selection?.id == row.id ? .isSelected : [])
-                            .accessibilityIdentifier("repo-" + row.repository)
+                        // Recent first, as on the board: the repositories of the latest workspaces, newest first.
+                        let used = store.repositoryGroups().map(\.repository)
+                        let recent = search.isEmpty ? used.compactMap { name in matches.first { $0.repository == name } }.prefix(3) : []
+                        let rest = matches.filter { row in !recent.contains { $0.id == row.id } }
+                        if !recent.isEmpty {
+                            Section { ForEach(Array(recent)) { repositoryRow($0) } } header: { PickerHeader(title: "Recent") }
+                        }
+                        Section {
+                            ForEach(rest) { repositoryRow($0) }
+                        } header: {
+                            if !recent.isEmpty && !rest.isEmpty { PickerHeader(title: "All") }
                         }
                         if rows.isEmpty { Text("No repositories on the Cloud Computer yet. Add them in Zeros on your Mac.") }
                         else if matches.isEmpty { ContentUnavailableView.search(text: search) }
@@ -481,11 +474,32 @@ private struct RepositoryPicker: View {
                     if !store.repositories.failed { ProgressView("Loading repositories") }
                 }
             }
-            .navigationTitle("Repositories")
-            .searchable(text: $search, prompt: "Search repositories")
-            .toolbar { Button("Close") { dismiss() } }
+            .pickerSheet("Repository", search: $search, prompt: "Repositories…") { dismiss() }
         }
         .task { await store.loadRepositories() }
+    }
+
+    /// The repository's logo, its short name and its full name, as on the board.
+    private func repositoryRow(_ row: RepositoryChoice) -> some View {
+        let selected = selection?.id == row.id
+        return Button {
+            choose(row)
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                RepositoryLogo(repository: row.repository)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: row.repository.repositoryName).foregroundStyle(ZerosColor.ink)
+                    Text(verbatim: row.repository).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                }
+                Spacer()
+                PickerCheck(selected: selected)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("repo-" + row.repository)
     }
 }
 
@@ -507,32 +521,80 @@ private struct BranchPicker: View {
                 }
                 if let branches = resource?.value {
                     let matches = branches.filter { search.isEmpty || $0.name.localizedStandardContains(search) }
-                    ForEach(matches, id: \.name) { branch in
-                        // Unpicked, the server starts from the branch the Cloud Computer installed.
-                        let chosen = selection.map { $0 == branch.name } ?? (branch.name == repository.defaultBranch)
-                        Button {
-                            selection = branch.name
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Text(branch.name)
-                                if branch.isDefault { Text("Default").font(.subheadline) }
-                                Spacer()
-                                if chosen { Image(systemName: "checkmark").accessibilityHidden(true) }
+                    Section {
+                        ForEach(matches, id: \.name) { branch in
+                            // Unpicked, the server starts from the branch the Cloud Computer installed.
+                            let chosen = selection.map { $0 == branch.name } ?? (branch.name == repository.defaultBranch)
+                            Button {
+                                selection = branch.name
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image("lucide-git-branch").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+                                    Text(verbatim: branch.name).font(.body.monospaced()).foregroundStyle(ZerosColor.ink)
+                                    if branch.isDefault {
+                                        Text("Default").font(.caption).foregroundStyle(ZerosColor.secondary)
+                                    }
+                                    Spacer()
+                                    PickerCheck(selected: chosen)
+                                }
+                                .contentShape(.rect)
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(chosen ? .isSelected : [])
+                            .accessibilityIdentifier("branch-" + branch.name)
                         }
-                        .accessibilityAddTraits(chosen ? .isSelected : [])
-                        .accessibilityIdentifier("branch-" + branch.name)
+                    } footer: {
+                        if !matches.isEmpty {
+                            Text("The agent works on a new branch from this one.").foregroundStyle(ZerosColor.secondary)
+                        }
                     }
                     if matches.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) }
                 } else if resource?.failed != true {
                     ProgressView("Loading branches")
                 }
             }
-            .navigationTitle("Base branch")
-            .searchable(text: $search, prompt: "Search branches")
-            .toolbar { Button("Close") { dismiss() } }
+            .pickerSheet("Base branch", search: $search, prompt: "Branches…") { dismiss() }
         }
         .task { await store.loadBranches(repository.repository) }
+    }
+}
+
+/// A section title that passes the contrast audit, quiet like the board's.
+struct PickerHeader: View {
+    let title: LocalizedStringKey
+
+    var body: some View {
+        Text(title).font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
+    }
+}
+
+/// The quiet tick on the chosen row.
+struct PickerCheck: View {
+    let selected: Bool
+
+    var body: some View {
+        if selected { Image("lucide-check").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true) }
+    }
+}
+
+extension View {
+    /// The board's picker sheets: plain rows on the canvas, an inline title, a glass × on the left and,
+    /// when there is something to search, the search field at the top.
+    func pickerSheet(_ title: LocalizedStringKey, search: Binding<String>? = nil, prompt: LocalizedStringKey = "",
+                     close: @escaping () -> Void) -> some View {
+        Group {
+            if let search {
+                self.searchable(text: search, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(prompt))
+            } else {
+                self
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .topBarLeading) { Button(role: .close, action: close) } }
     }
 }

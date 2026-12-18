@@ -593,9 +593,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Not set up"].exists)
         XCTAssertFalse(app.buttons["agent-cursor"].exists)
         XCTAssertTrue(app.navigationBars["Agent"].waitForExistence(timeout: 5))
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Done"])
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Close"])
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed)
-        // The system navigation bar's Done caps its text size and offers the large content viewer instead.
+        // The system navigation bar's Close caps its text size and offers the large content viewer instead.
         try auditNamingIssues(app, dynamicTypeExcept: app.navigationBars["Agent"].frame)
         app.buttons["agent-codex"].tap()
         XCTAssertTrue(app.buttons["model-gpt-5.5"].waitForExistence(timeout: 5))
@@ -603,7 +603,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(reveal(app.buttons["effort-high"], in: app).isSelected)
         reveal(app.buttons["mode-plan"], in: app).tap()
         XCTAssertTrue(eventually { app.buttons["mode-plan"].isSelected })
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         // A loaded runner takes over 4 s to read the screen once the sheet closes; the chip is right before then.
         expect(chip, label: "GPT-5.5", timeout: 20)
     }

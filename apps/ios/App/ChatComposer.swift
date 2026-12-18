@@ -483,6 +483,29 @@ private struct QueueCard: View {
     }
 }
 
+/// The agent's mark in a quiet tile, coloured as the Mac colours each agent.
+struct AgentTile: View {
+    let agent: String
+    @ScaledMetric(relativeTo: .body) private var side = 28.0
+
+    var body: some View {
+        Image("lucide-sparkle")
+            .font(.footnote)
+            .foregroundStyle(tone)
+            .frame(width: side, height: side)
+            .background(ZerosColor.ink.opacity(0.06), in: .rect(cornerRadius: 7))
+            .accessibilityHidden(true)
+    }
+
+    private var tone: Color {
+        switch agent {
+        case "claude": Color("orange-text")
+        case "codex": Color("green-text")
+        default: ZerosColor.secondary
+        }
+    }
+}
+
 /// Agent, model, effort and mode in one short sheet. Only what the workspace offers can be picked; an agent the
 /// organization hasn't set up for this workspace is listed but can't be chosen.
 struct AgentSheet: View {
@@ -505,18 +528,21 @@ struct AgentSheet: View {
             List {
                 Section {
                     if let saved = options.agent(choice.agent), savedAgent != nil {
-                        row(saved.name, selected: true, id: "agent-\(saved.id)") {}
+                        row(saved.name, selected: true, id: "agent-\(saved.id)", agent: saved.id) {}
                     } else {
                         ForEach(options.offeredAgents, id: \.id) { agent in
-                            row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)") {
+                            row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)", agent: agent.id) {
                                 choose(AgentChoice(agent: agent.id, model: "", permissionMode: choice.permissionMode))
                             }
                         }
+                        // Listed but dimmed, with why under the name, as on the board.
                         ForEach(options.unofferedAgents, id: \.id) { agent in
-                            HStack {
-                                Text(agent.name)
-                                Spacer()
-                                Text("Not set up")
+                            HStack(spacing: 12) {
+                                AgentTile(agent: agent.id)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(agent.name).foregroundStyle(ZerosColor.secondary)
+                                    Text("Not set up").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                                }
                             }
                         }
                     }
@@ -559,11 +585,7 @@ struct AgentSheet: View {
                 }
             }
             .accessibilityIdentifier("agent-sheet")
-            .navigationTitle("Agent")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
-            }
+            .pickerSheet("Agent") { dismiss() }
         }
         .presentationDetents([.large])
         // A refresh while the sheet is open can retire the model shown; show what the next message will use.
@@ -572,10 +594,7 @@ struct AgentSheet: View {
         }
     }
 
-    /// The default grey section header fails the accessibility audit's contrast check.
-    private func sectionTitle(_ title: LocalizedStringKey) -> some View {
-        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
-    }
+    private func sectionTitle(_ title: LocalizedStringKey) -> some View { PickerHeader(title: title) }
 
     private func choose(_ preferred: AgentChoice) {
         guard let next = options.choice(preferring: preferred, keepingAgent: savedAgent) else { return }
@@ -583,12 +602,14 @@ struct AgentSheet: View {
         pick(next)
     }
 
-    private func row(_ title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, selected: Bool, id: String, agent: String? = nil,
+                     action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack {
-                Text(title)
+            HStack(spacing: 12) {
+                if let agent { AgentTile(agent: agent) }
+                Text(title).foregroundStyle(ZerosColor.ink)
                 Spacer()
-                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                PickerCheck(selected: selected)
             }
             .contentShape(.rect)
         }
