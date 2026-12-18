@@ -291,6 +291,26 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["composer"].exists)
     }
 
+    /// Opening a session again puts you back where you left it, as on the Send board, not at its end.
+    @MainActor
+    func testReopeningASessionOpensWhereYouLeftIt() {
+        let app = fixtureApp()
+        app.launch()
+        openAllAgents(app)
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["Long session"].tap()
+        XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 20))
+        app.scrollViews["transcript-timeline"].swipeDown()
+        let latest = app.buttons["Latest messages"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        backButton(app).tap()
+        let session = app.buttons["Long session"]
+        XCTAssertTrue(session.waitForExistence(timeout: 5))
+        session.tap()
+        // Still up in the history: the jump to the latest shows, as it does only away from the end.
+        XCTAssertTrue(latest.waitForExistence(timeout: 10), "The session opened at its end, not where you left it")
+    }
+
     @MainActor
     func testFinishedAnswerOffersCopyShareAndMessageMenu() {
         let app = fixtureApp()

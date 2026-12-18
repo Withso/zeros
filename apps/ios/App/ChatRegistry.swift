@@ -9,6 +9,9 @@ final class ChatStore {
     private(set) var requestedOlder = false
     /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".
     private(set) var readAt: Date?
+    /// Where you left the chat in this launch: the id at the top of the screen, or nil when you left it at its end.
+    /// Opening it again starts there.
+    var place: String?
     let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.

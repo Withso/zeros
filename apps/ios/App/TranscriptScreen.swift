@@ -246,7 +246,7 @@ struct TranscriptScreen: View {
                     if !store.sender.pathOnline {
                         HistoryLine(text: "Connect to load earlier messages", image: "lucide-wifi-off")
                     } else if store.transcript.failed && store.requestedOlder {
-                        HistoryLine(text: "Couldn’t load earlier", image: "lucide-triangle-alert") {
+                        HistoryLine(text: "Couldn’t load earlier", image: "lucide-circle-alert", tone: Color("yellow-text")) {
                             Task { await store.open(older: true) }
                         }
                         .accessibilityIdentifier("load-earlier-failed")
@@ -258,22 +258,21 @@ struct TranscriptScreen: View {
                 } else {
                     SessionStart(summary: store.metadata, options: agentOptions)
                 }
+                // One view per group, so each group is one scroll target under its own id.
                 ForEach(page.groups) { group in
-                    if group.entries.count >= 3 {
-                        VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if group.entries.count >= 3 {
                             RunHeader(group: group, open: expandedRuns.contains(group.id)) {
                                 if !expandedRuns.insert(group.id).inserted { expandedRuns.remove(group.id) }
                             }
                             if expandedRuns.contains(group.id) {
                                 ForEach(group.entries) { entry in row(entry, page: page) }.padding(.leading, 12)
                             }
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 0) {
+                        } else {
                             ForEach(group.entries) { entry in row(entry, page: page) }
                         }
+                        ForEach(marks[group.id] ?? [], id: \.self) { StopDivider(date: $0) }
                     }
-                    ForEach(marks[group.id] ?? [], id: \.self) { StopDivider(date: $0) }
                 }
                 if let note = store.sender.stopNote { StopNoteLine(note: note) }
                 ForEach(store.asks.asks) { ask in
@@ -292,20 +291,29 @@ struct TranscriptScreen: View {
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
             return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
         } action: { _, needsScroll in
-            // Placed once the read has settled: a cached copy can be shorter than the screen, and placing it would
-            // leave the full chat opened at its top.
-            guard !placedTimeline, !store.transcript.loading, let needsScroll, page.groups.last != nil else { return }
+            guard !placedTimeline, let needsScroll, page.groups.last != nil else { return }
+            // The place you left is in the saved copy already, so the chat opens there at once, while it updates.
+            if let place = leftPlace(in: page) {
+                placedTimeline = true
+                if needsScroll { settle(at: place) }
+                return
+            }
+            // The end waits for the read: a cached copy can be shorter than the screen, and placing it would leave
+            // the full chat opened at its top.
+            guard !store.transcript.loading else { return }
             placedTimeline = true
             if needsScroll { settleAtEnd() }
         }
-        // The read settled after the first layout: open at the newest message.
+        // The read settled after the first layout: open where you left it, else at the newest message.
         .onAppear { if !store.transcript.loading { caughtUp = true } }
         .onChange(of: store.transcript.loading) { _, loading in
             if !loading { caughtUp = true }
-            guard !loading, !placedTimeline, store.transcript.value?.groups.last != nil else { return }
+            guard !loading, !placedTimeline, let latest = store.transcript.value, latest.groups.last != nil else { return }
             placedTimeline = true
-            settleAtEnd()
+            if let place = leftPlace(in: latest) { settle(at: place) } else { settleAtEnd() }
         }
+        // Leaving keeps your place for the next time this chat opens; left at its end, it opens at the newest.
+        .onDisappear { store.place = atBottom ? nil : position.viewID(type: String.self) }
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { userScrolled = true }
         }
@@ -405,6 +413,24 @@ struct TranscriptScreen: View {
                 // The finished turn ends with what it changed.
                 if footer.isLast && !footer.changes.isEmpty { FinishedChanges(changes: footer.changes) }
                 TurnFooterBar(footer: footer, copy: copy)
+            }
+        }
+    }
+
+    /// The group you left at the top of the screen, while this copy still has it.
+    private func leftPlace(in page: TranscriptPage) -> String? {
+        guard let place = store.place, page.groups.contains(where: { $0.id == place }) else { return nil }
+        return place
+    }
+
+    /// Opens the chat at the group you left at the top, repeated while rows settle as at the end.
+    private func settle(at place: String) {
+        position.scrollTo(id: place, anchor: .top)
+        Task {
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !userScrolled else { return }
+                position.scrollTo(id: place, anchor: .top)
             }
         }
     }
@@ -980,19 +1006,21 @@ struct SessionStart: View {
 private struct HistoryLine: View {
     let text: LocalizedStringKey
     var image: String? = nil
+    /// The icon's colour: tone goes only on the icon.
+    var tone = ZerosColor.secondary
     var busy = false
     var retry: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 6) {
             if busy { ProgressView().controlSize(.mini) }
-            if let image { Image(image).accessibilityHidden(true) }
+            if let image { Image(image).foregroundStyle(tone).accessibilityHidden(true) }
             Text(text).fixedSize(horizontal: false, vertical: true)
             if let retry {
                 // A drawn dot, not the "·" glyph: the glyph's few pixels fail the contrast audit at any colour.
                 Circle().fill(ZerosColor.secondary).frame(width: 3, height: 3).accessibilityHidden(true)
                 Button("Retry", action: retry)
-                    .buttonStyle(.plain).foregroundStyle(Color("accent-text"))
+                    .buttonStyle(.plain).fontWeight(.medium).foregroundStyle(Color("accent-text"))
                     .frame(minHeight: 44).contentShape(.rect)
             }
         }
@@ -1010,13 +1038,13 @@ private struct StopDivider: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Rectangle().fill(Color("border2")).frame(height: 1)
+            Rectangle().fill(Color("border2")).frame(height: 0.5)
             Text("Stopped by you · \(date, format: .dateTime.hour().minute())")
                 .font(.footnote).foregroundStyle(ZerosColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.center)
                 .layoutPriority(1)
-            Rectangle().fill(Color("border2")).frame(height: 1)
+            Rectangle().fill(Color("border2")).frame(height: 0.5)
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
@@ -1037,7 +1065,7 @@ private struct StopNoteLine: View {
         } icon: {
             Image("lucide-info").accessibilityHidden(true)
         }
-        .font(.footnote)
+        .font(.subheadline)
         .foregroundStyle(ZerosColor.secondary)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 4)
@@ -1045,7 +1073,8 @@ private struct StopNoteLine: View {
     }
 }
 
-/// One line above the chat in the app's one notice style: a neutral capsule, with tone only on the icon.
+/// One line under the title, as on the Send board: a quiet capsule, the words in full ink and the icon quiet, tone only
+/// on the icon.
 private struct ChatNotice: View {
     enum Kind: Equatable {
         /// With the time the chat was last read in this launch, when there is one.
@@ -1058,45 +1087,42 @@ private struct ChatNotice: View {
     let retry: () async -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 9) {
             switch kind {
             case .offline(let saved):
-                Label {
+                line(image: "lucide-wifi-off") {
                     if let saved {
                         Text("Offline · saved \(saved, format: .dateTime.hour().minute())")
                     } else {
                         Text("Offline")
                     }
-                } icon: {
-                    Image("lucide-wifi-off")
                 }
             case .refreshFailed:
-                Label {
-                    Text("Couldn’t refresh")
-                } icon: {
-                    Image("lucide-circle-alert").foregroundStyle(Color("orange-text"))
-                }
+                line(image: "lucide-circle-alert", tone: Color("orange-text")) { Text("Couldn’t refresh") }
                 Spacer(minLength: 8)
                 Button("Retry") { Task { await retry() } }
-                    .buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(ZerosColor.ink)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .buttonStyle(.plain).foregroundStyle(Color("accent-text"))
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             case .asleep:
-                Label {
-                    Text("Asleep · sending wakes it")
-                } icon: {
-                    Image("lucide-moon")
-                }
+                line(image: "lucide-moon") { Text("Asleep · sending wakes it") }
             }
         }
         .font(.subheadline)
-        .foregroundStyle(ZerosColor.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 16)
+        .padding(.leading, 14).padding(.trailing, 16)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .glassEffect(.regular, in: .capsule)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.top, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-notice")
+    }
+
+    private func line<Words: View>(image: String, tone: Color = ZerosColor.secondary,
+                                   @ViewBuilder text: () -> Words) -> some View {
+        Label {
+            text().foregroundStyle(ZerosColor.ink).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(image).foregroundStyle(tone).accessibilityHidden(true)
+        }
     }
 }

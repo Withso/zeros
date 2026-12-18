@@ -67,7 +67,7 @@ final class ScreenTourTests: XCTestCase {
 
     /// The Send board's reading states: a chat read offline from what the phone saved, and a sleeping workspace.
     @MainActor func testReadingStates() throws {
-        for (argument, name) in [("-fixture-offline", "send-10-offline"), ("-fixture-asleep", "send-11-asleep")] {
+        for (argument, name) in [("-fixture-offline", "send-11-offline"), ("-fixture-asleep", "send-12-asleep")] {
             let app = launch([argument])
             try writable(app)
             let planning = app.buttons["Planning session"]
