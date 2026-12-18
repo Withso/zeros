@@ -1,31 +1,9 @@
 import { spawn as spawnCommand } from "node:child_process";
 import type { WorkspaceCommand } from "./text-turns";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { boundedCommand, checkout, readyShell } from "./workspace-shell";
+import { isAbsolute } from "node:path";
 import { spawn } from "node-pty";
 import type { IsolatedShell } from "./terminals";
-
-// Only for private, disposable Linux checkouts. Deny sockets and special
-// files, hard links and nested filesystems before exposing a writable mount.
-function checkout(root: string) {
-  const folder = lstatSync(root, { bigint: true });
-  if (!folder.isDirectory() || realpathSync(root) !== root || !lstatSync(join(root, ".git")).isFile())
-    throw new Error("terminal-checkout-unavailable");
-  const pending = [root];
-  let remaining = 50_000;
-  while (pending.length) {
-    const dir = pending.pop()!;
-    for (const name of readdirSync(dir)) {
-      if (--remaining < 0) throw new Error("terminal-checkout-too-large");
-      const file = join(dir, name);
-      const stat = lstatSync(file, { bigint: true });
-      if (stat.dev !== folder.dev) throw new Error("terminal-checkout-unavailable");
-      if (stat.isDirectory()) pending.push(file);
-      else if (!stat.isSymbolicLink() && (!stat.isFile() || stat.nlink !== 1n)) throw new Error("terminal-checkout-unavailable");
-    }
-  }
-  return folder.dev + ":" + folder.ino;
-}
 
 // A new session has no controlling terminal on the host. The inner PTY
 // therefore needs a resize signal when the outer terminal's size changes.
@@ -72,31 +50,7 @@ export function linuxWorkspaceShell(bwrap: string): IsolatedShell {
       ...isolation(),
       "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity,
     ], { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
-    const marker = "ZEROS_READY";
-    let acknowledge!: () => void;
-    const ready = new Promise<void>(resolve => { acknowledge = resolve; });
-    return {
-      ready,
-      write: data => pty.write(data), resize: (x, y) => pty.resize(x, y),
-      kill: signal => pty.kill(signal), onExit: cb => pty.onExit(cb),
-      onData(cb) {
-        // Suppress sandbox diagnostics before startup, including host paths.
-        let pending: string | null = "";
-        pty.onData(chunk => {
-          if (pending === null) return cb(chunk);
-          pending += chunk;
-          if (pending.startsWith(marker)) {
-            const rest = pending.slice(marker.length);
-            pending = null;
-            acknowledge();
-            if (rest) cb(rest);
-          } else if (!marker.startsWith(pending)) {
-            pending = "";
-            try { pty.kill("SIGKILL"); } catch { /* already stopped */ }
-          }
-        });
-      },
-    };
+    return readyShell(pty);
   };
 }
 
@@ -112,45 +66,7 @@ os.execl("/bin/bash", "bash", "--noprofile", "--norc", "-s")
 
 export function linuxWorkspaceCommand(bwrap: string): (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand> {
   if (process.platform !== "linux" || process.getuid?.() === 0 || !isAbsolute(bwrap)) throw new Error("command-unavailable");
-  return async (root, script, signal, current) => {
-    const valid = () => {
-      try { return !signal.aborted && current(); } catch { return false; }
-    };
-    if (!valid() || !script.trim() || script.includes("\0") || Buffer.byteLength(script) > 8192)
-      throw new Error("command-unavailable");
-    const identity = checkout(root);
-    if (!valid()) throw new Error("command-access-changed");
-    return new Promise((resolve, reject) => {
-      const child = spawnCommand(bwrap, [...isolation(), "/usr/bin/python3", "-I", "-S", "-c", commandBootstrap, identity],
-        { cwd: root, env: { PATH: "/usr/bin:/bin" }, stdio: "pipe" });
-      let refused = false;
-      const abort = () => {
-        refused = true;
-        child.kill("SIGKILL");
-      };
-      const monitor = setInterval(() => { if (!valid()) abort(); }, 250);
-      const timer = setTimeout(abort, 30_000);
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      const capture = (chunk: Buffer) => {
-        if (refused) return;
-        bytes += chunk.length;
-        if (bytes > 64 * 1024) return abort();
-        chunks.push(chunk);
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      child.on("error", () => { refused = true; });
-      child.stdout.on("data", capture);
-      child.stderr.on("data", capture);
-      child.stdin.on("error", abort);
-      child.once("close", code => {
-        clearTimeout(timer);
-        clearInterval(monitor);
-        signal.removeEventListener("abort", abort);
-        if (refused || code === null || !valid()) reject(new Error("command-incomplete"));
-        else resolve({ exitCode: code, output: Buffer.concat(chunks).toString("utf8") });
-      });
-      child.stdin.end(script + "\n");
-    });
-  };
+  return boundedCommand((root, identity) =>
+    spawnCommand(bwrap, [...isolation(), "/usr/bin/python3", "-I", "-S", "-c", commandBootstrap, identity],
+      { cwd: root, env: { PATH: "/usr/bin:/bin" }, stdio: "pipe" }));
 }

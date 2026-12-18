@@ -10,15 +10,18 @@ import { getWorkspaceById } from "../../git/state";
 import { RealHostEnginePort } from "../engine-port";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
+import { HostTerminals } from "../terminals";
+import { windowsWorkspaceShell } from "../windows-workspace-shell";
 import { createPrivateWindowsProfile } from "../windows-profile";
 
 vi.mock("../../git/design-mode", { spy: true });
 vi.mock("../../git/index-fingerprint", { spy: true });
 
 it("revalidates a private host checkout through creation, a fixture edit and diff", async () => {
-  const folder = mkdtempSync(join(realpathSync(tmpdir()), "hw-"));
+  const helper = process.platform === "win32" ? process.env.ZEROS_TEST_WINDOWS_PTY : undefined;
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), helper ? "win-shell-" : "hw-"));
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-  const root = join(folder, "host");
+  const root = join(folder, helper ? "private" : "host");
   if (process.platform === "win32") createPrivateWindowsProfile(root);
   const repo = join(folder, "web");
   mkdirSync(repo);
@@ -36,14 +39,34 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
   const repositoryId = "web";
   repositories.approve(repositoryId, repo);
   const requests = new Map<string, string>();
+  const terminals = helper ? new HostTerminals(windowsWorkspaceShell(helper, code => console.error(code))) : undefined;
   const port = new RealHostEnginePort(repositories, event => {
     if ("providerRequestId" in event) requests.set(event.kind, event.providerRequestId);
-  });
+  }, Date.now, undefined, terminals);
   const nativeWorkspaceId = port.allocateNativeWorkspaceId("native");
   const reservation = { operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId, repositoryId, reservedAt: Date.now() };
   await port.createWorkspace(reservation);
   expect(fenceWorkspaceDesignDirectoryIfPresent).not.toHaveBeenCalled();
   expect(await port.workspaceCreation(reservation)).toBe("complete");
+  if (terminals) {
+    const scope = { controllerId: randomUUID(), workspaceId: reservation.workspaceId, grantEpoch: 1, bindingGeneration: 1 };
+    try {
+      const t = await port.terminal(nativeWorkspaceId, repositoryId, scope, { operation: "PTY_CREATE", params: { cols: 80, rows: 25 } }, () => true);
+      if (!t || !("terminalId" in t) || !t.terminalId) throw new Error("Missing terminal");
+      const terminalId = t.terminalId;
+      await port.terminal(nativeWorkspaceId, repositoryId, scope, { operation: "PTY_WRITE", params: { terminalId, data: "type README.md\r" } }, () => true);
+      await expect.poll(() => terminals.list(scope, { terminalId }).output, { timeout: 5000 }).toContain("fixture");
+    } finally { await port.stopTurns(); }
+    expect(await port.workspaceCreation(reservation)).toBe("complete");
+  }
+  const checkout = getWorkspaceById(nativeWorkspaceId)!.path;
+  const transient = join(checkout, "transient");
+  writeFileSync(transient, "staged only");
+  git("-C", checkout, "add", "transient");
+  unlinkSync(transient);
+  expect(await port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "git.changeCounts", params: {} }))
+    .toEqual({ all: 0, uncommitted: 0, staged: 1, unstaged: 1 });
+  git("-C", checkout, "restore", "--staged", "transient");
   const chatId = randomUUID();
   await port.upsertChatIfOwnedOrAbsent(nativeWorkspaceId, { chatId });
   const authorize = () => true;
@@ -58,9 +81,10 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
   const filename = join(getWorkspaceById(nativeWorkspaceId)!.path, "README.md");
   const read = () => port.readCheckout(nativeWorkspaceId, repositoryId, { operation: "checkout.read", params: { path: "README.md" } });
   const file = await read();
-  if (!file || !("digest" in file)) throw new Error("missing file");
+  if (!file || !("digest" in file) || typeof file.digest !== "string" || typeof file.text !== "string") throw new Error("missing file");
+  const expectedDigest = file.digest;
   const write = (allowed: () => boolean) => port.changeCheckout(nativeWorkspaceId, repositoryId, {
-    operation: "checkout.write", params: { path: "README.md", text: "new", expectedDigest: file.digest },
+    operation: "checkout.write", params: { path: "README.md", text: "new", expectedDigest },
   }, allowed);
   let checks = 0;
   expect(await write(() => ++checks === 1)).toBeNull();
@@ -85,6 +109,13 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
     .toEqual({ paths });
   expect(await status()).toMatchObject({ files: [{ path: paths[0], index: " ", worktree: "D" }] });
   writeFileSync(filename, file.text);
+  git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "unrelated");
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  for (const operation of ["git.show", "git.blame"] as const) {
+    await expect(port.readCheckout(nativeWorkspaceId, repositoryId, {
+      operation, params: { path: "README.md", sha },
+    })).rejects.toThrow();
+  }
   const outside = join(folder, "outside");
   writeFileSync(outside, file.text);
   for (const link of (process.platform === "win32" ? [linkSync] : [linkSync, symlinkSync])) {
@@ -99,4 +130,4 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
     writeFileSync(filename, bytes);
     await expect(read()).rejects.toThrow();
   }
-}, 60_000);
+}, 120_000);

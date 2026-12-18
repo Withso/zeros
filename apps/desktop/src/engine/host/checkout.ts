@@ -70,9 +70,74 @@ export async function stageArguments(root: string, paths: string[], stage: boole
 
 export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
+  floor: () => Promise<string>,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
+  const refs = async (namespace: "heads" | "remotes" | "tags") => {
+    const raw = await read("for-each-ref", "--count=" + (MAX_ENTRIES + 1), "--sort=refname", "--format=%(refname:strip=2)",
+      "refs/" + namespace + "/");
+    const names = raw.split("\n").filter(Boolean);
+    return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
+  };
   switch (request.operation) {
+    case "git.changeCounts":
+    case "git.changeLineCounts": {
+      const before = await gitIndexFingerprint(root);
+      const base = await floor();
+      const diff = (...args: string[]) => read("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "-z", ...args, "--");
+      if (request.operation === "git.changeLineCounts") {
+        let additions = 0, deletions = 0;
+        const rows = (await diff("--numstat", "--find-renames", base)).split("\0");
+        for (let i = 0; i < rows.length - 1; i++) {
+          const row = rows[i]!;
+          const fields = /^(\d+|-)\t(\d+|-)\t/.exec(row);
+          if (!fields) throw new Error("Unavailable comparison");
+          // With -z a renamed file has two separate NUL-terminated paths.
+          if (fields[0] === row) {
+            if (!rows[i + 1] || !rows[i + 2]) throw new Error("Unavailable comparison");
+            i += 2;
+          }
+          if (fields[1] !== "-") additions += Number(fields[1]);
+          if (fields[2] !== "-") deletions += Number(fields[2]);
+        }
+        if (before !== await gitIndexFingerprint(root)) throw new Error("Changed index");
+        return { additions, deletions };
+      }
+      // Each comparison has its own path set. A file added to the index
+      // then deleted on disk belongs only to the staged and unstaged sets.
+      const count = async (...args: string[]) => (await diff("--name-only", "--find-renames", ...args)).split("\0").filter(Boolean).length;
+      const [all, uncommitted, staged, unstaged] = await Promise.all([
+        count(base), count("HEAD"), count("--cached", "HEAD"), count(),
+      ]);
+      if (before !== await gitIndexFingerprint(root)) throw new Error("Changed index");
+      return { all, uncommitted, staged, unstaged };
+    }
+    case "git.show":
+    case "git.blame": {
+      // Never accept a raw object lookup, a symbolic path, or another
+      // checkout's private refs. Only regular files in this HEAD's history.
+      const { sha, path: name } = request.params;
+      await read("merge-base", "--is-ancestor", sha, "HEAD");
+      const entry = await read("ls-tree", "-z", sha, "--", `:(literal)${name}`);
+      const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)\0$/s.exec(entry);
+      if (!match || match[2] !== name || !current()) throw new Error("Unavailable revision");
+      const text = await read("cat-file", "blob", match[1]!);
+      if (text.includes("\0") || text.includes("\uFFFD") || Buffer.byteLength(text) > MAX_TEXT_BYTES)
+        throw new Error("Unavailable text");
+      if (request.operation === "git.show") return { sha, path: name, text, digest: digest(Buffer.from(text)) };
+      const { start = 1, limit = MAX_ENTRIES } = request.params;
+      const count = text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
+      const end = Math.min(start + limit - 1, count);
+      if (end < start) return { sha, path: name, lines: [], truncated: false };
+      const blame = await read("blame", "--line-porcelain", "--no-textconv", "-L", start + "," + end, sha, "--", name);
+      const lines = [];
+      for (const line of blame.split("\n")) {
+        const header = /^([0-9a-f]{40}|[0-9a-f]{64}) [0-9]+ ([0-9]+)(?: [0-9]+)?$/.exec(line);
+        if (header) lines.push({ sha: header[1]!, line: Number(header[2]) });
+      }
+      if (lines.length !== end - start + 1) throw new Error("Unavailable blame");
+      return { sha, path: name, lines, truncated: end < count };
+    }
     case "checkout.list": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
       const files = await trackedFiles(root);
@@ -113,12 +178,9 @@ export async function readCheckout(
         commits.push({ sha: fields[i], subject: fields[i + 1]!.slice(0, 1024) });
       return { commits, truncated: fields.length > 2 * limit + 1 };
     }
-    case "git.tagList":
-    case "git.branches": {
-      const refs = await read("for-each-ref", "--count=" + (MAX_ENTRIES + 1), "--sort=refname", "--format=%(refname:strip=2)",
-        request.operation === "git.tagList" ? "refs/tags/" : "refs/heads/");
-      const names = refs.split("\n").filter(Boolean);
-      return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
-    }
+    case "git.tagList": return refs("tags");
+    case "git.branches": return refs("heads");
+    case "git.remoteBranches": return refs("remotes");
+    case "git.listAllBranches": return { local: await refs("heads"), remote: await refs("remotes") };
   }
 }
