@@ -103,10 +103,11 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       confirmCode: async view => { code = view.code; return true; } });
     await expect.poll(async () => (await first.admin("review")).offer, { timeout: 15000 }).toMatchObject({ confirmed: true });
     const { offer } = await first.admin("review") as { offer: { pairingId: string } };
-    await first.admin("approve", { pairingId: offer.pairingId, code, repositories: { web: ["read", "edit", "create-workspace", "terminal", "commit-local", "run-agent"] } });
+    const approval = await first.admin("approve", { pairingId: offer.pairingId, code, repositories: { web: ["read", "edit", "create-workspace", "terminal", "commit-local", "run-agent"] } });
     const paired = await pairing;
     if (!paired.ok) throw Error(paired.reason);
     const { hostId, controllerId } = paired.host;
+    expect(approval).toMatchObject({ controllerId, grantEpoch: paired.host.grant.grantEpoch });
     const initial = await client.connect(hostId);
     if (!initial.ok) throw Error(initial.reading.state);
     const created = await initial.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
@@ -117,7 +118,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     await cleanup!();
     cleanup = undefined;
     if (local) agent = { ...binary(local), provider: "opencode", port, commands: true,
-      scope: { hostId, profileId: paired.host.profileId, controllerId, grantEpoch: paired.host.grant.grantEpoch, repositoryId: "web" } };
+      scope: { hostId, profileId: paired.host.profileId, controllerId: approval.controllerId, grantEpoch: approval.grantEpoch, repositoryId: "web" } };
     const next = await start("resume");
     expect(next.identity).toEqual(first.identity);
     client = controller();
@@ -150,7 +151,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         { kind: "user" }, { kind: "text", text: "done" }, { kind: "done", stopReason: "end_turn" },
       ] } });
     }
-    await next.admin("revoke", { controllerId });
+    await next.admin("revoke", { controllerId: approval.controllerId });
     expect(await restored.session.ended).toMatchObject({ state: "access-revoked" });
   } finally {
     client?.shutdown();

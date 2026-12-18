@@ -111,10 +111,9 @@ export async function runInstalledRelay() {
       case "retire-repository": return { retired: admin.retireRepository(message.repositoryId) };
       case "revoke": return { revoked: !!admin.revokeController(message.controllerId) };
       case "approve":
-        ingress.authority.approve(message.pairingId, message.code, {
+        return ingress.authority.approve(message.pairingId, message.code, {
           repositories: message.repositories, ...(message.expiresAt && { expiresAt: message.expiresAt }),
         });
-        break;
     }
     return {};
   };
