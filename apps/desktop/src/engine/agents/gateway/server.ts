@@ -888,7 +888,8 @@ export class McpGateway {
     const tool = catalog?.tools.find((row) => row.name === route.tool) ?? { name: route.tool };
     if (this.toolMode(backend, tool) !== "ask") return null;
     if (!caller) return toolText(`${backend.name} needs your approval for ${route.tool}, and this call didn't come from a Zeros chat. It did not run.`);
-    const canAlwaysAllow = Boolean(this.saveAlwaysAllow && backend.storeId);
+    // This computer servers save in zeros.db; Zeros servers in the control plane, only where the person may change them.
+    const canAlwaysAllow = Boolean(backend.alwaysAllow || (this.saveAlwaysAllow && backend.storeId));
     const title = toolTitle(tool);
     let decision: Awaited<ReturnType<McpGatewayCallers["approve"]>>;
     try {
@@ -910,8 +911,13 @@ export class McpGateway {
       const allowed = this.alwaysAllowed.get(backend.name) ?? new Set<string>();
       allowed.add(route.tool);
       this.alwaysAllowed.set(backend.name, allowed);
-      void this.saveAlwaysAllow!(backend, route.tool).catch((error: unknown) =>
-        console.warn(`[mcp-gateway] could not save Always allow for "${backend.name}": ${error instanceof Error ? error.message : String(error)}`));
+      // The chat keeps the tool allowed while it saves. The person allowed this call, so it runs even if saving
+      // fails; then nothing was saved, and the next call asks again.
+      const readOnly = isReadOnlyTool(tool);
+      void Promise.resolve().then(() => backend.alwaysAllow ? backend.alwaysAllow(route.tool, readOnly) : this.saveAlwaysAllow!(backend, route.tool)).catch((error: unknown) => {
+        if (this.alwaysAllowed.get(backend.name) === allowed) allowed.delete(route.tool);
+        console.warn(`[mcp-gateway] could not save Always allow for "${backend.name}": ${error instanceof Error ? error.message : String(error)}`);
+      });
       return null;
     }
     if (decision === "allow_always") return null;

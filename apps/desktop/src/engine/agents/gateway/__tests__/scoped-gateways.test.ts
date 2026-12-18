@@ -25,6 +25,12 @@ describe("project MCP gateway lifetime", () => {
     expect(sameGatewayBackends([{ ...backend, account: "ada@acme.example" }], [{ ...backend, account: "ada@acme.example" }])).toBe(true);
     expect(sameGatewayBackends([backend], [{ ...backend, url: "https://example.test/other" }])).toBe(false);
   });
+  it("reloads only when Always allow is offered or withdrawn, not for each resolve's new callback", () => {
+    const allow = () => ({ ...backend, alwaysAllow: async () => {} });
+    expect(sameGatewayBackends([allow()], [allow()])).toBe(true);
+    expect(sameGatewayBackends([backend], [allow()])).toBe(false);
+    expect(sameGatewayBackends([allow()], [backend])).toBe(false);
+  });
   it("shares the admitted initialization without extra startup work", async () => {
     const gateways = new ScopedMcpGateways(() => new OAuthVault(), () => undefined);
     const [one, two] = await Promise.all([gateways.get("project", [backend]), gateways.get("project", [backend])]);

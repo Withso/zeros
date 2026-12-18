@@ -224,6 +224,10 @@ export interface GatewayBackend {
   memberToolPermissions?: GatewayToolPermissions;
   /** The zeros.db row of a This computer server, so "Always allow" can be saved. */
   storeId?: string;
+  /** A Zeros server (Myself, or the organization's) whose tool rules the
+   *  person may change: saves Always allow in the control plane, which checks
+   *  that authority again. Absent: the card offers no Always allow. */
+  alwaysAllow?: (tool: string, readOnly: boolean) => Promise<void>;
   /** The account it signs in as, by its address or name: an Ask card says
    * "· as ada@acme.example" (Cust-MCP-Chat #1). Display only. */
   account?: string;

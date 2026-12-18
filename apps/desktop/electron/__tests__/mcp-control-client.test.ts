@@ -39,11 +39,11 @@ describe("main private MCP control courier", () => {
   });
 
   it("asks for both run on resolve and authorization only in the channels that ship it", async () => {
-    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1"]);
-    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1"]);
+    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1"]);
+    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1", "both-run-local-v1", "tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1"]);
     // Every channel's gateway asks before a tool set to Ask runs (B16), shows labels (D21), applies a member's own rules (U9)
     // and shows Off for this repository (U6).
-    expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1"]);
+    expect(mcpResolveFeatures("stable")).toEqual(["tool-permissions-v1", "mcp-labels-v1", "member-tool-rules-v1", "member-choices-v1", "mcp-owners-v1", "mcp-editable-v1"]);
     const released = fixture();
     await released.client.receive(request());
     expect(Object.keys(released.fetcher.mock.calls[0]![1]!.headers as object)).toEqual(["authorization", "content-type"]);
@@ -52,7 +52,7 @@ describe("main private MCP control courier", () => {
     f.fetcher.mockImplementation(async () => Response.json({ headers: {} }));
     await f.client.receive({ ...request(), action: "authorization", serverId, accountId: session.accountId });
     expect(f.fetcher.mock.calls.map(call => (call[1]!.headers as Record<string, string>)["x-zeros-mcp-features"]))
-      .toEqual(Array.from({ length: 2 }, () => "both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1,member-tool-rules-v1,member-choices-v1,mcp-owners-v1"));
+      .toEqual(Array.from({ length: 2 }, () => "both-run-v1,both-run-local-v1,tool-permissions-v1,mcp-labels-v1,member-tool-rules-v1,member-choices-v1,mcp-owners-v1,mcp-editable-v1"));
     expect(f.output.map(message => message.error)).toEqual([undefined, undefined]);
   });
 
@@ -198,6 +198,32 @@ describe("main private MCP control courier", () => {
     });
     expect(f.output).toEqual([{ type: "host.mcp.response", requestId: value.requestId, data: { accountId: session.accountId, id: serverId, revision: 1 } }]);
     expect(JSON.stringify(f.output)).not.toMatch(/fixture-mcp-secret|fixture-zeros-bearer/);
+  });
+
+  it("passes on the servers the person may change, and saves Always allow as the expected account only", async () => {
+    const f = fixture(undefined, undefined, () => mcpResolveFeatures("stable"));
+    f.fetcher.mockImplementation(async () => Response.json({ servers: [server], editable: [serverId] }));
+    const value = request();
+    await f.client.receive(value);
+    expect(f.output[0]).toEqual({ type: "host.mcp.response", requestId: value.requestId, data: { accountId: session.accountId, servers: [server], editable: [serverId] } });
+    const allow = (patch: object = {}) => ({ type: "mcp.request", requestId: randomUUID(), action: "allow", organizationId, serverId,
+      accountId: session.accountId, tool: "create_issue", readOnly: false, ...patch });
+    f.fetcher.mockImplementation(async () => Response.json({ revision: 2, toolPermissions: { v: 1 } }));
+    const allowed = allow();
+    await f.client.receive(allowed);
+    expect(f.fetcher).toHaveBeenLastCalledWith(`https://api.example.test/v1/organizations/${organizationId}/extensions/${serverId}/mcp/always-allow`, expect.objectContaining({
+      method: "POST", redirect: "error", headers: expect.objectContaining({ authorization: "Bearer fixture-zeros-bearer" }),
+      body: JSON.stringify({ tool: "create_issue", readOnly: false }) }));
+    expect(f.output[1]).toEqual({ type: "host.mcp.response", requestId: allowed.requestId, data: { accountId: session.accountId, ok: true } });
+    // Another account, a refusal (a member on an organization server) or a bad request never reports success.
+    const calls = f.fetcher.mock.calls.length;
+    await f.client.receive(allow({ accountId: "other-account" }));
+    await f.client.receive(allow({ tool: "" }));
+    expect(f.fetcher.mock.calls).toHaveLength(calls);
+    f.fetcher.mockImplementation(async () => Response.json({ error: { code: "forbidden", message: "fixture-detail" } }, { status: 403 }));
+    await f.client.receive(allow());
+    expect(f.output.slice(2).map(message => [message.error, message.code])).toEqual(Array.from({ length: 3 }, () => ["MCP request could not complete.", undefined]));
+    expect(JSON.stringify(f.output)).not.toMatch(/fixture-detail|fixture-zeros-bearer/);
   });
 
   it("names a name conflict, hides every other refusal, and removes by revision", async () => {

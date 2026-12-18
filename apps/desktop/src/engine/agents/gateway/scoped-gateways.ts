@@ -70,11 +70,11 @@ export class ScopedMcpGateways {
 }
 
 /** Broker callbacks are recreated on every resolve; `authorizationKey`
- * carries their identity. */
+ * carries their identity, and only whether Always allow is offered counts. */
 export function sameGatewayBackends(left: readonly GatewayBackend[], right: readonly GatewayBackend[]): boolean {
   return isDeepStrictEqual(signature(left), signature(right));
 }
 
 function signature(backends: readonly GatewayBackend[]): unknown {
-  return backends.map(({ authorization: _authorization, ...backend }) => backend);
+  return backends.map(({ authorization: _authorization, alwaysAllow, ...backend }) => alwaysAllow ? { ...backend, alwaysAllow: true } : backend);
 }

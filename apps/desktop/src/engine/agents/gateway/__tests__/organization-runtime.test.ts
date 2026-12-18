@@ -7,7 +7,7 @@ import { aggregateTools } from "../aggregate";
 import type { GatewayBackendStatus } from "../server";
 
 const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0", two = "bdf387ea-d119-40f4-bcf3-34ef29879038";
-function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<string, string>, omitted?: { id: string; name: string; reason: string }[]) {
+function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<string, string>, omitted?: { id: string; name: string; reason: string }[], editable?: string[]) {
   let workspace: McpWorkspaceIdentity = { organizationId: one, placement: "local", repoRoot: "/repo", path: "/worktree" };
   let generation = 0;
   let backends: GatewayBackend[] = [];
@@ -15,8 +15,10 @@ function setup(servers: RuntimeMcpServer[], bothRun = false, labels?: Record<str
   const host = {
     get generation() { return generation; },
     isCurrent: (epoch: number, account: string) => epoch === generation && account === "account",
-    resolve: vi.fn(async () => ({ accountId: "account", servers, ...(bothRun ? { bothRun: true as const } : {}), ...(labels ? { labels } : {}), ...(omitted ? { omitted } : {}) })),
+    resolve: vi.fn(async () => ({ accountId: "account", servers, ...(bothRun ? { bothRun: true as const } : {}), ...(labels ? { labels } : {}), ...(omitted ? { omitted } : {}),
+      ...(editable ? { editable } : {}) })),
     authorize: vi.fn(async () => ({ accountId: "account", headers: { Authorization: "only-this-user" } })),
+    allowTool: vi.fn(async (_input: { organizationId: string; serverId: string; tool: string; readOnly?: boolean }, _accountId: string, _signal?: AbortSignal) => {}),
   };
   const removeGateway = vi.fn(async () => {});
   let statuses: GatewayBackendStatus[] = [];
@@ -65,6 +67,28 @@ describe("organisation MCP admission on Local", () => {
     expect(backends()[0]!.toolPermissions).toEqual({ defaults: { write: "ask" } });
     expect(backends()[0]!.memberToolPermissions).toEqual({ defaults: { read: "ask" }, tools: { delete_issue: "off" } });
     expect(servers.map(server => server.name)).toEqual(["zeros-gateway"]);
+    await runtime.reset();
+  });
+  it("offers Always allow only for the servers the control plane says the person may change, saving it there as the resolving account", async () => {
+    const { runtime, host, backends, switchAccount } = setup([
+      { id: one, name: "mine", transport: "http", url: "https://example.test/mcp", auth: "oauth", tool_permissions: { v: 1, tools: { create: "ask" } } },
+      { id: two, name: "shared", transport: "http", url: "https://example.test/shared", auth: "oauth", tool_permissions: { v: 1, tools: { create: "ask" } } },
+    ], false, undefined, undefined, [one]);
+    await runtime.resolve("workspace", {});
+    const [mine, shared] = backends();
+    expect(shared).not.toHaveProperty("alwaysAllow");
+    await mine!.alwaysAllow!("create", false);
+    expect(host.allowTool).toHaveBeenCalledWith({ organizationId: one, serverId: one, tool: "create", readOnly: false }, "account", expect.any(AbortSignal));
+    // Another account signed in since: nothing is saved as the new one.
+    switchAccount();
+    await expect(mine!.alwaysAllow!("create", false)).rejects.toThrow("changed");
+    expect(host.allowTool).toHaveBeenCalledTimes(1);
+    await runtime.reset();
+  });
+  it("offers no Always allow when an older control plane names no servers the person may change", async () => {
+    const { runtime, backends } = setup([{ id: one, name: "mine", transport: "http", url: "https://example.test/mcp", auth: "oauth" }]);
+    await runtime.resolve("workspace", {});
+    expect(backends()[0]).not.toHaveProperty("alwaysAllow");
     await runtime.reset();
   });
   it("delivers both servers of a both-run pair, even at one endpoint, each signing in as itself", async () => {

@@ -105,6 +105,10 @@ export interface McpResolution {
   labels: Map<string, string>;
   /** The delivered servers the caller owns (Myself), by ID. */
   mine: Set<string>;
+  /** The delivered servers whose tool rules the caller may change, by ID: those
+   * they own, and the organization's while they are an admin or owner. A chat's
+   * Ask card offers Always allow only for these (allowTool enforces it again). */
+  editable: Set<string>;
 }
 /** Organization servers that both run delivers under a generated name, with
  * the name they are configured with and their organization's suffix (D21).
@@ -249,6 +253,14 @@ export function startRemovedMcpPurge(pool: pg.Pool, intervalMs = MCP_REMOVED_PUR
   return () => clearInterval(timer);
 }
 /** A stored member rule set (U9), or undefined when there is none or it no longer parses. */
+/** A tool's mode under one set of rules: its own rule, then its group's
+ * default (the stricter of the two when the group is unknown), then Allow. */
+function mcpToolModeOf(permissions: McpToolPermissions, tool: string, readOnly: boolean | undefined): "off" | "ask" | "allow" {
+  if (permissions.tools && Object.hasOwn(permissions.tools, tool)) return permissions.tools[tool]!;
+  const read = permissions.defaults?.read_only ?? "allow", changes = permissions.defaults?.changes ?? "allow";
+  const rank = { allow: 0, ask: 1, off: 2 } as const;
+  return readOnly === undefined ? rank[read] >= rank[changes] ? read : changes : readOnly ? read : changes;
+}
 const memberRulesOf = (value: unknown): McpToolPermissions | undefined => {
   const parsed = McpToolPermissionsSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
@@ -694,6 +706,39 @@ export class McpStore {
       return { memberToolPermissions: rules };
     });
   }
+  /** Always allow, from a chat's Ask card (Cust-MCP-Chat #1): sets one tool of
+   * the server to Allow in its own tool rules, as the drawer's per-tool Allow
+   * does through `put`. Only whoever may change those rules: the owner of a
+   * Myself server, an admin or owner for an organization server; a member's
+   * own rules can only be stricter. A tool that is Off stays Off, so a stale
+   * card can't turn one on. `readOnly`, the tool's group as the chat listed it,
+   * only picks the default for a tool without its own rule (unknown: the
+   * stricter). A tool already allowed writes nothing; otherwise the server is
+   * written at its next revision, which, like any edit, ends running cloud
+   * turns that use it (execution_mcp_definition_fence). */
+  async allowTool(organizationId: string, userId: string, id: string, raw: unknown): Promise<{ revision: number; toolPermissions: McpToolPermissions }> {
+    const parsed = z.object({ tool: z.string().min(1).max(256).refine(tool => tool !== "__proto__"), readOnly: z.boolean().optional() }).strict().safeParse(raw);
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    const { tool, readOnly } = parsed.data;
+    organizationId = uuid(organizationId); userId = uuid(userId);
+    return withSystemTx(this.pool, async tx => {
+      const role = await this.mutation(tx, organizationId, userId), row = await this.read(tx, organizationId, userId, id, true);
+      if (row.owner_user_id === null ? !roleAtLeast(role, "admin") : row.owner_user_id !== userId)
+        throw new HttpError(403, "forbidden", "Only an admin can change this server's tool rules");
+      const config = McpConfigSchema.parse(row.config), permissions = toolPermissionsOf(config);
+      const mode = mcpToolModeOf(permissions, tool, readOnly);
+      if (mode === "allow") return { revision: row.revision, toolPermissions: permissions };
+      if (mode === "off") throw new HttpError(409, "mcp_tool_off", "This tool is off. Turn it on in Customize.");
+      const next = reconcileToolPermissions({ ...config, tool_permissions: { ...permissions, tools: { ...permissions.tools, [tool]: "allow" } } }, config);
+      const revision = row.revision + 1;
+      // The same secrets, sealed to the next revision as `put` seals them; sign-ins keep their binding.
+      const envelope = sealMcpMaterial(this.secrets(row), { organizationId, ownerUserId: row.owner_user_id, id: row.id, revision, purpose: "config" }, this.keys);
+      await tx.query(`UPDATE organization_extensions SET revision=$2,config=$3,secret_envelope=$4,
+          repository_identity_revision=CASE WHEN repository_identity_revision=revision THEN $2 ELSE repository_identity_revision END,
+          updated_at=clock_timestamp() WHERE id=$1`, [row.id, revision, next, envelope]);
+      return { revision, toolPermissions: toolPermissionsOf(next) };
+    });
+  }
   /** The logo the server shows (Cust-MCP-Add-flows #2), or null to show the
    * one the desktop finds again (Reset). Whoever can edit the server sets it:
    * its owner, or an admin for a shared server. Only a small PNG is kept
@@ -1039,7 +1084,7 @@ export class McpStore {
     // Name-only legacy definitions remain available to Local, but cannot prove
     // cloud provenance; saving them with verified access records their identity.
     const read = async (tx: Tx) => {
-      await this.member(tx, organizationId, userId);
+      const role = await this.member(tx, organizationId, userId);
       const admitted = admittedWorkspace ?? await this.requireRepository(organizationId, userId, repository, tx);
       const repositoryId = admitted.repositoryId ? McpRepositoryIdSchema.parse(admitted.repositoryId) : null;
       if (admittedWorkspace && !repositoryId)
@@ -1067,7 +1112,7 @@ export class McpStore {
       const bothRun = this.bothRun && delivery.bothRun === true;
       const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
         : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
-      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [], labels: new Map(), mine: new Set() };
+      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [], labels: new Map(), mine: new Set(), editable: new Set() };
       // D21: the organization's copy is named by its owner.
       const organizationName = bothRun ? (await tx.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1",
         [organizationId])).rows[0]?.name : undefined;
@@ -1083,6 +1128,7 @@ export class McpStore {
         result.servers.push(this.runtime(row, delivery));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");
         if (row.owner_user_id) result.mine.add(row.id);
+        if (row.owner_user_id ? row.owner_user_id === userId : roleAtLeast(role, "admin")) result.editable.add(row.id);
         // D86: a turn records its Default too, so making another account the
         // Default applies from the next turn, like a repository's own choice.
         const account = row.chosen_account_id ?? row.default_account_id;
