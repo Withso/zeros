@@ -14,6 +14,8 @@ const policy = `
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow file-read-metadata)
+(allow file-read-data (literal "/"))
+(allow file-map-executable (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library"))
 (allow file-read* (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library")
   (subpath "/usr/share") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-read* file-write* (literal "/dev/null") (literal "/dev/tty"))
