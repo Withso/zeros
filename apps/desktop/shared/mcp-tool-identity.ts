@@ -65,3 +65,22 @@ export function mcpToolErrorText(tool: McpToolLike): string {
     return output.content.map((item) => record(item).text).filter((text): text is string => typeof text === "string").join("\n");
   return "";
 }
+
+/** OpenCode runs MCP tools from a script (its `execute` tool), and reports each
+ * call that failed as `MCP tool "<tool>" on server "<server>" failed: <error>`
+ * in that tool's output, whatever the script's own status. */
+const SCRIPT_CALL_FAILED = /MCP tool "([^"\n]{1,256})" on server "([^"\n]{1,256})" failed: ([^\n]*)/g;
+
+/** The MCP calls a script tool reports as failed, by server and tool, with
+ * each one's error. */
+export function mcpScriptCallFailures(tool: McpToolLike): { server: string; tool: string; error: string }[] {
+  if (tool.toolKind === "mcp") return [];
+  const text = mcpToolErrorText(tool).slice(0, 16384);
+  if (!text.includes("MCP tool \"")) return [];
+  const failures: { server: string; tool: string; error: string }[] = [];
+  for (const match of text.matchAll(SCRIPT_CALL_FAILED)) {
+    const identity = split(match[2]!, match[1]!);
+    if (identity && failures.length < 16) failures.push({ ...identity, error: match[3]!.trim() });
+  }
+  return failures;
+}
