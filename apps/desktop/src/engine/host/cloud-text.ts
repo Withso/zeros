@@ -56,26 +56,33 @@ const cancel = z.strictObject({ channel: z.literal(channel), id: uuid, cancel: z
 /** Parent side. Only messages from this specific child can use the approved login. */
 export function forwardCloudText(child: ChildProcess, consent: Awaited<ReturnType<typeof grantCloudText>>) {
   const active = new Map<string, AbortController>();
+  function send(id: string, reply: unknown) {
+    if (!child.connected) return;
+    try { child.send({ channel, id, reply }, () => {}); } catch { /* disconnected */ }
+  }
   const receive = (input: unknown) => {
     const stopped = cancel.safeParse(input);
     if (stopped.success) return active.get(stopped.data.id)?.abort();
     const parsed = message.safeParse(input);
-    if (!parsed.success || active.has(parsed.data.id) || active.size >= 4) return;
+    if (!parsed.success || active.has(parsed.data.id)) return;
     const { id, request } = parsed.data;
+    if (active.size >= 4) return send(id, { ok: false });
     const abort = new AbortController();
     active.set(id, abort);
     const answer = (reply: unknown) => {
       active.delete(id);
-      if (child.connected && !abort.signal.aborted) {
-        try { child.send({ channel, id, reply }, () => {}); } catch { /* disconnected */ }
-      }
+      if (!abort.signal.aborted) send(id, reply);
     };
     void consent.turn(request, abort.signal).then(answer, () => answer({ ok: false }));
   };
   const stop = () => {
     child.off("message", receive);
     child.off("disconnect", stop);
-    for (const request of active.values()) request.abort();
+    for (const [id, request] of active) {
+      if (request.signal.aborted) continue;
+      request.abort();
+      send(id, { ok: false });
+    }
     active.clear();
   };
   child.on("message", receive);
@@ -83,7 +90,9 @@ export function forwardCloudText(child: ChildProcess, consent: Awaited<ReturnTyp
   return stop;
 }
 
-export function requestCloudText(input: unknown, signal: AbortSignal) {
+export function requestCloudText(input: unknown, parent: AbortSignal) {
+  // The owner can stop forwarding independently of the host process and its IPC channel.
+  const signal = AbortSignal.any([parent, AbortSignal.timeout(90_000)]);
   const id = randomUUID();
   const frame = message.parse({ channel, id, request: input });
   signal.throwIfAborted();
