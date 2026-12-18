@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync, appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, appendFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -69,6 +70,11 @@ try {
     const id = await interact("start", phrase, 0);
     assert.ok(id);
     assert.equal(await interact("start", phrase, 0), id);
+  }
+  if (existsSync(join(pkg, "cursor.cjs"))) {
+    const check = fileURLToPath(new URL("./check-internal-cursor.mjs", import.meta.url));
+    const load = spawnSync(process.execPath, [check, pkg], { env, cwd: temp, timeout: 20_000, stdio: "ignore" });
+    assert.equal(load.status, 0, "Cursor SDK did not load to its network boundary");
   }
   const broken = join(temp, "broken");
   mkdirSync(broken);

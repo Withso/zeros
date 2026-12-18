@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 
@@ -36,18 +36,21 @@ if (process.platform === "win32") {
 }
 const cursor = process.env.ZEROS_INTERNAL_CURSOR === "1";
 if (cursor) {
-  // Isolate the prebundled SDK from sibling files. Its optional relative
-  // require must never turn into an esbuild glob over the source checkout.
-  const empty = mkdtempSync(join(tmpdir(), "cursor-build-"));
+  // The SDK uses relative requires for numbered chunks. Stage only its
+  // runtime files so esbuild's require glob cannot include declarations.
+  const source = require.resolve("@cursor/sdk");
+  const runtime = mkdtempSync(join(tmpdir(), "cursor-build-"));
   try {
+    for (const name of readdirSync(dirname(source))) {
+      if (/^[0-9]+\.js$/.test(name)) writeFileSync(join(runtime, name), readFileSync(join(dirname(source), name)), { flag: "wx" });
+    }
     const result = await build({
-      stdin: { contents: readFileSync(require.resolve("@cursor/sdk"), "utf8"), resolveDir: empty },
+      stdin: { contents: readFileSync(source, "utf8"), resolveDir: runtime },
       nodePaths: [resolve("node_modules")], platform: "node", format: "cjs", target: "node24",
       bundle: true, write: false, minify: true, external: ["bun:sqlite"],
-      logOverride: { "empty-glob": "silent" },
     });
     assets["cursor.cjs"] = result.outputFiles[0].contents;
-  } finally { rmSync(empty, { recursive: true, force: true }); }
+  } finally { rmSync(runtime, { recursive: true, force: true }); }
 }
 const built = await build({
   entryPoints: ["apps/desktop/src/internal-host-entry.ts"], platform: "node", target: "node24", bundle: true,
