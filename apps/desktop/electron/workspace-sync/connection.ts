@@ -55,9 +55,9 @@ export class DirectSyncConnection implements SyncSource {
   private readonly waiting: Array<() => void> = [];
   private batch = false;
   private multiHave = false;
-  private constructor(private readonly ws: SyncSocket, private readonly hint: () => void, private readonly ended: () => void) {}
+  private constructor(private readonly ws: SyncSocket, private readonly hint: () => void, private readonly ended: (detail: string) => void) {}
 
-  static async connect(deps: DirectDeps, handlers: { hint(): void; closed(): void }): Promise<DirectSyncConnection> {
+  static async connect(deps: DirectDeps, handlers: { hint(): void; closed(detail: string): void }): Promise<DirectSyncConnection> {
     deps.signal?.throwIfAborted();
     const first = await deps.grant();
     deps.signal?.throwIfAborted();
@@ -150,6 +150,6 @@ export class DirectSyncConnection implements SyncSource {
     this.pending.clear();
     // Waiting requests then fail fast in send() (closed).
     for (const resume of this.waiting.splice(0)) resume();
-    this.ended();
+    this.ended(detail);
   }
 }

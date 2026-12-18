@@ -221,7 +221,7 @@ it("never adopts an existing folder or guesses another signed-in user's workspac
   expect(deps.send.mock.calls.every(([url]) => url.endsWith("/v1/me"))).toBe(true);
 });
 
-it.each(["recover", "revoke", "replace", "stop", "exhaust", "once", "policy", "change", "offline", "sleep", "expired-asleep"])(
+it.each(["recover", "mid-read", "revoke", "replace", "stop", "exhaust", "once", "policy", "change", "offline", "sleep", "expired-asleep"])(
   "keeps a passive registration bounded across a failed pull (%s)", async scenario => {
     const { run, deps, home, account, setTime, lines } = setup();
     expect(await run("login")).toBe(0);
@@ -263,8 +263,15 @@ it.each(["recover", "revoke", "replace", "stop", "exhaust", "once", "policy", "c
         return Object.assign(events, {
           readyState: 1, close() { events.emit("close", 1000); }, terminate() { events.emit("close", 1006); },
           send(raw: string) {
-            const { id } = JSON.parse(raw);
-            if (scenario === "change" && issued === 1) {
+            const { id, op } = JSON.parse(raw);
+            if (scenario === "mid-read" && op === "sync.snapshot") {
+              const full = [{ path: "text", size: 1, sha256: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", mode: 420, mtimeMs: 1 }];
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { full, seq: 1, epoch: randomUUID() } }), false);
+            } else if (scenario === "mid-read" && issued > 1 && op === "sync.read") {
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { bytes: 1, base64: "YQ==" } }), false);
+            } else if (scenario === "change" && issued === 1) {
               events.emit("message", JSON.stringify({ type: "WORKSPACE_ERROR", source: "engine", requestId: id, code: "SYNC_CHANGED" }), false);
             } else if (issued === 1 || scenario === "exhaust") events.emit("close", scenario === "policy" ? 1008 : 1006);
             else events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
@@ -273,7 +280,7 @@ it.each(["recover", "revoke", "replace", "stop", "exhaust", "once", "policy", "c
         });
       },
     });
-    const recovered = ["recover", "change", "offline"].includes(scenario);
+    const recovered = ["recover", "mid-read", "change", "offline"].includes(scenario);
     const retries = scenario === "exhaust" ? [1000, 3000, 10000] : ["once", "policy"].includes(scenario) ? [] : [1000];
     expect(delays).toEqual(recovered ? [...retries, 30000] : retries);
     expect(result).toBe(recovered || scenario === "stop" ? 0 : 1);
@@ -289,4 +296,5 @@ it.each(["recover", "revoke", "replace", "stop", "exhaust", "once", "policy", "c
     expect(grants).toEqual(Array.from({ length: issued }, (_, i) => "v1.payload" + (i + 1) + ".signature")
       .filter((_, i) => !(scenario === "offline" && !i || scenario === "revoke" && i)));
     if (scenario === "replace") expect(readdirSync(folder)).toEqual([]);
+    if (scenario === "mid-read") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
   });

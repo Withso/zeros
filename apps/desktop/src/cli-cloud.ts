@@ -111,6 +111,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       // that asked for it, never to a later connection.
       let connection: DirectSyncConnection | undefined;
       let renewalFailure: unknown;
+      let disconnected: SyncConnectError | undefined;
       try {
         connection = await DirectSyncConnection.connect({
           signal, renewMs: 30_000, dial: deps.dial ?? dial,
@@ -118,25 +119,35 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
             try { return await grant(); }
             catch (error) { renewalFailure = error; connection?.close(); throw error; }
           },
-        }, { hint() {}, closed() { if (active === connection) active = undefined; } });
+        }, {
+          hint() {},
+          closed(detail) {
+            disconnected = new SyncConnectError("unavailable", detail);
+            if (active === connection) active = undefined;
+          },
+        });
+        if (disconnected) throw disconnected;
         active = connection;
         signal.throwIfAborted();
-        if (!engine) {
+        if (!root) {
           requireNewFolder(folder);
           if (process.platform === "win32") createPrivateWindowsProfile(folder);
           else mkdirSync(folder, { mode: 0o700 });
           root = lstatSync(folder, { bigint: true });
-          if (!current()) throw new MirrorError("Cloud mirror folder changed.");
-          engine = await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device.deviceId },
-            { signal, isCurrent: () => !!active && current() });
         }
+        if (!current()) throw new MirrorError("Cloud mirror folder changed.");
+        engine ??= await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device.deviceId },
+          { signal, isCurrent: () => !!active && current() });
         const result = await engine.pull(connection);
         if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.");
         if (result.state === "retry") throw new RetryablePull();
         if (result.state !== "in_sync" || result.problems.length || result.skipped.length || (result.git && result.git !== "ok"))
           throw new MirrorError("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
       } catch (error) {
-        throw renewalFailure ?? error;
+        // A mid-read close also prevents the engine's final state write.
+        // Preserve the close reason and reopen at the last durable position.
+        if (disconnected) engine = undefined;
+        throw renewalFailure ?? disconnected ?? error;
       } finally {
         connection?.close();
         connection = undefined;
