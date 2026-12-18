@@ -29,21 +29,28 @@ import SwiftUI
 
     var active: Bool { phase != .idle }
 
+    /// Set when the screen went away while the tick was finishing: the tick then keeps its words in the draft
+    /// instead of sending them.
+    private(set) var leftWhileFinishing = false
+
     /// The screen is going away: words still being heard are finished and returned, a start is called off, and a
-    /// finish the tick already began keeps its words for the tick (finishing twice would cancel and lose them).
+    /// finish the tick already began is left to it (finishing twice would cancel and lose the words).
     func leave() async -> String {
         switch phase {
         case .listening: return await finish()
         case .starting: cancel(); return ""
-        case .idle, .finishing: return ""
+        case .finishing: leftWhileFinishing = true; return ""
+        case .idle: return ""
         }
     }
+
     var text: String { VoiceText.join(settled, volatile) }
 
     func start() async {
         guard phase == .idle else { return }
         session += 1
         let current = session
+        leftWhileFinishing = false
         problem = nil
         settled = ""
         volatile = ""

@@ -59,8 +59,12 @@ struct VoiceInputTests {
         while engine.held == nil { await Task.yield() }
         #expect(voice.phase == .finishing)
         #expect(await voice.leave().isEmpty)
+        #expect(voice.leftWhileFinishing)
         engine.release()
         #expect(await tick.value == "Yes, switch them")
+        // The next session sends again.
+        await voice.start()
+        #expect(!voice.leftWhileFinishing)
     }
 
     @Test func leavingWhileListeningKeepsTheWords() async {

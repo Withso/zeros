@@ -128,6 +128,8 @@ private struct AccountView: View {
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
         .tint(Color(uiColor: .label))
+        // As in Settings: one account action at a time, or a sign-out picked meanwhile would be dropped.
+        .disabled(session.native?.working == true)
         .navigationTitle("Account")
         .signOutDialog(session: session, isPresented: $signingOut)
     }

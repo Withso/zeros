@@ -348,7 +348,7 @@ struct WorkspaceCreator: View {
         guard !words.isEmpty else { return }
         draft.text = VoiceText.join(draft.text, words)
         // A tick whose words land after the sheet closed leaves them in the draft rather than starting a workspace.
-        if draft.canCreate, draft.presenting == screen { create() }
+        if draft.canCreate, draft.presenting == screen, !voice.leftWhileFinishing { create() }
     }
 
     /// Words spoken before leaving the sheet are kept in the draft, never sent.

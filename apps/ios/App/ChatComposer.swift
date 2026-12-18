@@ -131,11 +131,12 @@ struct ChatComposerArea: View {
         }
     }
 
-    /// The tick: the words join anything already typed and go as one message; with nothing to send with, they stay.
+    /// The tick: the words join anything already typed and go as one message; with nothing to send with, or once
+    /// the chat was left while they settled, they stay in the draft.
     private func sendSpoken(_ words: String) {
         guard !words.isEmpty else { return }
         store.draft = VoiceText.join(store.draft, words)
-        if !noAgent { send() }
+        if !noAgent, !voice.leftWhileFinishing { send() }
     }
 
     private func keepSpoken() {
