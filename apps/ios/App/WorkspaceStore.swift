@@ -250,16 +250,18 @@ final class WorkspaceStore {
     func savesSettled() async { await saves.settled() }
 
     /// The server answered a workspace that showed only an earlier launch's saved copy, and gave nothing: that copy
-    /// no longer stands. It leaves the screen and the saved copy, its row with it where only the copy named it. Rows
-    /// and reads of this launch stay, as for any refused read.
+    /// no longer stands. It leaves the screen and the saved copy, with its sessions and row where only that copy gave
+    /// them. Rows and reads of this launch stay, as for any refused read.
     private func dropSaved(_ key: ChatCacheKey.Workspace) {
         savedDetails.remove(key)
         details[key]?.forget()
-        if savedSessions.remove(key) != nil { sessionLists[key]?.forget() }
-        if confirmed[key.workspaceID]?.order == 0 { confirmed[key.workspaceID] = nil }
+        let sessions = savedSessions.remove(key) != nil
+        if sessions { sessionLists[key]?.forget() }
+        let row = (confirmed[key.workspaceID]?.order ?? 0) == 0
+        if row { confirmed[key.workspaceID] = nil }
         if let copy = savedReads {
             let at = now()
-            saves.enqueue { await copy.erase(workspace: key.workspaceID, at: at) }
+            saves.enqueue { await copy.erase(workspace: key.workspaceID, row: row, sessions: sessions, at: at) }
         }
     }
 

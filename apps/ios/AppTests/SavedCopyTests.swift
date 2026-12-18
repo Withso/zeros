@@ -148,6 +148,39 @@ struct SavedCopyTests {
         #expect(third.sessions(in: key)?.value == nil)
     }
 
+    /// A session list showing only the saved copy goes, from the screen and the saved copy, once the server refuses
+    /// it, while the workspace this launch read stays.
+    @Test func aRefusedSessionListLeavesTheSavedCopy() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        let key = owner.workspace(try #require(first.documents.first).id)
+        await first.openWorkspace(key)
+        await first.savesSettled()
+
+        await transport.setSessions(.unreachable)
+        let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+        await relaunched.openWorkspace(key)
+        #expect(relaunched.detail(key)?.failed == false)
+        try #require(relaunched.sessions(in: key)?.value != nil)
+        #expect(relaunched.sessions(in: key)?.failed == true)
+
+        await transport.setSessions(.refusing)
+        await relaunched.loadSessions(in: key)
+        #expect(relaunched.sessions(in: key)?.value == nil)
+        #expect(relaunched.sessions(in: key)?.failed == true)
+        #expect(relaunched.detail(key)?.value != nil)
+        await relaunched.savesSettled()
+
+        // Offline again, the workspace opens on what this launch saved, and its sessions on nothing.
+        await transport.set(.unreachable)
+        await transport.setSessions(nil)
+        let third = WorkspaceStore(owner: owner, transport: transport, now: { .distantFuture }, saved: cache)
+        await third.openWorkspace(key)
+        #expect(third.detail(key)?.value != nil)
+        #expect(third.sessions(in: key)?.value == nil)
+    }
+
     /// Checked once the server answers, the account no longer names the organization the saved copy showed: it leaves
     /// at once, as a refused read would take it, instead of staying on what was saved.
     @Test func anOrganizationLeftSinceTheSavedCopyLeavesOnceTheAccountIsChecked() async throws {
@@ -206,12 +239,15 @@ private actor SwitchTransport: ShellTransport {
     private(set) var detailReads = 0
     /// The account has left every organization since.
     private var left = false
+    /// Session lists answer this way instead, when set.
+    private var sessionAnswer: Answer?
 
     func set(_ next: Answer) { answer = next }
+    func setSessions(_ next: Answer?) { sessionAnswer = next }
     func leaveOrganizations() { left = true }
 
-    private func check() throws {
-        switch answer {
+    private func check(_ answer: Answer? = nil) throws {
+        switch answer ?? self.answer {
         case .reachable: return
         case .unreachable: throw URLError(.notConnectedToInternet)
         case .refusing: throw CloudRefusal(status: 404, code: "not_found")
@@ -243,7 +279,7 @@ private actor SwitchTransport: ShellTransport {
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
-        try check()
+        try check(sessionAnswer)
         return try await fixture.sessions(workspace)
     }
 

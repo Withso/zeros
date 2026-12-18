@@ -94,10 +94,11 @@ nonisolated struct SavedCopy: Sendable {
         try? await journal.save([SavedReadChange(Self.list(filter), in: organization, value: nil)], of: owner.account, at: date)
     }
 
-    /// Erases what was saved for a workspace the server answered with a refusal: its row, its own read and its sessions.
-    @concurrent func erase(workspace id: String, at date: Date) async {
-        let changes = [Self.row, Self.detail, Self.sessions].map { SavedReadChange($0, in: workspace(id), value: nil) }
-        try? await journal.save(changes, of: owner.account, at: date)
+    /// Erases a workspace's own saved read, which the server answered with a refusal, and with it the row and
+    /// sessions asked for: those a read of this launch saved again stay.
+    @concurrent func erase(workspace id: String, row: Bool, sessions: Bool, at date: Date) async {
+        let names = [Self.detail] + (row ? [Self.row] : []) + (sessions ? [Self.sessions] : [])
+        try? await journal.save(names.map { SavedReadChange($0, in: workspace(id), value: nil) }, of: owner.account, at: date)
     }
 
     /// Erases a workspace's saved sessions: the server answered them with a refusal.
@@ -140,11 +141,14 @@ nonisolated func showsSavedCopy(_ error: any Error) -> Bool {
     }
 }
 
-/// The server answered the read itself and gave nothing: a saved copy shown for it no longer stands. A read cut
-/// short, one that never reached the server, and a sign-in that failed say nothing about what was read.
+/// The server answered the read itself and gave nothing: a saved copy shown for it no longer stands. Only an answer
+/// about what was read counts. A read cut short or out of reach, a sign-in that failed (a 401 included), or a reply
+/// this phone couldn't read says nothing about it.
 nonisolated func endsSavedCopy(_ error: any Error) -> Bool {
     switch error {
-    case is CancellationError, is AuthFailure: false
-    default: !showsSavedCopy(error)
+    case let refusal as CloudRefusal: (400..<500).contains(refusal.status) && refusal.status != 401
+    case let error as AuthHTTPError: (400..<500).contains(error.status) && error.status != 401 && !error.isTransient
+    case CloudReadFailure.unavailable, ShellError.mismatchedOwner: true
+    default: false
     }
 }

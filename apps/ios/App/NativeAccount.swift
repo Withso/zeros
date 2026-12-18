@@ -166,9 +166,9 @@ final class NativeAccount {
             stop(.clientDisabled)
             return true
         } catch {
-            // A sign-out from here is under way and ends the saved copy itself; a sign-in changing hands is no answer.
-            if Self.unreachable(error) || error as? AuthFailure == .busy { return false }
-            guard unverified, !leaving else { return true }
+            // A sign-out from here is under way: it ends the saved copy itself, and should it fail the check goes on.
+            if Self.unreachable(error) || leaving { return false }
+            guard unverified else { return true }
             // A refusal already signed this iPhone out and erased the saved copy (Access board, Signed out). Anything
             // else asks to check the account again, as at launch.
             unverified = false

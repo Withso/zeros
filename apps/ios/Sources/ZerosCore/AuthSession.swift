@@ -377,6 +377,11 @@ public actor AuthSession {
     private func savedAccess() async throws -> AuthAccess {
         do { return try await refreshedAccess(retry: false) }
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
+        catch AuthFailure.refused {
+            // The server turned the saved sign-in down: reads stop asking it, and the app hears at once.
+            endSaved()
+            throw AuthFailure.refused
+        }
     }
 
     private func saveActive(_ bound: BoundRefresh) throws {
@@ -412,13 +417,29 @@ public actor AuthSession {
         guard started == generation else { throw AuthFailure.signedOut }
     }
 
+    /// Who the sign-in belongs to couldn't be read. Out of reach, or answered only for now, it stays unknown; any other
+    /// answer is about the sign-in, not about what a read asked for, and reaches the read as one.
+    private nonisolated static func signInFailure(_ error: any Error) -> any Error {
+        switch error {
+        case is AuthFailure, is CancellationError: error
+        case let error as AuthHTTPError: error.isTransient ? AuthFailure.unavailable : AuthFailure.refused
+        case is URLError: AuthFailure.unavailable
+        default: AuthFailure.refused
+        }
+    }
+
+    /// The saved sign-in was checked, either way: nothing opens on the saved copy any more, and the app hears of it.
+    private func endSaved() {
+        guard saved != nil else { return }
+        saved = nil
+        checked?()
+        checked = nil
+    }
+
     private func publish(_ reply: TokenReply, _ hints: TokenReply.Hints, _ me: CloudMeResponse) {
         let expiry = Date(timeIntervalSince1970: hints.exp)
         current = Access(value: reply.access_token, expiry: expiry, me: me)
-        if saved != nil {
-            saved = nil
-            checked?()
-        }
+        endSaved()
         checked = nil
         needsRefresh = false
         wake?.cancel()
@@ -504,15 +525,23 @@ public actor AuthSession {
                     try await forget(next, pending: nil)
                     throw AuthFailure.clientDisabled
                 } catch let refusal as AuthHTTPError where refusal.status == 401 {
-                    if try await wire.snapshotConfirmsRevocation(fresh: reply.access_token) {
+                    // The server answered who the sign-in is with a refusal. Only a revocation it confirms ends the
+                    // sign-in here; either way it is an answer, not being offline.
+                    let revoked: Bool
+                    do { revoked = try await wire.snapshotConfirmsRevocation(fresh: reply.access_token) }
+                    catch AuthFailure.unavailable { revoked = false }
+                    catch { throw Self.signInFailure(error) }
+                    if revoked {
                         try await forget(next, pending: nil)
                         throw AuthFailure.signedOut
                     }
-                    throw AuthFailure.unavailable
+                    throw AuthFailure.refused
                 } catch AuthFailure.binding {
                     try? await wire.revoke(reply.access_token, scope: .current)
                     try await forget(next, pending: nil)
                     throw AuthFailure.binding
+                } catch {
+                    throw Self.signInFailure(error)
                 }
                 try await cache.activate(bound.account)
             }
@@ -661,6 +690,7 @@ public actor AuthSession {
                     try changeVault { $0.unbound = rotated }
                     result = await revoke(reply.access_token, scope: scope)
                 } catch AuthFailure.invalidGrant { result = scope == .current ? .revoked : .refused }
+                catch AuthFailure.refused { result = .refused }
                 catch { result = .transient }
             }
             let unheard = result == .transient ? owed(unbound, scope: scope) : nil
@@ -687,6 +717,10 @@ public actor AuthSession {
             catch AuthFailure.invalidGrant {
                 try await forget(bound, pending: nil)
                 return scope == .current ? .revoked : .refused
+            } catch AuthFailure.refused {
+                // An answer, so trying again at the next launch would only hear it again.
+                try await forget(bound, pending: nil)
+                return .refused
             } catch {
                 try await forget(bound, pending: scope)
                 return .owed

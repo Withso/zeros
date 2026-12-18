@@ -346,7 +346,8 @@ struct NativeAuthWire: Sendable {
             } catch {
                 try Task.checkCancellation()
                 let http = error as? AuthHTTPError
-                let transient = http?.isTransient ?? (error is URLError)
+                // A reply that wasn't HTTP at all is as unknown as no reply.
+                let transient = http?.isTransient ?? (error is URLError || error as? AuthFailure == .unavailable)
                 guard attempt < limit, transient, (error as? URLError)?.code != .cancelled else {
                     // Only a provider out of reach, or one answering for now, leaves the sign-in unknown. Any other
                     // answer turned the refresh down.
