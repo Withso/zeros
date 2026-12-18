@@ -44,3 +44,5 @@ c03833c37811bc49f133a2ecef5fdd223f28ecf2:apps/desktop/electron/remote-hosts/__te
 35b0854ba5f63a182e172cb9e22616c3062d6197:apps/desktop/electron/remote-hosts/__tests__/controller-fixtures.ts:generic-api-key:49
 35b0854ba5f63a182e172cb9e22616c3062d6197:apps/desktop/electron/remote-hosts/__tests__/controller.test.ts:generic-api-key:88
 35b0854ba5f63a182e172cb9e22616c3062d6197:apps/desktop/electron/remote-hosts/__tests__/controller.test.ts:generic-api-key:272
+# Synthetic lease fixture in a test (replaced by a plain fixture value in a later commit), not a credential.
+105a0662d632df17be287c2c9c32e3606ba50703:apps/cloud-worker/src/__tests__/contract-parity.test.ts:generic-api-key:128
