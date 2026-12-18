@@ -592,12 +592,13 @@ struct PickerHeader: View {
     }
 }
 
-/// The quiet tick on the chosen row.
+/// The tick on the chosen row.
 struct PickerCheck: View {
     let selected: Bool
 
     var body: some View {
-        if selected { Image("lucide-check").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true) }
+        // Ink, not secondary: the check's thin strokes in secondary fall under the contrast audit's bar.
+        if selected { Image("lucide-check").foregroundStyle(ZerosColor.ink).accessibilityHidden(true) }
     }
 }
 

@@ -501,7 +501,8 @@ struct AgentTile: View {
         switch agent {
         case "claude": Color("orange-text")
         case "codex": Color("green-text")
-        default: ZerosColor.secondary
+        // Ink: a thin glyph in secondary fails the contrast audit; the name beside it carries the dimming.
+        default: ZerosColor.ink
         }
     }
 }
