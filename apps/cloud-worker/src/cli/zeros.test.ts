@@ -240,9 +240,22 @@ it.each([true, false])("reports deployment prompt delivery in CLI discovery (%s)
   expect(JSON.parse(t.out()).data.operations).toEqual(expect.arrayContaining([
     expect.objectContaining({ name: "message.send", available: enabled }),
     expect.objectContaining({ name: "session.create", available: enabled }),
+    expect.objectContaining({ name: "session.cancel", available: enabled }),
     expect.objectContaining({ name: "message.list", available: true }),
   ]));
   expect(t.out()).not.toContain("fixture@example.test");
+});
+
+it.each([true, false, undefined])("respects prompt delivery on direct tools cancellation (%s)", async promptDelivery => {
+  const api = await fakeApi({
+    "GET /api/v0/me": () => ({ body: { promptDelivery } }),
+    "POST /api/v0/sessions/other/cancel": () => ({ body: { status: "cancelled" } }),
+  });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_SESSION_ID: "caller" });
+  const code = await run(["cloud", "tools", "session.cancel", "--input", JSON.stringify({ sessionId: "other" })], t.io);
+  expect(api.seen.map(r => r.method)).toEqual(promptDelivery ? ["GET", "POST"] : ["GET"]);
+  expect(code).toBe(promptDelivery ? 0 : 1);
+  if (!promptDelivery) expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
 });
 
 it("distinguishes disabled prompt delivery from a send whose outcome is unknown", async () => {

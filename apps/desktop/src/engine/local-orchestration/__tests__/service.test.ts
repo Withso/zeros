@@ -148,7 +148,7 @@ class FakePorts implements LocalOrchestrationPorts {
     this.started.push(input);
     return this.startOutcome(input);
   };
-  steer = async (input: { chatId: string; text: string; presentation?: LocalMessagePresentation }) => {
+  steer = async (input: { chatId: string; text: string; presentation?: LocalMessagePresentation }): Promise<LocalSteerOutcome> => {
     this.steered.push({ chatId: input.chatId, text: input.text, ...(input.presentation ? { presentation: input.presentation } : {}) });
     return { kind: "delivered" as const };
   };
@@ -1093,6 +1093,119 @@ describe("shared workspace operations", () => {
   const run = (operation: string, input: Record<string, unknown> = {}, requestId?: string) =>
     call(parent, "tools", { operation, input }, requestId);
 
+  it("waits for the current session even after the caller's own turn finished", async () => {
+    ok(await run("message.send", { sessionId: "s", text: "first" }, "first"));
+    const firstTurn = ports.started[0]!.turnId;
+    ports.setLive("s", "later");
+    const legacy = await call(parent, "chat.wait", { targets: [{ chat: "s" }], timeoutMs: 0 });
+    expect(ok(legacy)).toMatchObject({ timedOut: false, results: [{ turnId: firstTurn, met: true }] });
+    expect(ok(await run("session.wait", { sessionId: "s", timeoutMs: 0 }))).toMatchObject({
+      data: { state: "working", timedOut: true },
+    });
+    const waiting = run("session.wait", { sessionId: "s", timeoutMs: 5_000 });
+    ports.setLive("s", null);
+    service.onChatChanged("s");
+    expect(ok(await waiting)).toMatchObject({ data: { state: "idle", timedOut: false } });
+  });
+
+  it("rechecks the caller's Local ownership while waiting on a session", async () => {
+    ports.setLive("s", "active");
+    const waiting = run("session.wait", { sessionId: "s", timeoutMs: 5_000 });
+    ports.upsertChat(chat("p", WS_ORG));
+    service.onChatChanged("s");
+    expect(code(await waiting)).toBe("NOT_LOCAL");
+  });
+
+  it("keeps waiting through optional input until the session needs an answer", async () => {
+    ports.setLive("s", "active");
+    const waiting = run("session.wait", { sessionId: "s", timeoutMs: 5_000 });
+    const card: LocalPendingCardRecord = {
+      id: "q", type: "question", chatId: "s", executionId: "exec-s", agentId: "codex",
+      question: {
+        sessionId: "exec-s", questionId: "q", nativeRequestId: "n", source: "native_rpc", blocking: false,
+        questions: [{ id: "input", prompt: "Any details?", options: [], allowOther: true }],
+      },
+    };
+    ports.cards.push(card);
+    service.onCardOpened(card);
+    const approval: LocalPendingCardRecord = {
+      id: "permission", type: "permission", chatId: "s", executionId: "exec-s", agentId: "claude", permission: permissionRequest("exec-s"),
+    };
+    ports.cards.push(approval);
+    service.onCardOpened(approval);
+    expect(ok(await waiting)).toMatchObject({ data: { state: "needs_answer", timedOut: false } });
+  });
+
+  describe("reply visibility between unrelated workspaces", () => {
+    const other = { ...parent, chatId: "x", executionId: "exec-x" };
+    const readSender = () => call(other, "tools", { operation: "message.list", input: { sessionId: "p" } });
+
+    beforeEach(() => {
+      service.onUserMessagePersisted({ chatId: "p", messageId: "grant", text: "zeros-dev://chat/x", human: true });
+      upsertChatMessagesBulk("p", [{ msgId: "source", kind: "text", payload: JSON.stringify({ role: "user", text: "Review" }), createdAt: 1 }]);
+    });
+
+    it("keeps a failed CLI send from sharing either the sender or linked chats", async () => {
+      ports.startOutcome = () => ({ kind: "failed", code: "UNAVAILABLE", message: "Cannot start" });
+      expect(code(await call(parent, "message.send", { chat: "x", message: "See zeros-dev://chat/s" }))).toBe("UNAVAILABLE");
+      expect(code(await readSender())).toBe("NOT_FOUND");
+      expect(code(await call(other, "chat.status", { chat: "s" }))).toBe("NOT_FOUND");
+    });
+
+    it("does not install a late reply grant after the recipient changes owner", async () => {
+      ports.setLive("x", "active");
+      ports.steer = async () => {
+        ports.upsertChat(chat("x", WS_ORG));
+        return { kind: "delivered" };
+      };
+      ok(await run("message.send", { sessionId: "x", text: "Review" }, "moved"));
+      ports.upsertChat(chat("x", WS_B));
+      expect(code(await readSender())).toBe("NOT_FOUND");
+    });
+
+    it.each(["message.send", "message.forward"])("does not grant access after a refused %s or its replay", async operation => {
+      const input = operation === "message.send" ? { sessionId: "x", text: "Review" }
+        : { sessionId: "x", sourceSessionId: "p", messageId: "source" };
+      expect(code(await readSender())).toBe("NOT_FOUND");
+      ports.startOutcome = () => ({ kind: "busy", executionId: "exec-x", activeTurnId: "raced" });
+      expect(code(await run(operation, input, "busy"))).toBe("BUSY");
+      expect(code(await run(operation, input, "busy"))).toBe("BUSY");
+      expect(ports.started).toHaveLength(1);
+      expect(code(await readSender())).toBe("NOT_FOUND");
+      ports.setLive("x", "raced");
+      ports.steer = async () => ({ kind: "not_delivered", reason: "turn changed" });
+      expect(code(await run(operation, input, "refused"))).toBe("BUSY");
+      expect(code(await readSender())).toBe("NOT_FOUND");
+    });
+
+    it("does not grant reply access for an unconfirmed steer", async () => {
+      ports.setLive("x", "active");
+      ports.steer = async () => ({ kind: "unknown", reason: "no confirmation" });
+      expect(ok(await run("message.send", { sessionId: "x", text: "Review" }, "unknown"))).toMatchObject({
+        data: { delivery: "unknown" },
+      });
+      expect(code(await readSender())).toBe("NOT_FOUND");
+    });
+
+    it.each(["human", "delivered"])("keeps an independent %s grant when a concurrent steer fails", async grant => {
+      ports.setLive("x", "active");
+      let finish!: (value: LocalSteerOutcome) => void;
+      const held = new Promise<LocalSteerOutcome>(resolve => { finish = resolve; });
+      ports.steer = async () => held;
+      const pending = run("message.send", { sessionId: "x", text: "Review" }, "held");
+      expect(code(await readSender())).toBe("NOT_FOUND");
+      if (grant === "human") {
+        service.onUserMessagePersisted({ chatId: "x", messageId: "reply", text: "zeros-dev://chat/p", human: true });
+      } else {
+        ports.steer = async () => ({ kind: "delivered" });
+        ok(await run("message.send", { sessionId: "x", text: "Another" }, "delivered"));
+      }
+      finish({ kind: "not_delivered", reason: "refused" });
+      expect(code(await pending)).toBe("BUSY");
+      expect(ok(await readSender())).toMatchObject({ data: { items: [{ messageId: "source" }] } });
+    });
+  });
+
   it("discovers visible targets and replays creation across the CLI and agent surfaces", async () => {
     expect(ok(await run("workspace.list"))).toMatchObject({ placement: "local", data: { items: [expect.objectContaining({ workspaceId: "ws_a" })] } });
     expect(code(await run("session.status", { sessionId: "x" }))).toBe("NOT_FOUND");
@@ -1181,5 +1294,6 @@ it("forwards only selected text without granting access to incidental links", as
   expect(ok(await call(parent, "tools", args, "send1"))).toEqual(first);
   expect(ports.started.at(-1)!.text).toContain("Forwarded context");
   expect(ports.started.at(-1)!.text).toContain("Read zeros-dev://chat/s");
+  expect(ok(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "p" }))).toBeTruthy();
   expect(code(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "s" }))).toBe("NOT_FOUND");
 });

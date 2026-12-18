@@ -347,10 +347,13 @@ export class LocalOrchestrationService {
           }
           case "session.status":
             return this.workspaceSessionStatus(scope, input.sessionId);
-          case "session.wait": {
-            const { timedOut } = await this.chatWait(current, { targets: [{ chat: input.sessionId }], timeoutMs: input.timeoutMs }, signal);
-            return { ...this.workspaceSessionStatus(scope, input.sessionId), timedOut };
-          }
+          case "session.wait":
+            // A session may have moved on from the caller's last accepted turn.
+            return this.waitForChats([input.sessionId], input.timeoutMs ?? LOCAL_WAIT_DEFAULT_MS, signal, expired => {
+              const status = this.workspaceSessionStatus(scope, input.sessionId);
+              if (!expired && status.state === "working") return;
+              return { ...status, timedOut: status.state === "working" };
+            });
           case "events.next":
             return waitForSessionEvent(this.events, input, () => this.workspaceSessionStatus(scope, input.cursor.sessionId), signal);
           case "session.create": {
@@ -960,9 +963,22 @@ export class LocalOrchestrationService {
     const satisfied = (states: ReturnType<typeof evaluate>) =>
       args.any ? states.some((s) => s.met) : states.every((s) => s.met);
 
+    return this.waitForChats(targets.map(t => t.chatId), timeoutMs, signal, timedOut => {
+      const fresh = revalidate();
+      const states = evaluate(fresh);
+      if (timedOut || satisfied(states)) return finish(fresh, states, timedOut);
+    });
+  }
+
+  private waitForChats<T>(
+    chatIds: string[],
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+    read: (expired: boolean) => T | undefined,
+  ): Promise<T> {
     // Subscribe before the first read so a change in between is never missed.
-    return await new Promise<ReturnType<typeof finish>>((resolve, reject) => {
-      const watched = new Set(targets.map((t) => t.chatId));
+    return new Promise<T>((resolve, reject) => {
+      const watched = new Set(chatIds);
       let settled = false;
       const stop = () => {
         settled = true;
@@ -971,21 +987,13 @@ export class LocalOrchestrationService {
         clearTimeout(deadline);
         signal?.removeEventListener("abort", onAbort);
       };
-      const done = (timedOut: boolean) => {
-        if (settled) return;
-        stop();
-        try {
-          const fresh = revalidate();
-          resolve(finish(fresh, evaluate(fresh), timedOut));
-        } catch (error) {
-          reject(error);
-        }
-      };
-      const check = () => {
+      const check = (expired = false) => {
         if (settled) return;
         try {
-          const fresh = revalidate();
-          if (satisfied(evaluate(fresh))) done(false);
+          const result = read(expired);
+          if (result === undefined) return;
+          stop();
+          resolve(result);
         } catch (error) {
           stop();
           reject(error);
@@ -994,14 +1002,14 @@ export class LocalOrchestrationService {
       const onChange = (chatId: string) => {
         if (watched.has(chatId)) check();
       };
-      const onAbort = () => done(true);
+      const onAbort = () => check(true);
       this.events.on("changed", onChange);
       const recheck = setInterval(check, WAIT_RECHECK_MS);
       recheck.unref?.();
-      const deadline = setTimeout(() => done(true), timeoutMs);
+      const deadline = setTimeout(() => check(true), timeoutMs);
       deadline.unref?.();
       signal?.addEventListener("abort", onAbort, { once: true });
-      check();
+      check(signal?.aborted);
     });
   }
 
@@ -1206,7 +1214,6 @@ export class LocalOrchestrationService {
       return { ...base, state: "idle" };
     }
     recordLocalMessageOrigin({ chatId, messageId: turnId, kind: "agent", senderChatId: ctx.scope.chatId });
-    this.grantFromAgentMessage(ctx.scope.chatId, chatId, ctx.scope.explicitSharesOnly ? "" : input.message);
     updateLocalRequest(ctx.scope.chatId, input.requestId, {
       state: input.readiness ? "provisioning" : "accepted",
       targetChatId: chatId,
@@ -1247,6 +1254,7 @@ export class LocalOrchestrationService {
         presentation: this.fromAgentPresentation(ctx.scope.chatId, input.message!),
       });
       if (outcome.kind === "accepted") {
+        this.grantFromAgentMessage(ctx, chatId, input.owner, input.message!);
         updateLocalRequest(ctx.scope.chatId, input.requestId, { state: "dispatched", result: { ...base, state: "working" } });
         announce();
       } else if (outcome.kind === "failed" && neverConnected(outcome)) {
@@ -1391,6 +1399,7 @@ export class LocalOrchestrationService {
     }
     const delivery = args.delivery ?? "auto";
     const live = this.ports.liveChat(chat.id);
+    const recipientOwner = ctx.index.ownerOfFolder(chat.folder);
     const messageId = newTurnId();
     const result = (extra: Record<string, unknown>) => ({
       chatId: chat.id,
@@ -1407,7 +1416,6 @@ export class LocalOrchestrationService {
         });
       }
       recordLocalMessageOrigin({ chatId: chat.id, messageId, kind: "agent", senderChatId: ctx.scope.chatId });
-      this.grantFromAgentMessage(ctx.scope.chatId, chat.id, ctx.scope.explicitSharesOnly ? "" : args.message);
       const turnId = live.activeTurn.turnId;
       updateLocalRequest(ctx.scope.chatId, requestId, { state: "dispatching", targetChatId: chat.id, turnId });
       const follow = () => {
@@ -1439,6 +1447,7 @@ export class LocalOrchestrationService {
               },
             });
           } else {
+            if (steered.kind === "delivered") this.grantFromAgentMessage(ctx, chat.id, recipientOwner, args.message);
             updateLocalRequest(ctx.scope.chatId, requestId, {
               state: steered.kind === "delivered" ? "dispatched" : "unknown",
               result: result({ delivery: steered.kind === "delivered" ? "delivered" : "unknown", turnId, steered: true }),
@@ -1471,7 +1480,6 @@ export class LocalOrchestrationService {
     }
     const settings = this.settingsFor(ctx, chat, { message: args.message }, true);
     recordLocalMessageOrigin({ chatId: chat.id, messageId, kind: "agent", senderChatId: ctx.scope.chatId });
-    this.grantFromAgentMessage(ctx.scope.chatId, chat.id, ctx.scope.explicitSharesOnly ? "" : args.message);
     updateLocalRequest(ctx.scope.chatId, requestId, { state: "dispatching", targetChatId: chat.id, turnId: messageId });
     if (args.notify) {
       upsertLocalFollow({ followerChatId: ctx.scope.chatId, targetChatId: chat.id, events: ["done", "question", "permission"], turnId: messageId });
@@ -1516,6 +1524,7 @@ export class LocalOrchestrationService {
             error: { code: outcome.code ?? "UNAVAILABLE", message: outcome.message },
           });
         } else {
+          this.grantFromAgentMessage(ctx, chat.id, recipientOwner, args.message);
           updateLocalRequest(ctx.scope.chatId, requestId, {
             state: "dispatched",
             result: result({ delivery: "new_turn", turnId: outcome.turnId, steered: false }),
@@ -1743,20 +1752,22 @@ export class LocalOrchestrationService {
 
   // ── Shares ─────────────────────────────────────────────
 
-  /** An agent message shares only links its sender can already see — and
-   * always the sender itself, so the recipient can reply. */
-  private grantFromAgentMessage(senderChatId: string, recipientChatId: string, text: string): void {
-    if (senderChatId !== recipientChatId) {
-      insertLocalShare({ holderChatId: recipientChatId, kind: "chat", targetId: senderChatId, grantedBy: `agent:${senderChatId}` });
-    }
-    const links = extractLocalLinks(text).filter((link) => link.scheme === this.ports.linkScheme());
-    if (links.length === 0) return;
+  /** Publish only on confirmed delivery. Rolling back a provisional share could
+   * remove a human grant or a concurrent successful send for the same pair. */
+  private grantFromAgentMessage(ctx: CallContext, recipientChatId: string, owner: LocalWorkspaceOwner | "foreign" | null, text: string): void {
+    if (!owner || owner === "foreign" || !this.ports.featureOpen()) return;
+    const senderChatId = ctx.scope.chatId;
     let index: LocalOwnerIndex;
     try {
       index = new LocalOwnerIndex(this.ports);
     } catch {
       return;
     }
+    if (!this.isOwnWorkspace(senderChatId, ctx.owner.id, index) || !this.isOwnWorkspace(recipientChatId, owner.id, index)) return;
+    insertLocalShare({ holderChatId: recipientChatId, kind: "chat", targetId: senderChatId, grantedBy: `agent:${senderChatId}` });
+    if (ctx.scope.explicitSharesOnly) return;
+    const links = extractLocalLinks(text).filter((link) => link.scheme === this.ports.linkScheme());
+    if (links.length === 0) return;
     const senderVisibility = computeVisibility(senderChatId, index, (id) => this.ports.getChat(id));
     for (const link of links) {
       if (link.kind === "chat") {

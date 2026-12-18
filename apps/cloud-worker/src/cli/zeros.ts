@@ -238,9 +238,9 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
       if (values.input === "-" && !input) throw usage("Supply one JSON object on stdin.");
       const request = { operation: positionals[0], requestId: values["request-id"],
         input: input === undefined ? {} : JSON.parse(String(input)) };
-      // A standalone CLI has no worker config frame. Check delivery on discovery
-      // only, without adding a preflight request to every operation.
-      const delivery = request.operation === "catalog"
+      // The legacy Stop endpoint is also available without prompt delivery.
+      // The standalone tools CLI lacks the worker configuration used by native tools.
+      const delivery = request.operation === "catalog" || request.operation === "session.cancel"
         ? (await api.request("GET", "/me") as { promptDelivery?: boolean }).promptDelivery === true
         : undefined;
       const result = await cloudWorkspaceTool(api, io.env, request, true, undefined, delivery);
