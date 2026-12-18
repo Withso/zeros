@@ -148,8 +148,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.buttons["Load more"].exists)
     }
 
+    /// The View menu regroups and reshapes the rows already loaded: no row is lost, and the order inside a group stays.
     @MainActor
-    func testLoadedRowsSortAndFilterWithoutChangingPageIdentity() {
+    func testLoadedRowsRegroupAndCompactWithoutChangingPageIdentity() {
         let app = fixtureApp()
         app.launch()
         let earlier = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
@@ -159,9 +160,17 @@ final class LaunchTests: XCTestCase {
         app.buttons["Load more"].tap()
         XCTAssertTrue(revisited.waitForExistence(timeout: 5))
         XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
+        // Both fixture rows have a draft pull request: grouped by pull request they share one section, in the same order.
+        XCTAssertTrue(earlier.label.contains("Draft"))
         app.buttons["View options"].tap()
-        app.buttons["Date created"].tap()
-        XCTAssertLessThan(earlier.frame.midY, revisited.frame.midY)
+        app.buttons["Pull request"].tap()
+        XCTAssertTrue(app.staticTexts["Draft"].waitForExistence(timeout: 5))
+        XCTAssertTrue(earlier.exists && revisited.exists)
+        XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
+        app.buttons["View options"].tap()
+        app.buttons["Compact rows"].tap()
+        XCTAssertTrue(earlier.waitForExistence(timeout: 5))
+        XCTAssertFalse(earlier.label.contains("Draft"))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
         let archived = app.buttons["archived-list"]

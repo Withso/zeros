@@ -65,6 +65,47 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
+    /// The Home board's lists: a repository's own list with every state a workspace can be in, a list grouped from the
+    /// View menu, and a list with nothing in it.
+    @MainActor func testListStates() {
+        let app = launch(["-fixture-lists"])
+        let repository = app.buttons["repository-example/project"]
+        XCTAssertTrue(repository.waitForExistence(timeout: 10))
+        repository.tap()
+        _ = app.buttons["workspace-70000000-0000-4000-8000-000000000006"].waitForExistence(timeout: 10)
+        shoot(app, "home-14-repository-states")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        let menu = app.buttons["View options"]
+        if menu.waitForExistence(timeout: 10) {
+            menu.tap()
+            let status = app.buttons["Status"]
+            if status.waitForExistence(timeout: 3) {
+                status.tap()
+                _ = app.staticTexts["Needs you"].waitForExistence(timeout: 5)
+                shoot(app, "home-15-grouped-by-status")
+            }
+        }
+    }
+
+    @MainActor func testEmptyList() {
+        let app = launch()
+        let needsYou = app.buttons["list-needsYou"]
+        XCTAssertTrue(needsYou.waitForExistence(timeout: 10))
+        needsYou.tap()
+        _ = app.staticTexts["All caught up"].waitForExistence(timeout: 10)
+        shoot(app, "home-16-empty-list")
+    }
+
+    /// Home at the accessibility text sizes: one card per line, and the mic folded into the + menu.
+    @MainActor func testHomeAtLargeText() {
+        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        shoot(app, "a11y-02-home-large-text")
+    }
+
     /// The Send board's reading states: a chat read offline from what the phone saved, and a sleeping workspace.
     @MainActor func testReadingStates() throws {
         for (argument, name) in [("-fixture-offline", "send-11-offline"), ("-fixture-asleep", "send-12-asleep")] {

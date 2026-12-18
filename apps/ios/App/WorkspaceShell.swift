@@ -67,7 +67,20 @@ struct WorkspaceShell: View {
                         }
                     }
                 } else {
-                    ContentUnavailableView("Workspace unavailable", systemImage: "folder")
+                    // As on the Home board: opened from a list or an alert after it was deleted or access ended.
+                    ContentUnavailableView {
+                        Label { Text("Workspace not available") } icon: { Image("lucide-lock") }
+                    } description: {
+                        Text("It was removed, or you no longer have access.")
+                    } actions: {
+                        Button { path.removeAll() } label: {
+                            Text("Back to Home").frame(maxWidth: .infinity, minHeight: 36)
+                        }
+                        .buttonStyle(.glass)
+                        .tint(ZerosColor.ink)
+                        .padding(.horizontal, 24)
+                        .accessibilityIdentifier("back-to-home")
+                    }
                 }
             }
             .sheet(item: $sheet) { item in
@@ -127,10 +140,11 @@ struct WorkspaceShell: View {
             await scope.chats.resumeSaved()
             #if DEBUG
             if FixtureTransport.lists {
-                // Two agents at work, as the account stream would say.
-                let working = Dictionary(uniqueKeysWithValues: FixtureTransport.listWorkingIDs.map {
+                // Two agents at work and one asking you something, as the account stream would say.
+                var working = Dictionary(uniqueKeysWithValues: FixtureTransport.listWorkingIDs.map {
                     ($0, ["chat": AccountStreamLiveState.working])
                 })
+                working[FixtureTransport.listWaitingID] = ["chat": .waiting]
                 scope.apply(.live(working), visibleChat: nil)
             }
             if FixtureTransport.working {

@@ -131,6 +131,8 @@ final class SessionStore {
     private let now: () -> Date
     private let uuid: () -> UUID
     private var account: ChatCacheKey.Account?
+    /// The signed-in account's View menu, shared by its organizations.
+    private var views: ViewPreferences?
     private(set) var identity = Resource<CloudMeResponse>()
     private(set) var scope: OrganizationStores?
     var organizations: [CloudOrganizationSummary] { identity.value?.organizations ?? [] }
@@ -179,6 +181,7 @@ final class SessionStore {
         if account != current {
             resetScope()
             account = current
+            views = ViewPreferences(journal: cache, account: current)
         }
         let request = identity
         // Sign-in's copy only seeds an empty read: a later open must not put it back over a newer server answer.
@@ -203,6 +206,7 @@ final class SessionStore {
         identity.invalidate()
         identity = Resource()
         account = nil
+        views = nil
     }
 
     func select(_ id: String) {
@@ -216,12 +220,13 @@ final class SessionStore {
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
         scope?.invalidate()
         scope = OrganizationStores(key: OrganizationKey(account: account, organizationID: id),
-                                   generation: uuid(), transport: transport, cache: cache, isPersonal: organization.isPersonal, now: now)
+                                   generation: uuid(), transport: transport, cache: cache, isPersonal: organization.isPersonal, now: now,
+                                   views: views)
     }
 }
 
 /// The app keeps queued messages in the same per-account store as transcripts, so sign-out removes both.
-typealias AppCache = ChatCache & SendJournal & CreateJournal
+typealias AppCache = ChatCache & SendJournal & CreateJournal & PreferenceJournal
 
 enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
@@ -239,12 +244,12 @@ final class OrganizationStores {
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
-         isPersonal: Bool, now: @escaping () -> Date) {
+         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil) {
         self.key = key
         self.generation = generation
         self.cache = cache
         newWorkspace = WorkspaceDraft(journal: cache, owner: key)
-        let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
+        let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now, views: views)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
                              findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) })

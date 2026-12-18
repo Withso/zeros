@@ -7,8 +7,6 @@ nonisolated struct ListFilter: Hashable {
     var mine = false
 }
 
-nonisolated enum WorkspaceGrouping: Hashable { case repository, status, none }
-
 struct RepositoryGroup {
     let repository: String
     let rows: [CloudWorkspaceDocument]
@@ -62,11 +60,20 @@ final class WorkspaceStore {
     var readFilter: ListFilter { readFilter(filter) }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
     var documents: [CloudWorkspaceDocument] { documents(filter) }
-    var activeFilter: ListFilter { ListFilter(archived: .exclude, mine: filter.mine) }
+    /// What Home and its lists read: archived workspaces join them while the View menu shows them.
+    var activeFilter: ListFilter { ListFilter(archived: view.showArchived ? .include : .exclude, mine: filter.mine) }
     var archivedFilter: ListFilter { ListFilter(archived: .only, mine: filter.mine) }
-    var grouping = WorkspaceGrouping.none
+    /// The View menu's choices. `change` saves them for the account.
+    private(set) var view = WorkspaceView()
+    private let views: ViewPreferences?
+    /// Set once you change the View menu here: a saved copy read afterwards doesn't undo it.
+    @ObservationIgnored private var viewChanged = false
+    /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
+    @ObservationIgnored private var viewRead: Task<Void, Never>?
     /// Known once the archived list (or a personal organization's single list) has loaded.
     var archivedCount: Int? { page(archivedFilter)?.value == nil ? nil : documents(archivedFilter).count }
+    /// The archived list has more pages than were read, so its count is only where it starts.
+    var archivedCountIsPartial: Bool { page(archivedFilter)?.value?.nextCursor != nil }
 
     /// Personal organizations read one list of the latest 200, archived included, and filter it here.
     func readFilter(_ filter: ListFilter) -> ListFilter { isPersonal ? ListFilter() : filter }
@@ -84,12 +91,51 @@ final class WorkspaceStore {
     }
 
     init(owner: OrganizationKey, transport: any ShellTransport, isPersonal: Bool = false, now: @escaping () -> Date,
-         uuid: @escaping () -> UUID = UUID.init) {
+         uuid: @escaping () -> UUID = UUID.init, views: ViewPreferences? = nil) {
         self.isPersonal = isPersonal
         self.owner = owner
         self.transport = transport
         self.now = now
         self.uuid = uuid
+        self.views = views
+        if let saved = views?.current {
+            apply(saved)
+        } else if let views {
+            viewRead = Task { [weak self] in
+                let saved = await views.read()
+                self?.restore(saved)
+            }
+        }
+    }
+
+    /// Changes the View menu and saves it for the account.
+    func change(_ edit: (inout WorkspaceView) -> Void) {
+        var next = view
+        edit(&next)
+        guard valid, next != view else { return }
+        viewChanged = true
+        apply(next)
+        views?.save(next)
+    }
+
+    private func apply(_ next: WorkspaceView) {
+        view = next
+        filter.archived = next.showArchived ? .include : .exclude
+    }
+
+    private func restore(_ saved: WorkspaceView) {
+        guard valid, !viewChanged else { return }
+        apply(saved)
+    }
+
+    /// Finishes once the account's saved View menu is applied.
+    func viewRestored() async { await viewRead?.value }
+
+    /// A smart list's rows on Home: archived workspaces join All agents while they're shown, never a status.
+    func rows(in list: WorkspaceSmartList) -> [CloudWorkspaceDocument] {
+        documents(activeFilter).filter { row in
+            list == .all || (row.archivedAt == nil && list.includes(status(of: row)))
+        }
     }
 
     func load(next: Bool = false, filter requested: ListFilter? = nil) async {
@@ -153,7 +199,10 @@ final class WorkspaceStore {
     }
 
     func openHome(refresh: Bool = false) async {
+        await viewRestored()
         if refresh || page?.value == nil { await load() }
+        // Home's Archived row says how many there are; a personal organization's one list already holds them.
+        if !isPersonal, refresh || page(archivedFilter)?.value == nil { await load(filter: archivedFilter) }
     }
 
     /// Workspaces whose changes the account stream should announce: what Home shows, plus the one open.
@@ -185,7 +234,7 @@ final class WorkspaceStore {
         if let onScreen { unread.read(onScreen) }
     }
 
-    /// Active rows by repository, in the order their newest row appears.
+    /// Home's rows by repository, in the order their newest row appears.
     func repositoryGroups() -> [RepositoryGroup] {
         var order: [String] = [], groups: [String: [CloudWorkspaceDocument]] = [:]
         for row in documents(activeFilter) {
@@ -395,4 +444,45 @@ final class WorkspaceStore {
 nonisolated enum AgentOptionsRead: Sendable, Equatable {
     case options(CloudAgentOptions)
     case notServed
+}
+
+/// The account's View menu on this iPhone: read once from the account's store, shared by every organization's lists,
+/// and saved in the order it changes.
+@MainActor final class ViewPreferences {
+    private let journal: any PreferenceJournal
+    private let account: ChatCacheKey.Account
+    private(set) var current: WorkspaceView?
+    private var reading: Task<WorkspaceView, Never>?
+    private var saving: Task<Void, Never>?
+
+    init(journal: any PreferenceJournal, account: ChatCacheKey.Account) {
+        self.journal = journal
+        self.account = account
+    }
+
+    func read() async -> WorkspaceView {
+        if let current { return current }
+        let task = reading ?? Task { [journal, account] in
+            let data = try? await journal.preference(WorkspaceView.preferenceName, account: account)
+            return WorkspaceView.decoded(data) ?? WorkspaceView()
+        }
+        reading = task
+        let saved = await task.value
+        // A change saved while the copy was read wins.
+        if current == nil { current = saved }
+        return current ?? saved
+    }
+
+    /// Finishes once every change asked for so far is saved.
+    func settled() async { await saving?.value }
+
+    func save(_ view: WorkspaceView) {
+        current = view
+        let previous = saving, journal = journal, account = account
+        let data = try? JSONEncoder().encode(view)
+        saving = Task {
+            await previous?.value
+            try? await journal.save(preference: data, named: WorkspaceView.preferenceName, account: account)
+        }
+    }
 }

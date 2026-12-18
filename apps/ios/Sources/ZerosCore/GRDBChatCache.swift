@@ -210,6 +210,12 @@ public actor GRDBChatCache: ChatCache {
                 t.column("intent", .blob).notNull()
             }
         }
+        migrator.registerMigration("v4-preferences") { db in
+            try db.create(table: PreferenceRecord.databaseTableName) { t in
+                t.primaryKey("name", .text)
+                t.column("value", .blob).notNull()
+            }
+        }
         try migrator.migrate(writer)
         databases[account] = writer
         return writer
@@ -324,4 +330,29 @@ private struct CreateIntentRecord: Codable, Sendable, FetchableRecord, Persistab
     static func lookup(_ organizationID: String) -> QueryInterfaceRequest<Self> {
         filter(Column("organizationID") == organizationID.lowercased())
     }
+}
+
+/// The account's own choices on this iPhone share its database, so sign-out removes them too.
+extension GRDBChatCache: PreferenceJournal {
+    public func preference(_ name: String, account: ChatCacheKey.Account) throws -> Data? {
+        let writer = try database(for: account)
+        return try writer.read { db in try PreferenceRecord.fetchOne(db, key: name)?.value }
+    }
+
+    public func save(preference value: Data?, named name: String, account: ChatCacheKey.Account) throws {
+        let writer = try database(for: account)
+        try writer.write { db in
+            if let value {
+                try PreferenceRecord(name: name, value: value).upsert(db)
+            } else {
+                _ = try PreferenceRecord.deleteOne(db, key: name)
+            }
+        }
+    }
+}
+
+private struct PreferenceRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "preference"
+    let name: String
+    let value: Data
 }

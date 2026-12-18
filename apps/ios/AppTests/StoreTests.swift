@@ -289,6 +289,48 @@ struct StoreTests {
         #expect(original.workspaces.documents.isEmpty && replacement.workspaces.documents.isEmpty)
     }
 
+    /// The View menu is the account's (Home board, Decision 3): saved in its store, it comes back after a relaunch before
+    /// Home's first read, so that read asks for what Home shows; a saved copy read late never undoes a change made here.
+    @Test func theViewMenuIsKeptForTheAccountAndShapesHomesFirstRead() async throws {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let cache = GRDBChatCache.inMemory()
+        let views = ViewPreferences(journal: cache, account: owner.account)
+        let store = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: views)
+        await store.viewRestored()
+        #expect(store.view == WorkspaceView())
+        store.change {
+            $0.showArchived = true
+            $0.grouping = .status
+        }
+        #expect(store.activeFilter.archived == .include && store.readFilter.archived == .include)
+        await views.settled()
+
+        let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { .now },
+                                        views: ViewPreferences(journal: cache, account: owner.account))
+        await relaunched.openHome()
+        #expect(relaunched.view.showArchived && relaunched.view.grouping == .status)
+        #expect(await transport.queries.map(\.archived) == [.include, .only])
+        // Archived workspaces join All agents while they are shown, never a status list. The fixture's pages hold two
+        // rows, and the archived one is on the second.
+        await relaunched.load(next: true)
+        let all = relaunched.rows(in: .all)
+        #expect(all.contains { $0.archivedAt != nil })
+        #expect(!relaunched.rows(in: .idle).contains { $0.archivedAt != nil })
+        #expect(relaunched.archivedCount == relaunched.documents(relaunched.archivedFilter).count)
+
+        // Another organization of the account shares the copy at once; a change made before a slow read wins.
+        let shared = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: views)
+        #expect(shared.view.grouping == .status)
+        let other = ViewPreferences(journal: cache, account: owner.account)
+        let early = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: other)
+        early.change { $0.compact = true }
+        await early.viewRestored()
+        #expect(early.view.compact && !early.view.showArchived)
+    }
+
     @Test func emptyPageAdvancesOpaqueCursorWithoutLosingDocumentsOrMixingFilters() async throws {
         let fixture = FixtureTransport()
         let me = try await fixture.identity(for: FixtureTransport.account)

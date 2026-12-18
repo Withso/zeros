@@ -64,8 +64,9 @@ actor FixtureTransport: ShellTransport {
         return [template, shared, archived, revisited] + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
-    /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and three that finished within
-    /// the day, dated from the real clock so their times read as on the board.
+    /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and four that finished within
+    /// the day, dated from the real clock so their times read as on the board. With the repository board's states: one
+    /// waits for you, one has a pull request open, one sleeps, one failed and one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
     /// `-fixture-working`: the agent run's chat is still at work, as on the Chat board's Working frame: the unit tests
@@ -75,6 +76,8 @@ actor FixtureTransport: ShellTransport {
     static let workingWorkspaceID = writableID
     static let workingChatID = "chat-5"
     static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
+    /// The agent that asks you something, as the account stream would say.
+    static let listWaitingID = "70000000-0000-4000-8000-000000000003"
 
     private nonisolated static func listRows(_ sample: CloudWorkspaceDocument) throws -> [[String: Any]] {
         guard let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]
@@ -84,7 +87,9 @@ actor FixtureTransport: ShellTransport {
             ("iOS native redesign", "example/notes", "native", 12, nil),
             ("iOS app coordinator", "example/project", "coordinator", 1, nil),
             ("Palette export", "example/notes", "palette", 180, "failed"),
-            ("Bedrock PR review", "example/project", "bedrock", 300, nil),
+            ("Bedrock PR review", "example/project", "bedrock", 300, "stopped"),
+            ("Claude context size", "example/project", "context-size", 60, nil),
+            ("Docs cleanup", "example/project", "docs", 5 * 24 * 60, nil),
         ]
         return rows.enumerated().map { index, item in
             var row = template
@@ -92,7 +97,10 @@ actor FixtureTransport: ShellTransport {
             row["name"] = item.0
             row["repository"] = item.1
             row["branch"] = "zeros/" + item.2
-            row["github"] = nil
+            // Claude context size has its pull request open, as on the repository board.
+            let pull: [String: Any] = ["repositoryId": item.1, "baseBranch": "main", "prNumber": 41, "prState": "ready",
+                                       "prUrl": "https://example.invalid/pull/41"]
+            row["github"] = item.2 == "context-size" ? pull : nil
             // Yours to run, so a working row can be swiped to Stop.
             row["readOnly"] = false
             row["state"] = item.4 ?? "running"
