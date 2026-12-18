@@ -643,9 +643,12 @@ final class LaunchTests: XCTestCase {
     /// skipped too.
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null) throws {
         let bar = app.navigationBars.firstMatch
-        let underBar = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY) : .null
+        // Rows scrolled up past the top of the screen sit at negative y and still reach the audit; they are under
+        // the bar too, so both areas reach up from far above the screen.
+        let above: CGFloat = -10_000
+        let underBar = bar.exists ? CGRect(x: 0, y: above, width: app.frame.width, height: bar.frame.maxY - above) : .null
         // The bar's scroll edge effect fades a little further down than the bar itself.
-        let faded = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY + 32) : .null
+        let faded = bar.exists ? CGRect(x: 0, y: above, width: app.frame.width, height: bar.frame.maxY + 32 - above) : .null
         let skipped = other.union(underBar)
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
             guard let element = issue.element else { return false }
