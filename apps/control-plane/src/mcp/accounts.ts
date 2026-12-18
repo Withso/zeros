@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Tx } from "../db.js";
+import type { RuntimeMcpServer } from "../cloud/contract.js";
 import type { McpBinding } from "./envelope.js";
 
 /** Display-only. `identity` comes from the provider (for example an address);
@@ -70,4 +71,36 @@ export async function mcpAccounts(tx: Tx, userId: string, extensionIds: readonly
   for (const row of rows) result.get(row.extension_id)?.push({ id: row.id, label: row.label, identity: row.identity,
     isDefault: row.is_default, status: row.connected ? "connected" : "needs-auth" });
   return result;
+}
+
+/** Longest account name a runtime receives (RuntimeMcpServer `account`), in UTF-16 units as the contract counts them. */
+export const MCP_ACCOUNT_NAME_LIMIT = 128;
+/** The Ask card's "· as ada@acme.example" (Cust-MCP-Chat #1): the account's
+ * address from its provider, else its label; control characters dropped and
+ * cut at a whole character. Display only, never a credential. */
+export function mcpAccountName(account: { identity: string | null; label: string | null }): string | undefined {
+  for (const value of [account.identity, account.label]) {
+    const text = [...value ?? ""].filter(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127).join("").trim();
+    let name = "";
+    for (const character of text) { if (name.length + character.length > MCP_ACCOUNT_NAME_LIMIT) break; name += character; }
+    if (name.trim()) return name.trim();
+  }
+  return undefined;
+}
+/** `servers` with each one's `account` (mcp-tool-account-v1): the name of the
+ * account `accounts` says it signs in with, by server ID, as it is now. Only
+ * the person's own accounts are read. Undefined when none has one. */
+export async function withMcpAccountNames(tx: Tx, userId: string, servers: readonly RuntimeMcpServer[] | undefined,
+  accounts: Readonly<Record<string, string>> | null | undefined): Promise<RuntimeMcpServer[] | undefined> {
+  if (!servers?.length || !accounts) return undefined;
+  const ids = [...new Set(servers.flatMap(server => Object.hasOwn(accounts, server.id) ? [accounts[server.id]!] : []))];
+  if (!ids.length) return undefined;
+  const rows = (await tx.query<{ id: string; label: string | null; identity: string | null }>(
+    "SELECT id,label,identity FROM organization_mcp_accounts WHERE id=ANY($1::uuid[]) AND owner_user_id=$2", [ids, userId])).rows;
+  const names = new Map(rows.flatMap(row => { const name = mcpAccountName(row); return name ? [[row.id, name] as const] : []; }));
+  if (!names.size) return undefined;
+  return servers.map(server => {
+    const name = Object.hasOwn(accounts, server.id) ? names.get(accounts[server.id]!) : undefined;
+    return name ? { ...server, account: name } : server;
+  });
 }

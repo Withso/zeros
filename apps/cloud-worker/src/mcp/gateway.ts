@@ -328,7 +328,8 @@ export class McpGateway {
     let decision: McpToolDecision;
     try {
       decision = await approve(executionId, { serverId: entry.config.id, server, tool, readOnly: session.tools?.get(tool) ?? false, arguments: args,
-        ...("url" in entry.config && typeof entry.config.url === "string" ? { url: entry.config.url } : {}) },
+        ...("url" in entry.config && typeof entry.config.url === "string" ? { url: entry.config.url } : {}),
+        ...(entry.config.account ? { account: entry.config.account } : {}) },
         AbortSignal.any([signal, session.controller.signal, entry.controller.signal]));
     } catch { decision = "expired"; }
     if (decision === "allow") return undefined;

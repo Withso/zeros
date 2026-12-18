@@ -36,7 +36,7 @@ it("keeps optional managed Git identity bounded and identical across the indepen
 });
 
 it("keeps the standalone control-plane constants identical to the worker contract", () => {
-  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "GITHUB_TOKEN_LONG_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE", "HISTORY_GZIP_FEATURE", "CLOUD_V2_HISTORY_GZIP_MAX_RATIO", "MCP_TOOL_PERMISSIONS_WORKER_FEATURE"] as const)
+  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "GITHUB_TOKEN_LONG_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE", "HISTORY_GZIP_FEATURE", "CLOUD_V2_HISTORY_GZIP_MAX_RATIO", "MCP_TOOL_PERMISSIONS_WORKER_FEATURE", "MCP_TOOL_ACCOUNT_WORKER_FEATURE"] as const)
     expect(control[name]).toBe(shared[name]);
 });
 
@@ -77,6 +77,7 @@ const cases = {
     { id: WORKSPACE_ID, name: "fixture", transport: "stdio", command: "tool", tool_permissions: { v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { drop: "off" } } },
     { id: WORKSPACE_ID, name: "fixture", transport: "http", url: "https://example.test/mcp", disabled_tools: ["drop"], tool_permissions: { v: 1, tools: { drop: "off", write: "ask", read: "allow" } } },
     { id: WORKSPACE_ID, name: "fixture", transport: "http", url: "https://example.test/mcp", tool_permissions: { v: 1 }, member_tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { read: "off" } } },
+    { id: WORKSPACE_ID, name: "fixture", transport: "http", url: "https://example.test/mcp", auth: "oauth", tool_permissions: { v: 1, tools: { write: "ask" } }, account: "ada@acme.example" },
   ],
 } as const;
 
@@ -122,6 +123,20 @@ it("keeps optional MCP tool permissions strict and bounded identically on both d
   const { tool_permissions: _permissions, ...legacy } = cases.RuntimeMcpServerSchema[4];
   expect(legacyWorkerFrame.safeParse({ ...config, mcpServers: [legacy] }).success).toBe(true);
   expect(legacyWorkerFrame.safeParse({ ...config, mcpServers: [cases.RuntimeMcpServerSchema[4]] }).success).toBe(false);
+});
+
+it("keeps the MCP account name bounded and display-only identically on both deployments", () => {
+  const server = cases.RuntimeMcpServerSchema[6];
+  for (const contract of [shared, control]) {
+    for (const account of ["Work", "x".repeat(128), "Ada Lovelace (Acme)"])
+      expect(contract.RuntimeMcpServerSchema.safeParse({ ...server, account }).success).toBe(true);
+    for (const account of ["", "x".repeat(129), "ada\nadmin", "tab\tname", 1, null])
+      expect(contract.RuntimeMcpServerSchema.safeParse({ ...server, account }).success).toBe(false);
+  }
+  // Workers already in the field reject the field, so it is sent only on opt-in.
+  const { tool_permissions: _permissions, ...plain } = server, { account: _account, ...released } = plain;
+  expect(legacyWorkerFrame.safeParse({ ...config, mcpServers: [released] }).success).toBe(true);
+  expect(legacyWorkerFrame.safeParse({ ...config, mcpServers: [plain] }).success).toBe(false);
 });
 
 it("rejects stale protocol, malformed revisions and oversized or unordered history inputs on both sides", () => {
