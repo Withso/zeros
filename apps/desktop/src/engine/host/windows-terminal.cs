@@ -41,6 +41,8 @@ internal static class WorkspaceTerminal {
     }
     [DllImport(Profile, CharSet=CharSet.Unicode)] static extern int CreateAppContainerProfile(string name, string display, string description, P caps, int count, out P sid);
     [DllImport(Profile, CharSet=CharSet.Unicode)] static extern int DeleteAppContainerProfile(string name);
+    [DllImport(Profile, CharSet=CharSet.Unicode)]
+    static extern int GetAppContainerFolderPath(string sid, out P folder);
     [DllImport(Security)] static extern P FreeSid(P sid);
     [DllImport(Security, SetLastError=true)] static extern bool OpenProcessToken(P process, int access, out P token);
     [DllImport(Security, SetLastError=true)] static extern bool GetTokenInformation(P token, int type, out P value, int size, out int length);
@@ -105,6 +107,11 @@ internal static class WorkspaceTerminal {
         bool attrs = false;
         try {
             stage = 1;
+            // Windows resolves the container from the launcher's local app
+            // data. The child receives only its own newly created profile.
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (String.IsNullOrEmpty(local)) throw new InvalidDataException();
+            Environment.SetEnvironmentVariable("LOCALAPPDATA", local);
             Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name, name, name, P.Zero, 0, out sid));
             package = new SecurityIdentifier(sid);
             stage = 2;
@@ -134,7 +141,13 @@ internal static class WorkspaceTerminal {
             stage = 5;
             string bin = Environment.SystemDirectory;
             string cmd = Path.Combine(bin, "cmd.exe");
-            string block = "ComSpec=" + cmd + "\0PATH=" + bin + "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0\0";
+            P location;
+            Marshal.ThrowExceptionForHR(GetAppContainerFolderPath(package.Value, out location));
+            string appData = Marshal.PtrToStringUni(location);
+            Marshal.FreeCoTaskMem(location);
+            string temp = Path.Combine(appData, "Temp");
+            string block = "ComSpec=" + cmd + "\0LOCALAPPDATA=" + appData + "\0PATH=" + bin +
+                "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0TEMP=" + temp + "\0TMP=" + temp + "\0\0";
             env = Marshal.StringToHGlobalUni(block);
             var command = new StringBuilder("cmd.exe /D /Q /K echo ZEROS_READY");
             Check(CreateProcessW(cmd, command, P.Zero, P.Zero, false, 0x80000 | 0x400 | 4, env, root, ref startup, out child));
