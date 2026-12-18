@@ -44,6 +44,23 @@ The six characters compare a single pending signed pairing. They cannot locate a
 
 The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
 
+## Retire one workspace on an installed host
+
+Stop the host and wait for it to exit. Run these commands on the host machine with the signed internal launcher. Use the same profile path each time.
+
+```sh
+node "$INSTALL/zeros.cjs" host workspaces list --profile "$PROFILE"
+node "$INSTALL/zeros.cjs" host workspaces retire <workspace-id> --generation <generation> --profile "$PROFILE"
+```
+
+List prints JSON. Check the repository ID and use the workspace ID and generation of an active row. If the generation has changed, review the latest list before acting.
+
+**Retirement is permanent.** It removes the workspace from every controller's active list and prevents further remote access through that workspace ID. It keeps the checkout, branch, local files, history and receipts. It does not free disk space, revoke repository grants or erase copies a controller already received. A controller with permission to create another workspace can still do so. Revoke that controller separately if needed.
+
+The commands require exclusive ownership of the existing profile. They are unavailable through a socket. The first open upgrades the host ledger to version 13. Keep the pre-upgrade backup private. Older builds refuse the upgraded profile.
+
+To verify this with a real installed child and local Relay, run `ZEROS_TEST_INSTALLED_RELAY=1 ZEROS_TEST_RETIRED_WORKSPACE=1 pnpm test:git installed-relay.test.ts`.
+
 ## Host diagnostics and provider sign-in
 
 ```sh
