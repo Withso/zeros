@@ -318,16 +318,8 @@ struct TranscriptScreen: View {
                             }
                         }
                     }
-                    // The group across the top edge as you scroll, should the scroll view not say which groups it
-                    // shows.
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        let frame = proxy.frame(in: .scrollView)
-                        return frame.minY <= 0 && frame.maxY > 0
-                    } action: { atTop in
-                        if atTop { track.topEdge = group.id }
-                    }
                 }
-                if let note = store.sender.stopNote { StopNoteLine(note: note) }
+                if let note = store.sender.stopNote { StopNoteLine(note: note).id(Self.stopNoteID) }
                 ForEach(store.asks.asks) { ask in
                     VStack(alignment: .leading, spacing: 0) {
                         LiveAskCard(ask: ask, connection: store.asks).padding(.vertical, 6)
@@ -520,8 +512,7 @@ struct TranscriptScreen: View {
     /// Notes where you are now as the place to open at next time: the first group on screen, or nil at the end.
     /// Called as a scroll stops, yours or a jump to the latest, which counts as the end even if it stopped short.
     private func keepPlace() {
-        track.place = atBottom || track.toLatest ? nil
-            : track.topGroup ?? track.topEdge ?? position.viewID(type: String.self)
+        track.place = atBottom || track.toLatest ? nil : track.topGroup ?? position.viewID(type: String.self)
         track.toLatest = false
         track.moved = true
     }
@@ -548,16 +539,35 @@ struct TranscriptScreen: View {
     /// Opens the chat at its end. Rows lay out lazily with estimated heights, so the first jump can stop short; it is
     /// repeated while rows settle, unless you have started scrolling or asked for the latest meanwhile.
     private func settleAtEnd() {
-        position.scrollTo(edge: .bottom)
+        scrollToNewest()
         track.settling?.cancel()
         track.settling = Task {
             for _ in 0..<3 {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard !Task.isCancelled, !userScrolled else { return }
-                position.scrollTo(edge: .bottom)
+                scrollToNewest()
             }
         }
     }
+
+    /// Brings the newest view in the chat to the bottom, by its id. A lazy stack places a view it is asked for by id
+    /// even while it is off screen, where the bottom edge rests on the stack's estimated height: a long chat opened at
+    /// the largest text size that way was left showing none of its rows (run 50399503420).
+    private func scrollToNewest() {
+        let newest: String? = if let bubble = outgoing.last {
+            "outgoing-" + bubble.id
+        } else if let ask = store.asks.asks.last {
+            "ask-" + ask.id
+        } else if store.sender.stopNote != nil {
+            Self.stopNoteID
+        } else {
+            store.transcript.value?.groups.last?.id
+        }
+        if let newest { position.scrollTo(id: newest, anchor: .bottom) } else { position.scrollTo(edge: .bottom) }
+    }
+
+    /// The id of the line saying how a Stop went, the last line of the chat before its questions and messages.
+    private static let stopNoteID = "stop-note"
 
     /// Brings the chat to its newest message, because you asked or something there needs you. A jump still bringing
     /// the chat to where it opened would pull it back: it stops.
@@ -1657,8 +1667,6 @@ private struct ChatNotice: View {
 @MainActor private final class ScrollTrack {
     /// The first group on screen.
     var topGroup: String?
-    /// The group across the top edge, by its own position.
-    var topEdge: String?
     /// Where the last scroll stopped: the group then first on screen, or nil at the end.
     var place: String?
     /// A scroll stopped on this visit. Until one does, a chat you only looked at keeps the place it opened at.
