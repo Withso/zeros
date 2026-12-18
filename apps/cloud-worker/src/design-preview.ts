@@ -296,6 +296,7 @@ export class DesignPreviews {
       if (request.op === "design.preview.catalog") {
         const result = await catalog(files, check, request.params.canvas === true);
         if (request.params.sheets && this.host.captureSheet) result.sheets = true;
+        if (request.params.canvas && request.params.layers) result.layers = true;
         check();
         // Hide browser launch behind the first catalog round trip. A later
         // refresh or return may only need hashes and must not restart Chrome.

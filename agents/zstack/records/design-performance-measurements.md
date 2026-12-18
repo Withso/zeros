@@ -441,3 +441,13 @@ Test native passive wheel ownership separately from cancelable browser
 wheels. Count viewport bounds reads during a full pan and each pinch burst.
 Measure camera math separately from paints and host work. A short CPU
 sample of a worker excludes time spent rendering in child processes.
+
+## Active layer editing
+
+Keep HTML and CSS mutation imports on the worker side of the Design socket.
+The control-plane scope test follows imports through the inbound transport,
+so the common source store must stay independent of the editing adapter.
+Check both new and old socket capabilities. In a large page replay count
+layer reads during viewing, apply operations during typing and after save,
+and individual recaptures. Race the save against a second writer and a lost
+reply, then verify the file on disk and what the inspector retains.

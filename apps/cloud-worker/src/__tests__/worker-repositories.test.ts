@@ -332,6 +332,20 @@ it("reads and conditionally replaces only a registered frame in the exact reposi
   expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
   expect(await readFile(join(path, "page/home.html"), "utf8")).toBe("private-content");
   expect(JSON.stringify(relay.frames)).not.toContain("private-content");
+  await writeFile(join(path, "page/home.html"), '<main><p data-oid="heading">Original</p></main>');
+  const catalog = await design({ ...read, op: "design.preview.catalog", params: {
+    workspaceId: params.workspaceId, repository: params.repository, canvas: true, layers: true,
+  } }, live);
+  if (!("directories" in catalog && catalog.layers)) throw new Error("Missing layer capability.");
+  const target = { ...params, revision: catalog.directories[0]!.revision };
+  const doc = await design({ ...read, op: "design.layers.read", params: target }, live);
+  if (!("layers" in doc && Array.isArray(doc.layers) && "revision" in doc)) throw new Error("Missing layers.");
+  const edit = { ...read, op: "design.layers.apply", params: { ...target,
+    expectedRevision: doc.revision, nodeId: "heading", patch: { text: "Direct edit" } } } as const;
+  await design(edit, live);
+  await expect(design(edit, live)).rejects.toThrow();
+  expect(await readFile(join(path, "page/home.html"), "utf8")).toContain(">Direct edit</p>");
+  expect(JSON.stringify(relay.frames)).not.toContain("Direct edit");
   await rename(join(path, "page/home.html"), join(root, "web", "private.html"));
   await symlink("../../private.html", join(path, "page/home.html"));
   await expect(design(read, live)).rejects.toThrow();

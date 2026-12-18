@@ -194,7 +194,7 @@ function FrameLayoutIcon({ kind }: { kind: DesignFrameLayoutIconKind }) {
   return <Frame data-design-layout-icon="frame" aria-hidden="true" />;
 }
 
-function LayerTypeIcon({
+export function LayerTypeIcon({
   label,
   display,
   flexDirection,
@@ -289,7 +289,7 @@ function DesignLayerRowName({ rename, name, actions }: {
   );
 }
 
-function DesignLayerDisclosure({ open }: { open: boolean }) {
+export function DesignLayerDisclosure({ open }: { open: boolean }) {
   return (
     <span data-layer-disclosure="" className="zd-layer-disclosure">
       {open ? (

@@ -2,13 +2,14 @@ import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { Workspace } from "../../platform/git";
 import {
-  cloudDesignTarget, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSheet,
+  cloudDesignTarget, directDesignCatalog, directDesignLayers, directDesignPicture, directDesignPreview, directDesignSheet,
 } from "../../platform/bridge/direct-design";
 import type { DesignPreviewClient } from "./design-preview-client";
 
 
 function cloudPreviewClient(folder: string, owner: string, repository: string): DesignPreviewClient {
   return {
+    layers: (target, signal, edit) => directDesignLayers(folder, { ...target, repository }, signal, edit),
     catalog: signal => directDesignCatalog(folder, repository, signal),
     image: (target, signal, known) => directDesignPreview(folder, { ...target, repository }, signal, known),
     pictures(target, pageId) {

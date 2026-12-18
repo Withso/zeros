@@ -1,7 +1,8 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { Maximize, RefreshCw } from "lucide-react";
+import { Check, Maximize, Pencil, RefreshCw } from "lucide-react";
 import type { DesignPreviewClient, PreviewDirectory, PreviewPage } from "./design-preview-client";
 import { SceneSheetCache } from "./design-scene-cache";
+import { useLayerEditor } from "./design-layer-editor";
 import { DesignCanvasSurface } from "./design-canvas-surface";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { DesignOpeningFrame } from "./design-opening-frame";
@@ -14,10 +15,11 @@ import { attachDesignScene, type SceneStatus, type SceneView } from "./design-sc
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 
 export function DesignPictureCanvas({
-  active, opening, onReveal, workspaceId, client, directory, page, sheets, navigation, pageMenu,
+  active, editable, opening, onReveal, workspaceId, client, directory, page, sheets, navigation, pageMenu,
   confirmedRefresh, refreshing, catalogError, onRefresh,
 }: {
   active: boolean;
+  editable: boolean;
   opening: boolean;
   onReveal: () => void;
   workspaceId: string;
@@ -34,7 +36,6 @@ export function DesignPictureCanvas({
 }) {
   const surface = useRef<HTMLElement>(null);
   const [panel, setPanel] = useState(false);
-  const togglePanel = useCallback(() => setPanel(value => !value), []);
   const [layers, setLayers] = useState(false);
   const theme = useAppThemeRevision();
   const { directory: name, directoryId, revision } = directory;
@@ -81,6 +82,18 @@ export function DesignPictureCanvas({
   const count = status.selection.length;
   const selected = status.selection.at(-1);
   const frame = count === 1 && selected ? scene.byFile.get(selected) : undefined;
+  const editor = useLayerEditor(client, active, frame && editable
+    ? { directory: name, directoryId, revision, frameId: frame.file } : undefined, setLayers, onRefresh);
+  useLayoutEffect(() => {
+    state.current.lockSelection = editor.blocked;
+  }, [editor.blocked]);
+  const previousCamera = useRef<SceneView["camera"]>();
+  useLayoutEffect(() => {
+    if (!editor.editing || !state.current.camera) return;
+    previousCamera.current = { ...state.current.camera };
+    actions.current?.zoomToSelection();
+  }, [editor.editing]);
+  const togglePanel = useCallback(() => setPanel(value => !value), []);
   const label = count > 1 ? count + " selected" : selected ? scene.byFile.get(selected)?.title : "Find frame";
   return (
     <DesignCanvasSurface
@@ -91,31 +104,52 @@ export function DesignPictureCanvas({
       panelVisible={panel}
       onTogglePanel={togglePanel}
       navigation={{
-        directory: { menu: navigation },
-        page: pageMenu,
-        afterPage: <DesignFramePicker items={page.frames} value={selected ?? ""} label={label} onChange={revealFrame} />,
+        directory: { menu: editor.blocked ? <span className="truncate text-xs">{name}</span> : navigation },
+        page: editor.blocked ? <span className="truncate text-xs">{page.title}</span> : pageMenu,
+        afterPage: editor.blocked ? <span className="truncate text-xs">{label}</span>
+          : <DesignFramePicker items={page.frames} value={selected ?? ""} label={label} onChange={revealFrame} />,
         zoomActionsRef: actions,
         cameraZoom: status.zoom,
         actions: (
-          <DesignToolbarButton label="Refresh preview" disabled={refreshing} onClick={onRefresh}>
-            <RefreshCw />
-          </DesignToolbarButton>
+          <>
+            {editable && frame && (
+              <DesignToolbarButton label={editor.editing ? "Finish editing" : "Edit frame"}
+                pressed={editor.editing} disabled={!active || editor.blocked || (!editor.editing && catalogError)}
+                onClick={() => {
+                  if (editor.editing) {
+                    editor.close();
+                    if (previousCamera.current) driver.current?.restoreCamera(previousCamera.current);
+                    element.current?.focus({ preventScroll: true });
+                  } else {
+                    setPanel(true);
+                    editor.open();
+                  }
+                }}>
+                {editor.editing ? <Check /> : <Pencil />}
+              </DesignToolbarButton>
+            )}
+            <DesignToolbarButton label="Refresh preview" disabled={refreshing} onClick={onRefresh}>
+              <RefreshCw />
+            </DesignToolbarButton>
+          </>
         ),
       }}
       panel={active && panel ? {
         layersExpanded: layers,
-        layers: layers && (
+        layers: layers && (editor.layers ?? (
           <div className="flex min-h-0 flex-1 flex-col p-2">
             <DesignFrameList embedded items={page.frames} value={selected ?? ""} onChange={revealFrame} />
           </div>
-        ),
+        )),
         inspector: (
           <DesignSceneInspector workspaceId={workspaceId} page={page} selection={status.selection}
-            frame={frame} layers={layers} setLayers={setLayers} />
+            frame={frame} layers={layers} setLayers={value => { if (!editor.blocked) setLayers(value); }}>
+            {editor.inspector}
+          </DesignSceneInspector>
         ),
       } : null}
     >
-      <div aria-label="Read-only Design canvas" className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div aria-label={editable ? "Design canvas" : "Read-only Design canvas"} className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
         <canvas ref={element} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
           style={{ backgroundColor: "var(--design-canvas-bg)" }} tabIndex={active ? 0 : -1}
           aria-label={page.title + ", " + page.frames.length + " frames. Use the frame picker to navigate."} />

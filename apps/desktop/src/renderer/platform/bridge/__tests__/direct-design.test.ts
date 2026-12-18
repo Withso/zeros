@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bindActiveWorkspaceFolder } from "../../../state/active-workspace-folder";
-import { cloudDesignTarget, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
+import { cloudDesignTarget, directDesignLayers, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
 import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
 
 const state = vi.hoisted(() => ({ invoke: vi.fn(), owner: 1, creator: "first", write: true, preview: 1, status: "ready", pending: false }));
@@ -121,4 +121,21 @@ it("isolates persistent previews when the workspace creator changes across sessi
   state.creator = "second";
   try { expect(cloudDesignTarget(key)?.key).not.toBe(first); }
   finally { state.creator = "first"; }
+});
+
+it("binds edits to the preview owner and never replays an uncertain write via the relay", async () => {
+  const signal = new AbortController().signal;
+  const target = { ...read.params, revision: source.revision };
+  const edit = { expectedRevision: "b".repeat(64), nodeId: "title", patch: { text: "New" } };
+  state.preview = 0;
+  await expect(directDesignLayers(key, target, signal, edit)).rejects.toThrow();
+  expect(state.invoke).not.toHaveBeenCalled();
+  state.preview = 1;
+  state.invoke.mockImplementation(async (op, args) => {
+    if (op === "cloud_design_dial") return { open: true, instanceId: workspaceId };
+    expect(args.frame).toMatchObject({ op: "design.layers.apply", params: { workspaceId, ...target, ...edit } });
+    throw new Error("Socket closed");
+  });
+  await expect(directDesignLayers(key, target, signal, edit)).rejects.toThrow("Socket closed");
+  expect(state.invoke.mock.calls.map(call => call[0])).toEqual(["cloud_design_dial", "cloud_design_request"]);
 });

@@ -1,4 +1,4 @@
-import { DesignSourceStore } from "@zeros/design-runtime/source-store";
+import { DesignLayerStore } from "@zeros/design-runtime/layer-document";
 import { ChromiumPreview } from "./design-chromium";
 import { DesignPreviews } from "./design-preview";
 import { designFiles } from "./design";
@@ -285,7 +285,7 @@ export class CloudWorker {
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
   private readonly previews = new DesignPreviews(new ChromiumPreview());
-  private readonly designSources = new DesignSourceStore();
+  private readonly designSources = new DesignLayerStore();
   private activeMutations = 0;
   private heartbeat?: ReturnType<typeof setInterval>;
   private unsubscribers: Array<() => void> = [];
@@ -320,7 +320,7 @@ export class CloudWorker {
       const service = secondary ? runtime?.service : this.workspace;
       if (!service) throw new Error("Design repository unavailable.");
       const leave = await this.runtimeGate.admit();
-      const writing = frame.op === "design.source.write";
+      const writing = frame.op === "design.source.write" || frame.op === "design.layers.apply";
       if (writing) this.activeMutations++;
       try {
         if (writing) {
@@ -329,6 +329,8 @@ export class CloudWorker {
         }
         if (frame.op === "design.preview.catalog" || frame.op === "design.preview.render" || frame.op === "design.preview.sheet")
           return await this.previews.run(service.files, frame, live, signal);
+        if (frame.op === "design.layers.read" || frame.op === "design.layers.apply")
+          return await this.designSources.layers(designFiles(service, live), frame, live);
         return await this.designSources.run(designFiles(service, live), frame, live);
       } finally {
         if (writing) this.activeMutations--;

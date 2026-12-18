@@ -186,8 +186,8 @@ export function cloudRequestTarget(
 
 function assertCloudRelayOperation(message: WireRecord): void {
   // The existing capability-gated catalog has its own routing contract. Direct source
-  // and preview requests cannot enter either generic transport, even with an unscoped VM ID.
-  if (typeof message.op === "string" && /^design\.(?:source|preview)\./.test(message.op))
+  // and preview or layer requests cannot enter either generic transport, even with an unscoped VM ID.
+  if (typeof message.op === "string" && /^design\.(?:source|preview|layers)\./.test(message.op))
     throw new Error("Design requires a direct workspace connection.");
 }
 

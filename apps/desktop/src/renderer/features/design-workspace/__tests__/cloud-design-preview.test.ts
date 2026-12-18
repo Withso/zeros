@@ -10,7 +10,7 @@ import { DesignFrameList } from "../design-frame-picker";
 import { DesignScene } from "../design-scene";
 import { attachDesignScene, type SceneView } from "../design-scene-viewport";
 
-const vm = vi.hoisted(() => ({ catalog: vi.fn(), preview: vi.fn(), active: true }));
+const vm = vi.hoisted(() => ({ layers: vi.fn(), catalog: vi.fn(), preview: vi.fn(), active: true }));
 const firstWorkspace = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
 const agentFinished = (folder = firstWorkspace) => act(async () => { refreshGitAfterAgentTurns([folder]); });
 vi.mock("../design-workspace", () => ({
@@ -22,7 +22,7 @@ vi.mock("../../../shell/workbench/tab-status", () => ({
 }));
 vi.mock("../../../platform/bridge/direct-design", () => ({
   cloudDesignTarget: (folder: string) => ({ key: folder, repositories: ["org/app"] }),
-  directDesignCatalog: vm.catalog, directDesignPreview: vm.preview, directDesignPicture: vm.preview,
+  directDesignLayers: vm.layers, directDesignCatalog: vm.catalog, directDesignPreview: vm.preview, directDesignPicture: vm.preview,
 }));
 
 const scene = { directories: [{ directory: "Design", directoryId: "design_one", revision: "a".repeat(64), pages: [
@@ -43,6 +43,7 @@ beforeEach(() => {
   root = createRoot(container);
   vm.active = true;
   resetGitRefreshKeysForTests();
+  vm.layers.mockReset();
   vm.catalog.mockReset().mockResolvedValue(scene);
   vm.preview.mockReset().mockResolvedValue({ png: "first" });
 });
@@ -510,4 +511,165 @@ it("uses Local tool keys on alternate layouts and exits Hand before clearing sel
   } finally {
     driver.dispose();
   }
+});
+
+const layerDoc = { revision: "b".repeat(64), layers: [
+  { id: "root", tag: "main", depth: 0, title: "Container", styles: {} },
+  { id: "heading", tag: "h1", depth: 1, title: "Title", text: "Original", styles: { color: "transparent" } },
+] };
+
+async function selectPlacedFrame(editable = true) {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(600);
+  const dir = scene.directories[0]!, page = dir.pages[0]!;
+  vm.catalog.mockResolvedValue({ ...(editable ? { layers: true } : {}), directories: [{ ...dir, pages: [
+    { ...page, frames: [{ ...page.frames[0]!, placement: { x: 0, y: 0, z: 0 } }] },
+  ] }] });
+  vm.preview.mockImplementation(() => new Promise(() => {}));
+  await render();
+  const canvas = container.querySelector("canvas")!;
+  Object.assign(canvas, { setPointerCapture() {}, hasPointerCapture: () => false });
+  for (const type of ["pointerdown", "pointerup"]) {
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 400, clientY: 300 })); });
+  }
+  expect(vm.layers).not.toHaveBeenCalled();
+}
+
+const control = (label: string) => container.querySelector<HTMLElement>('[aria-label="' + label + '"]')!;
+const changeField = (input: HTMLElement, value: string) => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+};
+
+async function editHeading() {
+  vm.layers.mockResolvedValueOnce(layerDoc);
+  await selectPlacedFrame();
+  await act(async () => control("Edit frame").click());
+  const search = control("Search layers");
+  act(() => changeField(search, "Title"));
+  act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect((control("Text content") as HTMLTextAreaElement).value).toBe("Original");
+  act(() => changeField(control("Text content"), "Updated"));
+  act(() => changeField(control("Text color"), "currentcolor"));
+  expect(vm.layers).toHaveBeenCalledTimes(1);
+}
+
+it("loads one active frame and saves a checked text and style change in one direct edit", async () => {
+  await editHeading();
+  vm.layers.mockResolvedValueOnce({ ...layerDoc, revision: "c".repeat(64),
+    layers: [layerDoc.layers[0], { ...layerDoc.layers[1], text: "Updated", styles: { color: "currentcolor" } }] });
+  await act(async () => control("Save changes").click());
+  expect(vm.layers).toHaveBeenCalledTimes(2);
+  const [folder, target, signal, edit] = vm.layers.mock.calls[1]!;
+  expect(folder).toBe(firstWorkspace);
+  expect(signal.aborted).toBe(false);
+  expect(target).toMatchObject({ frameId: "one", repository: "org/app", directoryId: "design_one", revision: "a".repeat(64) });
+  expect(edit).toEqual({ expectedRevision: layerDoc.revision, nodeId: "heading",
+    patch: { text: "Updated", styles: { color: "currentcolor" } } });
+  expect(vm.catalog).toHaveBeenCalledTimes(2);
+});
+
+it("holds a conflicted edit for recovery and never retries it after an agent update", async () => {
+  await editHeading();
+  vm.layers.mockRejectedValueOnce(Object.assign(new Error("private"), { code: "conflict" }));
+  await act(async () => control("Save changes").click());
+  await agentFinished();
+  expect((control("Text content") as HTMLTextAreaElement).value).toBe("Updated");
+  expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/changed/i);
+  expect(container.textContent).not.toContain("private");
+  expect(vm.layers).toHaveBeenCalledTimes(2);
+  vm.layers.mockResolvedValueOnce(layerDoc);
+  await act(async () => control("Reload frame").click());
+  expect(vm.layers.mock.calls.at(-1)?.[3]).toBeUndefined();
+});
+
+it("keeps older workers read-only", async () => {
+  await selectPlacedFrame(false);
+  expect(control("Edit frame")).toBeNull();
+});
+
+it("aborts an editor read when the authorized owner changes", async () => {
+  await selectPlacedFrame();
+  vm.layers.mockImplementation(() => new Promise(() => {}));
+  await act(async () => control("Edit frame").click());
+  await render(firstWorkspace, "another-boot");
+  expect(vm.layers.mock.calls[0]![2].aborted).toBe(true);
+  expect(container.textContent).not.toContain("Original");
+});
+
+it("keeps unsaved text when a window is hidden and blocks re-targeting through the canvas", async () => {
+  await editHeading();
+  const canvas = container.querySelector("canvas")!;
+  act(() => { canvas.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape" })); });
+  expect((control("Text content") as HTMLTextAreaElement).value).toBe("Updated");
+  vm.active = false;
+  await render();
+  expect(control("Text content")).toBeNull();
+  vm.active = true;
+  await render();
+  expect((control("Text content") as HTMLTextAreaElement).value).toBe("Updated");
+  expect(vm.layers).toHaveBeenCalledTimes(1);
+});
+
+it("never retries an interrupted save and preserves the draft for an explicit reload", async () => {
+  await editHeading();
+  vm.layers.mockImplementationOnce(() => new Promise(() => {}));
+  await act(async () => control("Save changes").click());
+  const signal = vm.layers.mock.calls[1]![2] as AbortSignal;
+  vm.active = false;
+  await render();
+  expect(signal.aborted).toBe(true);
+  vm.active = true;
+  await render();
+  expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/unconfirmed/i);
+  expect((control("Text content") as HTMLTextAreaElement).value).toBe("Updated");
+  expect(vm.layers).toHaveBeenCalledTimes(2);
+});
+
+it("collapses and searches the selected frame's nested layers without a host call", async () => {
+  vm.layers.mockResolvedValueOnce(layerDoc);
+  await selectPlacedFrame();
+  await act(async () => control("Edit frame").click());
+  const search = control("Search layers");
+  const key = (key: string) => act(() => {
+    search.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  key("ArrowLeft");
+  key("End");
+  key("Enter");
+  expect(control("Text content")).toBeNull();
+  expect(container.textContent).toContain("Container");
+  expect(vm.layers).toHaveBeenCalledOnce();
+});
+
+it("prevents invalid inline color declarations from reaching the VM", async () => {
+  await editHeading();
+  act(() => changeField(control("Text color"), "red; display:none"));
+  expect((control("Save changes") as HTMLButtonElement).disabled).toBe(true);
+  expect(vm.layers).toHaveBeenCalledOnce();
+});
+
+it("fits the active frame for editing and restores the previous camera when done", async () => {
+  vm.layers.mockResolvedValueOnce(layerDoc);
+  await selectPlacedFrame();
+  const zoom = () => container.querySelector('[aria-label^="Canvas zoom"]')!.textContent;
+  const start = zoom();
+  await act(async () => control("Edit frame").click());
+  expect(zoom()).not.toBe(start);
+  await act(async () => control("Finish editing").click());
+  expect(zoom()).toBe(start);
+});
+
+it("uses the inspector save shortcut once and scopes it to the current draft", async () => {
+  await editHeading();
+  vm.layers.mockResolvedValueOnce(layerDoc);
+  const event = new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true });
+  await act(async () => {
+    control("Text content").dispatchEvent(event);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  expect(event.defaultPrevented).toBe(true);
+  expect(vm.layers).toHaveBeenCalledTimes(2);
 });

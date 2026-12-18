@@ -3,7 +3,8 @@ import { InspectorSection } from "./design-inspector-kit";
 import { DesignInspectorTabs } from "./design-inspector-tabs";
 import type { SceneFrame } from "./design-scene";
 
-export function DesignSceneInspector({ workspaceId, page, selection, frame, layers, setLayers }: {
+export function DesignSceneInspector({ workspaceId, page, selection, frame, layers, setLayers, children }: {
+  children?: React.ReactNode;
   workspaceId: string;
   page: { title: string; frames: readonly { id: string; title: string }[] };
   selection: readonly string[];
@@ -17,7 +18,7 @@ export function DesignSceneInspector({ workspaceId, page, selection, frame, laye
       onValueChange={tab => setLayers(tab === "layers")} className="flex min-h-0 flex-1 flex-col">
       <DesignInspectorTabs workspaceId={workspaceId} styleTab layers layersShown={layers} />
       <TabsContent value="style" className="min-h-0 flex-1 overflow-auto">
-        <InspectorSection title={title}>
+        {children ?? <InspectorSection title={title}>
           {frame ? (
             <dl className="text-fg2 grid grid-cols-2 gap-2 text-xs">
               <dt>X</dt><dd>{frame.x}</dd>
@@ -30,7 +31,7 @@ export function DesignSceneInspector({ workspaceId, page, selection, frame, laye
               {selection.length ? "Select one frame for details." : page.frames.length + " frames"}
             </span>
           )}
-        </InspectorSection>
+        </InspectorSection>}
       </TabsContent>
     </Tabs>
   );

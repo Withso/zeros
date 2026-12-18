@@ -173,7 +173,7 @@ it("isolates Design grants and payloads from every other socket and refuses arbi
   const { ws, frames, status } = await f.dial(path, used);
   expect(status).toBe(101);
   expect((await f.dial(path, used)).status).toBe(401);
-  await expect.poll(() => frames[0]).toMatchObject({ type: "ENGINE_READY", capabilities: ["direct-design-v1", "direct-design-preview-v1", "direct-design-canvas-v1", "direct-design-sheet-v1"] });
+  await expect.poll(() => frames[0]).toMatchObject({ type: "ENGINE_READY", capabilities: ["direct-design-v1", "direct-design-preview-v1", "direct-design-canvas-v1", "direct-design-sheet-v1", "direct-design-layers-v1"] });
   const id = randomUUID();
   ws.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id, op: "design.source.read",
     params: { workspaceId, repository: "owner/repo", directory: "Design", directoryId: "design_test", frameId: "home" } }));

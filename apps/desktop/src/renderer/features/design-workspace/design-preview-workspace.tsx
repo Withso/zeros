@@ -153,7 +153,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
   if (canvas && page && directory) return (
     <DesignPictureCanvas active={active} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
       workspaceId={folder} client={client} pageMenu={pagePicker} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
-      confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
+      editable={catalog.value?.layers === true} confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
   );
   const zoom = actualSize ? "Fit frame" : "Actual size";
   return (

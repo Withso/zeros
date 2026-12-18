@@ -113,8 +113,11 @@ it("never forwards Design source operations to the ordinary cloud bridge", async
     await expect(f.client.requestConnected(request)).rejects.toThrow(/direct workspace/);
     const unscoped = { type: "WORKSPACE_REQUEST", op: "design.source.read", params: { workspaceId: a.workspaceId } } as never;
     await expect(f.client.request(unscoped)).rejects.toThrow(/direct workspace/);
-    for (const op of ["design.preview.catalog", "design.preview.render"]) {
-      await expect(f.client.request({ type: "WORKSPACE_REQUEST", op, params: { cwd: cloudWorkspaceKey(a) } } as never)).rejects.toThrow(/direct workspace/);
+    for (const op of ["design.preview.catalog", "design.preview.render", "design.layers.read", "design.layers.apply"]) {
+      const message = { type: "WORKSPACE_REQUEST", op, params: { cwd: cloudWorkspaceKey(a) } } as never;
+      await expect(f.client.request(message)).rejects.toThrow(/direct workspace/);
+      await expect(f.client.requestConnected(message)).rejects.toThrow(/direct workspace/);
+      expect(() => f.client.send(message)).toThrow(/direct workspace/);
     }
     expect(() => f.client.send(request)).toThrow(/direct workspace/);
     expect(open).not.toHaveBeenCalled();

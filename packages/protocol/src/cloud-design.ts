@@ -6,6 +6,7 @@ export const DESIGN_BRIDGE_PROTOCOL = "zeros.worker.design.v1";
 export const DIRECT_DESIGN_FEATURE = "direct-design-v1";
 export const DESIGN_PREVIEW_FEATURE = "direct-design-preview-v1";
 export const DESIGN_CANVAS_FEATURE = "direct-design-canvas-v1";
+export const DESIGN_LAYER_FEATURE = "direct-design-layers-v1";
 export const DESIGN_SHEET_FEATURE = "direct-design-sheet-v1";
 export const designSheetLimit = (edge: number) => edge <= 128 ? 24 : edge === 384 ? 6 : 1;
 const previewSize = z.union([z.literal(32), z.literal(64), z.literal(128), z.literal(384), z.literal(1280), z.literal(2048)]);
@@ -29,6 +30,7 @@ const frame = z.object({ id: key, title, width: dimension, height: dimension, pl
 const page = z.object({ id: key, title, frames: z.array(frame).max(1000) }).strict()
   .refine(({ frames }) => new Set(frames.map(item => item.id)).size === frames.length);
 const catalog = z.object({
+  layers: z.literal(true).optional(),
   sheets: z.literal(true).optional(),
   directories: z.array(z.object({
     directory, directoryId: target.shape.directoryId, revision, pages: z.array(page).max(64),
@@ -64,24 +66,62 @@ export type DesignSheetTarget = z.infer<typeof sheetTarget>;
 const preview = z.object({ revision, png }).strict();
 const unchanged = z.object({ revision, unchanged: z.literal(true) }).strict();
 const sourceResult = z.object({ revision, source }).strict();
+const nodeId = z.string().min(1).max(256).regex(/^[^\u0000-\u001f]+$/u);
+const layerText = z.string().max(16_384).refine(value => !value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value));
+export const DESIGN_LAYER_PROPERTIES = ["color", "background-color", "font-size", "font-weight", "border-radius",
+  "width", "height", "padding", "opacity"] as const;
+const property = z.enum(DESIGN_LAYER_PROPERTIES);
+export type DesignLayerProperty = z.infer<typeof property>;
+const styles = z.partialRecord(property, z.string().max(256));
+export function validLayerValue(name: DesignLayerProperty, value: string): boolean {
+  if (name === "color" || name === "background-color")
+    return /^(?:#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})|transparent|currentcolor)$/i.test(value);
+  if (name === "opacity") return /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(value);
+  if (name === "font-weight") return /^(?:[1-9]00|normal|bold)$/.test(value);
+  return /^(?:0|(?:0|[1-9]\d{0,3})(?:\.\d+)?(?:px|em|rem|%))$/.test(value);
+}
+export const DesignLayerPatchSchema = z.object({
+  text: layerText.optional(),
+  styles: z.partialRecord(property, z.string().max(64).nullable()).optional(),
+}).strict().refine(patch => {
+  const changes = Object.entries(patch.styles ?? {});
+  return (patch.text !== undefined || changes.length > 0) &&
+    changes.every(([key, value]) => value === null || validLayerValue(key as DesignLayerProperty, value));
+});
+export type DesignLayerPatch = z.infer<typeof DesignLayerPatchSchema>;
+export const DesignLayersSchema = z.object({
+  revision,
+  layers: z.array(z.object({
+    id: nodeId, tag: z.string().min(1).max(128), title, depth: z.number().int().min(0).max(64),
+    text: layerText.optional(), styles,
+  }).strict()).max(2048),
+}).strict().refine(({ layers }) => new Set(layers.map(layer => layer.id)).size === layers.length);
+export type DesignLayers = z.infer<typeof DesignLayersSchema>;
+export type DesignLayer = DesignLayers["layers"][number];
+const layerTarget = target.extend({ revision }).strict();
 const request = { type: z.literal("WORKSPACE_REQUEST"), id };
 export const DesignRequestSchema = z.discriminatedUnion("op", [
-  z.object({ ...request, op: z.literal("design.preview.catalog"), params: target.pick({ workspaceId: true, repository: true }).extend({ canvas: z.literal(true).optional(), sheets: z.literal(true).optional() }).strict() }).strict(),
+  z.object({ ...request, op: z.literal("design.preview.catalog"), params: target.pick({ workspaceId: true, repository: true }).extend({ canvas: z.literal(true).optional(), layers: z.literal(true).optional(), sheets: z.literal(true).optional() }).strict() }).strict(),
   z.object({ ...request, op: z.literal("design.preview.sheet"), params: sheetTarget }).strict(),
   z.object({ ...request, op: z.literal("design.preview.render"), params: target.extend({ revision, knownRevision: revision.optional(), maxDimension: previewSize.optional() }).strict() }).strict(),
+  z.object({ ...request, op: z.literal("design.layers.read"), params: layerTarget }).strict(),
+  z.object({ ...request, op: z.literal("design.layers.apply"), params: layerTarget.extend({
+    expectedRevision: revision, nodeId, patch: DesignLayerPatchSchema,
+  }).strict() }).strict(),
   z.object({ ...request, op: z.literal("design.source.read"), params: target }).strict(),
   z.object({ ...request, op: z.literal("design.source.write"), params: target.extend({ expectedRevision: revision, source }).strict() }).strict(),
 ]);
 export const DesignCancelSchema = z.object({ type: z.literal("DESIGN_CANCEL"), id }).strict();
 export const DesignReplySchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("WORKSPACE_RESPONSE"), requestId: id, result: z.union([sourceResult, catalog, preview, unchanged, sheet]) }).strict(),
+  z.object({ type: z.literal("WORKSPACE_RESPONSE"), requestId: id, result: z.union([sourceResult, catalog, preview, unchanged, sheet, DesignLayersSchema]) }).strict(),
   z.object({ type: z.literal("WORKSPACE_ERROR"), requestId: id, code: z.enum(["unavailable", "conflict", "busy"]) }).strict(),
 ]);
 export type DesignRequest = z.infer<typeof DesignRequestSchema>;
 export type DesignReply = z.infer<typeof DesignReplySchema>;
 export type DesignSourceRequest = Extract<DesignRequest, { op: "design.source.read" | "design.source.write" }>;
-export type DesignPreviewRequest = Exclude<DesignRequest, DesignSourceRequest>;
+export type DesignLayerRequest = Extract<DesignRequest, { op: "design.layers.read" | "design.layers.apply" }>;
+export type DesignPreviewRequest = Exclude<DesignRequest, DesignSourceRequest | DesignLayerRequest>;
 export type DesignSource = z.infer<typeof sourceResult>;
 export type DesignPreviewCatalog = z.infer<typeof catalog>;
 export type DesignPreviewImage = z.infer<typeof preview>;
-export type DesignResult = DesignPreviewSheet | DesignSource | DesignPreviewCatalog | DesignPreviewImage | z.infer<typeof unchanged>;
+export type DesignResult = DesignLayers | DesignPreviewSheet | DesignSource | DesignPreviewCatalog | DesignPreviewImage | z.infer<typeof unchanged>;

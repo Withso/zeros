@@ -23,6 +23,7 @@ export interface SceneView {
   sheets?: SceneSheetCache;
   selection: string[];
   tool: Tool;
+  lockSelection?: boolean;
 }
 
 export interface SceneStatus {
@@ -193,6 +194,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     zoomToFit: () => fit(scene.frames),
     zoomToSelection: () => fit(state.selection.length ? state.selection.map(file => scene.byFile.get(file)!) : scene.frames),
     revealFrames: ({ files }) => {
+      if (state.lockSelection) return;
       state.selection = files.filter(file => scene.byFile.has(file)).slice(0, DESIGN_SELECTION_NODE_LIMIT);
       actions.zoomToSelection();
     },
@@ -254,6 +256,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   canvas.addEventListener("pointerdown", event => {
     revealCanvas();
     if (drag || !state.camera || event.button > 1) return;
+    if (state.lockSelection && !space && state.tool !== "hand" && event.button !== 1) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
     hover();
@@ -277,7 +280,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }, options);
   canvas.addEventListener("pointerup", event => {
     if (!drag || drag.id !== event.pointerId) return;
-    if (!drag.pan) {
+    if (!drag.pan && !state.lockSelection) {
       const previous = drag.additive ? state.selection : [];
       const start = scenePoint(drag.view, drag.start);
       if (drag.moved) state.selection = scene.select(rectangle(start, scenePoint(drag.view, point(event))), previous);
@@ -300,7 +303,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       case "Space": space = true; cursor(); break;
       case "Escape":
         if (state.tool === "hand") state.tool = "select";
-        else state.selection = [];
+        else if (!state.lockSelection) state.selection = [];
         cancelDrag();
         break;
       case "Equal": case "NumpadAdd": actions.zoomIn(); break;
@@ -325,6 +328,11 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   return {
     actions,
     setTool(tool: Tool) { state.tool = tool; cursor(); canvas.focus({ preventScroll: true }); requestPaint(); },
+    restoreCamera(view: DesignViewport) {
+      hovered = undefined;
+      state.camera = view;
+      settle();
+    },
     theme() { overview = undefined; palette = colors(); requestPaint(); },
     refresh() { generation++; settle(); },
     dispose() {

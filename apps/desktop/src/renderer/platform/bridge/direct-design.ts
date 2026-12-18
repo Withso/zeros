@@ -1,4 +1,4 @@
-import { DesignReplySchema, DesignRequestSchema, type DesignSource, type DesignResult, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewSize, type DesignSheetTarget } from "@zeros/protocol/cloud-design";
+import { DesignReplySchema, DesignRequestSchema, type DesignLayerPatch, type DesignLayers, type DesignSource, type DesignResult, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewSize, type DesignSheetTarget } from "@zeros/protocol/cloud-design";
 import type { CloudReadDialReply } from "../../../../shared/cloud-reads";
 import { getActiveWorkspaceFolder, onActiveWorkspaceChange } from "../../state/active-workspace-folder";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, cloudWorkspaceOwnerGeneration,
@@ -11,7 +11,14 @@ type SourceTarget = { repository: string; directory: string; directoryId: string
 type SourceOperation = { op: "design.source.read"; params: SourceTarget } |
   { op: "design.source.write"; params: SourceTarget & { expectedRevision: string; source: string } };
 
-type PreviewOperation = { op: "design.preview.catalog"; params: { repository: string } } |
+type LayerTarget = SourceTarget & { revision: string };
+export interface LayerEdit {
+  expectedRevision: string;
+  nodeId: string;
+  patch: DesignLayerPatch;
+}
+type PreviewOperation = { op: "design.layers.read"; params: LayerTarget } |
+  { op: "design.layers.apply"; params: LayerTarget & LayerEdit } | { op: "design.preview.catalog"; params: { repository: string } } |
   { op: "design.preview.sheet"; params: Omit<DesignSheetTarget, "workspaceId"> } |
   { op: "design.preview.render"; params: SourceTarget & { revision: string; maxDimension?: DesignPreviewSize; knownRevision?: string } };
 
@@ -49,6 +56,14 @@ export async function directDesignSource(folder: string, operation: SourceOperat
   return result;
 }
 
+export async function directDesignLayers(folder: string, target: LayerTarget, signal: AbortSignal, edit?: LayerEdit): Promise<DesignLayers> {
+  const result = await directDesign(folder, edit
+    ? { op: "design.layers.apply", params: { ...target, ...edit } }
+    : { op: "design.layers.read", params: target }, signal);
+  if (!("layers" in result && "revision" in result && Array.isArray(result.layers))) throw new Error("Mismatched Design layers.");
+  return result;
+}
+
 export async function directDesignCatalog(folder: string, repository: string, signal: AbortSignal): Promise<DesignPreviewCatalog> {
   const result = await directDesign(folder, { op: "design.preview.catalog", params: { repository } }, signal);
   if (!("directories" in result)) throw new Error("Mismatched Design catalog.");
@@ -79,7 +94,7 @@ export async function directDesignPreview(folder: string, params: SourceTarget &
 
 /** Explicit calls only. Never wake a VM, sync files to the desktop or retry a write over another transport. */
 async function directDesign(folder: string, operation: SourceOperation | PreviewOperation, signal: AbortSignal): Promise<DesignResult> {
-  const preview = operation.op.startsWith("design.preview.");
+  const preview = !operation.op.startsWith("design.source.");
   const owner = identity(folder, operation.params.repository, preview);
   if (!owner) throw new Error("Design unavailable for this workspace.");
   const { workspaceId } = owner;

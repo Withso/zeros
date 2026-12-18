@@ -20,10 +20,11 @@ images need a rebuild or a sandbox-capable system Chrome or Chromium. Opening
 the tab, creating a workspace and waking a VM never install a browser.
 
 The existing workspace catalog advertises `designPreview: 1` to the creator.
-The legacy `design: false` relay contract stays unchanged. The desktop offers
-a read-only tab on a running, writable creator workspace. Team execution,
-Remote, browser automation, canvas edits and agent selection attachment are
-outside this preview. Local keeps its native editing backend.
+The legacy `design: false` relay contract stays unchanged. A running, writable
+creator workspace can also offer layer editing through the direct socket.
+Older preview workers keep read-only viewing. Team execution, Remote,
+browser automation and agent selection attachment remain unavailable.
+Local keeps its native editing backend.
 
 Select a repository, directory, page and HTML frame. Discovery includes tracked
 and non-ignored files under Git, using v3 registrations and v2 canvases. The
@@ -36,7 +37,7 @@ the original catalog. Older preview workers keep the single-frame viewer.
 Workspace changes on the existing refresh bus and explicit refresh revalidate
 the active preview. There is no timer polling the filesystem.
 
-The read-only canvas uses the desktop spatial index, camera math, zoom menu
+The canvas uses the desktop spatial index, camera math, zoom menu
 and preview sizes. Scroll to pan, pinch to zoom, drag with Space or H, and
 use V to select. Shift-click or drag a marquee to select up to 32 frames.
 Double-click or use Shift+2 to fit a selection, Shift+1 for the page and
@@ -148,6 +149,36 @@ preview shows frame geometry and a searchable, virtualized list of
 top-level frames. A worker without placements can still return a single
 frame image. Writable controls and nested layers require additional host
 capabilities and cannot be inferred from preview access.
+
+## Editing an active frame
+
+Select one placed HTML frame and choose **Edit frame**. The desktop fits it
+beside the inspector and requests its authored layers on demand. Search or
+expand the tree, then choose a layer. The Design tab shows its editable
+leaf text and supported inline declarations. Empty fields indicate a missing
+inline override. They do not represent computed styles. The frame picture
+updates after **Save changes** or Command/Control+S in the inspector.
+**Discard** clears the current patch. **Finish editing** returns to the prior
+camera. Changes are confined to the registered frame in the VM checkout.
+
+The dedicated connection advertises `direct-design-layers-v1`. A compatible
+desktop asks for `layers` on the catalog request. Without this negotiation
+there is no layer UI. The desktop batches a layer's changes into one
+`design.layers.apply` call. The worker uses the shared HTML identity and
+text mutation helpers and the inline CSS adapter. A layer read returns a
+bounded tree with the source revision, never the raw document. The editor
+accepts up to 2,048 authored nodes, depth 64 and 16,384 UTF-16 code units
+per editable text field. It does not expand generated component internals
+or replace text across markup. It offers inline color, background color,
+font size and weight, width, height, padding, border radius and opacity.
+
+The source and layer operations share a write queue. A save checks the
+registration, canvas hash, exact path and source revision and validates the
+projected result before publishing. A conflict keeps the pending values
+available for review. An interrupted write may already have reached disk.
+Use **Reload frame** to discard the draft and check the VM before trying
+again. Drafts stay in memory on this surface and are not saved across
+workspace or checkout changes.
 
 ## Direct transport
 
