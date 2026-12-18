@@ -48,8 +48,10 @@ struct WorkspaceShell: View {
                         }
                     case .list(_, let list):
                         // Every list keeps Home's composer, as on the board, where a cloud workspace can start.
-                        WorkspaceList(scope: scope, list: list, newWorkspace: cloud ? newWorkspace : nil,
-                                      dictate: cloud ? dictateWorkspace : nil)
+                        // Typed lets: a method in a ternary with nil leaves the type checker without an answer.
+                        let start: (() -> Void)? = cloud ? { newWorkspace() } : nil
+                        let speak: (() -> Void)? = cloud ? { dictateWorkspace() } : nil
+                        WorkspaceList(scope: scope, list: list, newWorkspace: start, dictate: speak)
                     case .workspace(let key):
                         WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
                                           open: { path.append($0) })
