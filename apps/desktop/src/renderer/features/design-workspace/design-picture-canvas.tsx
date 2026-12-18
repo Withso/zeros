@@ -84,7 +84,12 @@ export function DesignPictureCanvas({
   const selected = status.selection.at(-1);
   const frame = count === 1 && selected ? scene.byFile.get(selected) : undefined;
   const editor = useLayerEditor(workspaceId, client, active, frame && editable
-    ? { directory: name, directoryId, revision, frameId: frame.file } : undefined, setLayers, onRefresh);
+    ? { directory: name, directoryId, revision, frameId: frame.file } : undefined, visible => {
+      // Selecting a layer unmounts the focused search field. Route the next
+      // clipboard command to this canvas without a second click.
+      if (active && layers && !visible) element.current?.focus({ preventScroll: true });
+      setLayers(visible);
+    }, onRefresh);
   useLayoutEffect(() => {
     state.current.lockSelection = editor.blocked;
   }, [editor.blocked]);

@@ -751,15 +751,15 @@ it("copies a nested layer using a private clipboard token and pastes into the se
     const tab = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(item => item.textContent === "Layers")!;
     await act(async () => { tab.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true })); tab.click(); });
     const search = control("Search layers");
-    act(() => changeField(search, term));
+    act(() => { search.focus(); changeField(search, term); });
     act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
-    canvas.focus();
+    expect(document.activeElement === canvas).toBe(true);
   };
   const data = new Map<string, string>();
   const dispatch = async (type: string) => {
     const event = new Event(type, { bubbles: true, cancelable: true });
     Object.defineProperty(event, "clipboardData", { value: { getData: (k: string) => data.get(k), setData: (k: string, v: string) => data.set(k, v) } });
-    await act(async () => { canvas.dispatchEvent(event); });
+    await act(async () => { document.activeElement!.dispatchEvent(event); });
     return event.defaultPrevented;
   };
   await choose("Title");
