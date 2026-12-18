@@ -243,15 +243,15 @@ struct UpgradeRequiredView: View {
             toast: account.notice
         ) {
             if account.config?.channel == .alpha {
-                AccessButton(title: "Open TestFlight") { open(URL(string: "itms-beta://")!) }
+                AccessButton(title: "Open TestFlight") { openURL(URL(string: "itms-beta://")!) }
             } else {
-                AccessButton(title: "Open App Store") { open(URL(string: "itms-apps://apps.apple.com/account/updates")!) }
+                AccessButton(title: "Open App Store") { openURL(URL(string: "itms-apps://apps.apple.com/account/updates")!) }
             }
             AccessSignOut(account: account)
         }
     }
 
-    @Environment(\.openURL) private var open
+    @Environment(\.openURL) private var openURL
 
     /// "1.0 (1003) · needs 1.1": this build, and the version the server asks for when it says.
     private var versionLine: String {

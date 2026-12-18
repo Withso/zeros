@@ -268,7 +268,7 @@ struct WorkspaceCreator: View {
             if presentation == .sheet { fitted = height }
         }
         .frame(maxHeight: .infinity, alignment: presentation == .sheet ? .top : .bottom)
-        .presentationDetents(fitted.map { Set([PresentationDetent.height($0)]) } ?? [.medium])
+        .presentationDetents(detents)
         .navigationTitle("New Workspace")
         .onAppear {
             draft.presenting = screen
@@ -298,6 +298,12 @@ struct WorkspaceCreator: View {
                 }
             }
         }
+    }
+
+    /// The sheet's one height once it is measured; a medium sheet until then.
+    private var detents: Set<PresentationDetent> {
+        guard let fitted else { return [.medium] }
+        return [.height(fitted)]
     }
 
     private var card: some View {
@@ -452,11 +458,10 @@ private struct RepositoryPicker: View {
                     if let rows = listing.repositories {
                         let matches = rows.filter { search.isEmpty || $0.repository.localizedStandardContains(search) }
                         // Recent first, as on the board: the repositories of the latest workspaces, newest first.
-                        let used = store.repositoryGroups().map(\.repository)
-                        let recent = search.isEmpty ? used.compactMap { name in matches.first { $0.repository == name } }.prefix(3) : []
+                        let recent = search.isEmpty ? Self.recent(matches, used: store.repositoryGroups().map(\.repository)) : []
                         let rest = matches.filter { row in !recent.contains { $0.id == row.id } }
                         if !recent.isEmpty {
-                            Section { ForEach(Array(recent)) { repositoryRow($0) } } header: { PickerHeader(title: "Recent") }
+                            Section { ForEach(recent) { repositoryRow($0) } } header: { PickerHeader(title: "Recent") }
                         }
                         Section {
                             ForEach(rest) { repositoryRow($0) }
@@ -477,6 +482,15 @@ private struct RepositoryPicker: View {
             .pickerSheet("Repository", search: $search, prompt: "Repositories…") { dismiss() }
         }
         .task { await store.loadRepositories() }
+    }
+
+    /// Up to three repositories of the latest workspaces, newest first.
+    private static func recent(_ rows: [RepositoryChoice], used: [String]) -> [RepositoryChoice] {
+        var found: [RepositoryChoice] = []
+        for name in used where found.count < 3 {
+            if let row = rows.first(where: { $0.repository == name }) { found.append(row) }
+        }
+        return found
     }
 
     /// The repository's logo, its short name and its full name, as on the board.

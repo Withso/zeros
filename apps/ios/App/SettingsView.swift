@@ -88,7 +88,12 @@ private struct AccountHeader: View {
         .padding(.vertical, 4)
         // Leading words keep the row human-readable for VoiceOver: an email address alone fails the audit.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Account, \(user.displayName ?? user.email)") + Text(verbatim: user.displayName == nil ? "" : ", " + user.email))
+        .accessibilityLabel(Text("Account, \(spoken)"))
+    }
+
+    private var spoken: String {
+        guard let name = user.displayName else { return user.email }
+        return name + ", " + user.email
     }
 }
 
