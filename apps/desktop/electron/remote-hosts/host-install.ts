@@ -5,12 +5,13 @@ import { fork, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID, verify, type KeyObject } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync,
-  readFileSync, unlinkSync, writeFileSync,
+  readFileSync, renameSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import {
-  assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
+  assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout, within,
 } from "../../src/engine/host/profile";
 import { acquireHostProfileLock } from "../../src/engine/host/profile-lock";
 import { assertWindowsStorage, createPrivateWindowsProfile, publishWindowsLedger } from "../../src/engine/host/windows-profile";
@@ -142,7 +143,34 @@ function lockRuntime({ root, signal, current }: Ownership, create: boolean, expe
 
 const releaseName = (release: Release) => release.environment + "-" + release.version + "-" + release.sha256 + ".cjs";
 
+// Tools can create AppData and caches just by starting. Keep disposable
+// state outside the signed inventory and the separately owned host profile.
+function temporaryHome(root: string) {
+  const parent = canonicalHostPath(tmpdir());
+  const home = join(parent, "host-" + randomUUID());
+  if (within(home, root)) throw unavailable();
+  if (windows) createPrivateWindowsProfile(home);
+  else mkdirSync(home, { mode: 0o700 });
+  const made = lstatSync(home, { bigint: true });
+  const check = (path: string) => {
+    const stat = lstatSync(path, { bigint: true });
+    if (!stat.isDirectory() || stat.dev !== made.dev || stat.ino !== made.ino || canonicalHostPath(path) !== path) throw unavailable();
+  };
+  return {
+    home,
+    check: () => check(home),
+    remove() {
+      check(home);
+      const aside = join(parent, "removing-" + randomUUID());
+      renameSync(home, aside);
+      check(aside);
+      rmSync(aside, { recursive: true, maxRetries: 3 });
+    },
+  };
+}
+
 interface Prepared {
+  home?: string;
   identity: RuntimeIdentity;
   file: string;
   releaseLock(): void;
@@ -152,10 +180,14 @@ interface Prepared {
 }
 
 // Keep the final signature and ownership checks in the same turn as fork.
-async function prepareHost<T>(options: Options, consume: (ready: Prepared) => T, expected?: RuntimeIdentity) {
+async function prepareHost<T>(options: Options, consume: (ready: Prepared) => T, launch?: { identity?: RuntimeIdentity }) {
   const release = authenticate(options);
   const { root, download, signal } = options;
-  const { lock, owned, live, identity } = lockRuntime(options, !expected, expected);
+  const { lock, owned, live, identity } = lockRuntime(options, !launch?.identity, launch?.identity);
+  let scratch: ReturnType<typeof temporaryHome> | undefined;
+  const releaseLock = () => {
+    try { scratch?.remove(); } finally { lock.release(); }
+  };
   const name = releaseName(release);
   const file = join(root, name);
   try {
@@ -176,11 +208,13 @@ async function prepareHost<T>(options: Options, consume: (ready: Prepared) => T,
       owned();
       publish(root, file, bytes);
     }
+    if (launch) scratch = temporaryHome(root);
     verifyFile(root, file, release);
     owned();
-    return consume({ file, identity, releaseLock: lock.release, live, installed: !entries.includes(name), version: release.version });
+    scratch?.check();
+    return consume({ file, identity, releaseLock, ...(scratch && { home: scratch.home }), live, installed: !entries.includes(name), version: release.version });
   } catch (error) {
-    lock.release();
+    releaseLock();
     throw error;
   }
 }
@@ -228,15 +262,20 @@ export async function startInstalledHost(options: Options) {
 }
 
 function launchInstalledHost(options: Options, installation?: { identity?: RuntimeIdentity }) {
-  const { root, signal, initialize } = options;
-  return prepareHost(options, ({ file, live, releaseLock, identity }) => {
+  const { signal, initialize } = options;
+  return prepareHost(options, ({ file, home, live, releaseLock, identity }) => {
+    if (!home) throw unavailable();
     if (installation) installation.identity ??= identity;
     const child = fork(file, [], {
-      execArgv: [], cwd: root, serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"],
-      env: { HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
+      execArgv: [], cwd: home, serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"],
+      env: {
+        HOME: home, USERPROFILE: home, TEMP: home, TMP: home, TMPDIR: home,
+        ...(windows && { APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local") }),
+        SystemRoot: process.env.SystemRoot, PATH: process.env.PATH,
+      },
     });
     return supervise(child, signal, live, releaseLock, initialize);
-  }, installation?.identity);
+  }, installation ?? {});
 }
 
 async function supervise(child: ChildProcess, signal: AbortSignal, live: () => boolean,
