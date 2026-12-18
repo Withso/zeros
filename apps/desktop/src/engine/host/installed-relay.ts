@@ -13,6 +13,7 @@ import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-sh
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
 import { RealHostEnginePort } from "./engine-port";
+import { publishBinding } from "./publish-branch";
 import { protectedHostKeys } from "./protected-host";
 import {
   assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
@@ -26,7 +27,7 @@ const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !p
 const repo = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
 const start = request.extend({
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
-  terminal: z.boolean().default(false), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
+  terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
   environment: z.enum(["dev", "staging"]), roomId: encoded(16), roomKey: deviceKey,
 });
@@ -81,6 +82,7 @@ async function runChild() {
   const link = new RelayChildLink(process);
   try { return await serve(options, link); }
   finally {
+    if (options.publishing?.target.kind === "github") options.publishing.target.token.fill(0);
     unlock.fill(0);
     if (options.agent?.provider === "cursor") options.agent.credential.fill(0);
     link.close();
@@ -101,19 +103,19 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
         : agent && installedTurns(agent, emit);
       if (!options.terminal) {
         if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
-        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null);
+        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing);
       }
       if (process.platform === "win32") {
         if (options.agent?.commands) throw new Error("Agent commands unavailable");
         return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))));
+          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing);
       }
       if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand());
+        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing);
       const binary = options.bubblewrap ? verifiedExecutable(options.bubblewrap) : () => "/usr/bin/bwrap";
       return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
-        (...args) => linuxWorkspaceCommand(binary())(...args));
+        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing);
     },
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);

@@ -106,6 +106,12 @@ The SSH test requires Linux and loopback sshd. To exercise the terminal with Rel
 
 For an additional local model check set `ZEROS_TEST_OPENCODE` to a verified OpenCode 2.4.4 executable and `ZEROS_TEST_LOCAL_MODEL_PORT` to a private loopback inference server serving the qwenlocal alias. Verify the downloads independently first. The trusted parent pins both executables. It authorizes one controller, repository and grant epoch after pairing. The controller never supplies a binary, endpoint or credential. This check also requires the terminal option and an isolated Linux or macOS shell.
 
+### Remote Git checks
+
+The Linux installed Relay test uses a disposable smart HTTP server on loopback. The host stays offline for Git transfers unless its parent explicitly configures publication for the paired controller, profile, grant epoch, repository, workspace and binding generation. The parent selects the target, either that loopback fixture or an exact GitHub project with a host-held token. The controller cannot configure a remote, choose a branch or force a push.
+
+Both fetch and push require Read and Publish. Fetch tracks only `zeros/<workspace-id>`. Push compares the expected commit on each side and verifies ancestry before sending. Check the remote tip after an unknown result. Never automatically retry a push. Merge accepts only a clean fast-forward to the exact fetched commit and requires Read, Edit and Commit locally. Divergence needs manual reconciliation.
+
 ### One-turn Cursor Auto check
 
 Only the internal build with `ZEROS_INTERNAL_CURSOR=1` includes the separate signed Cursor SDK payload. The trusted host launcher must send the key as a buffer over its inherited startup channel. Never pass it in command arguments or give it to the controller. Use a disposable home, a private temporary directory and an empty environment except for required OS paths in the host child.

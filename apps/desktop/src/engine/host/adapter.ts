@@ -76,7 +76,9 @@ export interface HostEnginePort {
   terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
     { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
   readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
-  changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean): Promise<unknown>;
+  readonly publishingEnabled?: boolean;
+  changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number }): Promise<unknown>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
@@ -421,6 +423,9 @@ export class HostAdapter {
     const checked = HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {});
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+
+    if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
+        !this.deps.port.publishingEnabled) return refuse("not-available");
 
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
@@ -1242,13 +1247,15 @@ export class HostAdapter {
     if (Object.hasOwn(checkoutWrites, operation)) {
       const request = { operation, params } as CheckoutWrite;
       this.assertAccess(session, "read", target, workspaceId);
-      const switching = operation === "git.checkoutBranch";
+      const switching = operation === "git.checkoutBranch" || operation === "git.merge";
       if (switching) this.assertAccess(session, "edit", target, workspaceId);
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
         (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&
         this.finalCheck(session, "read", target, workspaceId).ok;
       if (switching) this.membershipRevision++;
-      const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize).finally(() => {
+      const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize, {
+        ...session, workspaceId, bindingGeneration: target.bindingGeneration,
+      }).finally(() => {
         if (switching) this.membershipRevision++;
       });
       if (result == null) throw new HostFailure("host-operation-failed");

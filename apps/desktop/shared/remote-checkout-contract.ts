@@ -58,7 +58,14 @@ export const checkoutReads = {
   "git.tagList": empty,
 };
 
+const publishProject = z.string().max(140).regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/);
+const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
+const remoteBranch = { branch: publishedBranch, project: publishProject };
+
 export const checkoutWrites = {
+  "git.fetch": empty,
+  "git.merge": z.strictObject({ mode: z.literal("ff-only"), expectedHead: oid, expectedTarget: oid }),
+  "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject }),
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
   "git.tagCreate": createRef,
@@ -104,6 +111,16 @@ export const checkoutReadResults = {
 } satisfies Record<keyof typeof checkoutReads, z.ZodType>;
 
 export const checkoutWriteResults = {
+  "git.merge": z.strictObject({ state: z.enum(["merged", "dirty", "diverged"]), sha: oid }),
+  "git.fetch": z.union([
+    z.strictObject({ ...remoteBranch, state: z.literal("missing"), sha: z.null() }),
+    z.strictObject({ ...remoteBranch, state: z.literal("fetched"), sha: oid }),
+  ]),
+  "git.push": z.union([
+    z.strictObject({ ...remoteBranch, state: z.literal("conflict"), sha: oid.nullable() }),
+    z.strictObject({ ...remoteBranch, state: z.literal("published"), sha: oid }),
+    z.strictObject({ ...remoteBranch, state: z.literal("rejected") }),
+  ]),
   "git.checkoutBranch": createdRef,
   "git.createBranch": createdRef,
   "git.tagCreate": createdRef,
