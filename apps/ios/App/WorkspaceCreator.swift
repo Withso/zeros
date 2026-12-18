@@ -208,10 +208,15 @@ struct WorkspaceCreator: View {
     let scope: OrganizationStores
     /// A sheet over Home, as on the board; the system sheet is the glass, so the composer drops its own.
     var presentation: Presentation = .page
+    /// Opened from a composer's mic: the sheet starts listening instead of raising the keyboard.
+    var listening = false
     /// Opens the session in place of this screen. False when you are no longer on it.
     let opened: (ChatCacheKey) -> Bool
     @State private var sheet: Sheet?
     @State private var screen = UUID()
+    @State private var voice = VoiceInput()
+    /// The sheet's height, fitted to the composer as on the board rather than a fixed detent.
+    @State private var fitted: CGFloat?
     @FocusState private var focused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -246,49 +251,34 @@ struct WorkspaceCreator: View {
                 .buttonStyle(.glass).frame(minHeight: 44)
                 .accessibilityIdentifier("open-unsent")
             }
-            VStack(alignment: .leading, spacing: 0) {
-                chips.disabled(draft.creating).padding(.horizontal, 8).padding(.top, 4)
-                if !draft.attachments.isEmpty { AttachmentStrip(store: draft).disabled(draft.creating) }
-                TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
-                    .lineLimit(1...8)
-                    .focused($focused)
-                    .disabled(draft.creating)
-                    .padding(.horizontal, 14).padding(.vertical, 6)
-                    .accessibilityIdentifier("workspace-draft")
-                HStack(alignment: .center, spacing: 0) {
-                    AttachmentAddMenu(composer: draft).disabled(draft.creating).padding(.leading, 4)
-                    agentChip.disabled(draft.creating)
-                    Spacer(minLength: 0)
-                    Group {
-                        if draft.creating {
-                            ProgressView().frame(width: 44, height: 44).accessibilityLabel("Creating workspace")
-                        } else {
-                            Button(action: create) {
-                                Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
-                            }
-                            .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .disabled(!draft.canCreate)
-                            .accessibilityLabel("Send")
-                            .accessibilityIdentifier("create-workspace")
-                        }
-                    }
-                    .padding(6)
-                }
+            if let problem = voice.problem {
+                VoiceProblemNotice(problem: problem) { voice.dismissProblem() }
             }
-            .glassEffect(presentation == .page ? .regular : .identity, in: .rect(cornerRadius: 26))
-            .onChange(of: draft.text) { if !draft.attachments.isEmpty { draft.refit() } }
-            if presentation == .sheet { Spacer(minLength: 0) }
+            if voice.active {
+                VoiceBar(voice: voice, send: sendSpoken).transition(.opacity)
+            } else {
+                card
+            }
         }
+        .animation(.snappy(duration: 0.2), value: voice.active)
         .padding(.horizontal, 12).padding(.bottom, 8)
         .padding(.top, presentation == .sheet ? 20 : 0)
+        .fixedSize(horizontal: false, vertical: presentation == .sheet)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if presentation == .sheet { fitted = height }
+        }
+        .frame(maxHeight: .infinity, alignment: presentation == .sheet ? .top : .bottom)
+        .presentationDetents(fitted.map { Set([PresentationDetent.height($0)]) } ?? [.medium])
         .navigationTitle("New Workspace")
         .onAppear {
             draft.presenting = screen
-            // The board opens the sheet with the keyboard up.
-            if presentation == .sheet { focused = true }
+            // The board opens the sheet with the keyboard up, or listening when it came from a mic.
+            if listening { Task { await voice.start() } } else if presentation == .sheet { focused = true }
         }
-        .onDisappear { if draft.presenting == screen { draft.presenting = nil } }
+        .onDisappear {
+            if draft.presenting == screen { draft.presenting = nil }
+            keepSpoken()
+        }
         .task {
             async let repositories: Void = store.loadRepositories()
             if let source = store.agentSource { await store.loadAgentOptions(source) }
@@ -308,6 +298,70 @@ struct WorkspaceCreator: View {
                 }
             }
         }
+    }
+
+    private var card: some View {
+        @Bindable var draft = draft
+        return VStack(alignment: .leading, spacing: 0) {
+            chips.disabled(draft.creating).padding(.horizontal, 8).padding(.top, 4)
+            if !draft.attachments.isEmpty { AttachmentStrip(store: draft).disabled(draft.creating) }
+            TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
+                .lineLimit(1...8)
+                .focused($focused)
+                .disabled(draft.creating)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .accessibilityIdentifier("workspace-draft")
+            HStack(alignment: .center, spacing: 0) {
+                AttachmentAddMenu(composer: draft).disabled(draft.creating).padding(.leading, 4)
+                agentChip.disabled(draft.creating)
+                Spacer(minLength: 0)
+                if !draft.creating { mic }
+                Group {
+                    if draft.creating {
+                        ProgressView().frame(width: 44, height: 44).accessibilityLabel("Creating workspace")
+                    } else {
+                        Button(action: create) {
+                            Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .disabled(!draft.canCreate)
+                        .accessibilityLabel("Send")
+                        .accessibilityIdentifier("create-workspace")
+                    }
+                }
+                .padding(6)
+            }
+        }
+        .glassEffect(presentation == .page ? .regular : .identity, in: .rect(cornerRadius: 26))
+        .onChange(of: draft.text) { if !draft.attachments.isEmpty { draft.refit() } }
+    }
+
+    /// The tick: the words join anything already typed, and the workspace starts once it can.
+    private func sendSpoken(_ words: String) {
+        guard !words.isEmpty else { return }
+        draft.text = VoiceText.join(draft.text, words)
+        if draft.canCreate { create() }
+    }
+
+    /// Words spoken before leaving the sheet are kept in the draft, never sent.
+    private func keepSpoken() {
+        guard voice.active else { return }
+        Task {
+            let words = await voice.finish()
+            if !words.isEmpty { draft.text = VoiceText.join(draft.text, words) }
+        }
+    }
+
+    private var mic: some View {
+        Button { focused = false; Task { await voice.start() } } label: {
+            Image("lucide-mic").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                .accessibilityHidden(true)
+                .frame(width: 32, height: 32)
+        }
+        .buttonStyle(.glass).buttonBorderShape(.circle)
+        .disabled(draft.creating)
+        .accessibilityLabel("Dictate").accessibilityIdentifier("voice")
     }
 
     private var chips: some View {
@@ -359,6 +413,14 @@ struct WorkspaceCreator: View {
             .accessibilityLabel(Text("Base branch, \(branch)"))
             .accessibilityIdentifier("branch-chip")
         }
+        // Where it runs: iOS starts cloud workspaces only, so the board's third chip only says so.
+        HStack(spacing: 5) {
+            Image("lucide-cloud").font(.footnote).foregroundStyle(ZerosColor.secondary)
+            Text("Cloud").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+        }
+        .padding(.horizontal, 6).frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Runs in the cloud")
     }
 
     private func create() {

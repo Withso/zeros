@@ -315,7 +315,8 @@ final class ScreenTourTests: XCTestCase {
         let search = app.searchFields.firstMatch
         if !search.exists, app.buttons["Search"].exists { app.buttons["Search"].tap() }
         if search.waitForExistence(timeout: 3) {
-            type("parity", into: search)
+            // A word the fixture's workspaces match, so the shot shows results as the board does.
+            type("notes", into: search)
             shoot(app, "home-07-search")
             search.typeText("zzzz")
             shoot(app, "home-08-search-nothing-found")

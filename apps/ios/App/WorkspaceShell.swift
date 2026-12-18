@@ -13,23 +13,29 @@ struct WorkspaceShell: View {
     @State private var path: [Route] = []
     @State private var sheet: Sheet?
     @State private var creating = false
+    /// The sheet opens listening, from a composer's mic.
+    @State private var dictating = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var reads = WorkspaceReads()
 
+    private var cloud: Bool {
+        session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
+    }
+
+    private func newWorkspace() {
+        dictating = false
+        creating = true
+    }
+
+    private func dictateWorkspace() {
+        dictating = true
+        creating = true
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
-            WorkspaceHome(session: session, scope: scope, open: { path.append($0) }, newWorkspace: { creating = true })
-            .sheet(isPresented: $creating) {
-                // As on the board: the composer rises over Home, and sending opens the new session underneath.
-                WorkspaceCreator(scope: scope, presentation: .sheet) { chat in
-                    guard creating, scope.authorizes(.chat(chat)) else { return false }
-                    creating = false
-                    path.append(.chat(chat))
-                    return true
-                }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
+            WorkspaceHome(session: session, scope: scope, open: { path.append($0) }, newWorkspace: newWorkspace,
+                          dictate: dictateWorkspace)
             .navigationDestination(for: Route.self) { route in
                 if scope.authorizes(route) {
                     switch route {
@@ -41,7 +47,9 @@ struct WorkspaceShell: View {
                             return true
                         }
                     case .list(_, let list):
-                        WorkspaceList(scope: scope, list: list)
+                        // Every list keeps Home's composer, as on the board, where a cloud workspace can start.
+                        WorkspaceList(scope: scope, list: list, newWorkspace: cloud ? newWorkspace : nil,
+                                      dictate: cloud ? dictateWorkspace : nil)
                     case .workspace(let key):
                         WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
                                           open: { path.append($0) })
@@ -87,6 +95,16 @@ struct WorkspaceShell: View {
                         }
                     }
                 }
+            }
+            // As on the board: the composer rises over Home or a list, and sending opens the new session underneath.
+            .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
+                WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { chat in
+                    guard creating, scope.authorizes(.chat(chat)) else { return false }
+                    creating = false
+                    path.append(.chat(chat))
+                    return true
+                }
+                .presentationDragIndicator(.visible)
             }
         }
         .onChange(of: link, initial: true) { _, destination in

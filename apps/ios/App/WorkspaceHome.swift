@@ -9,6 +9,8 @@ struct WorkspaceHome: View {
     let open: (Route) -> Void
     /// Opens the new workspace composer, a sheet over Home as on the board.
     var newWorkspace: () -> Void = {}
+    /// Opens the same sheet listening, from the composer's mic.
+    var dictate: () -> Void = {}
     @ScaledMetric(relativeTo: .subheadline) private var avatarSide = 32.0
     @State private var settingsSheet = false
     @State private var searching = false
@@ -86,22 +88,7 @@ struct WorkspaceHome: View {
         }
         .safeAreaInset(edge: .bottom) {
             // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
-            if cloud {
-                // Home's composer, as on the board: a glass bar that opens the new workspace sheet.
-                Button(action: newWorkspace) {
-                    HStack(spacing: 10) {
-                        Image("lucide-plus").font(.body).foregroundStyle(ZerosColor.secondary)
-                            .frame(width: 32, height: 32)
-                        Text("Plan, ask, build…").foregroundStyle(ZerosColor.secondary)
-                        Spacer(minLength: 0)
-                    }
-                    .frame(minHeight: 40)
-                    .contentShape(.capsule)
-                }
-                .buttonStyle(.glass).buttonBorderShape(.capsule)
-                .accessibilityLabel("New Workspace")
-                .padding(.horizontal, 16).padding(.bottom, 8)
-            }
+            if cloud { HomeComposer(action: newWorkspace, dictate: dictate) }
         }
         .sheet(isPresented: $settingsSheet) { SettingsView(session: session) }
         .sheet(isPresented: $searching) {
@@ -154,14 +141,17 @@ struct WorkspaceHome: View {
     private var organizationMenu: some View {
         let current = session.organizations.first(where: { $0.id == scope.key.organizationID })?.name ?? ""
         return Menu {
-            Section("Organization") {
+            // As on the board: each organization with its letter tile, and a tick on the current one.
+            Picker("Organization", selection: Binding(get: { scope.key.organizationID }, set: { session.select($0) })) {
                 ForEach(session.organizations, id: \.id) { org in
-                    Button { session.select(org.id) } label: {
-                        if org.id == scope.key.organizationID { Label(org.name, systemImage: "checkmark") }
-                        else { Text(org.name) }
+                    Label { Text(verbatim: org.name) } icon: {
+                        Image(systemName: Self.avatarSymbol(org.name)).symbolRenderingMode(.palette)
+                            .foregroundStyle(Color("violet-text"), Color("violet-bg"))
                     }
+                    .tag(org.id)
                 }
             }
+            .pickerStyle(.inline)
             Button("Settings", systemImage: "gearshape") { settingsSheet = true }
             #if DEBUG
             if session.native != nil { Button("Request counts") { diagnosticsSheet = true } }
@@ -188,6 +178,45 @@ extension WorkspaceHome {
             return "person.crop.circle.fill"
         }
         return first + ".circle.fill"
+    }
+}
+
+/// Home's composer, as on the board: a glass bar with +, "Plan, ask, build…" and the mic. The bar opens the new
+/// workspace sheet; the mic opens it listening.
+struct HomeComposer: View {
+    let action: () -> Void
+    var dictate: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 10) {
+                    Image("lucide-plus").font(.body).foregroundStyle(ZerosColor.secondary)
+                        .frame(width: 32, height: 32)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                    Text("Plan, ask, build…").foregroundStyle(ZerosColor.secondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 6)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New Workspace")
+            if let dictate {
+                Button(action: dictate) {
+                    Image("lucide-mic").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                        .accessibilityHidden(true)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.glass).buttonBorderShape(.circle)
+                .padding(.trailing, 6)
+                .accessibilityLabel("Dictate a new workspace").accessibilityIdentifier("home-voice")
+            }
+        }
+        .padding(.vertical, 2)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 16).padding(.bottom, 8)
     }
 }
 
@@ -219,15 +248,19 @@ private struct WorkspaceSearch: View {
             }
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces")
-            .searchFocused($focused)
-            .searchScopes($repository) {
-                Text("All").tag(String?.none)
-                ForEach(repositories, id: \.self) { name in Text(verbatim: name.repositoryName).tag(Optional(name)) }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !repositories.isEmpty {
+                    RepositoryChips(repositories: repositories, chosen: repository) { repository = $0 }
+                        .padding(.horizontal, 12)
+                }
             }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces")
+            // The board keeps "Search" and its close button above the field while you type.
+            .searchPresentationToolbarBehavior(.avoidHidingContent)
+            .searchFocused($focused)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
+                    Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
                 }
             }
             .onAppear { focused = true }

@@ -5,6 +5,9 @@ import ZerosCore
 struct WorkspaceList: View {
     let scope: OrganizationStores
     let list: HomeList
+    /// Opens the new workspace sheet from the list's composer, as from Home's.
+    var newWorkspace: (() -> Void)? = nil
+    var dictate: (() -> Void)? = nil
 
     /// The repository chip picked, if any; "All" is nil.
     @State private var chosen: String?
@@ -35,6 +38,11 @@ struct WorkspaceList: View {
         return ListExtras.repositories(rows.map(\.repository))
     }
 
+    private var isRepository: Bool {
+        if case .repository = list { return true }
+        return false
+    }
+
     private var grouping: WorkspaceGrouping {
         if case .repository = list, store.grouping == .repository { return .none }
         return store.grouping
@@ -63,7 +71,7 @@ struct WorkspaceList: View {
             }
             ForEach(sections(rows), id: \.title) { section in
                 Section {
-                    ForEach(section.rows, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
+                    ForEach(section.rows, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row, leadsWithStatus: isRepository) }
                 } header: {
                     if let title = section.title {
                         Text(title).font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
@@ -110,7 +118,11 @@ struct WorkspaceList: View {
                 if page?.value?.nextCursor != nil && page?.failed != true {
                     LoadMoreButton { await store.load(next: true, filter: filter) }.padding(.horizontal)
                 }
-                if list == .archived { QuietBar(text: "Archived", systemImage: "archivebox") }
+                if list == .archived {
+                    QuietBar(text: "Archived", systemImage: "archivebox")
+                } else if let newWorkspace {
+                    HomeComposer(action: newWorkspace, dictate: dictate)
+                }
             }
         }
     }
@@ -206,6 +218,8 @@ struct WorkspaceRowLink: View {
     let row: CloudWorkspaceDocument
     /// Set where the row can't push, as in the search sheet: the row becomes a button that does this instead.
     var action: (() -> Void)? = nil
+    /// In a repository's own list every row shares the logo, so the row leads with its status instead.
+    var leadsWithStatus = false
 
     var body: some View {
         Group {
@@ -241,6 +255,9 @@ struct WorkspaceRowLink: View {
     @ViewBuilder private func lead(_ status: WorkspaceAgentStatus) -> some View {
         if status == .working {
             RunStream(seed: row.id)
+        } else if leadsWithStatus {
+            StatusDot(color: row.machineFailed || row.setupFailed ? Color("red-text")
+                      : status == .needsYou ? Color("orange-text") : ZerosColor.quiet)
         } else {
             RepositoryLogo(repository: row.repository)
                 .overlay(alignment: .topTrailing) {
@@ -348,6 +365,7 @@ struct StaleBanner: View {
                 } icon: {
                     Image(systemName: "wifi.slash")
                 }
+                .foregroundStyle(ZerosColor.secondary)
             case .refreshFailed(let saved):
                 Label {
                     Text("Couldn’t refresh · saved \(saved, format: .dateTime.hour().minute())")
@@ -361,7 +379,7 @@ struct StaleBanner: View {
         }
         .font(.subheadline)
         .padding(.horizontal, 16)
-        .frame(minHeight: 44)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 14)
         .padding(.bottom, 4)
