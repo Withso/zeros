@@ -23,7 +23,7 @@ if (process.platform === "win32") {
   try {
     const helper = join(dir, "terminal.exe");
     execFileSync(join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), [
-      "/nologo", "/platform:x64", "/target:exe", "/out:" + helper, "apps/desktop/src/engine/host/windows-terminal.cs",
+      "/nologo", "/platform:x64", "/target:exe", "/out:" + helper, resolve("apps", "desktop", "src", "engine", "host", "windows-terminal.cs"),
     ], { timeout: 30000 });
     assets["terminal.exe"] = readFileSync(helper);
   } finally { rmSync(dir, { recursive: true, force: true }); }
