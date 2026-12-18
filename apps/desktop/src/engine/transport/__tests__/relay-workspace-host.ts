@@ -4,6 +4,7 @@ import { devAgentLogin } from "../../host/dev-agent-login";
 // control channel can approve a comparison code. No provider login is used.
 import { RealHostEnginePort } from "../../host/engine-port";
 import { HostTerminals } from "../../host/terminals";
+import { macWorkspaceShell, macWorkspaceCommand } from "../../host/mac-workspace-shell";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "../../host/linux-workspace-shell";
 import { protectedHostKeys } from "../../host/protected-host";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -15,8 +16,8 @@ import { createPrivateWindowsProfile } from "../../host/windows-profile";
 import { RelayChildLink } from "../relay-child";
 import { RelayIngress } from "../relay-ingress";
 
-type Setup = { agentOwner?: RemotePrincipal; bwrap?: string; mode: "provision" | "resume"; unlock: Buffer; folder: string; token: string; roomId: string; roomKey: string };
-async function start({ agentOwner, bwrap, mode, unlock, folder, token, roomId, roomKey }: Setup) {
+type Setup = { modelPort?: number; macShell?: boolean; agentOwner?: RemotePrincipal; bwrap?: string; mode: "provision" | "resume"; unlock: Buffer; folder: string; token: string; roomId: string; roomKey: string };
+async function start({ modelPort, macShell, agentOwner, bwrap, mode, unlock, folder, token, roomId, roomKey }: Setup) {
   const root = join(folder, "host");
   const repo = join(folder, "web");
   if (mode === "provision") {
@@ -36,20 +37,37 @@ async function start({ agentOwner, bwrap, mode, unlock, folder, token, roomId, r
   }
   const link = new RelayChildLink(process);
   let ingress!: RelayIngress;
+  const backend = macShell ? { shell: macWorkspaceShell(), command: macWorkspaceCommand() }
+    : bwrap ? { shell: linuxWorkspaceShell(bwrap), command: linuxWorkspaceCommand(bwrap) } : undefined;
+  const generate = modelPort && agentOwner
+    ? (await import("../../host/dev-claude")).devClaudeText({ loopbackPort: modelPort })
+    : undefined;
   const service = await serveHost(hostServeSteps({
-    createPort: bwrap ? (repos, emit) => {
-      // A deterministic tool call, not a live provider login. Only the host
-      // test harness can supply this approval at launch.
+    createPort: backend ? (repos, emit) => {
+      // Only the harness can supply this approval and select a local model.
+      // The inference proof allows a single read of its synthetic file.
       const agent = agentOwner && devAgentLogin({
-        provider: "opencode", source: "host", scope: { ...agentOwner, repositoryId: "web" }, agentCommands: true,
-        generate: async function* ({ runCommand }) {
+        provider: generate ? "claude" : "opencode", source: "host", scope: { ...agentOwner, repositoryId: "web" }, agentCommands: true,
+        generate: async function* ({ runCommand, prompt, signal }) {
           if (!runCommand) throw new Error("tool unavailable");
+          if (generate) {
+            let attempted = false;
+            yield* generate({ prompt, signal, runCommand: async script => {
+              if (attempted || script.trim() !== "cat README.md") throw new Error("Unexpected command");
+              attempted = true;
+              const result = await runCommand("cat README.md");
+              if (result.exitCode !== 0) throw new Error("Read failed");
+              process.send!({ toolCalls: 1 });
+              return result;
+            } });
+            return;
+          }
           const result = await runCommand("echo tool-check >> README.md && tail -1 README.md");
           yield result.output;
         },
       }, emit);
-      return new RealHostEnginePort(repos, emit, Date.now, agent, new HostTerminals(linuxWorkspaceShell(bwrap)),
-        agent && linuxWorkspaceCommand(bwrap));
+      return new RealHostEnginePort(repos, emit, Date.now, agent, new HostTerminals(backend.shell),
+        agent && backend.command);
     } : undefined,
     root, diagnostic: diagnostic => process.send!({ diagnostic }),
     deviceAdmission: (_, db) => {
@@ -78,7 +96,7 @@ async function start({ agentOwner, bwrap, mode, unlock, folder, token, roomId, r
         const offer = ingress.authority.review();
         if (offer?.state === "connected" && offer.confirmed && offer.controllerKey === msg.controllerKey && msg.code) {
           ingress.authority.approve(offer.pairingId, msg.code, {
-            repositories: { web: ["read", "run-agent", "edit", "commit-local", "create-workspace", ...(bwrap ? ["terminal" as const] : [])] },
+            repositories: { web: ["read", "run-agent", "edit", "commit-local", "create-workspace", ...(backend ? ["terminal" as const] : [])] },
           });
           return;
         }

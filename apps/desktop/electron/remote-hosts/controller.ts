@@ -1489,6 +1489,20 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const id = (params as { terminalId?: string } | undefined)?.terminalId;
       return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
     }
+    case "git.createBranch":
+    case "git.tagCreate": {
+      const ref = result as { name: string; sha: string };
+      const input = params as { name: string; expectedHead: string };
+      return ref.name === input.name && ref.sha === input.expectedHead;
+    }
+    case "git.show":
+    case "git.blame": {
+      const input = params as { sha: string; path: string; start?: number; limit?: number };
+      const file = result as { sha: string; path: string; text: string; digest: string; lines: { line: number }[] };
+      if (file.path !== input.path || file.sha !== input.sha) return false;
+      if (operation === "git.show") return sha256(file.text) === file.digest;
+      return file.lines.length <= (input.limit ?? 200) && file.lines.every((item, i) => item.line === i + (input.start ?? 1));
+    }
     case "checkout.read":
     case "checkout.write": {
       const file = result as { path: string; digest: string; text?: string };

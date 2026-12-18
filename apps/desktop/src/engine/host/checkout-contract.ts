@@ -23,7 +23,22 @@ const ref = z.string().min(1).max(2048);
 const names = z.strictObject({ names: z.array(ref).max(MAX_ENTRIES), truncated: z.boolean() });
 const file = z.strictObject({ path: checkoutPath, digest });
 
+const revisionFile = z.strictObject({ sha: oid, path: checkoutPath });
+const newRef = z.string().min(1).max(160).regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/).refine(value =>
+  value !== "HEAD" && !value.includes("..") && value.split("/").every(part =>
+    part && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock")));
+const createRef = z.strictObject({ name: newRef, expectedHead: oid });
+const createdRef = z.strictObject({ name: newRef, sha: oid });
+const count = z.int().nonnegative();
+const positive = z.int().min(1).max(1000000);
+
 export const checkoutReads = {
+  "git.changeCounts": empty,
+  "git.changeLineCounts": empty,
+  "git.show": revisionFile,
+  "git.blame": revisionFile.extend({ start: positive.optional(), limit: z.int().min(1).max(MAX_ENTRIES).optional() }),
+  "git.remoteBranches": empty,
+  "git.listAllBranches": empty,
   "checkout.list": page,
   "checkout.read": z.strictObject({ path: checkoutPath }),
   "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional() }),
@@ -34,6 +49,8 @@ export const checkoutReads = {
 };
 
 export const checkoutWrites = {
+  "git.createBranch": createRef,
+  "git.tagCreate": createRef,
   "checkout.write": z.strictObject({ path: checkoutPath, text: utf8, expectedDigest: digest }),
   "git.stage": indexPaths,
   "git.unstage": indexPaths,
@@ -44,6 +61,14 @@ export const checkoutWrites = {
 };
 
 export const checkoutReadResults = {
+  "git.changeCounts": z.strictObject({ all: count, uncommitted: count, staged: count, unstaged: count }),
+  "git.changeLineCounts": z.strictObject({ additions: count, deletions: count }),
+  "git.show": revisionFile.extend({ text: utf8, digest }),
+  "git.blame": revisionFile.extend({
+    lines: z.array(z.strictObject({ sha: oid, line: positive })).max(MAX_ENTRIES), truncated: z.boolean(),
+  }),
+  "git.remoteBranches": names,
+  "git.listAllBranches": z.strictObject({ local: names, remote: names }),
   "checkout.list": z.strictObject({ paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
   "checkout.read": file.extend({ text: utf8 }),
   "git.status": z.strictObject({
@@ -60,6 +85,8 @@ export const checkoutReadResults = {
 } satisfies Record<keyof typeof checkoutReads, z.ZodType>;
 
 export const checkoutWriteResults = {
+  "git.createBranch": createdRef,
+  "git.tagCreate": createdRef,
   "checkout.write": file,
   "git.stage": indexPaths,
   "git.unstage": indexPaths,

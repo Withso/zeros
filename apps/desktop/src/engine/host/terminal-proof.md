@@ -1,8 +1,12 @@
-# Remote terminal proof on Linux
+# Remote terminal checks on disposable hosts
 
 This is an opt-in development test. The shipped app and the two-Mac SSH fixture do not start a shell backend.
 
-Use a disposable, non-root Linux environment with unprivileged user namespaces, a trusted Bubblewrap executable (tested with 0.12), Bash, Python 3 and util-linux `script`. Use a synthetic checkout without secrets. The test makes its own private worktree. Run from the repository root.
+Use synthetic checkouts without secrets. Run from the repository root. The tests create their own private worktrees. Each platform section requires its own native run.
+
+## Linux
+
+Use an unprivileged account with user namespaces, a trusted Bubblewrap executable (tested with 0.8 and 0.12), Bash, Python 3 and util-linux `script`.
 
 ```sh
 ZEROS_TEST_BWRAP=/usr/bin/bwrap ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git \
@@ -13,13 +17,50 @@ ZEROS_TEST_BWRAP=/usr/bin/bwrap ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git \
 
 Check for zero skips. Only the test harness reads these switches. With the executable unset, the controller exercises the denied path instead. The SDK test uses a synthetic loopback API, no login and no external model request.
 
+## macOS
+
+Use a non-root guest with the system `sandbox-exec` utility and a working native node-pty build.
+
+```sh
+ZEROS_TEST_MAC_SHELL=1 pnpm test:git \
+  apps/desktop/src/engine/host/__tests__/mac-terminal.test.ts \
+  apps/desktop/electron/remote-hosts/__tests__/child-workspace.test.ts
+```
+
+Expect four passes and one non-Mac case skipped. The checks cover the controlling terminal, foreground interruption, a command stopped by lost authority, blocked access outside the checkout and a reachable loopback listener that the sandbox cannot reach. Apple has deprecated sandbox-exec. Keep this backend confined to disposable tests.
+
+## Windows
+
+Use a disposable x64 guest with ConPTY, .NET Framework 4.8 and a private temporary folder on NTFS. Compile the reviewed helper in this checkout. Never substitute a downloaded executable. Run in PowerShell.
+
+```powershell
+$temp = New-Item -Type Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+try {
+  $helper = Join-Path $temp.FullName "terminal.exe"
+  & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe "/out:$helper" apps/desktop/src/engine/host/windows-terminal.cs
+  if ($LASTEXITCODE) { throw "Build failed" }
+  $env:ZEROS_TEST_WINDOWS_PTY = $helper
+  pnpm test:git windows-terminal.test.ts native-worktree.test.ts --maxWorkers=1
+  if ($LASTEXITCODE) { throw "Tests failed" }
+} finally {
+  Remove-Item Env:ZEROS_TEST_WINDOWS_PTY -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $temp.FullName -Recurse
+}
+```
+
+Expect two passes and one non-Windows case skipped. The helper creates a temporary AppContainer, grants access to the disposable checkout, protects the Git link and uses a job object for shutdown. Check that no helper, test worktree or temporary container remains. This covers the terminal and engine port. Windows agent tools and a cross-machine terminal are separate checks.
+
+## Optional local model on Linux or macOS
+
+For a real inference check, start a trusted local llama.cpp server on loopback with an Anthropic-compatible Messages endpoint and tool calling enabled. Use Qwen3-4B with its chat template and thinking disabled. Set `ZEROS_TEST_LOCAL_MODEL_PORT` to the numeric port on the child-workspace test alongside the platform switch. The host starts the Claude Agent SDK with a disposable home and a placeholder credential. The model must call the approved workspace tool once and return the random text from README.md after a restart. Without the port the child uses a deterministic tool exercise.
+
 ## Access
 
 - The device needs Read, Edit and Terminal on the repository. Terminal access allows changing or deleting workspace files. Each shell belongs to a controller, grant epoch, workspace and binding generation.
 - Commands from an agent also require Run Agent and a separate opt-in at the host for that device and grant. The provider receives a bounded command tool. It cannot type into the user's interactive shell. The Cloud login path remains text-only.
 - Terminal output is available only to the owning controller. The host retains a bounded window in memory. A reconnect can read that window while the process is alive. Shutdown, revocation or the session deadline ends access. Host restarts restore the workspace and pairing. They never replay commands or resurrect a shell.
-- The sandbox exposes the writable checkout, hides its Git link, and uses a private network namespace, temporary home and read-only system binaries and libraries. Git mutations go through the checked workspace operations. No host shell fallback exists.
+- The Linux sandbox exposes the writable checkout, hides its Git link, and uses a private network namespace, temporary home and read-only system binaries and libraries. Git mutations go through the checked workspace operations. No host shell fallback exists.
 
 ## Limits of this test
 
-The host must control its private checkout and the sandbox executable. The proof does not establish protection against a hostile local account modifying mounts during startup, or resource isolation suitable for shared production machines. It does not provide package downloads, a container daemon, GPU access, host credentials or a macOS or Windows backend. A separate review is needed before enabling any of those capabilities.
+The host must control its private checkout and the sandbox executable. The proof does not establish protection against a hostile local account modifying mounts during startup, containment of arbitrary detached jobs or resource isolation suitable for shared production machines. Package downloads, container daemons, GPU use and access to host credentials remain outside this test.
