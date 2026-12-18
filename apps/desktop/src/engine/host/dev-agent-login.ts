@@ -10,7 +10,7 @@ type Scope = z.infer<typeof scopeSchema>;
 const hostProvider = z.enum(HOST_TEXT_PROVIDERS);
 const cloudProvider = hostProvider.extract(["claude", "codex", "cursor"]);
 type Login =
-  | { source: "host"; scope: Scope; provider: HostTextProvider; generate: GenerateText }
+  | { source: "host"; scope: Scope; provider: HostTextProvider; generate: GenerateText; agentCommands?: boolean }
   | {
       source: "cloud"; scope: Scope; provider: z.infer<typeof cloudProvider>; model: string; signer: RemoteDeviceSigner;
       grantId: string; expiresAt: number;
@@ -23,8 +23,9 @@ export function devAgentLogin(login: Login, emit: (event: HostAgentEvent) => voi
   const scope = scopeSchema.parse(login.scope);
   const matches = (actual?: Scope) => !!actual && scopeSchema.keyof().options.every(k => scope[k] === actual[k]);
   if (login.source === "host") {
-    const { generate } = login;
-    return new HostTextTurns(hostProvider.parse(login.provider), ({ prompt, signal }) => generate({ prompt, signal }), emit, matches);
+    const { generate, agentCommands } = login;
+    return new HostTextTurns(hostProvider.parse(login.provider), ({ prompt, signal, runCommand }) =>
+      generate({ prompt, signal, ...(agentCommands === true && runCommand ? { runCommand } : {}) }), emit, matches);
   }
   if (login.source !== "cloud") throw new Error("Unknown remote login source");
   const { grantId, expiresAt, model, signer, execute } = login;

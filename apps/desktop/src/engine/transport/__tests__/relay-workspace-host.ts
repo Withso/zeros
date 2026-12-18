@@ -1,8 +1,10 @@
+import type { RemotePrincipal } from "@zeros/protocol/remote-host";
+import { devAgentLogin } from "../../host/dev-agent-login";
 // Disposable offline engine for the native host journey. Only the inherited
 // control channel can approve a comparison code. No provider login is used.
 import { RealHostEnginePort } from "../../host/engine-port";
 import { HostTerminals } from "../../host/terminals";
-import { linuxWorkspaceShell } from "../../host/linux-workspace-shell";
+import { linuxWorkspaceCommand, linuxWorkspaceShell } from "../../host/linux-workspace-shell";
 import { protectedHostKeys } from "../../host/protected-host";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,8 +15,8 @@ import { createPrivateWindowsProfile } from "../../host/windows-profile";
 import { RelayChildLink } from "../relay-child";
 import { RelayIngress } from "../relay-ingress";
 
-type Setup = { bwrap?: string; mode: "provision" | "resume"; unlock: Buffer; folder: string; token: string; roomId: string; roomKey: string };
-async function start({ bwrap, mode, unlock, folder, token, roomId, roomKey }: Setup) {
+type Setup = { agentOwner?: RemotePrincipal; bwrap?: string; mode: "provision" | "resume"; unlock: Buffer; folder: string; token: string; roomId: string; roomKey: string };
+async function start({ agentOwner, bwrap, mode, unlock, folder, token, roomId, roomKey }: Setup) {
   const root = join(folder, "host");
   const repo = join(folder, "web");
   if (mode === "provision") {
@@ -35,8 +37,20 @@ async function start({ bwrap, mode, unlock, folder, token, roomId, roomKey }: Se
   const link = new RelayChildLink(process);
   let ingress!: RelayIngress;
   const service = await serveHost(hostServeSteps({
-    createPort: bwrap ? (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, undefined,
-      new HostTerminals(linuxWorkspaceShell(bwrap))) : undefined,
+    createPort: bwrap ? (repos, emit) => {
+      // A deterministic tool call, not a live provider login. Only the host
+      // test harness can supply this approval at launch.
+      const agent = agentOwner && devAgentLogin({
+        provider: "opencode", source: "host", scope: { ...agentOwner, repositoryId: "web" }, agentCommands: true,
+        generate: async function* ({ runCommand }) {
+          if (!runCommand) throw new Error("tool unavailable");
+          const result = await runCommand("echo tool-check >> README.md && tail -1 README.md");
+          yield result.output;
+        },
+      }, emit);
+      return new RealHostEnginePort(repos, emit, Date.now, agent, new HostTerminals(linuxWorkspaceShell(bwrap)),
+        agent && linuxWorkspaceCommand(bwrap));
+    } : undefined,
     root, diagnostic: diagnostic => process.send!({ diagnostic }),
     deviceAdmission: (_, db) => {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);

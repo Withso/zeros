@@ -107,7 +107,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean }): Promise<boolean>;
+  startTurn(input: { scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
@@ -1290,6 +1290,7 @@ export class HostAdapter {
         }
         throw new AccessChanged(reading.reason);
       }
+      const terminalAtStart = this.terminalAllowed(session, target, workspaceId);
       const editAtStart = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, "edit", this.now()).ok;
       // Recorded before the provider starts: a provider may raise its first
       // prompt synchronously, and that prompt belongs to this turn's owner.
@@ -1310,6 +1311,7 @@ export class HostAdapter {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt,
+          mayRunCommand: () => terminalAtStart && this.terminalAllowed(session, target, workspaceId),
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);
             last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;

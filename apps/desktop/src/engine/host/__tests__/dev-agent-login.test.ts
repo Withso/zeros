@@ -119,3 +119,36 @@ it("never guesses a login source or an unknown host provider", () => {
   expect(generate).not.toHaveBeenCalled();
   expect(execute).not.toHaveBeenCalled();
 });
+
+it("only an explicitly allowed agent can run commands, and only while its turn and grant are current", async () => {
+  const owner = scope();
+  const emit = vi.fn();
+  let allowed = true;
+  let again: ((command: string) => Promise<unknown>) | undefined;
+  const command = vi.fn(async () => ({ output: "verified", exitCode: 0 }));
+  const turn = { ...request(), scope: owner, command, mayRunCommand: () => allowed };
+  const attempt = async (agentCommands: boolean) => {
+    const agent = devAgentLogin({ source: "host", provider: "opencode", scope: owner, agentCommands,
+      generate: async function* ({ runCommand }) {
+        if (!runCommand) { yield "no command"; return; }
+        again = runCommand;
+        const first = await runCommand("pwd");
+        allowed = false;
+        await expect(runCommand("pwd")).rejects.toThrow();
+        yield first.output;
+      } }, emit);
+    expect(agent.start({ ...turn, turnId: randomUUID() })).toBe(true);
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "done" })));
+    await agent.stop();
+  };
+  await attempt(false);
+  expect(command).not.toHaveBeenCalled();
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ text: "no command" }));
+  emit.mockClear();
+  await attempt(true);
+  expect(command).toHaveBeenCalledTimes(1);
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ text: "verified" }));
+  allowed = true;
+  await expect(again!("pwd")).rejects.toThrow();
+  expect(command).toHaveBeenCalledTimes(1);
+});

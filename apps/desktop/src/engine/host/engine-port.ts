@@ -18,7 +18,7 @@ import type {
   HostDiffView, HostEnginePort, HostWorkspaceView,
 } from "./adapter";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
-import type { HostTextTurns } from "./text-turns";
+import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostRepositories } from "./repositories";
 
 export class HostEnginePortError extends Error {
@@ -53,6 +53,7 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly now: () => number = Date.now,
     private readonly textTurns?: HostTextTurns,
     private readonly terminals?: HostTerminals,
+    private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
   ) {
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
@@ -270,7 +271,19 @@ export class RealHostEnginePort implements HostEnginePort {
       throw new HostEnginePortError("That chat belongs to another workspace.");
     if (getChat(input.chatId)?.agentId !== (this.textTurns?.agentId ?? FIXTURE_AGENT))
       throw new HostEnginePortError("The chat belongs to another agent.");
-    if (this.textTurns) return this.textTurns.start(input);
+    if (this.textTurns) {
+      const execute = this.isolatedCommand;
+      const repo = input.scope?.repositoryId;
+      if (!execute || !repo) return this.textTurns.start(input);
+      return this.textTurns.start({
+        ...input,
+        command: async (script, signal, current) => {
+          const proof = await this.ownedCheckout(input.nativeWorkspaceId, repo);
+          if (!proof || !current()) throw new HostEnginePortError("Command unavailable.");
+          return execute(proof.path, script, signal, () => this.stillInPlace(proof) && current());
+        },
+      });
+    }
     // Nothing is awaited between this check and the start.
     if (!input.authorize()) return false;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });

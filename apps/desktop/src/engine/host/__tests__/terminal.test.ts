@@ -73,3 +73,25 @@ it.skipIf(!binary || process.platform !== "linux")("runs a real interactive Linu
   expect(readFileSync(join(folder, "outside"), "utf8")).toBe("sentinel");
   expect(readFileSync(join(root, ".git"), "utf8")).toBe("gitdir: private");
 }, 15_000);
+
+it.skipIf(!binary || process.platform !== "linux")("runs agent commands without a human PTY, host credentials or fallback and cancels on revoked access", async () => {
+  const { linuxWorkspaceCommand } = await import("../linux-workspace-shell");
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "agent-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, ".git"), "gitdir: private");
+  const run = linuxWorkspaceCommand(binary!);
+  const stop = new AbortController();
+  const ok = () => true;
+  expect(await run(root, 'test -c .git && test ! -s .git && test -z "$SSH_AUTH_SOCK" && echo $((3+4)) > result && cat result', stop.signal, ok))
+    .toEqual({ exitCode: 0, output: "7\n" });
+  await expect(run(root, "echo forbidden > result", stop.signal, () => false)).rejects.toThrow();
+  expect(readFileSync(join(root, "result"), "utf8")).toBe("7\n");
+  let allowed = true;
+  const pending = run(root, "echo started > result; sleep 30; echo late > result", stop.signal, () => allowed);
+  await expect.poll(() => readFileSync(join(root, "result"), "utf8")).toBe("started\n");
+  allowed = false;
+  await expect(pending).rejects.toThrow();
+  expect(readFileSync(join(root, "result"), "utf8")).toBe("started\n");
+  stop.abort();
+  await expect(run(root, "exit 0", stop.signal, ok)).rejects.toThrow();
+}, 15_000);
