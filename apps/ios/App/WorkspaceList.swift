@@ -119,7 +119,7 @@ struct WorkspaceList: View {
                     LoadMoreButton { await store.load(next: true, filter: filter) }.padding(.horizontal)
                 }
                 if list == .archived {
-                    QuietBar(text: "Archived", systemImage: "archivebox")
+                    QuietBar(text: "Archived", image: "lucide-archive")
                 } else if let newWorkspace {
                     HomeComposer(action: newWorkspace, dictate: dictate)
                 }
@@ -326,11 +326,13 @@ struct RunStream: View {
 /// One quiet line where the composer sits when this place can't be written to.
 struct QuietBar: View {
     let text: LocalizedStringKey
-    let systemImage: String
+    /// A Lucide icon, small and quiet like the words, as on the Send board.
+    let image: String
 
     var body: some View {
-        Label(text, systemImage: systemImage)
+        Label { Text(text) } icon: { Image(image) }
             .font(.subheadline)
+            .foregroundStyle(ZerosColor.secondary)
             .frame(maxWidth: .infinity, minHeight: 52)
             .glassEffect(.regular, in: .capsule)
             .padding(.horizontal, 14)

@@ -43,9 +43,9 @@ struct ChatComposerArea: View {
             EmptyView()
         } else if let row = workspaces.document(key) {
             if row.archivedAt != nil {
-                QuietBar(text: "Archived", systemImage: "archivebox")
+                QuietBar(text: "Archived", image: "lucide-archive")
             } else if !row.access(for: key.account.accountID).allowsExecution {
-                QuietBar(text: "View only", systemImage: "eye")
+                QuietBar(text: "View only", image: "lucide-eye")
             } else {
                 VStack(spacing: 8) {
                     if let status = sender.card(inChat: inChat) {
@@ -204,7 +204,8 @@ private struct ChatComposer: View {
         case nil: break
         }
         if sender.busy { return "Queue a message…" }
-        if !sender.queue.entries.isEmpty { return "Add to queue…" }
+        // Paused after Stop, what you write goes on its own; Resume sends the queue.
+        if !sender.queue.entries.isEmpty, !sender.queue.pausedAfterStop { return "Add to queue…" }
         return "Follow up…"
     }
 
@@ -331,12 +332,19 @@ private struct QueueCard: View {
         .accessibilityLabel("Queued messages")
     }
 
+    /// One line, as on the Send board, so the chat keeps its room; it wraps onto two only when it doesn't fit.
     private var header: some View {
         HStack(spacing: 8) {
-            lead
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                subtitle.font(.footnote).fixedSize(horizontal: false, vertical: true)
+            lead.foregroundStyle(ZerosColor.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+                    subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).lineLimit(1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             Image(systemName: expanded ? "chevron.down" : "chevron.up").imageScale(.small).accessibilityHidden(true)
@@ -347,9 +355,9 @@ private struct QueueCard: View {
     @ViewBuilder private var lead: some View {
         switch status {
         case .starting: ProgressView().controlSize(.small)
-        case .queued: Image(systemName: "clock")
+        case .queued: Image("lucide-clock-4")
         case .offline: Image(systemName: "wifi.slash")
-        case .pausedAfterStop: Image(systemName: "pause.circle")
+        case .pausedAfterStop: Image("lucide-circle-pause")
         case .notSent: Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
         case .unconfirmed: Image(systemName: "exclamationmark.circle").foregroundStyle(.yellow)
         }
@@ -411,20 +419,20 @@ private struct QueueCard: View {
             .accessibilityElement(children: .combine)
             if entry.state == .waiting && !entry.steer {
                 Button { Task { await sender.sendNow(entry.id) } } label: {
-                    Image(systemName: "arrow.up.circle").frame(minWidth: 44, minHeight: 44)
+                    Image("lucide-circle-arrow-up").frame(minWidth: 44, minHeight: 44)
                 }
-                .buttonStyle(.borderless).accessibilityLabel("Send now")
+                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Send now")
                 .accessibilityIdentifier("send-now-" + entry.id)
             }
             if entry.editable {
                 Button { Task { await editEntry(entry.id) } } label: {
-                    Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
+                    Image("lucide-pencil").frame(minWidth: 44, minHeight: 44)
                 }
-                .buttonStyle(.borderless).accessibilityLabel("Edit")
+                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Edit")
                 Button { Task { _ = await sender.remove(entry.id) } } label: {
-                    Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+                    Image("lucide-trash-2").frame(minWidth: 44, minHeight: 44)
                 }
-                .buttonStyle(.borderless).accessibilityLabel("Delete")
+                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Delete")
             }
         }
         .listRowBackground(Color.clear)
