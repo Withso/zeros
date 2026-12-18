@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { cursorAutoTurn } from "../installed-cursor";
+vi.mock("node:fs", async load => ({ ...await load<typeof import("node:fs")>() }));
 
 it("uses one Auto send, exposes only the granted tool and refuses a repeated send or tool", async () => {
   const signal = new AbortController().signal;
@@ -42,4 +43,22 @@ it("does not start an agent if the workspace command grant is absent", async () 
   const turn = cursorAutoTurn(Buffer.from("synthetic"), create);
   await expect(turn({ signal: new AbortController().signal, prompt: "test" })[Symbol.asyncIterator]().next()).rejects.toThrow();
   expect(create).not.toHaveBeenCalled();
+});
+
+it("keeps an unconfirmed shutdown fatal even if directory removal fails", async () => {
+  const { ProviderShutdownError } = await import("../text-turns");
+  const io = await import("node:fs");
+  const original = io.rmSync;
+  const remove = vi.spyOn(io, "rmSync").mockImplementationOnce((...args) => {
+    original(...args);
+    throw new Error("cleanup");
+  });
+  const turn = cursorAutoTurn(Buffer.from("synthetic"), async () => ({
+    send: async () => { throw new Error("interrupted"); },
+    close() { throw new Error("shutdown"); },
+  }));
+  try {
+    await expect(turn({ signal: new AbortController().signal, prompt: "test", runCommand: vi.fn() })[Symbol.asyncIterator]().next())
+      .rejects.toBeInstanceOf(ProviderShutdownError);
+  } finally { remove.mockRestore(); }
 });

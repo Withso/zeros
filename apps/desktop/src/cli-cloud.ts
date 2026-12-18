@@ -48,14 +48,18 @@ function requireNewFolder(folder: string) {
 const checkpoint = z.strictObject({
   dev: z.string(), ino: z.string(), birth: z.string(),
   persistent: z.strictObject({ volumeUuid: z.string(), birthtimeNs: z.string() }).nullable(),
-  metadata: z.string().length(64),
+  metadata: z.string().length(64), previous: z.string().length(64).optional(),
 });
 
-function metadataDigest(folder: string) {
+function metadataDigest(folder: string, incoming?: string) {
   const meta = join(folder, ".zeros-sync");
   if (realpathSync(meta) !== meta || !lstatSync(meta).isDirectory()) throw new MirrorError("Unsafe mirror metadata.");
   const hash = createHash("sha256");
   for (const name of ["root.json", "state.json"]) {
+    if (name === "state.json" && incoming !== undefined) {
+      hash.update(String(Buffer.byteLength(incoming)) + "/").update(incoming);
+      continue;
+    }
     const fd = openSync(join(meta, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = fstatSync(fd);
@@ -75,7 +79,8 @@ function resumeFolder(folder: string, saved: unknown) {
   if (process.platform === "win32") assertWindowsStorage(folder, []);
   else if (stat.uid !== BigInt(process.getuid!()) || stat.mode & 0o077n) throw new MirrorError("Mirror folder must be private.");
   if (!stat.isDirectory() || realpathSync(folder) !== folder || record.birth !== stat.birthtimeNs.toString() ||
-      matchRecordedFolder(record, folder, stat, systemIdentityPlatform) !== "same" || metadataDigest(folder) !== record.metadata)
+      matchRecordedFolder(record, folder, stat, systemIdentityPlatform) !== "same" ||
+      ![record.metadata, record.previous].includes(metadataDigest(folder)))
     throw new MirrorError("Cloud mirror folder or metadata changed. Choose a new folder.");
   return stat;
 }
@@ -153,7 +158,22 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       return value;
     };
     let engine: SyncEngine | undefined;
-    let lastDigest: string | undefined;
+    let lastDigest = root && storage ? metadataDigest(folder) : undefined;
+    let pending = false;
+    const seal = (metadata: string, previous?: string) => {
+      if (!storage || !root || !current()) throw new MirrorError("Cloud mirror folder changed.");
+      const persistent = persistentIdentityOf(folder, root, systemIdentityPlatform);
+      if (!current()) throw new MirrorError("Cloud mirror folder changed.");
+      storage.write({ dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs), persistent, metadata, previous });
+    };
+    const beforeStatePublish = (text: string) => {
+      if (lastDigest && metadataDigest(folder) !== lastDigest) throw new MirrorError("Cloud mirror metadata changed.");
+      const next = metadataDigest(folder, text);
+      if (next === lastDigest) return;
+      seal(next, lastDigest);
+      pending = true;
+      lastDigest = next;
+    };
     const wait = (ms: number) => deps.wait ? deps.wait(ms) : sleep(ms, undefined, { signal });
     const pull = async () => {
       // One engine across pulls. A late renewal belongs only to the socket
@@ -190,19 +210,17 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
           if (verified.dev !== root.dev || verified.ino !== root.ino || !current()) throw new MirrorError("Cloud mirror folder changed.");
         }
         engine ??= await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device.deviceId },
-          { signal, isCurrent: () => !!active && current(), retryGitFailure: interrupted });
+          { signal, isCurrent: () => !!active && current(), retryGitFailure: interrupted, beforeStatePublish: storage ? beforeStatePublish : undefined });
         const result = await engine.pull(connection);
         if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.");
         if (result.state === "retry") throw new RetryablePull();
         if (result.state !== "in_sync" || result.problems.length || result.skipped.length || (result.git && result.git !== "ok"))
           throw new MirrorError("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
         if (storage) {
-          const metadata = metadataDigest(folder);
-          if (metadata !== lastDigest) {
-            const persistent = persistentIdentityOf(folder, root, systemIdentityPlatform);
-            if (!current()) throw new MirrorError("Cloud mirror folder changed.");
-            storage.write({ dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs), persistent, metadata });
-            lastDigest = metadata;
+          if (!lastDigest || metadataDigest(folder) !== lastDigest) throw new MirrorError("Cloud mirror metadata changed.");
+          if (pending) {
+            seal(lastDigest);
+            pending = false;
           }
         }
       } catch (error) {

@@ -29,15 +29,16 @@ const ticket = z.object({
 });
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const baseline = z.strictObject({ confirmed: digest, sending: digest.optional() });
-const read = z.object({ kind: z.literal("text"), path: z.string(), content: z.string().max(96 * 1024), bytes: z.int().max(96 * 1024) });
+const read = z.object({ kind: z.literal("text"), exactUtf8: z.literal(true), path: z.string(), content: z.string().max(96 * 1024), bytes: z.int().max(96 * 1024) });
 const saved = z.object({ kind: z.literal("success"), path: z.string(), bytes: z.int() });
 const disconnected = () => new Error("Cloud file unavailable");
 const open: NonNullable<CopyOptions["openEditor"]> = (url, protocols) => new WebSocket(url, protocols, {
   perMessageDeflate: false, followRedirects: false, handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
 });
 
-async function editor(account: VerifiedCliAccount, workspace: string, deps: CopyOptions, signal: AbortSignal) {
-  const target = ticket.parse(await account.editor(workspace, true));
+async function editor(account: VerifiedCliAccount, workspace: string, deps: CopyOptions, cycle: AbortSignal, signal: AbortSignal) {
+  const target = ticket.parse(await account.editor(workspace, true, cycle));
+  cycle.throwIfAborted();
   const now = deps.now ?? Date.now;
   const active = () => !signal.aborted && now() < account.expiresAt - 10_000;
   if (!active() || target.url !== account.base.replace(/^https:/, "wss:") + "/v2/cloud/workspaces/" + workspace + "/bridge" ||
@@ -80,25 +81,26 @@ async function editor(account: VerifiedCliAccount, workspace: string, deps: Copy
       pending = undefined;
     } catch { close(); }
   });
-  const request = async (op: "file.read" | "file.write", params: Record<string, string>) => {
+  const request = async (op: "file.read" | "file.write", params: Record<string, string | boolean>) => {
     const id = randomUUID();
     const response = wait(id);
     try { send(id, { type: "WORKSPACE_REQUEST", op, params }); } catch { close(); }
     return response;
   };
   try {
-    await wait();
+    cycle.addEventListener("abort", close, { once: true });
+    try { await wait(); } finally { cycle.removeEventListener("abort", close); }
     return {
       close,
       live: () => !closed && active(),
       async read(path: string) {
-        const result = read.parse(await request("file.read", { path }));
+        const result = read.parse(await request("file.read", { path, exactUtf8: true }));
         if (result.path !== path || result.bytes !== Buffer.byteLength(result.content) ||
-            /[\0\uFFFD]/u.test(result.content)) throw disconnected();
+            /\0/u.test(result.content)) throw disconnected();
         return result.content;
       },
       async write(path: string, content: string, expectedContent: string) {
-        const result = saved.parse(await request("file.write", { path, content, expectedContent }));
+        const result = saved.parse(await request("file.write", { path, mirrorText: content, expectedContent }));
         if (result.path !== path || result.bytes !== Buffer.byteLength(content)) throw disconnected();
       },
     };
@@ -129,6 +131,9 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
     return await runCliAccount(["whoami", preview, lease], deps, async account => {
       const key = hash(JSON.stringify(["file", account.accountId, from, destination, path]));
       const binding = account.mirrorRecord(key);
+      let source: Awaited<ReturnType<typeof editor>> | undefined;
+      let target: typeof source;
+      const terminate = () => { source?.close(); target?.close(); };
       try {
         let announced = false;
         let prior = binding.exists() ? baseline.parse(binding.read()) : undefined;
@@ -136,36 +141,35 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
           signal.throwIfAborted();
           const cycle = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
           const owner = async (id: string) => {
-            const { workspace } = document.parse(await account.editor(id, false));
+            const { workspace } = document.parse(await account.editor(id, false, cycle));
             if (workspace.id !== id || workspace.creatorUserId !== account.accountId) throw disconnected();
             return workspace.organizationId;
           };
           const organization = await owner(from);
           if (organization !== await owner(destination)) throw disconnected();
-          const source = await editor(account, from, deps, cycle);
+          cycle.addEventListener("abort", terminate, { once: true });
           try {
-            const target = await editor(account, destination, deps, cycle);
-            try {
-              const current = await target.read(path);
-              const text = await source.read(path);
-              const actual = hash(current);
-              const latest = hash(text);
-              // Equal files also cover a manual resolution to a new third version.
-              if (actual !== latest) {
-                if (!prior || (actual !== prior.confirmed && actual !== prior.sending)) throw new Conflict();
-                // Record intent first. After a lost reply, compare both versions on
-                // the destination before allowing another guarded write.
-                binding.write({ confirmed: actual, sending: latest });
-                if (await owner(from) !== organization || await owner(destination) !== organization || !source.live())
-                  throw disconnected();
-                await target.write(path, text, current);
-                if (await target.read(path) !== text) throw new Conflict();
-              }
-              if (!source.live() || !target.live()) throw disconnected();
-              if (prior?.confirmed !== latest || prior.sending) binding.write({ confirmed: latest });
-              prior = { confirmed: latest };
-            } finally { target.close(); }
-          } finally { source.close(); }
+            source ??= await editor(account, from, deps, cycle, signal);
+            target ??= await editor(account, destination, deps, cycle, signal);
+            const current = await target.read(path);
+            const text = await source.read(path);
+            const actual = hash(current);
+            const latest = hash(text);
+            // Equal files also cover a manual resolution to a new third version.
+            if (actual !== latest) {
+              // Equality resolves a lost reply. If the source moved again
+              // before reconciliation, never infer which writer produced
+              // the pending digest. Require an explicit manual resolution.
+              if (!prior || actual !== prior.confirmed) throw new Conflict();
+              if (await owner(from) !== organization || await owner(destination) !== organization ||
+                  !target.live() || !source.live()) throw disconnected();
+              await target.write(path, text, current);
+            }
+            if (await target.read(path) !== text) throw new Conflict();
+            if (!source.live() || !target.live()) throw disconnected();
+            if (prior?.confirmed !== latest || prior.sending) binding.write({ confirmed: latest });
+            prior = { confirmed: latest };
+          } finally { cycle.removeEventListener("abort", terminate); }
           if (option === "--once") { out("Cloud file synchronized."); return 0; }
           if (!announced) {
             out("Cloud file synchronized. Watching for changes until login expiry or Ctrl+C.");
@@ -174,7 +178,7 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
           if (deps.wait) await deps.wait(30_000);
           else await sleep(30_000, undefined, { signal });
         }
-      } finally { binding.release(); }
+      } finally { terminate(); binding.release(); }
     });
   } catch (error) {
     if (signal.aborted) { out("Cloud file sync stopped."); return 0; }

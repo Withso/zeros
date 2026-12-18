@@ -336,6 +336,7 @@ it("mirrors only matching Cloud text files and stops on another writer or change
       protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(60000).toISOString(),
     });
   });
+  let concurrent = false;
   const openEditor = vi.fn((url: string) => {
     const events = new EventEmitter();
     const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
@@ -350,16 +351,17 @@ it("mirrors only matching Cloud text files and stops on another writer or change
         if (frame.op === "file.write") {
           expect(url).toContain(b);
           expect(frame.params.expectedContent).toBe(destination);
-          destination = frame.params.content;
+          destination = frame.params.mirrorText;
           writes++;
           if (loseReply) return queueMicrotask(() => events.emit("close"));
           result = { kind: "success", path: frame.params.path, bytes: destination.length };
         } else {
           expect(frame.op).toBe("file.read");
+          if (url.includes(a) && concurrent) destination = "new edit";
           if (url.includes(a) && changedOwner) foreign = true;
           if (url.includes(a) && dropSource) queueMicrotask(() => queueMicrotask(() => events.emit("close")));
           const content = url.includes(a) ? source : destination;
-          result = { kind: "text", path: frame.params.path, content, bytes: content.length };
+          result = { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) };
         }
         reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result });
       },
@@ -369,12 +371,24 @@ it("mirrors only matching Cloud text files and stops on another writer or change
   expect(await sync(clone.map(word => word === b ? a : word))).toBe(2);
   expect(await sync(clone.map(word => word === "src/test.txt" ? ".env" : word))).toBe(2);
   expect(await sync()).toBe(0);
+  concurrent = true;
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  concurrent = false;
+  destination = source;
   source = "private file content";
   changedOwner = true;
   expect(await sync()).toBe(1);
   expect(writes).toBe(0);
   changedOwner = false;
   foreign = false;
+  const original = destination;
+  destination = source;
+  source = "someone changed this";
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  destination = original;
+  source = "private file content";
   dropSource = true;
   expect(await sync()).toBe(1);
   expect(writes).toBe(0);
@@ -416,3 +430,19 @@ it.each(["resume", "copied", "metadata", "unregistered"])("validates a saved mir
   expect(dial).toHaveBeenCalledTimes(ok ? 2 : 1);
   expect(readFileSync(file, "utf8")).toBe(text + (ok ? 2 : 1));
 });
+
+it("resumes only engine-authored metadata if the last pull stops before vault confirmation", async () => {
+  const { SyncEngine } = await import("../../../../electron/workspace-sync/engine");
+  const { args, deps, folder, runCloudCli, dial, text } = await mirrorFixture();
+  const pull = SyncEngine.prototype.pull;
+  const interrupted = vi.spyOn(SyncEngine.prototype, "pull").mockImplementationOnce(async function(this: typeof SyncEngine.prototype, ...input) {
+    await pull.apply(this, input);
+    throw new Error("interrupted after state publication");
+  });
+  try {
+    expect(await runCloudCli([...args, "--remember"], { ...deps, dial })).toBe(1);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + 1);
+    expect(await runCloudCli([...args, "--resume"], { ...deps, dial })).toBe(0);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + 2);
+  } finally { interrupted.mockRestore(); }
+}, 60_000);

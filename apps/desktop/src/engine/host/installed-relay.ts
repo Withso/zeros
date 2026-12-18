@@ -63,13 +63,30 @@ function checkRoot({ root, mode }: z.infer<typeof start>) {
 /** Only the parent process has this inherited channel. Socket traffic cannot submit admin commands. */
 export async function runInstalledRelay() {
   if (!process.send || !process.connected) return 2;
+  try { return await runChild(); }
+  finally { if (process.connected) process.disconnect(); }
+}
+
+async function runChild() {
   const input = await new Promise<unknown>(resolve => {
-    process.once("disconnect", () => resolve(null));
-    process.once("message", resolve);
+    const disconnect = () => { process.off("message", received); resolve(null); };
+    const received = (value: unknown) => { process.off("disconnect", disconnect); resolve(value); };
+    process.once("disconnect", disconnect);
+    process.once("message", received);
   });
   const options = start.parse(input);
-  const { id, root, mode, unlock, environment, token, roomId, roomKey } = options;
+  const { unlock } = options;
   const link = new RelayChildLink(process);
+  try { return await serve(options, link); }
+  finally {
+    unlock.fill(0);
+    if (options.agent?.provider === "cursor") options.agent.credential.fill(0);
+    link.close();
+  }
+}
+
+async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
+  const { id, root, mode, unlock, environment, token, roomId, roomKey } = options;
   let ingress!: RelayIngress;
   const service = await serveHost(hostServeSteps({
     root, expectRoot: checkRoot(options),
@@ -145,7 +162,6 @@ export async function runInstalledRelay() {
     process.off("message", receive);
     link.close();
     await active;
-    if (options.agent?.provider === "cursor") options.agent.credential.fill(0);
     await service.stop();
   }
 }

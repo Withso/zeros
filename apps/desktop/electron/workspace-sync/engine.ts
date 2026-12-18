@@ -528,7 +528,12 @@ export class SyncEngine {
     const next = this.committing.catch(() => {}).then(async () => {
       this.requireCurrent();
       const state = cursor ? { ...this.state, ...cursor } : this.state;
-      await writeAtomic(join(this.root, META), "state.json", JSON.stringify(state), () => this.requireCurrent());
+      const text = JSON.stringify(state);
+      await writeAtomic(join(this.root, META), "state.json", text, () => {
+        this.requireCurrent();
+        this.deps.beforeStatePublish?.(text);
+        this.requireCurrent();
+      });
       if (cursor) Object.assign(this.state, cursor);
     });
     this.committing = next;
@@ -552,6 +557,8 @@ export interface SyncEngineDeps {
   git: Pick<GitMirror, "available" | "apply"> & Partial<Pick<GitMirror, "current" | "storage">>;
   gitFactory?(root: string, meta: string): GitMirror;
   retryGitFailure?(error: unknown): boolean;
+  /** Seal the exact bytes about to replace the old cursor, before rename. */
+  beforeStatePublish?(text: string): void;
   archivedCleanup?: boolean;
   signal?: AbortSignal;
   isCurrent?(): boolean;

@@ -53,6 +53,16 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     const slot = await rehearsal(origin, run).reserveFor(0, provisioned.roomKey.publicKey);
     remove = slot.remove;
     const { roomId } = slot;
+    const refused = fork(join(pkg, "zeros.cjs"), ["host", "relay"], {
+      cwd: dir, serialization: "advanced", execArgv: ["--no-global-search-paths"], env,
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    try {
+      refused.send({ channel: "host-admin", id: randomUUID(), action: "start", mode: "provision",
+        root: repo, token: randomToken(32), unlock: Buffer.alloc(32), environment: "staging",
+        roomId, roomKey: provisioned.roomKey.publicKey });
+      await expect.poll(() => refused.exitCode, { timeout: 5000 }).toBe(1);
+    } finally { if (refused.exitCode === null) refused.kill(); }
     async function start(mode: "provision" | "resume") {
       const { roomKey, unlock } = mode === "provision" ? provisioned : await hostLaunchKeys(profile, mode);
       const token = randomToken(32);

@@ -91,7 +91,7 @@ This Dev command runs under the signed-in creator's two editor connections. It r
 zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file src/example.ts
 ```
 
-The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores encrypted content digests to recognize the last confirmed version or recover a write whose reply was lost. It will stop on divergence, a missing file, access loss, sleep or disconnection. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access. Only use this for an explicitly selected, non-sensitive file.
+The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. It will stop on divergence, a missing file, access loss, sleep or disconnection. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access. Only use this for an explicitly selected, non-sensitive file.
 
 ## Installed-host integration checks
 

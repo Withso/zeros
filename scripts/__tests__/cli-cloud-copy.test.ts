@@ -9,6 +9,7 @@ import { repositoryFixture } from "../../apps/cloud-worker/src/workspace/__tests
 import { runCliAccount, type VerifiedCliAccount } from "../../apps/desktop/src/cli-account";
 import { runCloudCopy } from "../../apps/desktop/src/cli-cloud-copy";
 
+vi.mock("node:fs/promises", async load => ({ ...await load<typeof import("node:fs/promises")>() }));
 vi.mock("../../apps/desktop/src/cli-account", () => ({ runCliAccount: vi.fn() }));
 
 it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in sync and stops at a conflicting edit", async () => {
@@ -21,6 +22,7 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
   const issued = new Map<string, FileService>();
   const base = "https://dev-api.zeros.build/p/zd-1234abcd/12345678abcd";
   let checkpoint: unknown;
+  let tickets = 0;
   let destinationWrites = 0;
   let loseReply = false;
   let revoked = false;
@@ -51,6 +53,7 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
       if (!connect) return { workspace: {
         id, creatorUserId: accountId, organizationId: org, repository: "test/test", state: "running", archivedAt: null,
       } };
+      tickets++;
       const token = "ticket." + randomUUID();
       issued.set(token, new FileService((id === a ? source : target).scope));
       return {
@@ -79,6 +82,7 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
     });
     expect(code).toBe(1);
     expect(cycles).toBe(2);
+    expect(tickets).toBe(2);
     expect(lines.at(-1)).toMatch(/differs/);
     expect(await readFile(file, "utf8")).toBe("independent edit");
     expect(destinationWrites).toBe(1);
@@ -111,4 +115,38 @@ it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in
     server.close();
     await once(server, "close");
   }
+});
+
+it.skipIf(process.platform !== "linux")("preserves a destination edit even at the final publication boundary", async () => {
+  const { scope, root } = await repositoryFixture();
+  const file = join(root, "readme.txt");
+  const fs = await import("node:fs/promises");
+  const rename = fs.rename;
+  const service = new FileService(scope);
+  const hook = vi.spyOn(fs, "rename").mockImplementationOnce(async (a, b) => {
+    await writeFile(file, "late editor");
+    return rename(a, b);
+  });
+  try {
+    const result = await service.handle("file.write", {
+      path: "readme.txt", mirrorText: "incoming", expectedContent: "initial\n",
+    });
+    expect(hook).toHaveBeenCalled();
+    expect(await readFile(file, "utf8")).toBe("late editor");
+    expect(result).toMatchObject({ kind: "error" });
+  } finally { hook.mockRestore(); }
+});
+
+it.skipIf(process.platform !== "linux")("distinguishes literal replacement characters from invalid bytes during publication", async () => {
+  const { scope, root } = await repositoryFixture();
+  const file = join(root, "readme.txt");
+  const service = new FileService(scope);
+  await writeFile(file, "\uFFFD");
+  const params = { path: "readme.txt", exactUtf8: true };
+  expect(await service.handle("file.read", params)).toMatchObject({ content: "\uFFFD", bytes: 3 });
+  await writeFile(file, Buffer.of(0xff));
+  expect(await service.handle("file.read", params)).not.toMatchObject({ kind: "text" });
+  expect(await service.handle("file.write", { path: "readme.txt", mirrorText: "changed", expectedContent: "\uFFFD" }))
+    .toMatchObject({ kind: "error" });
+  expect(await readFile(file)).toEqual(Buffer.of(0xff));
 });

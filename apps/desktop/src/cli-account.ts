@@ -47,7 +47,7 @@ async function json(response: Response): Promise<unknown> {
 export type VerifiedCliAccount = {
   accountId: string;
   base: string;
-  editor(workspaceId: string, connect: boolean): Promise<unknown>;
+  editor(workspaceId: string, connect: boolean, signal?: AbortSignal): Promise<unknown>;
   mirrorRecord(key: string): { exists(): boolean; read(): unknown; write(record: unknown): void; release(): void };
   expiresAt: number;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown }>;
@@ -177,10 +177,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
           accountId: id,
           expiresAt,
           base,
-          async editor(workspaceId, connect) {
+          async editor(workspaceId, connect, signal) {
             if (!z.uuid().safeParse(workspaceId).success || now() >= expiresAt - 10_000) throw new Error("Unavailable");
             const path = "/v1/cloud-v2/workspaces/" + workspaceId;
             const reply = await request(base + path + (connect ? "/connect?wakePolicy=explicit" : ""), {
+              ...(signal && { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }),
               ...(connect ? { method: "POST", body: JSON.stringify({ wake: false }) } : { method: "GET" }),
               headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
             });

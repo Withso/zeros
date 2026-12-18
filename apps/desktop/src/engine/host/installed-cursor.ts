@@ -74,8 +74,15 @@ export function cursorAutoTurn(secret: Buffer, create: Create): GenerateText {
     } finally {
       active = false;
       signal.removeEventListener("abort", cancel);
-      try { closeAgent(agent); }
-      finally { rmSync(cwd, { recursive: true, force: true }); }
+      let closed = false;
+      try { closeAgent(agent); closed = true; }
+      finally {
+        if (closed) rmSync(cwd, { recursive: true, force: true });
+        else {
+          // Preserve the shutdown failure so the host retains its lock.
+          try { rmSync(cwd, { recursive: true, force: true }); } catch { /* secondary cleanup failure */ }
+        }
+      }
     }
   };
 }

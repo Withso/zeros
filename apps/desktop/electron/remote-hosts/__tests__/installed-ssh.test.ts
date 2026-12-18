@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node-pty";
 import { expect, it } from "vitest";
@@ -12,7 +11,9 @@ import { waitConfirmed } from "./journey";
 
 it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("uses the standalone protected host, restricted SSH attachment and native controller", async () => {
   const release = await holdLoopbackSshd();
-  const folder = mkdtempSync(join(realpathSync(tmpdir()), "zi-"));
+  const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));
+  const folder = join(staging, "it's a folder");
+  mkdirSync(folder);
   const profile = join(folder, "p");
   const pkg = join(folder, "pkg");
   const script = join(pkg, "zeros.cjs");
@@ -57,16 +58,18 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("uses the standalone prot
     };
     const host = await start();
     cli("host", "repositories", "approve", "web", repo);
-    const ssh = join(folder, "ssh");
+    const ssh = join(staging, "ssh");
     mkdirSync(ssh);
     const argv = [node, "--no-global-search-paths", script, "host", "attach", ...profileArgs];
-    if (argv.some(word => !/^[a-zA-Z0-9_./-]+$/.test(word))) throw new Error("Unexpected test path");
+    if (argv.some(word => [...word].some(c => c === '"' || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)))
+      throw new Error("Unexpected test path");
+    const forced = argv.map(word => "'" + word.replaceAll("'", "'\\''") + "'").join(" ");
     daemon = await startLoopbackSshd(ssh, profile, {
-      keyLine: ({ marker, publicKey }) => `restrict,command="env ${marker} ${argv.join(" ")}" ${publicKey.algorithm} ${publicKey.key}`,
+      keyLine: ({ marker, publicKey }) => `restrict,command="env ${marker} ${forced}" ${publicKey.algorithm} ${publicKey.key}`,
     });
     process.env.SSH_AUTH_SOCK = daemon.agentSocket;
     const sealing = fixtureSealing();
-    const open = () => internalController(folder, "test", sealing, { port: 8765 });
+    const open = () => internalController(join(staging, "controller home"), "test", sealing, { port: 8765 });
     controller = open();
     let code = "";
     const pairing = controller.pair({
@@ -109,7 +112,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("uses the standalone prot
     for (const child of procs) child.kill();
     try { await daemon?.stop(); } finally {
       release();
-      rmSync(folder, { recursive: true, force: true });
+      rmSync(staging, { recursive: true, force: true });
     }
   }
 }, 100000);
