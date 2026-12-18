@@ -514,6 +514,7 @@ private struct RepositoryPicker: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("repo-" + row.repository)
+        .listRowBackground(ZerosColor.canvas)
     }
 }
 
@@ -557,6 +558,7 @@ private struct BranchPicker: View {
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(chosen ? .isSelected : [])
                             .accessibilityIdentifier("branch-" + branch.name)
+                            .listRowBackground(ZerosColor.canvas)
                         }
                     } footer: {
                         if !matches.isEmpty {

@@ -488,8 +488,9 @@ struct AgentTile: View {
     @ScaledMetric(relativeTo: .body) private var side = 28.0
 
     var body: some View {
+        // At footnote size the glyph's thin strokes blur below the contrast audit's bar.
         Image("lucide-sparkle")
-            .font(.footnote)
+            .font(.callout)
             .foregroundStyle(tone)
             .frame(width: side, height: side)
             .background(ZerosColor.ink.opacity(0.06), in: .rect(cornerRadius: 7))
@@ -543,6 +544,7 @@ struct AgentSheet: View {
                                     Text("Not set up").font(.subheadline).foregroundStyle(ZerosColor.secondary)
                                 }
                             }
+                            .listRowBackground(ZerosColor.canvas)
                         }
                     }
                 } header: {
@@ -615,6 +617,7 @@ struct AgentSheet: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(id)
+        .listRowBackground(ZerosColor.canvas)
     }
 
     static func effortLabel(_ level: String) -> String {

@@ -151,7 +151,8 @@ struct AccessFooter: View {
     var body: some View {
         HStack(spacing: 0) {
             link("Terms", "https://zeros.build/terms")
-            Text(verbatim: "·").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+            // A drawn dot, not the "·" glyph: the glyph's few pixels fail the contrast audit at any colour.
+            Circle().fill(ZerosColor.secondary).frame(width: 3, height: 3).accessibilityHidden(true)
             link("Privacy", "https://zeros.build/privacy")
         }
         .font(.caption)
