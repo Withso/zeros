@@ -30,7 +30,7 @@ final class SignInTests: XCTestCase {
         XCTAssertTrue(signIn.exists)
         XCTAssertFalse(app.staticTexts["Couldn’t sign in. Try again."].exists)
         let unavailable = app.staticTexts["Sign-in isn't available yet"]
-        let denied = app.staticTexts["Sign-in was cancelled or refused"]
+        let denied = app.staticTexts["Sign-in didn’t finish. Try again."]
         XCTAssertFalse(unavailable.exists)
         XCTAssertFalse(denied.exists)
         signIn.tap()

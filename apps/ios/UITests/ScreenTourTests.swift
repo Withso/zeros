@@ -392,7 +392,7 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "access-02-welcome")
         signIn.tap()
         signIn.tap()
-        _ = app.staticTexts["Sign-in was cancelled or refused"].waitForExistence(timeout: 5)
+        _ = app.staticTexts["Sign-in didn’t finish. Try again."].waitForExistence(timeout: 5)
         shoot(app, "access-03-sign-in-refused")
         app.terminate()
 
