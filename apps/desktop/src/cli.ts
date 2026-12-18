@@ -165,6 +165,7 @@ function showHelp() {
     local         Coordinate agents in Zeros Local workspaces
     host          Manage the foreground host (start, stop, status, grants)
     login         Sign in to a Zeros Dev preview from a terminal
+    agents        List, inspect or sign in to a host provider CLI
     whoami        Check the signed-in CLI account
     logout        Revoke the current CLI session
     connect       Review a pending signed pairing on this host
@@ -227,6 +228,11 @@ if (command === "serve") {
     console.error("Local CLI could not start. Reopen this chat in the current Zeros app.");
     process.exitCode = 1;
   });
+} else if (command === "agents" || (command === "host" && args[1] === "doctor")) {
+  void import("./engine/host/agent-cli").then(({ agentCli, hostDoctor }) =>
+    command === "agents" ? agentCli(args.slice(1)) : hostDoctor(args.slice(2)))
+    .then(code => { process.exitCode = code; })
+    .catch(() => { console.error("Host provider command unavailable."); process.exitCode = 1; });
 } else if (command === "login" || command === "whoami" || command === "logout") {
   void import("./cli-account").then(({ runCliAccount }) => runCliAccount(args))
     .then(code => { process.exitCode = code; })
