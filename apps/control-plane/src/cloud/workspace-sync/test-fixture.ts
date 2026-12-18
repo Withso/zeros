@@ -49,7 +49,8 @@ export async function syncFixture(pool: pg.Pool, options: { preview?: boolean; d
     if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
     throw error;
   });
-  app.route("/", createCloudV2Routes({ ...cp.routes, cliMirrors: !!options.preview }));
+  if (options.preview) cp.routes.cliMirrors = true;
+  app.route("/", createCloudV2Routes(cp.routes));
   app.route("/", createCloudV2WorkerRoutes(cp.workers));
   const call = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => app.request(path, {
     method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },

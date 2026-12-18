@@ -67,7 +67,8 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   app.route("/api/v0", createCloudApiRoutes(cp.api));
   app.route("/api/mcp", createCloudApiMcpRoutes(cp.api));
   app.use("*", async (c, next) => { c.set("user", seed.actors.get(c.req.header("x-test-actor") ?? "") ?? seed.creator); await next(); });
-  app.route("/", createCloudV2Routes({ ...cp.routes, cliMirrors: !!options.cliMirrors }));
+  if (options.cliMirrors) cp.routes.cliMirrors = true;
+  app.route("/", createCloudV2Routes(cp.routes));
   const call = (path: string, method = "GET", body?: unknown, user: AuthedUser = seed.creator, headers: Record<string, string> = {}) => app.request(path, {
     method, headers: { "x-test-actor": user.id, ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
