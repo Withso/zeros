@@ -295,7 +295,15 @@ struct StoreTests {
         let fixture = FixtureTransport()
         let me = try await fixture.identity(for: FixtureTransport.account)
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
-        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let transport = ListTransport { owner, query in
+            let page = try await fixture.workspaces(owner, query: query)
+            // The archived list runs past its first page, so Home's count is only where it starts.
+            guard query.archived == .only, query.cursor == nil,
+                  var body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(page)) as? [String: Any]
+            else { return page }
+            body["nextCursor"] = "archived+more"
+            return try JSONDecoder().decode(CloudWorkspaceListResponse.self, from: JSONSerialization.data(withJSONObject: body))
+        }
         let cache = GRDBChatCache.inMemory()
         let views = ViewPreferences(journal: cache, account: owner.account)
         let store = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: views)
@@ -319,16 +327,26 @@ struct StoreTests {
         let all = relaunched.rows(in: .all)
         #expect(all.contains { $0.archivedAt != nil })
         #expect(!relaunched.rows(in: .idle).contains { $0.archivedAt != nil })
-        #expect(relaunched.archivedCount == relaunched.documents(relaunched.archivedFilter).count)
+        #expect(relaunched.archivedCount == 1 && relaunched.archivedCountIsPartial)
 
-        // Another organization of the account shares the copy at once; a change made before a slow read wins.
+        // Another organization of the account shares the copy at once. A change made before a slow read lands on
+        // the saved copy, so the choices saved earlier stay, and the result is saved.
         let shared = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: views)
         #expect(shared.view.grouping == .status)
         let other = ViewPreferences(journal: cache, account: owner.account)
         let early = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: other)
         early.change { $0.compact = true }
+        #expect(early.view.compact)
         await early.viewRestored()
-        #expect(early.view.compact && !early.view.showArchived)
+        var expected = WorkspaceView()
+        expected.grouping = .status
+        expected.showArchived = true
+        expected.compact = true
+        #expect(early.view == expected)
+        #expect(early.activeFilter.archived == .include)
+        await other.settled()
+        let saved = try await cache.preference(WorkspaceView.preferenceName, account: owner.account)
+        #expect(WorkspaceView.decoded(saved) == early.view)
     }
 
     @Test func emptyPageAdvancesOpaqueCursorWithoutLosingDocumentsOrMixingFilters() async throws {

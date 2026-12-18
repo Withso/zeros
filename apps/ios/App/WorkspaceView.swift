@@ -44,19 +44,21 @@ nonisolated enum PullRequestState: String, CaseIterable, Sendable {
     init?(_ github: CloudGithubRepositoryState?) {
         guard let github, github.prNumber != nil else { return nil }
         switch github.prState {
-        case "ready": self = .open
         case "draft": self = .draft
         case "merged": self = .merged
         case "closed": self = .closed
-        default: return nil
+        // As on the Mac: a numbered pull request in any other state, "ready" and none included, is open.
+        default: self = .open
         }
     }
 }
 
 extension CloudWorkspaceDocument {
-    /// The pull request a row speaks for: across the workspace's repositories, the first in the Mac's order.
+    /// The pull request a row speaks for, as the Mac reads it: the workspace's repositories when it lists any, else
+    /// its own, and across several the first in the Mac's order.
     nonisolated var pullRequest: PullRequestState? {
-        let states = ([github] + (repositories ?? []).map(\.github)).compactMap(PullRequestState.init)
+        let sources = repositories.flatMap { $0.isEmpty ? nil : $0.map(\.github) } ?? [github]
+        let states = sources.compactMap(PullRequestState.init)
         return PullRequestState.allCases.first(where: states.contains)
     }
 

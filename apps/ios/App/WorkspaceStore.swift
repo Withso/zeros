@@ -66,10 +66,11 @@ final class WorkspaceStore {
     /// The View menu's choices. `change` saves them for the account.
     private(set) var view = WorkspaceView()
     private let views: ViewPreferences?
-    /// Set once you change the View menu here: a saved copy read afterwards doesn't undo it.
-    @ObservationIgnored private var viewChanged = false
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
+    /// View menu changes made while the saved copy is still being read. They land on it once it's read, so the
+    /// choices saved earlier stay.
+    @ObservationIgnored private var earlyEdits: [(inout WorkspaceView) -> Void]?
     /// Known once the archived list (or a personal organization's single list) has loaded.
     var archivedCount: Int? { page(archivedFilter)?.value == nil ? nil : documents(archivedFilter).count }
     /// The archived list has more pages than were read, so its count is only where it starts.
@@ -101,6 +102,7 @@ final class WorkspaceStore {
         if let saved = views?.current {
             apply(saved)
         } else if let views {
+            earlyEdits = []
             viewRead = Task { [weak self] in
                 let saved = await views.read()
                 self?.restore(saved)
@@ -109,13 +111,12 @@ final class WorkspaceStore {
     }
 
     /// Changes the View menu and saves it for the account.
-    func change(_ edit: (inout WorkspaceView) -> Void) {
+    func change(_ edit: @escaping (inout WorkspaceView) -> Void) {
         var next = view
         edit(&next)
         guard valid, next != view else { return }
-        viewChanged = true
         apply(next)
-        views?.save(next)
+        if earlyEdits != nil { earlyEdits?.append(edit) } else { views?.save(next) }
     }
 
     private func apply(_ next: WorkspaceView) {
@@ -124,8 +125,13 @@ final class WorkspaceStore {
     }
 
     private func restore(_ saved: WorkspaceView) {
-        guard valid, !viewChanged else { return }
-        apply(saved)
+        let edits = earlyEdits ?? []
+        earlyEdits = nil
+        guard valid else { return }
+        var next = saved
+        for edit in edits { edit(&next) }
+        apply(next)
+        if !edits.isEmpty, next != saved { views?.save(next) }
     }
 
     /// Finishes once the account's saved View menu is applied.
@@ -452,7 +458,7 @@ nonisolated enum AgentOptionsRead: Sendable, Equatable {
     private let journal: any PreferenceJournal
     private let account: ChatCacheKey.Account
     private(set) var current: WorkspaceView?
-    private var reading: Task<WorkspaceView, Never>?
+    private var reading: Task<WorkspaceView?, Never>?
     private var saving: Task<Void, Never>?
 
     init(journal: any PreferenceJournal, account: ChatCacheKey.Account) {
@@ -462,15 +468,21 @@ nonisolated enum AgentOptionsRead: Sendable, Equatable {
 
     func read() async -> WorkspaceView {
         if let current { return current }
-        let task = reading ?? Task { [journal, account] in
-            let data = try? await journal.preference(WorkspaceView.preferenceName, account: account)
-            return WorkspaceView.decoded(data) ?? WorkspaceView()
+        let task = reading ?? Task { [journal, account] () -> WorkspaceView? in
+            do {
+                let data = try await journal.preference(WorkspaceView.preferenceName, account: account)
+                return WorkspaceView.decoded(data) ?? WorkspaceView()
+            } catch {
+                return nil
+            }
         }
         reading = task
         let saved = await task.value
+        // Unreadable for now: the defaults stand in, and the next store reads again.
+        if saved == nil, reading == task { reading = nil }
         // A change saved while the copy was read wins.
-        if current == nil { current = saved }
-        return current ?? saved
+        if current == nil, let saved { current = saved }
+        return current ?? saved ?? WorkspaceView()
     }
 
     /// Finishes once every change asked for so far is saved.

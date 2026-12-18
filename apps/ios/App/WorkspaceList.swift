@@ -64,6 +64,12 @@ struct WorkspaceList: View {
         return false
     }
 
+    /// Needs you, Working and Idle sort the rows read so far instead of reading their own.
+    private var sortsReadRows: Bool {
+        if case .status(let status) = list { return status != .all }
+        return false
+    }
+
     var body: some View {
         let all = listRows
         let finishedAll = finishedRows
@@ -74,8 +80,10 @@ struct WorkspaceList: View {
         let finished = repository.map { picked in finishedAll.filter { $0.repository == picked } } ?? finishedAll
         let page = store.page(filter)
         let loading = page?.value == nil && page?.failed != true
-        // As on the board, an empty list keeps only its title and Back: there is nothing to group or add to here.
-        let empty = all.isEmpty && finishedAll.isEmpty && page?.value != nil && page?.value?.nextCursor == nil
+        // As on the board, an empty list keeps only its title and Back: there is nothing to group or add to here. A
+        // status sorts the rows read so far, so its list is empty once the first page is in, with Load more still
+        // below; the others wait for their last page.
+        let empty = all.isEmpty && finishedAll.isEmpty && page?.value != nil && (sortsReadRows || page?.value?.nextCursor == nil)
         List {
             ListHeading(title: title, repository: isRepository ? repositoryID : nil)
             if !chips.isEmpty {
@@ -142,7 +150,7 @@ struct WorkspaceList: View {
         }
         .safeAreaInset(edge: .top) {
             if let notice = StaleNotice.of(page, online: scope.chats.online) {
-                StaleBanner(notice: notice) { await store.load(filter: filter) }
+                StaleBanner(notice: notice, chats: scope.chats) { await store.load(filter: filter) }
             }
         }
         .navigationTitle(titleText)
@@ -439,8 +447,10 @@ struct WorkspaceRowLink: View {
         case .working: return leadsWithStatus ? Text("\(branch) · Working") : Text("Working")
         case .finished: return Text("Finished")
         case .pullRequest(let pull):
-            // Beside the logo the state word carries the colour; after a pull request glyph the glyph does.
-            return leadsWithStatus ? Text(pull.rowTitle) : Text(pull.shortTitle).foregroundStyle(pull.tone)
+            // Beside the logo the state word carries the colour; after a pull request glyph the glyph does. Without
+            // colour cues the row leads with a shape, and the words take its tone, as on the Accessibility board.
+            if !statusLead { return Text(pull.shortTitle).foregroundStyle(pull.tone) }
+            return withoutColour ? Text(pull.rowTitle).foregroundStyle(pull.glyphTone) : Text(pull.rowTitle)
         case .archived: return Text("Archived")
         case .asleep: return Text("Asleep")
         case .idle:
@@ -491,6 +501,9 @@ extension PullRequestState {
         }
     }
 
+    /// A pull request glyph's colour: violet while open, as on the repository board.
+    var glyphTone: Color { self == .open ? Color("violet-text") : tone }
+
     var glyph: DomainGlyph {
         switch self {
         case .open: .prOpen
@@ -512,16 +525,19 @@ struct StateGlyph: View {
             switch state {
             case .failed, .setupFailed:
                 if shapes { glyph(Image("lucide-circle-x"), Color("red-text")) } else { StatusDot(color: Color("red-text")) }
-            case .needsYou, .finished:
+            case .needsYou:
                 if shapes { glyph(Image("lucide-circle-question-mark"), Color("orange-text")) }
                 else { StatusDot(color: Color("orange-text")) }
+            case .finished:
+                if shapes { glyph(Image("lucide-circle-dot"), Color("orange-text")) } else { StatusDot(color: Color("orange-text")) }
             case .working: RunStream()
             case .pullRequest(let pull):
-                if shapes && pull == .open { glyph(Image("lucide-circle-check"), Color("violet-text")) }
-                else { glyph(pull.glyph.image, pull == .open ? Color("violet-text") : pull.tone) }
+                if shapes && pull == .open { glyph(Image("lucide-circle-check"), pull.glyphTone) }
+                else { glyph(pull.glyph.image, pull.glyphTone) }
             case .archived: glyph(Image("lucide-archive"), ZerosColor.secondary)
             case .asleep: glyph(Image("lucide-moon"), ZerosColor.secondary)
-            case .idle: StatusDot(color: ZerosColor.quiet)
+            case .idle:
+                if shapes { glyph(Image("lucide-circle"), ZerosColor.secondary) } else { StatusDot(color: ZerosColor.quiet) }
             }
         }
         .accessibilityHidden(true)
@@ -590,6 +606,11 @@ struct QuietBar: View {
 nonisolated enum StaleNotice: Equatable {
     case offline(Date), refreshFailed(Date)
 
+    var isOffline: Bool {
+        if case .offline = self { return true }
+        return false
+    }
+
     /// Nothing until there is a copy to show; a read that failed with nothing to show has its own screen.
     @MainActor static func of(_ page: Resource<WorkspacePage>?, online: Bool) -> StaleNotice? {
         guard let saved = page?.value?.confirmedAt else { return nil }
@@ -601,6 +622,7 @@ nonisolated enum StaleNotice: Equatable {
 /// One line above the list, in the app's one notice style: a neutral capsule, with tone only on the icon.
 struct StaleBanner: View {
     let notice: StaleNotice
+    let chats: ChatRegistry
     let retry: () async -> Void
 
     var body: some View {
@@ -632,9 +654,12 @@ struct StaleBanner: View {
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("stale-notice")
-        .onAppear {
-            // Spoken once as the notice appears, without moving focus (Accessibility board).
-            if case .offline = notice { AccessibilityNotification.Announcement(String(localized: "Offline. Showing saved copy.")).post() }
+        .onChange(of: notice.isOffline, initial: true) { _, offline in
+            // Spoken as the toast appears, without moving focus (Accessibility board): also when a Couldn't refresh
+            // toast turns into it, and once while the phone stays offline.
+            if offline, chats.claimOfflineAnnouncement() {
+                AccessibilityNotification.Announcement(String(localized: "Offline. Showing saved copy.")).post()
+            }
         }
     }
 }

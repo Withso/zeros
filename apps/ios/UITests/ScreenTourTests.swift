@@ -90,12 +90,19 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
+    /// A status list with nothing in it. The fixture reads two rows a page, so the shot reads the last one first, as a
+    /// phone with fewer workspaces than a page would have.
     @MainActor func testEmptyList() {
         let app = launch()
         let needsYou = app.buttons["list-needsYou"]
         XCTAssertTrue(needsYou.waitForExistence(timeout: 10))
         needsYou.tap()
-        _ = app.staticTexts["All caught up"].waitForExistence(timeout: 10)
+        XCTAssertTrue(app.staticTexts["All caught up"].waitForExistence(timeout: 10))
+        let more = app.buttons["Load more"]
+        if more.exists {
+            more.tap()
+            _ = more.waitForNonExistence(timeout: 10)
+        }
         shoot(app, "home-16-empty-list")
     }
 

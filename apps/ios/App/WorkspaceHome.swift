@@ -33,7 +33,7 @@ struct WorkspaceHome: View {
                     HomeLoading(wide: typeSize.isAccessibilitySize)
                 }
                 // Archived workspaces stay reachable while nothing else is left.
-                if (store.archivedCount ?? 0) > 0 { archivedRow(store) }
+                if (store.archivedCount ?? 0) > 0 || store.archivedCountIsPartial { archivedRow(store) }
             } else {
                 Section { smartLists(store) }
                     .listRowInsets(EdgeInsets())
@@ -89,7 +89,7 @@ struct WorkspaceHome: View {
         .refreshable { await store.load() }
         .safeAreaInset(edge: .top) {
             if let notice = StaleNotice.of(store.page(store.activeFilter), online: scope.chats.online) {
-                StaleBanner(notice: notice) { await store.load() }
+                StaleBanner(notice: notice, chats: scope.chats) { await store.load() }
             }
         }
         .navigationTitle("Home")
@@ -148,8 +148,9 @@ struct WorkspaceHome: View {
                     Image("lucide-archive").foregroundStyle(ZerosColor.secondary).frame(width: 20)
                     Text("Archived").foregroundStyle(ZerosColor.ink)
                     Spacer()
-                    if let count = store.archivedCount {
-                        // Only the archived list's first page is read here: more pages make the count a floor.
+                    // Only the archived list's first page is read here: more pages make the count a floor, and an
+                    // empty first page with more to come says nothing yet.
+                    if let count = store.archivedCount, count > 0 || !store.archivedCountIsPartial {
                         Text(verbatim: count.formatted() + (store.archivedCountIsPartial ? "+" : ""))
                             .font(.subheadline).foregroundStyle(ZerosColor.secondary)
                     }
@@ -231,7 +232,9 @@ struct HomeComposer: View {
             Button(action: action) {
                 HStack(spacing: 10) {
                     if !folded { plus }
-                    Text("Plan, ask, build…").foregroundStyle(ZerosColor.secondary)
+                    // Shorter at the accessibility sizes, as on the Accessibility board, so it stays one line.
+                    let prompt: LocalizedStringKey = typeSize.isAccessibilitySize ? "Plan, ask…" : "Plan, ask, build…"
+                    Text(prompt).foregroundStyle(ZerosColor.secondary)
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, folded ? 10 : 6)

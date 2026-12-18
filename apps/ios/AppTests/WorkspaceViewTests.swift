@@ -31,15 +31,15 @@ struct WorkspaceViewTests {
         }, now: Self.now, calendar: Self.calendar)
     }
 
-    private func document(_ github: String?, repositories: [String] = []) throws -> CloudWorkspaceDocument {
-        let extra = repositories.enumerated().map { index, github in
+    private func document(_ github: String?, repositories: [String]? = nil) throws -> CloudWorkspaceDocument {
+        let extra = repositories?.enumerated().map { index, github in
             #"{"repository":"example/r\#(index)","checkoutPath":"/r\#(index)","branch":"b","baseBranch":"main","github":\#(github)}"#
         }
         let json = """
         {"id":"w","organizationId":"o","name":"Workspace","repository":"example/project","branch":"zeros/w",
          "baseBranch":"main",\(github.map { #""github":\#($0),"# } ?? "")"state":"stopped",
          "createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z","placement":"cloud","version":2,
-         \(extra.isEmpty ? "" : #""repositories":[\#(extra.joined(separator: ","))],"#)
+         \(extra.map { #""repositories":[\#($0.joined(separator: ","))],"# } ?? "")
          "capabilities":{"design":false,"browser":false,"simulators":false,"terminal":true,"files":true,"git":true,
          "agents":["codex"]}}
         """
@@ -105,12 +105,17 @@ struct WorkspaceViewTests {
         #expect(try document(github("draft")).pullRequest == .draft)
         #expect(try document(github("merged")).pullRequest == .merged)
         #expect(try document(github("closed")).pullRequest == .closed)
-        // No number means no pull request yet; a state this version doesn't know is left out.
+        // No number means no pull request yet. With one, any other state reads as open, as on the Mac.
         #expect(try document(github("ready", number: nil)).pullRequest == nil)
-        #expect(try document(github("queued")).pullRequest == nil)
+        #expect(try document(github("queued")).pullRequest == .open)
+        #expect(try document(github(nil)).pullRequest == .open)
         #expect(try document(nil).pullRequest == nil)
-        // Several repositories: the first in the Mac's order speaks for the row.
+        // Several repositories: the first in the Mac's order speaks for the row, and the repositories replace the
+        // workspace's own pull request.
         #expect(try document(github("merged"), repositories: [github("ready")]).pullRequest == .open)
+        #expect(try document(github("ready"), repositories: [github("merged")]).pullRequest == .merged)
+        #expect(try document(github("ready"), repositories: [github("ready", number: nil)]).pullRequest == nil)
+        #expect(try document(github("draft"), repositories: []).pullRequest == .draft)
         #expect(try document(nil, repositories: [github("closed"), github("draft")]).pullRequest == .draft)
         #expect(try document(nil).asleep)
     }
