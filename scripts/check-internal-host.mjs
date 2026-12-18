@@ -36,6 +36,13 @@ async function interact(command, answer, expected) {
     }, 90_000);
     child.onExit(({ exitCode }) => {
       clearTimeout(timer);
+      // On natural exit node-pty 1.1.0 closes the Windows output socket
+      // but leaves its reader worker and input pipe alive. Release only
+      // those test handles. Calling kill() here could target a reused PID.
+      if (process.platform === "win32") {
+        child._agent.inSocket.destroy();
+        child._agent._conoutSocketWorker.dispose();
+      }
       if (exitCode !== expected || output.includes(answer) || sent !== prompts.length) reject(Error("Unexpected result: " + command));
       else resolve();
     });
