@@ -5,6 +5,7 @@ import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { HostAgentEvent } from "./adapter";
 import { devAgentLogin } from "./dev-agent-login";
+import { hydrogenCommandTurn } from "./installed-hydrogen";
 import { codexCommandTurn } from "./installed-codex";
 import { cursorAutoTurn } from "./installed-cursor";
 import { devOpenCodeText } from "./dev-opencode";
@@ -15,6 +16,7 @@ export const hostExecutable = z.strictObject({
   executable: z.string().refine(value => isAbsolute(value) && !value.includes("\0")),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
+declare const __ZEROS_INTERNAL_HYDROGEN__: boolean;
 declare const __ZEROS_INTERNAL_CODEX__: boolean;
 declare const __ZEROS_INTERNAL_CLAUDE__: boolean;
 declare const __ZEROS_INTERNAL_CURSOR__: boolean;
@@ -25,6 +27,8 @@ const paidTurn = z.strictObject({
 export const installedAgent = z.discriminatedUnion("provider", [hostExecutable.extend({
   provider: z.literal("opencode"), scope, port: z.int().min(1024).max(65535),
   commands: z.boolean(),
+}), hostExecutable.extend({
+  provider: z.literal("antigravity"), scope, commands: z.literal(true),
 }), paidTurn.extend({ provider: z.literal("cursor") }), paidTurn.extend({ provider: z.literal("claude") }),
   paidTurn.extend({ provider: z.literal("codex") })]);
 
@@ -120,6 +124,12 @@ export function singleCommandTurn(credential: Buffer, create: (key: string) => G
 }
 
 export function installedTurns(config: z.infer<typeof installedAgent>, emit: (event: HostAgentEvent) => void) {
+  if (config.provider === "antigravity") {
+    if (typeof __ZEROS_INTERNAL_HYDROGEN__ === "undefined" || !__ZEROS_INTERNAL_HYDROGEN__ || process.platform !== "darwin")
+      throw new Error("Antigravity unavailable");
+    const generate = hydrogenCommandTurn(verifiedExecutable(config));
+    return devAgentLogin({ provider: "antigravity", source: "host", scope: config.scope, agentCommands: true, generate }, emit);
+  }
   if (config.provider === "codex") {
     if (typeof __ZEROS_INTERNAL_CODEX__ === "undefined" || !__ZEROS_INTERNAL_CODEX__) throw new Error("Codex unavailable");
     const generate = singleCommandTurn(config.credential, apiKey => codexCommandTurn(join(__dirname, "codex"), { apiKey }));

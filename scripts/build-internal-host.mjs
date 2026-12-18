@@ -78,7 +78,12 @@ const built = await build({
   entryPoints: ["apps/desktop/src/internal-host-entry.ts"], platform: "node", target: "node24", bundle: true,
   write: false, format: "cjs", minify: true, metafile: true,
   external: ["bun:sqlite", "@cursor/sdk"],
-  define: { "import.meta.url": "entryUrl", __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
+  define: {
+    "import.meta.url": "entryUrl",
+    __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CLAUDE__: String(claude),
+    __ZEROS_INTERNAL_CODEX__: String(codex),
+    __ZEROS_INTERNAL_HYDROGEN__: String(process.platform === "darwin" && process.env.ZEROS_INTERNAL_HYDROGEN === "1"),
+  },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
   plugins: [{
     name: "packaged-sqlite",

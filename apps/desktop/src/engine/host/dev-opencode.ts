@@ -48,7 +48,8 @@ export function openCodeTestEnvironment(
   };
 }
 
-async function requestText(rpc: JsonRpcStdioClient, cwd: string, prompt: string, signal: AbortSignal) {
+export async function requestAcpText(rpc: JsonRpcStdioClient, cwd: string, prompt: string, signal: AbortSignal,
+  configure?: (sessionId: string, options: unknown) => Promise<void>) {
   let refused = false;
   const refuse = () => {
     refused = true;
@@ -62,9 +63,11 @@ async function requestText(rpc: JsonRpcStdioClient, cwd: string, prompt: string,
       protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     });
     z.object({ protocolVersion: z.literal(1) }).parse(hello);
-    const created = session.parse(await rpc.request("session/new", { cwd, mcpServers: [] }));
+    const raw = await rpc.request("session/new", { cwd, mcpServers: [] });
+    const created = session.parse(raw);
     const selected = created.configOptions?.find(option => option.id === "model")?.currentValue;
-    if ((selected ?? created.models?.currentModelId) !== model) throw new Error("Unexpected model");
+    if (configure) await configure(created.sessionId, (raw as { configOptions?: unknown }).configOptions);
+    else if ((selected ?? created.models?.currentModelId) !== model) throw new Error("Unexpected model");
     let bytes = 0;
     rpc.onNotification("session/update", params => {
       const parsed = notification.safeParse(params);
@@ -116,7 +119,7 @@ export function devOpenCodeText({ executable, loopbackPort }: { executable: stri
       agent.child.stderr?.resume();
       const rpc = new JsonRpcStdioClient(agent.child, { strictFrames: true });
       agent.child.stdin?.on("error", () => rpc.close());
-      reply = await requestText(rpc, cwd, prompt, signal);
+      reply = await requestAcpText(rpc, cwd, prompt, signal);
     } finally {
       await cleanUp(agent, cwd).catch(() => {
         throw new ProviderShutdownError();
