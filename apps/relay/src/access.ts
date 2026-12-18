@@ -25,14 +25,15 @@ export type Policy = {
   enabled: boolean;
   budgetAvailable: boolean;
 };
-export class Directory extends DurableObject {
+export class Directory extends DurableObject<Bindings> {
   // Only private bindings can change policy or add a registered public key.
   policy(): Policy {
+    const rehearsal = this.env.ENVIRONMENT === "dev" || this.env.ENVIRONMENT === "staging";
     return (
       this.ctx.storage.kv.get<Policy>("policy") ?? {
-        enabled: true,
+        enabled: rehearsal,
         epoch: 1,
-        budgetAvailable: true,
+        budgetAvailable: rehearsal,
       }
     );
   }
@@ -56,6 +57,11 @@ export class Directory extends DurableObject {
     return this.ctx.storage.kv.get<Route>("route:" + roomId);
   }
   add(roomId: string, route: Route) {
+    // The room RPC can be delayed across a pause. Recheck synchronously
+    // before publishing the binding. The slot remains recoverable.
+    const policy = this.policy();
+    if (policy.enabled !== true || policy.budgetAvailable !== true)
+      throw new Error("paused");
     const existing = this.lookup(roomId);
     if (
       existing &&
