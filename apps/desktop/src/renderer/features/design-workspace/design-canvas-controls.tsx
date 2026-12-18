@@ -3,7 +3,7 @@ import { ChevronDown, Hand, MousePointer2, SlidersHorizontal } from "lucide-reac
 import { cn } from "../../shared/ui/cn";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
-  DropdownMenuRadioItem, DropdownMenuTrigger, IconButton, Tooltip,
+  DropdownMenuRadioItem, DropdownMenuTrigger, IconButton, Toolbar, Tooltip,
 } from "../../shared/ui/primitives";
 import { DesignToolbarButton } from "./design-inspector-kit";
 
@@ -66,38 +66,47 @@ export function DesignPageMenu({
   );
 }
 
-export function DesignCameraTools({ activeTool, activateTool, disabled }: {
+export function DesignCanvasTools({ activeTool, activateTool, disabled, children, presets }: {
+  children?: React.ReactNode;
+  presets?: React.ReactNode;
   activeTool: string;
   activateTool: (tool: "hand" | "select") => void;
   disabled: boolean;
 }) {
   return (
-    <>
-      <DesignToolbarButton
-        label="Select"
-        shortcut="V"
-        tooltipSide="top"
-        tool
-        pressed={activeTool === "select"}
-        aria-keyshortcuts="V"
-        onClick={() => activateTool("select")}
-      >
-        <MousePointer2 />
-      </DesignToolbarButton>
-      <DesignToolbarButton
-        label="Hand tool"
-        tooltip="Hand"
-        shortcut="H"
-        tooltipSide="top"
-        tool
-        pressed={activeTool === "hand"}
-        disabled={disabled}
-        aria-keyshortcuts="H"
-        onClick={() => activateTool("hand")}
-      >
-        <Hand />
-      </DesignToolbarButton>
-    </>
+    <div data-design-canvas-tools-rail="" className="zd-design-tools-rail pointer-events-none absolute flex">
+      <div className="relative">
+        <Toolbar data-design-controls role="toolbar" aria-label="Canvas tools"
+          className="zd-design-floating-toolbar zd-canvas-toolbar pointer-events-auto">
+          <DesignToolbarButton
+            label="Select"
+            shortcut="V"
+            tooltipSide="top"
+            tool
+            pressed={activeTool === "select"}
+            aria-keyshortcuts="V"
+            onClick={() => activateTool("select")}
+          >
+            <MousePointer2 />
+          </DesignToolbarButton>
+          <DesignToolbarButton
+            label="Hand tool"
+            tooltip="Hand"
+            shortcut="H"
+            tooltipSide="top"
+            tool
+            pressed={activeTool === "hand"}
+            disabled={disabled}
+            aria-keyshortcuts="H"
+            onClick={() => activateTool("hand")}
+          >
+            <Hand />
+          </DesignToolbarButton>
+          {children}
+        </Toolbar>
+        {presets}
+      </div>
+    </div>
   );
 }
 

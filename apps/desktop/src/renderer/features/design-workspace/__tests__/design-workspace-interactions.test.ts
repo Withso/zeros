@@ -1,3 +1,5 @@
+import { wheelDesignViewport } from "../design-canvas-navigation";
+import { designWheelZoomFactor } from "../design-canvas-math";
 import { readDesignWorkspaceSource } from "./workspace-source";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -494,10 +496,15 @@ describe("design workspace interaction wiring", () => {
   });
 
   it("zooms pinch and command-scroll through one shared factor helper", () => {
-    expect(source).toContain("designWheelZoomFactor({");
-    expect(source).toContain("ctrlKey: event.ctrlKey");
-    expect(source).toContain("metaKey: event.metaKey");
-    expect(source).not.toContain("-delta * 0.002");
+    const viewport = { zoom: 1, panX: 0, panY: 0 };
+    const bounds = { left: 10, top: 40, width: 800, height: 600 };
+    for (const ctrlKey of [true, false]) {
+      const input = { ctrlKey, metaKey: !ctrlKey, deltaY: -10, deltaMode: 0, clientX: 410, clientY: 340 };
+      const next = wheelDesignViewport(viewport, input as WheelEvent, bounds, bounds);
+      expect(next.zoom).toBeCloseTo(designWheelZoomFactor({ ...input, pageHeight: bounds.height }));
+      expect(next.panX + next.zoom * 400).toBeCloseTo(400);
+      expect(next.panY + next.zoom * 300).toBeCloseTo(300);
+    }
   });
 
   it("keeps the heavy Theme surface outside camera-only reconciliation", () => {

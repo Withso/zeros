@@ -1,7 +1,11 @@
 import { SceneSheetCache } from "./design-scene-cache";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
-import { designSafeViewportRect, designWheelDeltaPixels, designWheelZoomFactor, fitDesignRects, zoomDesignViewportAtPoint,
+import {
+  bindDesignCanvasWheel, designCameraActions, designCameraShortcut,
+  panDesignViewport, wheelDesignViewport, zoomVisibleCanvas, type DesignZoomRequest,
+} from "./design-canvas-navigation";
+import { fitDesignRects, zoomDesignViewportAtPoint,
   type DesignCanvasRect, type DesignViewport } from "./design-canvas-math";
 import { DesignScene, scenePoint, type SceneFrame } from "./design-scene";
 import { DesignScenePictures, type ScenePictureReader, type SceneSheetReader } from "./design-scene-pictures";
@@ -12,7 +16,7 @@ const DENSE_PAGE_THRESHOLD = 64;
 const MAX_CANVAS_PIXELS = 4_000_000;
 type Point = { x: number; y: number };
 type Tool = "select" | "hand";
-type Drag = { id: number; start: Point; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
+type Drag = { id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
 
 export interface SceneView {
   camera?: DesignViewport;
@@ -148,6 +152,8 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }
 
   function settle() {
+    invalidateBounds();
+    wheel.arm();
     if (rest !== undefined) clearTimeout(rest);
     rest = undefined;
     if (!drag && state.camera && size.width && size.height) {
@@ -177,24 +183,20 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   const insets = () => measureDesignCanvasInsets(canvas.closest<HTMLElement>("[data-design-canvas-area]"));
   function fit(frames: readonly SceneFrame[]) {
     revealCanvas();
-    const next = fitDesignRects(frames, size, 40, { ...insets(), top: 12 });
+    const next = fitDesignRects(frames, size, undefined, insets());
     if (next) { hovered = undefined; state.camera = next; settle(); }
   }
-  function zoomTo(zoom: number) {
-    if (!state.camera) return;
-    const safe = designSafeViewportRect(size, insets());
-    move(zoomDesignViewportAtPoint(state.camera, zoom, { x: safe.x + safe.width / 2, y: safe.y + safe.height / 2 }));
+  function zoomTo(zoom: DesignZoomRequest) {
+    if (state.camera) move(zoomVisibleCanvas(state.camera, zoom, size, insets()));
   }
-  const actions: DesignCanvasZoomActions = {
-    zoomTo, zoomIn: () => zoomTo((state.camera?.zoom ?? 1) * 1.2),
-    zoomOut: () => zoomTo((state.camera?.zoom ?? 1) / 1.2),
+  const actions: DesignCanvasZoomActions = designCameraActions(zoomTo, {
     zoomToFit: () => fit(scene.frames),
     zoomToSelection: () => fit(state.selection.length ? state.selection.map(file => scene.byFile.get(file)!) : scene.frames),
     revealFrames: ({ files }) => {
       state.selection = files.filter(file => scene.byFile.has(file)).slice(0, DESIGN_SELECTION_NODE_LIMIT);
       actions.zoomToSelection();
     },
-  };
+  });
 
   function resize() {
     const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -224,17 +226,15 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     const bounds = canvas.getBoundingClientRect();
     return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   };
-  canvas.addEventListener("wheel", event => {
-    if (!state.camera || drag) return;
-    event.preventDefault();
-    const view = state.camera;
-    if (event.ctrlKey || event.metaKey) {
-      const { deltaY, deltaMode, ctrlKey, metaKey } = event;
-      const factor = designWheelZoomFactor({ deltaY, deltaMode, ctrlKey, metaKey, pageHeight: size.height });
-      move(zoomDesignViewportAtPoint(view, view.zoom * factor, point(event)));
-    } else move({ ...view, panX: view.panX - designWheelDeltaPixels(event.deltaX, event.deltaMode, size.width),
-      panY: view.panY - designWheelDeltaPixels(event.deltaY, event.deltaMode, size.height) });
-  }, { ...options, passive: false });
+  let wheelBounds: DOMRect | undefined;
+  const invalidateBounds = () => { wheelBounds = undefined; };
+  window.addEventListener("resize", invalidateBounds, options);
+  window.addEventListener("scroll", invalidateBounds, { ...options, capture: true });
+  const wheel = bindDesignCanvasWheel(canvas, () => !!drag || !state.camera, event => {
+    if (!state.camera) return;
+    wheelBounds ??= canvas.getBoundingClientRect();
+    move(wheelDesignViewport(state.camera, event, size, wheelBounds));
+  });
 
   function cursor() { if (space || state.tool === "hand") hover(); canvas.style.cursor = drag?.pan ? "grabbing" : space || state.tool === "hand" ? "grab" : "default"; }
   function cancelDrag() {
@@ -258,7 +258,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     canvas.focus({ preventScroll: true });
     hover();
     canvas.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, start: point(event), view: state.camera, moved: false,
+    drag = { id: event.pointerId, start: point(event), clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
       pan: space || state.tool === "hand" || event.button === 1, additive: event.shiftKey || event.metaKey || event.ctrlKey };
     cursor();
   }, options);
@@ -269,11 +269,11 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       return;
     }
     if (!drag || drag.id !== event.pointerId) return;
-    const end = point(event), dx = end.x - drag.start.x, dy = end.y - drag.start.y;
+    const dx = event.clientX - drag.clientX, dy = event.clientY - drag.clientY;
     if (!drag.moved && Math.hypot(dx, dy) < 3) return;
     drag.moved = true;
-    if (drag.pan) move({ ...drag.view, panX: drag.view.panX + dx, panY: drag.view.panY + dy });
-    else { marquee = rectangle(drag.start, end); requestPaint(); }
+    if (drag.pan) move(panDesignViewport(drag.view, dx, dy));
+    else { marquee = rectangle(drag.start, { x: drag.start.x + dx, y: drag.start.y + dy }); requestPaint(); }
   }, options);
   canvas.addEventListener("pointerup", event => {
     if (!drag || drag.id !== event.pointerId) return;
@@ -294,20 +294,22 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     if (state.tool === "select" && state.camera && scene.hit(scenePoint(state.camera, point(event)))) actions.zoomToSelection();
   }, options);
   canvas.addEventListener("keydown", event => {
-    if (event.altKey || event.metaKey || event.ctrlKey) return;
-    switch (event.code) {
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    const shortcut = designCameraShortcut(event);
+    switch (shortcut ?? event.code) {
       case "Space": space = true; cursor(); break;
-      case "Escape": state.selection = []; cancelDrag(); break;
+      case "Escape":
+        if (state.tool === "hand") state.tool = "select";
+        else state.selection = [];
+        cancelDrag();
+        break;
       case "Equal": case "NumpadAdd": actions.zoomIn(); break;
       case "Minus": case "NumpadSubtract": actions.zoomOut(); break;
-      case "Digit0": case "Digit1": case "Digit2":
-        if (!event.shiftKey) return;
-        if (event.code === "Digit0") zoomTo(1);
-        else if (event.code === "Digit1") actions.zoomToFit();
-        else actions.zoomToSelection();
-        break;
-      case "KeyH": case "KeyV":
-        state.tool = event.code === "KeyH" ? "hand" : "select";
+      case "actual": actions.zoomTo(1); break;
+      case "fit": actions.zoomToFit(); break;
+      case "selection": actions.zoomToSelection(); break;
+      case "hand": case "select":
+        state.tool = shortcut === "hand" ? "hand" : "select";
         cursor(); requestPaint(); break;
       default: return;
     }
@@ -326,6 +328,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     theme() { overview = undefined; palette = colors(); requestPaint(); },
     refresh() { generation++; settle(); },
     dispose() {
+      wheel.dispose();
       events.abort();
       observer.disconnect();
       if (animation !== undefined) cancelAnimationFrame(animation);

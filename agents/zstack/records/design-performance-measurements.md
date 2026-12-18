@@ -431,3 +431,13 @@ dependency edit can change the picture without changing that revision.
 Measure panel open and resize separately from an explicit Fit or Reveal.
 Opening the floating inspector should preserve the canvas backing size
 and issue no preview reads. Fit and Reveal account for the visible panel.
+
+## Shared canvas input and placement changes
+
+Drive both editor and preview through the workbench boundary. Replace a
+workspace object without changing its semantic key during a slow catalog
+read, then revoke the preview key. Expect one request followed by a cancel.
+Test native passive wheel ownership separately from cancelable browser
+wheels. Count viewport bounds reads during a full pan and each pinch burst.
+Measure camera math separately from paints and host work. A short CPU
+sample of a worker excludes time spent rendering in child processes.

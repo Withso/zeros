@@ -1,0 +1,61 @@
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import type { Workspace } from "../../platform/git";
+import {
+  cloudDesignTarget, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSheet,
+} from "../../platform/bridge/direct-design";
+import type { DesignPreviewClient } from "./design-preview-client";
+
+
+function cloudPreviewClient(folder: string, owner: string, repository: string): DesignPreviewClient {
+  return {
+    catalog: signal => directDesignCatalog(folder, repository, signal),
+    image: (target, signal, known) => directDesignPreview(folder, { ...target, repository }, signal, known),
+    pictures(target, pageId) {
+      const scope = { ...target, repository };
+      return {
+        cacheKey: JSON.stringify([owner, repository, target.directory, target.directoryId, target.revision, pageId]),
+        read: (item, signal, known) => directDesignPicture(folder, {
+          ...scope, frameId: item.file, maxDimension: item.edge,
+        }, signal, known),
+        readSheet: (items, maxDimension, signal) => directDesignSheet(folder, {
+          ...scope, items, maxDimension,
+        }, signal),
+      };
+    },
+  };
+}
+
+
+export interface DesignPreviewHost {
+  kind: "preview";
+  owner: string;
+  folder: string;
+  repositories: readonly string[];
+  open(repository: string): DesignPreviewClient;
+}
+
+export type DesignWorkspaceClient =
+  | { kind: "editor"; workspace: Workspace; folder: string }
+  | DesignPreviewHost;
+
+/** Resolve capabilities before mounting any Local effect. A retained Cloud
+ * slot without its exact current owner must never fall through to Local. */
+export function designWorkspaceClient(
+  workspace: Workspace,
+  folder: string,
+  previewKey?: string,
+): DesignWorkspaceClient | null {
+  if (isRemoteDestinationValue(folder) || isRemoteDestinationValue(workspace.path)) return null;
+  if (!isCloudWorkspace(folder) && !isCloudWorkspace(workspace.path)) return { kind: "editor", workspace, folder };
+  if (!previewKey || folder !== workspace.path) return null;
+  const target = cloudDesignTarget(folder);
+  if (!target || target.key !== previewKey) return null;
+  return {
+    kind: "preview",
+    owner: target.key,
+    folder,
+    repositories: target.repositories,
+    open: repository => cloudPreviewClient(folder, target.key, repository),
+  };
+}

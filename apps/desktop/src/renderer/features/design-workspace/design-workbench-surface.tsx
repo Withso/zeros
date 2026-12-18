@@ -31,21 +31,31 @@ import { Button } from "../../shared/ui/primitives/button";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { primeDesignWorkspaceSnapshot } from "./state/design-workspace-cache";
+import { designWorkspaceClient } from "./design-workspace-client";
+import { DesignPreviewWorkspace } from "./design-preview-workspace";
 import { DesignWorkspaceColumn } from "./design-workspace";
 import { useOpenFileInWorkbench } from "../../shell/workbench/use-open-file";
 import { reportDesignDirectoryFailure } from "./design-directory-failure";
 import { DesignGitSetup } from "./design-git-setup";
 
-/** Human authoring surface; selecting it has no effect on agent authority. */
-export function DesignWorkbenchSurface({
-  workspace,
-  folder,
-  active,
-}: {
+interface WorkbenchProps {
   workspace: Workspace;
   folder: string;
   active: boolean;
-}) {
+  cloudPreviewKey?: string | undefined;
+}
+
+export function DesignWorkbenchSurface({ workspace, folder, active, cloudPreviewKey }: WorkbenchProps) {
+  const client = React.useMemo(() => designWorkspaceClient(workspace, folder, cloudPreviewKey),
+    [workspace, folder, cloudPreviewKey]);
+  if (!client) return null;
+  if (client.kind === "preview") {
+    return <DesignPreviewWorkspace key={client.owner} host={client} active={active} />;
+  }
+  return <DesignEditorWorkspace workspace={client.workspace} folder={client.folder} active={active} />;
+}
+
+function DesignEditorWorkspace({ workspace, folder, active }: WorkbenchProps) {
   const localMain = isLocalMainWorkspace(workspace);
   const key = designDirectoryTargetKeyForWorkspace(workspace.id);
   const target = useDesignDirectoryTarget(localMain ? null : key, {

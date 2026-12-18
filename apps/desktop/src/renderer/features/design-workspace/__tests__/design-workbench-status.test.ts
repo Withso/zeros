@@ -121,3 +121,13 @@ describe("Design workbench status", () => {
     expect(markup()).not.toContain("Design settings");
   });
 });
+
+it("never starts an editor lookup for Cloud without the current preview key", () => {
+  const path = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
+  mocks.source.mockClear();
+  const html = renderToStaticMarkup(createElement(DesignWorkbenchSurface, {
+    workspace: { id: path, path } as Workspace, folder: path, active: true,
+  }));
+  expect(html).toBe("");
+  expect(mocks.source).not.toHaveBeenCalled();
+});

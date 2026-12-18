@@ -1,5 +1,5 @@
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
-import { DesignCameraTools } from "./design-canvas-controls";
+import { DesignCanvasTools } from "./design-canvas-controls";
 import { LocalDesignOpening } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
@@ -147,7 +147,6 @@ import {
   designCenterRectViewport,
   designRevealRectViewport,
   designGestureRectUnchanged,
-  designSafeViewportRect,
   designRotatedResizeOrigin,
   designRotationCornerCursorAngle,
   designSelectionBox,
@@ -156,14 +155,11 @@ import {
   designSelectionOverlayFrame,
   designSelectionPivot,
   designViewportShowsAnyRect,
-  designWheelDeltaPixels,
-  designWheelZoomFactor,
   fitDesignRects,
   resizeDesignRect,
   resizeDesignRectWithinBounds,
   snapDesignRect,
   snapDesignResizeRect,
-  zoomDesignViewportAtPoint,
   type DesignHighResolutionViewportTile,
   type DesignCanvasRect,
   type DesignResizeHandle,
@@ -355,7 +351,10 @@ import { DesignFrameLoadError, DesignFrameProblemLabel, DesignFrameProblemMark }
 import { publishDesignFramePlayback } from "./state/design-frame-playback";
 import { designGpuRuntime, useDesignFrameColorScheme, useDesignGpuCanvas, useDesignGpuCanvasEnabled, useDesignGpuFailedFrames,
   useDesignGpuSceneFrames } from "./gpu/design-gpu-canvas";
-import { hasAsyncCanvasWheel } from "../../platform/runtime";
+import {
+  bindDesignCanvasWheel, designCameraActions, designCameraShortcut,
+  panDesignViewport, wheelDesignViewport, zoomVisibleCanvas, type DesignZoomRequest,
+} from "./design-canvas-navigation";
 import { createDesignGestureFrameClock } from "./design-gesture-frame-clock";
 import { useDesignSavedEditing } from "./design-saved-editing";
 import {
@@ -406,7 +405,6 @@ import {
 } from "./design-workspace-overlays";
 import {
   type DesignCanvasProps,
-  type DesignCanvasZoomActions,
 } from "./design-workspace-types";
 import { designBoundSizeAxes, designDeleteBoundControls, designKeyboardResizeStyles, designSelectableLayerTree, designWithoutBoundStyles, rememberDesignRuntimeBindings } from "./state/design-component-bindings";
 import { DesignBoundDeleteDialog, useDesignBoundDelete } from "./design-bound-delete-dialog";
@@ -1853,28 +1851,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     fitFrames(designSelectionFitRects(targets, frameViews, (file, id) => runtimeFrames?.[file]?.detailsByNode[id]?.rect));
   }, [fitFrames, frameViews, selectedDescription, workspaceId]);
 
-  /** Zoom about a screen point so the content beneath it does not jump. */
   const zoomAt = useCallback(
-    (
-      nextZoom: number | ((currentZoom: number) => number),
-      point?: { x: number; y: number },
-    ) => {
+    (nextZoom: DesignZoomRequest) => {
       if (!workspaceId || (canvasPageOwner && !isCurrentDesignPageOwner(canvasPageOwner))) return;
       const bounds = viewportRef.current?.getBoundingClientRect();
       if (!bounds) return;
-      // Menu and keyboard zoom keep the centre of the visible canvas still.
-      let anchor = point;
-      if (!anchor) {
-        const safe = designSafeViewportRect(
-          { width: bounds.width, height: bounds.height },
-          measureDesignCanvasInsets(viewportRef.current),
-        );
-        anchor = { x: safe.x + safe.width / 2, y: safe.y + safe.height / 2 };
-      }
-      const current = wheelViewportRef.current ?? view;
-      const targetZoom =
-        typeof nextZoom === "function" ? nextZoom(current.zoom) : nextZoom;
-      const next = zoomDesignViewportAtPoint(current, targetZoom, anchor);
+      const next = zoomVisibleCanvas(wheelViewportRef.current ?? view, nextZoom, bounds,
+        measureDesignCanvasInsets(viewportRef.current));
       cancelPendingWheelGesture();
       paintDesignCanvasCamera(worldRef.current, next, false);
       setViewport(workspaceId, next, canvasPageOwner);
@@ -2049,14 +2032,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   useLayoutEffect(() => {
     if (!active) return;
-    const actions: DesignCanvasZoomActions = {
-      zoomIn: () => zoomAt((currentZoom) => currentZoom * 1.2),
-      zoomOut: () => zoomAt((currentZoom) => currentZoom / 1.2),
-      zoomTo: (zoom) => zoomAt(zoom),
+    const actions = designCameraActions(zoomAt, {
       zoomToFit: () => fitFrames(frameViews),
       zoomToSelection: fitSelection,
       revealFrames: ({ files, pageId }) => revealAgentTarget({ files: [...files], rects: [], pageId: pageId ?? null }),
-    };
+    });
     zoomActionsRef.current = actions;
     return () => {
       if (zoomActionsRef.current === actions) zoomActionsRef.current = null;
@@ -6357,11 +6337,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
       const move = (pointerEvent: PointerEvent) => {
         if (!ownerIsCurrent()) return;
-        latest = {
-          ...start,
-          panX: start.panX + pointerEvent.clientX - startX,
-          panY: start.panY + pointerEvent.clientY - startY,
-        };
+        latest = panDesignViewport(start, pointerEvent.clientX - startX, pointerEvent.clientY - startY);
         wheelViewportRef.current = latest;
         paintDesignCanvasCamera(worldRef.current, latest, true);
         refreshFrameResidency("camera");
@@ -7067,22 +7043,18 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (handled) event.preventDefault();
         return;
       }
+      const cameraShortcut = designCameraShortcut(event);
+      if (cameraShortcut === "select" || cameraShortcut === "hand") {
+        event.preventDefault();
+        activateTool(cameraShortcut);
+        return;
+      }
       if (
         !event.metaKey &&
         !event.ctrlKey &&
         !event.altKey &&
         !event.shiftKey
       ) {
-        if (matchesShortcutLetter(event, "v")) {
-          event.preventDefault();
-          activateTool("select");
-          return;
-        }
-        if (matchesShortcutLetter(event, "h")) {
-          event.preventDefault();
-          activateTool("hand");
-          return;
-        }
         if (matchesShortcutLetter(event, "t")) {
           event.preventDefault();
           activateTool("text");
@@ -7114,14 +7086,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         activateTool("note");
         return;
       }
-      if (!event.shiftKey) return;
-      if (event.code === "Digit1") {
+      if (cameraShortcut === "fit") {
         event.preventDefault();
         fitFrames(frameViews);
-      } else if (event.code === "Digit2" && selectedDescription) {
+      } else if (cameraShortcut === "selection" && selectedDescription) {
         event.preventDefault();
         fitSelection();
-      } else if (event.code === "Digit0") {
+      } else if (cameraShortcut === "actual") {
         event.preventDefault();
         zoomAt(1);
       }
@@ -8793,52 +8764,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   );
 
   const handleWheel = useCallback(
-    (event: WheelEvent) => {
+    (event: WheelEvent, passive: boolean) => {
       const viewport = viewportRef.current;
       if (!active || !workspaceId || !viewport) return;
-      // Chrome inside the viewport owns its wheel: the tool bar and Ask
-      // agent's composer never pan the canvas.
-      if (
-        event.target instanceof Element &&
-        event.target.closest("[data-design-canvas-tools-rail], [data-design-canvas-ask]")
-      ) {
-        return;
-      }
-      if (!hasAsyncCanvasWheel()) event.preventDefault();
-      if (spacingGestureRef.current || panGestureRef.current) return;
       const bounds = wheelBoundsRef.current ??= viewport.getBoundingClientRect();
       const firstWheel = wheelViewportRef.current === null;
-      const zooming = event.metaKey || event.ctrlKey;
-      const current = wheelViewportRef.current ?? view;
-      let latest: DesignViewport;
-      if (zooming) {
-        const factor = designWheelZoomFactor({
-          deltaY: event.deltaY,
-          deltaMode: event.deltaMode,
-          ctrlKey: event.ctrlKey,
-          metaKey: event.metaKey,
-          pageHeight: bounds.height,
-        });
-        latest = zoomDesignViewportAtPoint(current, current.zoom * factor, {
-          x: event.clientX - bounds.left,
-          y: event.clientY - bounds.top,
-        });
-      } else {
-        latest = {
-          ...current,
-          panX:
-            current.panX -
-            designWheelDeltaPixels(event.deltaX, event.deltaMode, bounds.width),
-          panY:
-            current.panY -
-            designWheelDeltaPixels(
-              event.deltaY,
-              event.deltaMode,
-              bounds.height,
-            ),
-        };
-      }
-      wheelViewportRef.current = latest;
+      wheelViewportRef.current = wheelDesignViewport(wheelViewportRef.current ?? view, event, bounds, bounds);
       gestureFrameClock.start();
       // Paint the first native response immediately. Deferring its commit can
       // keep the main frame one refresh behind the compositor for the gesture.
@@ -8847,7 +8778,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // its geometry there forces layout before the ordinary frame lifecycle.
       // The display callback commits density, camera and chrome together.
       // Integrate every delta before batching so clamps and anchors stay ordered.
-      if (!hasAsyncCanvasWheel() || firstWheel) paintPendingWheelGesture();
+      if (!passive || firstWheel) paintPendingWheelGesture();
       else wheelPaintFrameRef.current ??= window.requestAnimationFrame(paintPendingWheelGesture);
       // Optional captures and pictures wait until the camera rests.
       designBackgroundWork.touch();
@@ -8869,42 +8800,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     if (!active || !viewport) return;
-    // Native visual zoom is disabled by the host and this viewport cannot
-    // scroll. Passive delivery avoids serial wheel ACKs adding a whole frame.
-    // Plain browsers still require cancellation; nested controls own input in
-    // both cases, and retained inactive canvases have no wheel subscription.
-    viewport.addEventListener("wheel", handleWheel, { passive: hasAsyncCanvasWheel() });
-    // Claim the first native pan so Chromium does not start a parallel scroll
-    // sequence. Remove this blocking listener immediately: continued input
-    // keeps passive delivery instead of waiting for an ACK on every wheel.
-    // Zoom has no native default in this host and keeps passive ownership.
-    const claimStart = (event: WheelEvent) => {
-      if (event.target instanceof Element && event.target.closest(
-        "[data-design-canvas-tools-rail], [data-design-canvas-ask]",
-      )) return;
-      if (spacingGestureRef.current || panGestureRef.current) return;
-      if (!event.metaKey && !event.ctrlKey) event.preventDefault();
-      viewport.removeEventListener("wheel", claimStart, true);
-    };
-    const armStart = () => {
-      // An unrelated React render replaces this effect during a gesture.
-      // Only settlement/cancellation may claim the start of another one.
-      if (wheelViewportRef.current === null)
-        viewport.addEventListener("wheel", claimStart, { capture: true, passive: false });
-    };
-    if (hasAsyncCanvasWheel()) {
-      armWheelStartRef.current = armStart;
-      armStart();
-    }
+    const wheel = bindDesignCanvasWheel(viewport,
+      () => spacingGestureRef.current || panGestureRef.current, handleWheel);
+    armWheelStartRef.current = wheel.arm;
+    // A render during a gesture must not claim another first wheel.
+    if (wheelViewportRef.current === null) wheel.arm();
     // Hit-test direct actions against the camera implied by preceding input,
     // including pan that has not reached its shared display callback yet.
     const flush = () => { if (wheelPaintFrameRef.current !== null) paintPendingWheelGesture(); };
     const directEvents = ["pointerdown", "keydown", "contextmenu", "dragover", "drop"] as const;
     for (const name of directEvents) viewport.addEventListener(name, flush, true);
     return () => {
-      viewport.removeEventListener("wheel", handleWheel);
-      viewport.removeEventListener("wheel", claimStart, true);
-      if (armWheelStartRef.current === armStart) armWheelStartRef.current = null;
+      wheel.dispose();
+      if (armWheelStartRef.current === wheel.arm) armWheelStartRef.current = null;
       for (const name of directEvents) viewport.removeEventListener(name, flush, true);
     };
   }, [active, handleWheel, paintPendingWheelGesture]);
@@ -10241,99 +10149,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           // The chat's composer renders in here; the canvas treats it as chrome.
           <div ref={setAskSlot} data-design-controls="" data-design-canvas-ask="" className="zd-design-ask-slot pointer-events-auto absolute" />
         ) : null}
-        {/* The tools float at the bottom centre of the canvas, beside an open
-            panel. The track ignores the pointer, so only the tools themselves
-            are chrome and the canvas around them stays directly editable. */}
-        <div
-          data-design-canvas-tools-rail=""
-          className="zd-design-tools-rail pointer-events-none absolute flex"
-        >
-          <div className="relative">
-          <Toolbar
-            data-design-controls
-            role="toolbar"
-            aria-label="Canvas tools"
-            className="zd-design-floating-toolbar zd-canvas-toolbar pointer-events-auto"
-          >
-            <DesignCameraTools activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} />
-            <DesignToolbarButton
-              label="Frame tool"
-              tooltip={creatingFrame ? "Creating frame…" : "Frame"}
-              shortcut="F"
-              tooltipSide="top"
-              tool
-              pressed={activeTool === "frame"}
-              disabled={!workspaceId || creatingFrame}
-              aria-keyshortcuts="F"
-              onClick={() => activateTool("frame")}
-            >
-              <Frame />
-            </DesignToolbarButton>
-            <DesignToolbarButton
-              label="Text tool"
-              tooltip="Text"
-              shortcut="T"
-              tooltipSide="top"
-              tool
-              pressed={activeTool === "text"}
-              disabled={!workspaceId}
-              aria-keyshortcuts="T"
-              onClick={() => activateTool("text")}
-            >
-              <Type />
-            </DesignToolbarButton>
-            <DesignToolbarButton
-              label="Rectangle tool" tooltip="Rectangle" shortcut="R" tooltipSide="top" tool
-              pressed={activeTool === "rectangle"} disabled={!workspaceId || creatingFrame} aria-keyshortcuts="R"
-              onClick={() => activateTool("rectangle")}
-            >
-              <Square />
-            </DesignToolbarButton>
-            {/* Notes and live pages are canvas items. Where they can't be
-                written the tools stay, inert, and their tooltip says why. */}
-            <DesignToolbarButton
-              label="Note tool"
-              tooltip={itemsUnavailable ?? "Note"}
-              shortcut={itemsUnavailable ? undefined : "⇧N"}
-              tooltipSide="top"
-              tool
-              pressed={activeTool === "note"}
-              aria-disabled={itemsUnavailable ? true : undefined}
-              aria-keyshortcuts={itemsUnavailable ? undefined : "Shift+N"}
-              onClick={() => { if (!itemsUnavailable) activateTool("note"); }}
-            >
-              <StickyNote />
-            </DesignToolbarButton>
-            <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
-            <DesignToolbarButton
-              label="Live page tool"
-              tooltip={itemsUnavailable ?? "Live page"}
-              tooltipSide="top"
-              tool
-              pressed={activeTool === "live"}
-              aria-disabled={itemsUnavailable ? true : undefined}
-              onClick={() => { if (!itemsUnavailable) activateTool("live"); }}
-            >
-              <AppWindow />
-            </DesignToolbarButton>
-            <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
-            <DesignToolbarButton
-              label="Ask agent"
-              tooltip={!activeChatId ? "Open a chat to ask the agent" : askHostAvailable ? "Ask agent" : "Show the chat's conversation to ask the agent"}
-              shortcut={activeChatId && askHostAvailable ? "⌘L" : undefined}
-              tooltipSide="top"
-              pressed={askRequested}
-              disabled={!activeChatId || !workspaceId || (!askRequested && !askHostAvailable)}
-              aria-keyshortcuts="Meta+L"
-              data-design-ask-agent=""
-              className="zd-canvas-ask-tool"
-              onClick={toggleAsk}
-            >
-              <Sparkles />
-              <span>Ask agent</span>
-            </DesignToolbarButton>
-          </Toolbar>
-          {activeTool === "frame" ? (
+        <DesignCanvasTools activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId}
+          presets={activeTool === "frame" ? (
             <Toolbar aria-label="Frame presets" data-design-controls className="zd-design-floating-toolbar zd-design-frame-presets pointer-events-auto flex-col">
               {([["Desktop", 1440, 900], ["Tablet", 768, 1024], ["Phone", 393, 852]] as const).map(([name, w, h]) =>
                 <Button key={name} variant="ghost" disabled={creatingFrame} onClick={() => {
@@ -10344,8 +10161,84 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 }}>{name} · {w} × {h}</Button>)}
             </Toolbar>
           ) : null}
-          </div>
-        </div>
+        >
+          <DesignToolbarButton
+            label="Frame tool"
+            tooltip={creatingFrame ? "Creating frame…" : "Frame"}
+            shortcut="F"
+            tooltipSide="top"
+            tool
+            pressed={activeTool === "frame"}
+            disabled={!workspaceId || creatingFrame}
+            aria-keyshortcuts="F"
+            onClick={() => activateTool("frame")}
+          >
+            <Frame />
+          </DesignToolbarButton>
+          <DesignToolbarButton
+            label="Text tool"
+            tooltip="Text"
+            shortcut="T"
+            tooltipSide="top"
+            tool
+            pressed={activeTool === "text"}
+            disabled={!workspaceId}
+            aria-keyshortcuts="T"
+            onClick={() => activateTool("text")}
+          >
+            <Type />
+          </DesignToolbarButton>
+          <DesignToolbarButton
+            label="Rectangle tool" tooltip="Rectangle" shortcut="R" tooltipSide="top" tool
+            pressed={activeTool === "rectangle"} disabled={!workspaceId || creatingFrame} aria-keyshortcuts="R"
+            onClick={() => activateTool("rectangle")}
+          >
+            <Square />
+          </DesignToolbarButton>
+          {/* Notes and live pages are canvas items. Where they can't be
+              written the tools stay, inert, and their tooltip says why. */}
+          <DesignToolbarButton
+            label="Note tool"
+            tooltip={itemsUnavailable ?? "Note"}
+            shortcut={itemsUnavailable ? undefined : "⇧N"}
+            tooltipSide="top"
+            tool
+            pressed={activeTool === "note"}
+            aria-disabled={itemsUnavailable ? true : undefined}
+            aria-keyshortcuts={itemsUnavailable ? undefined : "Shift+N"}
+            onClick={() => { if (!itemsUnavailable) activateTool("note"); }}
+          >
+            <StickyNote />
+          </DesignToolbarButton>
+          <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
+          <DesignToolbarButton
+            label="Live page tool"
+            tooltip={itemsUnavailable ?? "Live page"}
+            tooltipSide="top"
+            tool
+            pressed={activeTool === "live"}
+            aria-disabled={itemsUnavailable ? true : undefined}
+            onClick={() => { if (!itemsUnavailable) activateTool("live"); }}
+          >
+            <AppWindow />
+          </DesignToolbarButton>
+          <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
+          <DesignToolbarButton
+            label="Ask agent"
+            tooltip={!activeChatId ? "Open a chat to ask the agent" : askHostAvailable ? "Ask agent" : "Show the chat's conversation to ask the agent"}
+            shortcut={activeChatId && askHostAvailable ? "⌘L" : undefined}
+            tooltipSide="top"
+            pressed={askRequested}
+            disabled={!activeChatId || !workspaceId || (!askRequested && !askHostAvailable)}
+            aria-keyshortcuts="Meta+L"
+            data-design-ask-agent=""
+            className="zd-canvas-ask-tool"
+            onClick={toggleAsk}
+          >
+            <Sparkles />
+            <span>Ask agent</span>
+          </DesignToolbarButton>
+        </DesignCanvasTools>
         {headerActions ? createPortal(
           <Tooltip label={`Themes · ${themeView.label(view.activeTheme)}`} shortcut="⌥T" side="bottom" disabled={themeEditorOpen}>
             <IconButton

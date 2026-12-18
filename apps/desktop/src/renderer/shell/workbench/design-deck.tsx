@@ -8,8 +8,6 @@ import {
   useRetainedViewKeys,
   useStableRetainedViewOrder,
 } from "../use-retained-view-keys";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { CloudDesignPreview } from "../../features/design-workspace/cloud-design-preview";
 import { DesignWorkbenchSurface } from "../../features/design-workspace/design-workbench-surface";
 import { WorkbenchTabFrame } from "./tab-status";
 
@@ -82,15 +80,12 @@ export function RetainedDesignDeck({
           folder={target.folder}
           active={visible}
         >
-          {isCloudWorkspace(target.folder) ? (
-            key === currentKey && cloudPreviewKey ? <CloudDesignPreview key={cloudPreviewKey} folder={target.folder} /> : null
-          ) : (
-            <DesignWorkbenchSurface
-              workspace={target.workspace}
-              folder={target.folder}
-              active={visible}
-            />
-          )}
+          <DesignWorkbenchSurface
+            workspace={target.workspace}
+            folder={target.folder}
+            active={visible}
+            cloudPreviewKey={key === currentKey ? cloudPreviewKey : undefined}
+          />
         </WorkbenchTabFrame>
       </div>
     );

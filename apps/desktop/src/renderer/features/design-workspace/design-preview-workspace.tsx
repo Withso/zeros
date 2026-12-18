@@ -1,13 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useDocumentActive } from "../../state/use-document-active";
+import type { DesignPreviewHost } from "./design-workspace-client";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Maximize, PenTool, RefreshCw, Scan } from "lucide-react";
 import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
-import { CloudDesignCanvas } from "./cloud-design-canvas";
+import { DesignPictureCanvas } from "./design-picture-canvas";
+import { DesignDirectoryPicker } from "./design-directory-menu";
 import { DesignPageMenu } from "./design-canvas-controls";
 import { DesignFramePicker } from "./design-frame-picker";
 import type { DesignPreviewCatalog, DesignPreviewImage } from "@zeros/protocol/cloud-design";
-import { cloudDesignTarget, directDesignCatalog, directDesignPreview } from "../../platform/bridge/direct-design";
 import { useGitRefreshKey } from "../../shell/use-git-refresh-key";
-import { WorkbenchTabToolbar, useWorkbenchTabActive } from "../../shell/workbench/tab-status";
+import { WorkbenchTabToolbar } from "../../shell/workbench/tab-status";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { IconButton, PanelHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tooltip } from "../../shared/ui/primitives";
 import { DesignOpeningFrame, useDesignOpening } from "./design-opening-frame";
@@ -29,13 +31,6 @@ function Picker({ label, value, items, onChange }: {
     </Select>
   );
 }
-
-function subscribeVisibility(listener: () => void) {
-  document.addEventListener("visibilitychange", listener);
-  return () => document.removeEventListener("visibilitychange", listener);
-}
-
-const documentVisible = () => document.visibilityState !== "hidden";
 
 // The deck mounts a single reader for the exact active owner and VM lifetime.
 // A key change excludes old pixels synchronously. Refresh keeps confirmed data.
@@ -79,21 +74,37 @@ function usePreviewRead<T>(active: boolean, key: string | null, refresh: number,
   return { value: current?.value, confirmedRefresh: current?.refresh, busy: !!key && current?.refresh !== refresh, error: current?.error && current.refresh === refresh };
 }
 
-function PreviewRepository({ folder, repositories, repository, onRepository }: {
-  folder: string; repositories: string[]; repository: string; onRepository: (repository: string) => void;
+export function DesignPreviewWorkspace({ host, active }: { host: DesignPreviewHost; active: boolean }) {
+  const [selected, select] = useState<string>();
+  const { repositories } = host;
+  const repository = selected && repositories.includes(selected) ? selected : repositories[0];
+  if (!repository) return null;
+  return <PreviewRepository key={repository} host={host} tabActive={active}
+    repository={repository} onRepository={select} />;
+}
+
+function PreviewRepository({ host, repository, onRepository, tabActive }: {
+  host: DesignPreviewHost;
+  tabActive: boolean;
+  repository: string;
+  onRepository: (repository: string) => void;
 }) {
+  // The workspace mount is keyed by owner and boot, this mount by repository.
+  // Metadata-only replacements must not restart reads or evict the picture cache.
+  const [client] = useState(() => host.open(repository));
+  const { folder, repositories } = host;
   const [selection, select] = useState<{ directory?: string; page?: string; frame?: string }>({});
+  const [directoryMenu, setDirectoryMenu] = useState(false);
   const [pageMenu, setPageMenu] = useState(false);
   const [actualSize, setActualSize] = useState(false);
   const [retry, setRetry] = useState(0);
-  const visible = useSyncExternalStore(subscribeVisibility, documentVisible);
-  const active = useWorkbenchTabActive() && visible;
-  useEffect(() => { setPageMenu(false); }, [active, selection.directory]);
+  const active = useDocumentActive(tabActive);
+  useEffect(() => { setPageMenu(false); setDirectoryMenu(false); }, [active, selection.directory]);
   const { opening, reveal } = useDesignOpening(active);
   const generation = useGitRefreshKey(folder, folder, active);
   const refresh = generation + retry;
   const load = useCallback(async (signal: AbortSignal, known?: DesignPreviewCatalog) => {
-    const next = await directDesignCatalog(folder, repository, signal);
+    const next = await client.catalog(signal);
     if (!known || next.sheets !== known.sheets) return next;
     // Keep the spatial index when only HTML or a shared dependency changed.
     // A capability change can add placements without changing the canvas hash.
@@ -105,7 +116,7 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
         ? old : entry;
     });
     return { ...next, directories };
-  }, [folder, repository]);
+  }, [client]);
   const catalog = usePreviewRead<DesignPreviewCatalog>(active, repository, refresh, load);
   const directories = catalog.value?.directories ?? [];
   const directory = directories.find(item => item.directory === selection.directory) ?? directories[0];
@@ -117,12 +128,12 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
   const [pictures] = useState(() => new DesignPictureCache<DesignPreviewImage>());
   useEffect(() => { if (!active) pictures.clear(); }, [active, pictures]);
   const render = useCallback(async (signal: AbortSignal, known?: DesignPreviewImage) => {
-    const image = await directDesignPreview(folder, {
-      repository, directory: name!, directoryId: directoryId!, revision: revision!, frameId: frameId!,
+    const image = await client.image({
+      directory: name!, directoryId: directoryId!, revision: revision!, frameId: frameId!,
     }, signal, known ?? pictures.get(imageKey!));
     if (!signal.aborted) pictures.put(imageKey!, image);
     return image;
-  }, [folder, repository, name, directoryId, revision, frameId, imageKey, pictures]);
+  }, [client, name, directoryId, revision, frameId, imageKey, pictures]);
   const image = usePreviewRead<DesignPreviewImage>(active, imageKey, catalog.confirmedRefresh ?? refresh, render);
   const busy = catalog.busy || image.busy;
   const error = catalog.error ? "Couldn’t read Design from this VM." : image.error ? "Couldn’t render this frame. Check the VM’s Chromium installation and frame size." : null;
@@ -130,18 +141,18 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
     <>
       {repositories.length > 1 && <Picker label="Repository" items={repositories.map(id => ({ id, title: id }))}
         value={repository} onChange={onRepository} />}
-      {directory && <Picker label="Design directory" items={directories.map(item => ({ id: item.directory, title: item.directory }))}
-        value={directory.directory} onChange={directory => select({ directory })} />}
-      {page && directory && <>
-        <span aria-hidden="true" className="zd-design-breadcrumb-separator">/</span>
-        <DesignPageMenu page={page} pages={directory.pages} open={pageMenu} setOpen={setPageMenu}
-          active={active} switchPage={page => select({ directory: name, page })} />
-      </>}
+      {directory && <DesignDirectoryPicker active={active} open={directoryMenu} setOpen={setDirectoryMenu}
+        name={directory.directory} directories={directories.map(item => item.directory)}
+        choose={name => { if (name !== directory.directory) select({ directory: name }); }} />}
     </>
   );
+  const pagePicker = page && directory && (
+    <DesignPageMenu page={page} pages={directory.pages} open={pageMenu} setOpen={setPageMenu}
+      active={active} switchPage={page => select({ directory: name, page })} />
+  );
   if (canvas && page && directory) return (
-    <CloudDesignCanvas active={active} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
-      folder={folder} repository={repository} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
+    <DesignPictureCanvas active={active} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
+      workspaceId={folder} client={client} pageMenu={pagePicker} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
       confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
   );
   const zoom = actualSize ? "Fit frame" : "Actual size";
@@ -150,6 +161,7 @@ function PreviewRepository({ folder, repositories, repository, onRepository }: {
       <WorkbenchTabToolbar>
         <PanelHeader size="window" role="group" aria-label="Design preview" className="zd-design-directory-pill min-w-0">
           {navigation}
+          {pagePicker}
           {frame && <Picker label="Frame" items={page!.frames} value={frame.id}
             onChange={frame => select({ directory: name, page: page!.id, frame })} />}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -180,12 +192,4 @@ function PreviewPixels({ frame, image, actualSize }: { frame: Frame; image: Desi
         width={frame.width} height={frame.height} />
     </div>
   );
-}
-
-export function CloudDesignPreview({ folder }: { folder: string }) {
-  const [selected, select] = useState<string>();
-  const repositories = cloudDesignTarget(folder)?.repositories;
-  if (!repositories?.length) return null;
-  const repository = selected && repositories.includes(selected) ? selected : repositories[0]!;
-  return <PreviewRepository key={repository} folder={folder} repository={repository} repositories={repositories} onRepository={select} />;
 }

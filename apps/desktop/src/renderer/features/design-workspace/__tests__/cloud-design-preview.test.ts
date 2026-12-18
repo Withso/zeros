@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { refreshGitAfterAgentTurns, resetGitRefreshKeysForTests } from "../../../shell/use-git-refresh-key";
-import { CloudDesignPreview } from "../cloud-design-preview";
+import type { Workspace } from "../../../platform/git";
+import { DesignWorkbenchSurface } from "../design-workbench-surface";
 import { DesignFrameList } from "../design-frame-picker";
 import { DesignScene } from "../design-scene";
 import { attachDesignScene, type SceneView } from "../design-scene-viewport";
@@ -12,12 +13,15 @@ import { attachDesignScene, type SceneView } from "../design-scene-viewport";
 const vm = vi.hoisted(() => ({ catalog: vi.fn(), preview: vi.fn(), active: true }));
 const firstWorkspace = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
 const agentFinished = (folder = firstWorkspace) => act(async () => { refreshGitAfterAgentTurns([folder]); });
+vi.mock("../design-workspace", () => ({
+  DesignWorkspaceColumn: () => { throw new Error("Unexpected Local workspace mount"); },
+}));
 vi.mock("../../../shell/workbench/tab-status", () => ({
   WorkbenchTabToolbar: ({ children }: React.PropsWithChildren) => children,
   useWorkbenchTabActive: () => vm.active,
 }));
 vi.mock("../../../platform/bridge/direct-design", () => ({
-  cloudDesignTarget: () => ({ repositories: ["org/app"] }),
+  cloudDesignTarget: (folder: string) => ({ key: folder, repositories: ["org/app"] }),
   directDesignCatalog: vm.catalog, directDesignPreview: vm.preview, directDesignPicture: vm.preview,
 }));
 
@@ -25,8 +29,10 @@ const scene = { directories: [{ directory: "Design", directoryId: "design_one", 
   { id: "home", title: "Home", frames: [{ id: "one", title: "First", width: 800, height: 600 }] },
 ] }] };
 let container: HTMLDivElement, root: Root;
-const render = (folder = firstWorkspace) => act(async () => {
-  root.render(React.createElement(TooltipProvider, null, React.createElement(CloudDesignPreview, { folder, key: folder })));
+const render = (folder = firstWorkspace, owner = folder) => act(async () => {
+  root.render(React.createElement(TooltipProvider, null, React.createElement(DesignWorkbenchSurface, {
+    workspace: { id: folder, path: folder } as Workspace, folder, active: vm.active, cloudPreviewKey: owner,
+  })));
 });
 
 beforeEach(() => {
@@ -166,7 +172,9 @@ it("coalesces wheel input, keeps drag and idle free of requests and cancels work
     const pointer = (type: string, clientX: number) =>
       canvas.dispatchEvent(new MouseEvent(type, { clientX, clientY: 30 }));
     pointer("pointerdown", 100);
-    pointer("pointermove", 180);
+    const layout = vi.spyOn(canvas, "getBoundingClientRect");
+    for (let x = 101; x <= 180; x++) pointer("pointermove", x);
+    expect(layout).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
     expect(state.camera?.panX).toBe(30);
     expect(read).toHaveBeenCalledTimes(2);
@@ -394,4 +402,112 @@ it("keeps Layers keyboard navigation aligned with selection changes on the canva
   const search = container.querySelector("input")!;
   act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   expect(onChange).toHaveBeenCalledWith("b");
+});
+
+it("uses the same native wheel ownership as Local and reads zoom bounds once per gesture", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("__ZEROS_NATIVE__", { asyncCanvasWheel: true });
+  const canvas = document.createElement("canvas");
+  const bounds = vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(12, 20, 800, 600));
+  Object.defineProperties(canvas, {
+    clientWidth: { value: 800 }, clientHeight: { value: 600 }, getContext: { value: () => null },
+  });
+  const state: SceneView = { selection: [], tool: "select", camera: { zoom: 1, panX: 0, panY: 0 } };
+  const driver = attachDesignScene(canvas, new DesignScene([]), state, vi.fn(), vi.fn());
+  const wheel = (zoom: boolean) => {
+    const event = new WheelEvent("wheel", { cancelable: true, ctrlKey: zoom, clientX: 412, clientY: 320, deltaY: -1 });
+    canvas.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  try {
+    expect(wheel(false)).toBe(true);
+    expect(wheel(false)).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    bounds.mockClear();
+    for (let i = 0; i < 50; i++) expect(wheel(true)).toBe(false);
+    expect(bounds).toHaveBeenCalledTimes(1);
+    expect(state.camera!.zoom).toBeGreaterThan(1);
+    expect(state.camera!.panX + state.camera!.zoom * 400).toBeCloseTo(400);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(wheel(false)).toBe(true);
+  } finally {
+    driver.dispose();
+  }
+  expect(wheel(false)).toBe(false);
+});
+
+it("uses the workspace controls and restores canvas focus when hiding a focused panel", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const dir = scene.directories[0]!, page = dir.pages[0]!;
+  vm.catalog.mockResolvedValue({ directories: [{ ...dir, pages: [{ ...page, frames: [
+    { ...page.frames[0]!, placement: { x: 1, y: 2, z: 0 } },
+  ] }] }] });
+  await render();
+  expect(container.querySelector("[data-design-workspace-surface]")?.getAttribute("data-design-workspace-id")).toBe(firstWorkspace);
+  expect(container.querySelector('[data-design-directory-header][aria-label="Design directory"]')).toBeTruthy();
+  const toggle = () => act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", ctrlKey: true }));
+  });
+  toggle();
+  const tab = container.querySelector<HTMLElement>('[role="tab"]')!;
+  act(() => tab.focus());
+  toggle();
+  expect(document.activeElement).toBe(container.querySelector("[data-design-canvas-viewport]"));
+  expect(container.querySelector('[aria-label="Text tool"]')).toBeNull();
+});
+
+it("retires a pending Cloud reader when the workbench loses its exact owner", async () => {
+  vm.catalog.mockImplementation(() => new Promise(() => {}));
+  await render();
+  const signal = vm.catalog.mock.calls[0]![2] as AbortSignal;
+  await render(firstWorkspace, "previous-boot");
+  expect(signal.aborted).toBe(true);
+  expect(container.querySelector("section")).toBeNull();
+  expect(vm.catalog).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the same reader across equivalent workbench snapshots", async () => {
+  vm.catalog.mockImplementation(() => new Promise(() => {}));
+  await render();
+  await render();
+  expect(vm.catalog).toHaveBeenCalledTimes(1);
+  expect(vm.catalog.mock.calls[0]![2].aborted).toBe(false);
+});
+
+it("uses the shared directory picker with the current repository's catalog", async () => {
+  const first = scene.directories[0]!;
+  vm.catalog.mockResolvedValue({ directories: [first, { ...first, directory: "Other", directoryId: "design_two" }] });
+  await render();
+  const trigger = container.querySelector<HTMLElement>("[data-design-directory-trigger]")!;
+  expect(trigger?.textContent).toBe("Design");
+  await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  const other = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Other");
+  expect(other).toBeTruthy();
+  await act(async () => other!.click());
+  expect(trigger.textContent).toBe("Other");
+  expect(vm.catalog).toHaveBeenCalledTimes(1);
+  expect(vm.preview.mock.calls.at(-1)![1]).toMatchObject({ directoryId: "design_two" });
+});
+
+it("uses Local tool keys on alternate layouts and exits Hand before clearing selection", () => {
+  const canvas = document.createElement("canvas");
+  vi.spyOn(canvas, "getContext").mockReturnValue(null);
+  const state: SceneView = { selection: ["one"], tool: "select" };
+  const driver = attachDesignScene(canvas, new DesignScene([]), state, vi.fn(), vi.fn());
+  const key = (key: string, code: string, shiftKey = false) => {
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key, code, shiftKey }));
+  };
+  try {
+    key("H", "KeyH", true);
+    expect(state.tool).toBe("select");
+    key("h", "KeyD");
+    expect(state.tool).toBe("hand");
+    key("Escape", "Escape");
+    expect(state.tool).toBe("select");
+    expect(state.selection).toEqual(["one"]);
+    key("Escape", "Escape");
+    expect(state.selection).toEqual([]);
+  } finally {
+    driver.dispose();
+  }
 });

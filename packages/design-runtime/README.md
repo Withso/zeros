@@ -23,7 +23,7 @@ The existing workspace catalog advertises `designPreview: 1` to the creator.
 The legacy `design: false` relay contract stays unchanged. The desktop offers
 a read-only tab on a running, writable creator workspace. Team execution,
 Remote, browser automation, canvas edits and agent selection attachment are
-outside this preview. Local keeps its native canvas.
+outside this preview. Local keeps its native editing backend.
 
 Select a repository, directory, page and HTML frame. Discovery includes tracked
 and non-ignored files under Git, using v3 registrations and v2 canvases. The
@@ -123,11 +123,31 @@ fresh image cache. Changing owner, boot, repository, directory or page
 retires that view. Manual refresh remains available if a notification is
 missed. There is no separate Design polling loop.
 
-Local and Cloud share the page menu, Select and Hand tools, properties
-toggle, inspector tabs, resizable panel and camera inset calculations.
-In Cloud, Design displays frame geometry and Layers lists the page's
-top-level frames. The panel requests no layer documents. Local retains its
-existing nested layer tree, editing actions, inspector and save path.
+## Desktop integration
+
+The retained deck mounts `DesignWorkbenchSurface` for every supported target.
+`designWorkspaceClient` resolves the editor or a preview host before any
+editor hooks run. Personal and organization-owned Local checkouts keep the
+existing engine bridge, editing state and renderer. A Cloud target requires
+the exact current preview key. Switching owner or boot retires its host.
+A repository change replaces the reader, while a metadata-only update with
+the same identity preserves it. Remote remains disabled.
+
+Both paths compose `DesignCanvasSurface`. Extend that surface, the shared
+directory and page pickers, `DesignCanvasTools`, inspector tabs and
+`design-canvas-navigation` for interactions available in both placements.
+Pass host actions through the relevant capability. The shared navigation
+code handles wheel ownership, pan and zoom math, tool shortcuts and fitting
+the unobstructed viewport. Local retains its native camera paints, layers,
+transactions and editing overlays. The preview renderer composites pictures
+on the desktop and needs no local document or editor session.
+
+The Boat adapter implements `DesignPreviewClient` for a single repository.
+Its picture readers keep wire and grant details out of the canvas. The
+preview shows frame geometry and a searchable, virtualized list of
+top-level frames. A worker without placements can still return a single
+frame image. Writable controls and nested layers require additional host
+capabilities and cannot be inferred from preview access.
 
 ## Direct transport
 
