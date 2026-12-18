@@ -142,6 +142,9 @@ private func page(_ rows: [(String, String, String, Int)]) throws -> TranscriptP
     #expect(entries.first { $0.id == "untimed" }?.duration == 8000)
     // Nothing follows the newest thought yet: it may still be thinking.
     #expect(entries.first { $0.id == "last" }?.duration == nil)
+    // Stopped mid-thought: what follows is your next message, hours later, which isn't how long it thought.
+    let stopped = try page(rows + [("again", "text", #"{"role":"user","text":"Go on"}"#, 11_000_000)])
+    #expect(stopped.groups.flatMap(\.entries).first { $0.id == "last" }?.duration == nil)
 }
 
 /// An opened command keeps what was typed apart from what it printed.
@@ -167,4 +170,13 @@ private func page(_ rows: [(String, String, String, Int)]) throws -> TranscriptP
     #expect(short?.contains("48") == true && short?.contains("second") == true && short?.contains("s ") != true)
     let long = spokenDuration(milliseconds: 134_000)
     #expect(long?.contains("2 minute") == true && long?.contains("14 second") == true)
+}
+
+/// A bad time in a payload reads as none instead of trapping, so the chat still opens.
+@Test func absurdTimesReadAsNone() {
+    #expect(CloudJSONValue.number(1e300).milliseconds == nil)
+    #expect(CloudJSONValue.number(-.infinity).milliseconds == nil)
+    #expect(CloudJSONValue.integer(.max).milliseconds == nil)
+    #expect(CloudJSONValue.number(1_700_000_000_123.9).milliseconds == 1_700_000_000_123)
+    #expect(CloudJSONValue.integer(1_700_000_000_123).milliseconds == 1_700_000_000_123)
 }

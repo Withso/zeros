@@ -348,6 +348,19 @@ struct SendTests {
         await transport.release()
     }
 
+    /// VoiceOver hears the card change once, as on the Accessibility board, and not again while it stays.
+    @Test func theCardSaysWhatChangedOnce() {
+        #expect(ChatComposerArea.announcement(from: nil, to: .queued(count: 1)) == "Queued.")
+        #expect(ChatComposerArea.announcement(from: .queued(count: 1), to: .queued(count: 1)) == nil)
+        #expect(ChatComposerArea.announcement(from: .queued(count: 1), to: .queued(count: 2)) == "Queued.")
+        #expect(ChatComposerArea.announcement(from: .queued(count: 2), to: .pausedAfterStop(count: 2))
+            == "Stopped. 2 messages paused.")
+        #expect(ChatComposerArea.announcement(from: .pausedAfterStop(count: 2), to: .pausedAfterStop(count: 3)) == nil)
+        #expect(ChatComposerArea.announcement(from: nil, to: .notSent(reason: nil)) == "Not sent.")
+        #expect(ChatComposerArea.announcement(from: .notSent(reason: nil), to: .notSent(reason: "http_500")) == nil)
+        #expect(ChatComposerArea.announcement(from: .queued(count: 1), to: nil) == nil)
+    }
+
     @Test func aStopAfterTheTurnEndedStopsNothingAndSaysSo() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)

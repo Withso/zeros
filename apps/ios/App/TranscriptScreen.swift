@@ -17,8 +17,6 @@ struct TranscriptScreen: View {
     /// Asks already brought into view and announced here. A reconnect sends the same ones again; they stay quiet.
     /// The screen is rebuilt for each chat, so this starts empty for every chat.
     @State private var announced: Set<String> = []
-    /// When each live ask was first seen here, for "Waiting for you · 1m": the ask itself carries no time.
-    @State private var askSeen: [String: Date] = [:]
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var expanded: Set<String> = []
@@ -241,7 +239,8 @@ struct TranscriptScreen: View {
     private func timeline(_ page: TranscriptPage) -> some View {
         let marks = stopMarks(page)
         // A running turn's steps show one line at a time, as on the board's Working frame; they fold once it ends.
-        let liveTurn: Set<String> = store.sender.busy
+        // Until the message you sent is in the transcript, the turn at work is its own, not the one before it.
+        let liveTurn: Set<String> = store.sender.busy && store.sender.queue.delivered == nil
             ? Set(page.groups.reversed().prefix { !$0.entries.contains(where: \.isUser) }.map(\.id)) : []
         return ScrollView {
             stack(lazy: page.groups.count > 40) {
@@ -279,7 +278,7 @@ struct TranscriptScreen: View {
                             if expandedRuns.contains(group.id) {
                                 // The opened run's steps hang from a rail, as on the board.
                                 VStack(alignment: .leading, spacing: 0) {
-                                    ForEach(group.entries) { entry in row(entry, page: page) }
+                                    ForEach(group.entries) { entry in row(entry, page: page, live: false) }
                                 }
                                 .padding(.leading, 18)
                                 .overlay(alignment: .leading) {
@@ -288,7 +287,9 @@ struct TranscriptScreen: View {
                                 }
                             }
                         } else {
-                            ForEach(group.entries) { entry in row(entry, page: page) }
+                            ForEach(group.entries) { entry in
+                                row(entry, page: page, live: liveTurn.contains(group.id))
+                            }
                         }
                         ForEach(marks[group.id] ?? [], id: \.self) { date in
                             LineDivider { Text("Stopped by you · \(date, format: .dateTime.hour().minute())") }
@@ -301,7 +302,7 @@ struct TranscriptScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         LiveAskCard(ask: ask, connection: store.asks).padding(.vertical, 6)
                         // An approval holds the turn until you answer: the board counts how long it has waited.
-                        if case .approval = ask { WaitingRow(since: askSeen[ask.id] ?? .now) }
+                        if case .approval = ask { WaitingRow(since: store.asks.firstSeen(ask.id)) }
                     }
                     .id("ask-" + ask.id)
                 }
@@ -385,9 +386,6 @@ struct TranscriptScreen: View {
                                            : String(localized: "The agent has a question.")
             AccessibilityNotification.Announcement(words).post()
         }
-        .onChange(of: store.asks.asks.map(\.id), initial: true) { _, ids in
-            for id in ids where askSeen[id] == nil { askSeen[id] = .now }
-        }
         // Your own new message always brings the chat to its end; one leaving the list once delivered does not.
         .onChange(of: outgoing.count) { old, new in
             if new > old, !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
@@ -433,11 +431,12 @@ struct TranscriptScreen: View {
         .accessibilityIdentifier("transcript-timeline")
     }
 
-    private func row(_ entry: TranscriptEntry, page: TranscriptPage) -> some View {
+    /// `live`: the row is in the turn at work now. A step an earlier, stopped turn left unsettled is not running.
+    private func row(_ entry: TranscriptEntry, page: TranscriptPage, live: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy,
                           plan: page.parkedPlan == entry.id && canAnswer ? planActions : nil,
-                          live: store.sender.busy, tail: entry.id == page.groups.last?.entries.last?.id)
+                          live: live, tail: entry.id == page.groups.last?.entries.last?.id)
                 .padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
             if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {

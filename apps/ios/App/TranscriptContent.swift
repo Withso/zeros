@@ -41,6 +41,9 @@ nonisolated struct TranscriptTool: Equatable, Sendable {
     var diff: ToolDiff?
 }
 
+/// An edit's lines for a row's id and payload: `build` works them out when nothing is kept for that payload yet.
+typealias DiffLookup = (_ id: String, _ payload: String, _ build: () -> ToolDiff?) -> ToolDiff?
+
 /// A plan the agent wrote in Plan mode, waiting for approval while `pending`. A plan the workspace set aside (its
 /// turn ended before an answer) carries the review id the answer names.
 nonisolated struct TranscriptPlan: Equatable, Sendable {
@@ -74,7 +77,9 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
     /// How long a thought took, in milliseconds: the provider's own figure, else the time until the agent's next step.
     var duration: Int?
 
-    init(id: String, kind: String, payload: String, createdAt: Int? = nil, markdown: (String, String) -> [MarkdownBlock]) {
+    /// `diffs` hands back an edit's lines for this payload, worked out once and kept between rebuilds of the page.
+    init(id: String, kind: String, payload: String, createdAt: Int? = nil, markdown: (String, String) -> [MarkdownBlock],
+         diffs: DiffLookup = { _, _, build in build() }) {
         self.id = id
         self.createdAt = createdAt
         guard let f = try? JSONDecoder().decode([String: CloudJSONValue].self, from: Data(payload.utf8)) else {
@@ -130,7 +135,7 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
                                   face: ToolFace(fields: f),
                                   command: command.map { TranscriptText($0, limit: 4 * 1024) },
                                   output: TranscriptText(output),
-                                  diff: kind == "edit" ? ToolDiff.of(f, input: fields) : nil))
+                                  diff: kind == "edit" ? diffs(id, payload) { ToolDiff.of(f, input: fields) } : nil))
         case "question":
             guard case let .array(questions) = f["questions"] else { content = .unsupported; return }
             let prompts = questions.compactMap { question -> String? in
@@ -245,7 +250,7 @@ nonisolated struct TranscriptPage: Sendable {
         return presented.lazy.filter { reachable.contains($0.id) }.map(\.copyText).joined(separator: "\n\n")
     }
 
-    init(read: ChatCacheRead, markdown: (String, String) -> [MarkdownBlock]) {
+    init(read: ChatCacheRead, markdown: (String, String) -> [MarkdownBlock], diffs: DiffLookup = { _, _, build in build() }) {
         self.read = read
         guard let snapshot = read.snapshot else { return }
         let ids = Set(snapshot.rows.values.map(\.msgId))
@@ -255,16 +260,19 @@ nonisolated struct TranscriptPage: Sendable {
             guard let row = snapshot.rows[index] else { continue }
             if let opening = snapshot.turnOpenings[index], !ids.contains(opening.msgId), openings.insert(opening.msgId).inserted {
                 entries.append((nil, .init(id: opening.msgId, kind: opening.kind, payload: opening.payload,
-                                           createdAt: opening.createdAt, markdown: markdown)))
+                                           createdAt: opening.createdAt, markdown: markdown, diffs: diffs)))
             }
             entries.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt,
-                                         markdown: markdown)))
+                                         markdown: markdown, diffs: diffs)))
         }
-        // A thought without the provider's own figure lasted until the agent's next step: "Thought for 8s".
+        // A thought without the provider's own figure lasted until the agent's next step in the same turn: "Thought
+        // for 8s". A turn stopped mid-thought has no next step, so it says only "Thinking", never the time until
+        // your next message.
         for index in entries.indices where entries[index].1.isThought && entries[index].1.duration == nil {
             let thought = entries[index].1
             guard let start = thought.createdAt,
-                  let next = entries[(index + 1)...].first(where: { $0.1.parent == thought.parent })?.1.createdAt,
+                  let next = entries[(index + 1)...].prefix(while: { !$0.1.isUser })
+                      .first(where: { $0.1.parent == thought.parent })?.1.createdAt,
                   next > start else { continue }
             entries[index].1.duration = next - start
         }

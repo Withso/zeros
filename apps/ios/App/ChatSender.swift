@@ -349,7 +349,8 @@ final class ChatSender {
             // The epoch the Stop named is not the chat's now: settle it as one that never arrived and offer Stop again.
             case .readEpochAndOfferStop:
                 queue.settleStop(epoch: epoch)
-                if busy { stopNote = .newerTurn }
+                // A turn still stopping was stopped from somewhere else; only one that runs on is newer.
+                if Self.running(live) { stopNote = .newerTurn }
             }
             stop = .idle
         } catch {

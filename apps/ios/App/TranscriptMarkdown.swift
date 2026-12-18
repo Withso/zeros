@@ -7,15 +7,31 @@ actor TranscriptMarkdownCache {
         let blocks: [MarkdownBlock]
         init(_ source: String, _ blocks: [MarkdownBlock]) { self.source = source; self.blocks = blocks }
     }
+    private final class CachedDiff: NSObject {
+        let payload: String
+        let diff: ToolDiff?
+        init(_ payload: String, _ diff: ToolDiff?) { self.payload = payload; self.diff = diff }
+    }
     private let entries = NSCache<NSString, Cached>()
+    /// An edit's lines are compared once per payload, not on every new revision of the chat.
+    private let diffs = NSCache<NSString, CachedDiff>()
 
     init() {
         entries.countLimit = 128
         entries.totalCostLimit = 2 * 1024 * 1024
+        diffs.countLimit = 256
+        diffs.totalCostLimit = 4 * 1024 * 1024
     }
 
     func prepare(_ read: ChatCacheRead) -> TranscriptPage {
-        TranscriptPage(read: read, markdown: blocks)
+        TranscriptPage(read: read, markdown: blocks, diffs: diff)
+    }
+
+    private func diff(id: String, payload: String, build: () -> ToolDiff?) -> ToolDiff? {
+        if let cached = diffs.object(forKey: id as NSString), cached.payload == payload { return cached.diff }
+        let made = build()
+        diffs.setObject(CachedDiff(payload, made), forKey: id as NSString, cost: payload.utf8.count)
+        return made
     }
 
     private func blocks(id: String, source: String) -> [MarkdownBlock] {

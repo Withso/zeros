@@ -71,7 +71,8 @@ actor FixtureTransport: ShellTransport {
     /// `-fixture-working`: the agent run's chat is still at work, as on the Chat board's Working frame: the unit tests
     /// took 48 s and the UI tests have been running for 2m 14s, timed from the real clock.
     static let working = ProcessInfo.processInfo.arguments.contains("-fixture-working")
-    static let workingWorkspaceID = "44444444-4444-4444-8444-444444444444"
+    /// One you can send to, so the composer offers Stop, as on the board.
+    static let workingWorkspaceID = writableID
     static let workingChatID = "chat-5"
     static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
 

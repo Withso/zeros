@@ -309,11 +309,13 @@ extension CloudJSONValue {
         default: return nil
         }
     }
-    /// A time in milliseconds since 1970, as the transcript stores it.
+    /// A time in milliseconds since 1970, or a duration in milliseconds, as the transcript stores them. A value past
+    /// 10^15 (some 30,000 years) is bad data and reads as none, so it can't trap here or in a difference of two.
     nonisolated var milliseconds: Int? {
+        let limit = 1e15
         switch self {
-        case .integer(let value): return Int(exactly: value)
-        case .number(let value): return value.isFinite ? Int(value.rounded(.down)) : nil
+        case .integer(let value): return abs(Double(value)) <= limit ? Int(exactly: value) : nil
+        case .number(let value): return value.isFinite && abs(value) <= limit ? Int(exactly: value.rounded(.down)) : nil
         default: return nil
         }
     }

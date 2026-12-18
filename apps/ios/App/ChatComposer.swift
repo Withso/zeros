@@ -40,6 +40,24 @@ struct ChatComposerArea: View {
         return optionsFailed ? "Couldn’t load the agents this workspace offers." : nil
     }
 
+    /// What VoiceOver says when the card changes: "Queued.", "Not sent.", "Stopped. 2 messages paused."
+    static func announcement(from old: SendCardStatus?, to new: SendCardStatus?) -> String? {
+        switch new {
+        case .queued(let count):
+            if case .queued(let before) = old, before >= count { return nil }
+            return String(localized: "Queued.")
+        case .notSent:
+            if case .notSent = old { return nil }
+            return String(localized: "Not sent.")
+        case .pausedAfterStop(let count):
+            if case .pausedAfterStop = old { return nil }
+            return count == 1 ? String(localized: "Stopped. 1 message paused.")
+                : String(localized: "Stopped. \(count) messages paused.")
+        default:
+            return nil
+        }
+    }
+
     var body: some View {
         if case .unavailableInThisVersion = workspaces.detail(key)?.value {
             EmptyView()
@@ -51,7 +69,8 @@ struct ChatComposerArea: View {
             } else {
                 VStack(spacing: 8) {
                     if let status = sender.card(inChat: inChat) {
-                        QueueCard(sender: sender, status: status, chooseAgent: { choosingAgent = true }) { text, attachments in
+                        QueueCard(sender: sender, status: status, chooseAgent: { choosingAgent = true },
+                                  canChooseAgent: store.savedAgent == nil && !noAgent) { text, attachments in
                             if !text.isEmpty { store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft }
                             store.restore(attachments)
                         }
@@ -93,6 +112,10 @@ struct ChatComposerArea: View {
                 .padding(.horizontal, 12).padding(.bottom, 8)
                 .animation(.snappy(duration: 0.25), value: sender.card(inChat: inChat))
                 .animation(.snappy(duration: 0.2), value: voice.active)
+                // Said once, without moving focus, as on the Accessibility board.
+                .onChange(of: sender.card(inChat: inChat)) { old, new in
+                    if let words = Self.announcement(from: old, to: new) { AccessibilityNotification.Announcement(words).post() }
+                }
                 // Words spoken before leaving the chat or the app are kept in the draft, never sent.
                 .onChange(of: scenePhase) { _, phase in if phase != .active { keepSpoken() } }
                 .onChange(of: store.key) { voice.cancel() }
@@ -310,6 +333,9 @@ private struct QueueCard: View {
     let status: SendCardStatus
     /// Opens the agent and model sheet, for a message whose agent is no longer set up.
     let chooseAgent: () -> Void
+    /// Another agent can be picked: a session that has run keeps its agent, so its message can only be sent again
+    /// once that agent is set up.
+    let canChooseAgent: Bool
     let edit: (String, [PromptAttachment]) -> Void
     @State private var expanded = false
 
@@ -322,6 +348,12 @@ private struct QueueCard: View {
                     .accessibilityIdentifier("queue-card")
                 action.padding(.trailing, 14)
             }
+            // Drag the header down to close the opened card, as on the Send board. Only the header: a drag in the
+            // list below scrolls it.
+            .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+                guard expanded, drag.translation.height > 40, abs(drag.translation.width) < drag.translation.height else { return }
+                withAnimation(.snappy) { expanded = false }
+            })
             if expanded && !sender.queue.entries.isEmpty {
                 List {
                     ForEach(sender.queue.entries) { entry in
@@ -335,11 +367,6 @@ private struct QueueCard: View {
         }
         // A solid surface, not glass: glass makes the footnote text vibrant and it fails the contrast audit.
         .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 20))
-        // Drag down to close the opened card, as on the Send board.
-        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
-            guard expanded, drag.translation.height > 40, abs(drag.translation.width) < drag.translation.height else { return }
-            withAnimation(.snappy) { expanded = false }
-        })
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued messages")
     }
@@ -405,7 +432,7 @@ private struct QueueCard: View {
                 .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("resume-queue")
         case .notSent:
             if let failed = sender.queue.entries.first(where: { $0.state == .notSent }) {
-                switch Self.recovery(failed.reason) {
+                switch Self.recovery(failed.reason, canChooseAgent: canChooseAgent) {
                 case .retry:
                     Button("Retry") { Task { await sender.retry(failed.id) } }
                         .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("retry-send")
@@ -495,10 +522,10 @@ private struct QueueCard: View {
     private enum Recovery { case retry, copyText, chooseAgent }
 
     /// The card's one action for a message that didn't send, as in the Send board's reason table.
-    private static func recovery(_ reason: String?) -> Recovery? {
+    private static func recovery(_ reason: String?, canChooseAgent: Bool) -> Recovery? {
         switch reason {
         case "http_403", "http_404", "mismatched_owner": .copyText
-        case "agent_credentials_unavailable": .chooseAgent
+        case "agent_credentials_unavailable": canChooseAgent ? .chooseAgent : .retry
         case "workspace_archived", "conversation_deleted", "payload_too_large": nil
         default: .retry
         }

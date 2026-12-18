@@ -203,13 +203,11 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
-    /// The Chat board's Working frame: the turn's steps unfolded, the live one with the Run stream and its time.
-    @MainActor func testWorking() {
+    /// The Chat board's Working frame: the turn's steps unfolded, the live one with the Run stream and its time, and
+    /// Stop in the composer. The workspace is one you can send to, so the composer shows.
+    @MainActor func testWorking() throws {
         let app = launch(["-fixture-working"])
-        let all = app.buttons["list-all"]
-        XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        try writable(app)
         let chat = app.buttons["List every MCP server and where it is declared"]
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
         chat.tap()
