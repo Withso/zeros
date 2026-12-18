@@ -5,6 +5,9 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { startInstalledHost } from "../host-install";
 import { releaseFixture } from "./installation-fixtures";
 
+// Each Windows ownership check starts the system ACL reader. Keep the
+// application deadlines unchanged even on a cold Windows Server guest.
+const installTimeout = process.platform === "win32" ? 120_000 : 20_000;
 const boot = 'process.on("message", () => {}); process.send({ready:true});';
 function fixture() {
   const temp = mkdtempSync(join(realpathSync(tmpdir()), "install-"));
@@ -32,7 +35,7 @@ it("installs a signed host once, locks while running, rechecks stored bytes, and
   writeFileSync(saved, "damaged");
   await expect(start()).rejects.toThrow();
   expect(options.download).toHaveBeenCalledTimes(1);
-}, 20_000);
+}, installTimeout);
 
 it("rejects another signer, channel, platform, signature, size and digest before running", async () => {
   const { options } = fixture();
@@ -47,7 +50,7 @@ it("rejects another signer, channel, platform, signature, size and digest before
   }
   await expect(startInstalledHost({ ...options, download: async () => Buffer.alloc(options.release.bytes) })).rejects.toThrow();
   await expect(startInstalledHost({ ...options, download: async () => Buffer.alloc(0) })).rejects.toThrow();
-});
+}, installTimeout);
 
 it("rechecks consent after fetching and never publishes a cancelled install", async () => {
   const { options, root, stop } = fixture();
@@ -58,7 +61,7 @@ it("rechecks consent after fetching and never publishes a cancelled install", as
     return options.download();
   } })).rejects.toThrow();
   expect(readdirSync(root)).toEqual([]);
-});
+}, installTimeout);
 
 it("refuses downgrade, same version substitution and files with another name", async () => {
   const { options, root, temp } = fixture();
@@ -70,14 +73,14 @@ it("refuses downgrade, same version substitution and files with another name", a
   const saved = join(root, readdirSync(root).find(x => x.endsWith(".cjs") && x.startsWith("dev-2-"))!);
   linkSync(saved, join(temp, "alias"));
   await expect(startInstalledHost({ ...options, ...next })).rejects.toThrow();
-}, 20_000);
+}, installTimeout);
 
 it("refuses an indirect install directory and never touches its destination", async () => {
   const { options, root, temp } = fixture();
   symlinkSync(temp, root, "junction");
   await expect(startInstalledHost(options)).rejects.toThrow();
   expect(readdirSync(temp)).toEqual(["runtime"]);
-});
+}, installTimeout);
 
 it("closes an interrupted startup and releases the installation for a later run", async () => {
   const { options, stop } = fixture();
@@ -85,7 +88,7 @@ it("closes an interrupted startup and releases the installation for a later run"
   await expect(startInstalledHost({ ...options, ...hanging, current: () => !stop.signal.aborted,
     initialize: () => { stop.abort(); } })).rejects.toThrow();
   await (await startInstalledHost({ ...options, ...hanging, signal: new AbortController().signal })).stop();
-});
+}, installTimeout);
 
 it("rejects an indirect parent before creating an installation", async () => {
   const { options, temp } = fixture();
@@ -93,7 +96,7 @@ it("rejects an indirect parent before creating an installation", async () => {
   symlinkSync(temp, alias, "junction");
   await expect(startInstalledHost({ ...options, root: join(alias, "new") })).rejects.toThrow();
   expect(readdirSync(temp)).toEqual(["indirect"]);
-});
+}, installTimeout);
 
 it("does not run after the private installation directory changes during download", async () => {
   const { options, root } = fixture();
@@ -104,7 +107,7 @@ it("does not run after the private installation directory changes during downloa
     return options.download();
   } })).rejects.toThrow();
   expect(readdirSync(root)).toEqual([]);
-});
+}, installTimeout);
 
 it("never hands out the child after the owner changed during initialization", async () => {
   const { options } = fixture();
@@ -112,7 +115,7 @@ it("never hands out the child after the owner changed during initialization", as
   await expect(startInstalledHost({ ...options, current: () => current,
     initialize: () => { current = false; } })).rejects.toThrow();
   await (await startInstalledHost(options)).stop();
-});
+}, installTimeout);
 
 it("ends a blocked download when access expires even if the source ignores cancellation", async () => {
   const { options, root } = fixture();
@@ -123,4 +126,4 @@ it("ends a blocked download when access expires even if the source ignores cance
   } });
   await expect(downloading).rejects.toThrow();
   expect(readdirSync(root)).toEqual([]);
-}, 4000);
+}, process.platform === "win32" ? 30_000 : 4000);

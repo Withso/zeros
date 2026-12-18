@@ -117,11 +117,15 @@ export async function startInstalledHost(options: Options) {
   if (layout.root !== root || canonicalHostPath(root) !== root || process.versions.electron) throw unavailable();
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
-  if (!lstatSync(root, { throwIfNoEntry: false })) {
-    if (windows) createPrivateWindowsProfile(root);
-    else mkdirSync(root, { mode: 0o700 });
+  const fresh = !lstatSync(root, { throwIfNoEntry: false });
+  if (fresh && windows) {
+    // Provisioning verifies ownership and the inherited access rules before
+    // returning. Existing installations always need a fresh inspection.
+    createPrivateWindowsProfile(root);
+  } else {
+    if (fresh) mkdirSync(root, { mode: 0o700 });
+    assertHostProfilePathsSafe(layout);
   }
-  assertHostProfilePathsSafe(layout);
   const identity = lstatSync(root, { bigint: true });
   if (!windows && (identity.mode & 0o077n)) throw unavailable();
   const owned = () => {
@@ -142,11 +146,11 @@ export async function startInstalledHost(options: Options) {
     }
     if (!entries.includes(name)) {
       const data = await fetchRelease(download, signal, live);
-      assertHostProfilePathsSafe(layout);
       owned();
       if (data.byteLength !== release.bytes) throw unavailable();
       const bytes = Buffer.from(data);
       checkBytes(bytes, release);
+      assertHostProfilePathsSafe(layout);
       owned();
       publish(root, file, bytes);
     }
