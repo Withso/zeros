@@ -12,7 +12,7 @@ struct WorkspaceHome: View {
     /// Opens the same sheet listening, from the composer's mic.
     var dictate: () -> Void = {}
     @ScaledMetric(relativeTo: .subheadline) private var avatarSide = 32.0
-    @State private var settingsSheet = false
+    @State private var settingsOpen = false
     @State private var searching = false
     #if DEBUG
     @State private var diagnosticsSheet = false
@@ -90,7 +90,8 @@ struct WorkspaceHome: View {
             // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
             if cloud { HomeComposer(action: newWorkspace, dictate: dictate) }
         }
-        .sheet(isPresented: $settingsSheet) { SettingsView(session: session) }
+        // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
+        .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
         .sheet(isPresented: $searching) {
             WorkspaceSearch(scope: scope, rows: active) { row in
                 searching = false
@@ -152,7 +153,7 @@ struct WorkspaceHome: View {
                 }
             }
             .pickerStyle(.inline)
-            Button("Settings", systemImage: "gearshape") { settingsSheet = true }
+            Button("Settings", systemImage: "gearshape") { settingsOpen = true }
             #if DEBUG
             if session.native != nil { Button("Request counts") { diagnosticsSheet = true } }
             #endif

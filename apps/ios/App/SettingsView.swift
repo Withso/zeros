@@ -2,91 +2,177 @@ import SwiftUI
 import UIKit
 import ZerosCore
 
+/// One plain list, pushed from the avatar menu as on the Settings board: your account on top, then the
+/// organization, Support and the two policies, and Sign out last, in red.
 struct SettingsView: View {
     let session: SessionStore
     @Environment(\.dismiss) private var dismiss
     @State private var signingOut = false
+
+    var body: some View {
+        List {
+            Group {
+                if let user = session.identity.value?.user {
+                    Section {
+                        NavigationLink {
+                            AccountView(session: session, user: user)
+                        } label: {
+                            AccountHeader(user: user)
+                        }
+                        .accessibilityIdentifier("settings-account")
+                    }
+                }
+                if let current = session.scope?.key.organizationID, session.organizations.count > 1 {
+                    Section {
+                        Picker("Organization", selection: Binding(get: { current }, set: { id in
+                            dismiss()
+                            session.select(id)
+                        })) {
+                            ForEach(session.organizations, id: \.id) { Text($0.name).tag($0.id) }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("settings-organization")
+                    }
+                }
+                Section {
+                    NavigationLink("Support") { SupportView() }
+                    PolicyRow(title: "Privacy Policy", address: "https://zeros.build/privacy")
+                    PolicyRow(title: "Terms of Service", address: "https://zeros.build/terms")
+                }
+                if let account = session.native, account.phase == .signedIn {
+                    Section {
+                        SignOutRow(title: "Sign out") { signingOut = true }
+                    }
+                    if let notice = account.notice { Section { Text(notice).foregroundStyle(ZerosColor.secondary) } }
+                }
+                Section {
+                    Text(verbatim: AppDetails.current.footer)
+                        .font(.footnote).foregroundStyle(ZerosColor.secondary)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
+            .listRowBackground(ZerosColor.canvas)
+        }
+        // Plain rows on the canvas with separators, as the Settings board draws them.
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
+        .disabled(session.native?.working == true)
+        .tint(Color(uiColor: .label))
+        .navigationTitle("Settings")
+        .signOutDialog(session: session, isPresented: $signingOut)
+    }
+}
+
+/// The avatar, name and email, as the Settings and Account boards draw the account.
+private struct AccountHeader: View {
+    let user: CloudMeUser
     @ScaledMetric(relativeTo: .title3) private var avatarSide = 44.0
 
     var body: some View {
-        NavigationStack {
-            List {
-                Group {
-                    if let user = session.identity.value?.user {
-                        Section {
-                            // Leading words keep the row human-readable for VoiceOver: an email address alone fails the audit.
-                            HStack(spacing: 12) {
-                                Text(verbatim: (user.displayName ?? user.email).first.map { String($0).uppercased() } ?? "·")
-                                    .font(.title3.weight(.semibold)).foregroundStyle(Color("violet-text"))
-                                    .frame(width: avatarSide, height: avatarSide)
-                                    .background(Color("violet-bg"), in: .circle)
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Signed in as").font(.footnote).foregroundStyle(ZerosColor.secondary)
-                                    Text(user.displayName ?? user.email).font(.headline).foregroundStyle(ZerosColor.ink)
-                                    if user.displayName != nil {
-                                        Text(user.email).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                                    }
-                                }
-                            }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("settings-account")
-                        }
-                    }
-                    if let current = session.scope?.key.organizationID, session.organizations.count > 1 {
-                        Section {
-                            Picker("Organization", selection: Binding(get: { current }, set: { id in
-                                dismiss()
-                                session.select(id)
-                            })) {
-                                ForEach(session.organizations, id: \.id) { Text($0.name).tag($0.id) }
-                            }
-                            .pickerStyle(.menu)
-                            .accessibilityIdentifier("settings-organization")
-                        }
-                    }
-                    Section {
-                        NavigationLink("Support") { SupportView() }
-                    }
+        HStack(spacing: 12) {
+            Text(verbatim: (user.displayName ?? user.email).first.map { String($0).uppercased() } ?? "·")
+                .font(.title3.weight(.semibold)).foregroundStyle(Color("violet-text"))
+                .frame(width: avatarSide, height: avatarSide)
+                .background(Color("violet-bg"), in: .circle)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: user.displayName ?? user.email).font(.title3.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+                if user.displayName != nil {
+                    Text(verbatim: user.email).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        // Leading words keep the row human-readable for VoiceOver: an email address alone fails the audit.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Account, \(user.displayName ?? user.email)") + Text(verbatim: user.displayName == nil ? "" : ", " + user.email))
+    }
+}
+
+/// Who you are signed in as, with the account's action, as on the board's Account screen.
+private struct AccountView: View {
+    let session: SessionStore
+    let user: CloudMeUser
+    @State private var signingOut = false
+
+    var body: some View {
+        List {
+            Group {
+                Section { AccountHeader(user: user) }
+                Section {
+                    LabeledContent("Organizations", value: session.organizations.count.formatted())
+                }
+                Section {
+                    // Delete account joins this row once the server can schedule a deletion (App Store decision 12).
                     if let account = session.native, account.phase == .signedIn {
-                        Section {
-                            Button(role: .destructive) { signingOut = true } label: {
-                                HStack {
-                                    Text("Sign out")
-                                    Spacer()
-                                    Image("lucide-log-out").accessibilityHidden(true)
-                                }
-                                .foregroundStyle(Color("red-text"))
-                            }
-                        }
-                        if let notice = account.notice { Section { Text(notice).foregroundStyle(ZerosColor.secondary) } }
+                        SignOutRow(title: "Sign out…") { signingOut = true }
                     }
-                    Section {
-                        Text(verbatim: AppDetails.current.name + " " + AppDetails.current.version)
-                            .font(.footnote).foregroundStyle(ZerosColor.secondary)
-                            .frame(maxWidth: .infinity)
-                            .listRowBackground(Color.clear)
-                    }
+                } footer: {
+                    Text("Name and email are changed where you signed up.")
+                        .foregroundStyle(ZerosColor.secondary)
                 }
-                .listRowBackground(ZerosColor.canvas)
             }
-            // Plain rows on the canvas with separators, as the Settings board draws them.
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(ZerosColor.canvas)
-            .disabled(session.native?.working == true)
-            .tint(Color(uiColor: .label))
-            .navigationTitle("Settings")
-            .confirmationDialog("Sign out", isPresented: $signingOut, titleVisibility: .visible) {
-                if let account = session.native {
-                    Button("This iPhone") { Task { await account.logout(.current) } }
-                    Button("My other devices") { Task { await account.revokeOthers() } }
-                    Button("Everywhere", role: .destructive) { Task { await account.logout(.all) } }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Signing out of this iPhone removes the chats saved on it.")
+            .listRowBackground(ZerosColor.canvas)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
+        .tint(Color(uiColor: .label))
+        .navigationTitle("Account")
+        .signOutDialog(session: session, isPresented: $signingOut)
+    }
+}
+
+/// A policy opens its live web page; the arrow says it leaves the app's list.
+private struct PolicyRow: View {
+    let title: LocalizedStringKey
+    let address: String
+
+    var body: some View {
+        Link(destination: URL(string: address)!) {
+            HStack {
+                Text(title).foregroundStyle(ZerosColor.ink)
+                Spacer()
+                Image("lucide-arrow-up-right").font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .accessibilityHidden(true)
             }
+            .contentShape(.rect)
+        }
+    }
+}
+
+/// Sign out in red with its Lucide icon, last in the list.
+private struct SignOutRow: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: .destructive, action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                Image("lucide-log-out").accessibilityHidden(true)
+            }
+            .foregroundStyle(Color("red-text"))
+        }
+    }
+}
+
+private extension View {
+    /// One dialog, three reaches: this iPhone only, your other devices, or everywhere.
+    func signOutDialog(session: SessionStore, isPresented: Binding<Bool>) -> some View {
+        confirmationDialog("Sign out", isPresented: isPresented, titleVisibility: .visible) {
+            if let account = session.native {
+                Button("This iPhone") { Task { await account.logout(.current) } }
+                Button("My other devices") { Task { await account.revokeOthers() } }
+                Button("Everywhere", role: .destructive) { Task { await account.logout(.all) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Signing out of this iPhone removes the chats saved on it.")
         }
     }
 }
@@ -107,7 +193,7 @@ struct SupportView: View {
                     copied = true
                 } label: {
                     HStack {
-                        Text("Copy details")
+                        Text("Copy details").foregroundStyle(Color("accent-text"))
                         Spacer()
                         if copied { Image(systemName: "checkmark").foregroundStyle(.primary).accessibilityLabel("Copied") }
                     }
@@ -144,14 +230,41 @@ struct AppDetails: Equatable {
     let device: String
 
     var summary: String { "\(name) \(version) · iOS \(system) · \(device)" }
+    /// "Zeros for iOS 1.0 (1004)", under the Settings list.
+    var footer: String { "\(name) for iOS \(version)" }
 
     @MainActor static var current: AppDetails {
         let info = Bundle.main.infoDictionary ?? [:]
         let short = info["CFBundleShortVersionString"] as? String ?? "?"
         let build = info["CFBundleVersion"] as? String ?? "?"
         let name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "Zeros"
-        return AppDetails(name: name, version: "\(short) (\(build))", system: UIDevice.current.systemVersion, device: model)
+        return AppDetails(name: name, version: "\(short) (\(build))", system: UIDevice.current.systemVersion,
+                          device: deviceName(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"], model: model))
     }
+
+    /// The name people know their iPhone by ("iPhone 17"), as on the Support board. The simulator names itself;
+    /// a model newer than this list keeps its hardware identifier, which support can still read.
+    static func deviceName(_ simulated: String?, model: String) -> String {
+        if let simulated, !simulated.isEmpty { return simulated }
+        return marketingNames[model] ?? model
+    }
+
+    private static let marketingNames: [String: String] = [
+        "iPhone12,1": "iPhone 11", "iPhone12,3": "iPhone 11 Pro", "iPhone12,5": "iPhone 11 Pro Max",
+        "iPhone12,8": "iPhone SE (2nd generation)",
+        "iPhone13,1": "iPhone 12 mini", "iPhone13,2": "iPhone 12", "iPhone13,3": "iPhone 12 Pro",
+        "iPhone13,4": "iPhone 12 Pro Max",
+        "iPhone14,4": "iPhone 13 mini", "iPhone14,5": "iPhone 13", "iPhone14,2": "iPhone 13 Pro",
+        "iPhone14,3": "iPhone 13 Pro Max", "iPhone14,6": "iPhone SE (3rd generation)",
+        "iPhone14,7": "iPhone 14", "iPhone14,8": "iPhone 14 Plus", "iPhone15,2": "iPhone 14 Pro",
+        "iPhone15,3": "iPhone 14 Pro Max",
+        "iPhone15,4": "iPhone 15", "iPhone15,5": "iPhone 15 Plus", "iPhone16,1": "iPhone 15 Pro",
+        "iPhone16,2": "iPhone 15 Pro Max",
+        "iPhone17,3": "iPhone 16", "iPhone17,4": "iPhone 16 Plus", "iPhone17,1": "iPhone 16 Pro",
+        "iPhone17,2": "iPhone 16 Pro Max", "iPhone17,5": "iPhone 16e",
+        "iPhone18,3": "iPhone 17", "iPhone18,4": "iPhone Air", "iPhone18,1": "iPhone 17 Pro",
+        "iPhone18,2": "iPhone 17 Pro Max",
+    ]
 
     /// The hardware identifier (for example iPhone17,3). The simulator reports its host's CPU, so it names the device it simulates.
     private static var model: String {
