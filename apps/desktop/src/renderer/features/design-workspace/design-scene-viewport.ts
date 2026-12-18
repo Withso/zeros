@@ -1,3 +1,4 @@
+import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
 import { measuredDesignDrop } from "./design-canvas-editing";
 import type { DesignLayer, DesignLayerPatch, DesignLayers } from "@zeros/protocol/cloud-design";
 import { SceneSheetCache } from "./design-scene-cache";
@@ -400,6 +401,12 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     if (state.tool === "select" && state.camera && scene.hit(scenePoint(state.camera, point(event)))) actions.zoomToSelection();
   }, options);
   canvas.addEventListener("keydown", event => {
+    if (resolveDesignSelectionShortcut(event, false, !!state.editing?.layer) === "copy") {
+      // Keep native Copy, but don't let the shell queue a competing path
+      // write while the canvas is publishing its selection token.
+      event.stopPropagation();
+      return;
+    }
     state.editing?.historyKey(event);
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     const shortcut = designCameraShortcut(event);

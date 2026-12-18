@@ -2,6 +2,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { handleCopyPathKey } from "../../../shell/conversation/copy-path-shortcut";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { refreshGitAfterAgentTurns, resetGitRefreshKeysForTests } from "../../../shell/use-git-refresh-key";
 import type { Workspace } from "../../../platform/git";
@@ -763,6 +764,21 @@ it("copies a nested layer using a private clipboard token and pastes into the se
     return event.defaultPrevented;
   };
   await choose("Title");
+  const copyPath = vi.fn();
+  const deferred: (() => void)[] = [];
+  const fallback = (event: KeyboardEvent) => handleCopyPathKey(event, {
+    active: true, editable: false, textSelected: false, defer: work => deferred.push(work), copy: copyPath,
+  });
+  window.addEventListener("keydown", fallback);
+  try {
+    const chord = new KeyboardEvent("keydown", { key: "c", code: "KeyC", metaKey: true, bubbles: true, cancelable: true });
+    canvas.dispatchEvent(chord);
+    expect(chord.defaultPrevented).toBe(false); // Native copy must still fire.
+    deferred.forEach(work => work());
+    expect(copyPath).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", fallback);
+  }
   expect(await dispatch("copy")).toBe(true);
   expect(data.get("text/plain")).toMatch(/^Zeros Design selection: /);
   expect(JSON.stringify([...data])).not.toContain("Original");
