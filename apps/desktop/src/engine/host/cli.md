@@ -14,6 +14,19 @@ zeros logout --preview <slot>/<lease>
 
 Enter the temporary sign-in code only at the address printed by the CLI. The preview verifies the account before it can be saved. The CLI stores an encrypted login per lease under the user's home in `.zeros-cli-dev`. It never imports desktop credentials. A new sign-in requires signing out of the old one first. Sign out while the preview is still running. An unsuccessful server revocation leaves the encrypted record in place for retry. Signing out of the CLI does not revoke separate host grants.
 
+## Connect to a Cloud workspace
+
+Sign in to the Dev preview first. From the destination machine, use the ID of a running single-repository workspace you can access. Supply an absolute path for a new folder under an existing physical directory.
+
+```sh
+zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <new-absolute-folder>
+zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>
+```
+
+Connect creates a passive device tied to this CLI session and workspace. The initial copy includes supported files and available Git history. While the command runs, it checks for changes every 30 seconds. Cloud is authoritative. Local edits do not sync back. The device cannot accept Cloud commands or request terminal access through this registration.
+
+Add `--once` for one snapshot. Press Ctrl+C to stop the running command, or use disconnect from another terminal with the same CLI login. A disconnected process stops at its next access check. Access also ends when the login needs renewal. Disconnection preserves the files on disk. A new invocation needs a new folder. If an interrupted process left a registration behind, run disconnect before reconnecting.
+
 ## Review an existing pairing
 
 Use the disposable SSH test setup in [the controller guide](../../../electron/remote-hosts/driver/README.md). Start the fixture host and approve a repository first. When the controller confirms its signed request, the owner can review it from the host terminal.

@@ -19,7 +19,7 @@ import { CloudV2BeginActiveReplySchema } from "../contract.js";
 import { teamSharingFixture } from "../team-sharing/test-fixture.js";
 import { executionIntentAuthority } from "./authority.js";
 
-export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
+export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: boolean; lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
   authorityRevisionCache?: "off" | "shadow" | "on";
   /** The LISTEN session's own pool, so a suite can end that session alone (others share the test database). */
   listenerPool?: pg.Pool;
@@ -67,7 +67,7 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
   app.route("/api/v0", createCloudApiRoutes(cp.api));
   app.route("/api/mcp", createCloudApiMcpRoutes(cp.api));
   app.use("*", async (c, next) => { c.set("user", seed.actors.get(c.req.header("x-test-actor") ?? "") ?? seed.creator); await next(); });
-  app.route("/", createCloudV2Routes(cp.routes));
+  app.route("/", createCloudV2Routes({ ...cp.routes, cliMirrors: !!options.cliMirrors }));
   const call = (path: string, method = "GET", body?: unknown, user: AuthedUser = seed.creator, headers: Record<string, string> = {}) => app.request(path, {
     method, headers: { "x-test-actor": user.id, ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),

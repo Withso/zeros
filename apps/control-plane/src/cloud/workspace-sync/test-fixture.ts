@@ -10,7 +10,7 @@ import { createCloudV2WorkerRoutes } from "../worker-routes.js";
 import { sealPortToken } from "../worker-port-token.js";
 import { localCommandsFixture } from "../local-commands/test-fixture.js";
 
-export async function syncFixture(pool: pg.Pool, options: { directTerminals?: boolean; directReads?: boolean; directGrantLife?: boolean } = {}) {
+export async function syncFixture(pool: pg.Pool, options: { preview?: boolean; directTerminals?: boolean; directReads?: boolean; directGrantLife?: boolean } = {}) {
   const f = await localCommandsFixture(pool), signing = generateKeyPairSync("ed25519");
   const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 7).toString("base64url") } };
   const fetcher = vi.fn<typeof fetch>(async value => {
@@ -49,7 +49,7 @@ export async function syncFixture(pool: pg.Pool, options: { directTerminals?: bo
     if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
     throw error;
   });
-  app.route("/", createCloudV2Routes(cp.routes));
+  app.route("/", createCloudV2Routes({ ...cp.routes, cliMirrors: !!options.preview }));
   app.route("/", createCloudV2WorkerRoutes(cp.workers));
   const call = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => app.request(path, {
     method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },

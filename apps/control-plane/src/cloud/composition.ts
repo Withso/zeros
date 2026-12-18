@@ -635,6 +635,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(v2.deviceSyncHints ? { syncHints: true } : {}),
       ...(presenceLease && v2.deviceHeldHeartbeat ? { heldHeartbeat: true } : {}), ...(deployDrain ? { drain: deployDrain } : {}) },
     workspaceSync,
+    ...(config.previewWorkOS ? { cliMirrors: true } : {}),
     workspaceGithubReadTokens,
     agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
   };

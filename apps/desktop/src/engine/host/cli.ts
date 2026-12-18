@@ -112,6 +112,8 @@ const consoleIo: HostCliIo = {
 
 const DEVICE_USAGE = `Usage:
   zeros connect <comparison-code> --profile <dir>
+  zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <new-absolute-folder> [--once]
+  zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>
   zeros devices [--json] --profile <dir>
   zeros disconnect <controller-id> --profile <dir>`;
 
