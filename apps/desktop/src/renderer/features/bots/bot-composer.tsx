@@ -106,6 +106,7 @@ export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(fun
             <PromptInputSubmit
               className={COMPOSER_SEND_CLS}
               disabled={!canSubmit}
+              aria-description={props.disabledReason}
               aria-label={editing ? "Save message" : "Send message"}
               data-bot-send=""
             />

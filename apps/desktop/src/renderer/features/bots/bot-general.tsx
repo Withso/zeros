@@ -29,7 +29,28 @@ import { errorText, isRevisionConflict } from "./bots-model";
 import { forgetBot, publishProfile, refreshBot, useBotProfile, type BotsScope } from "./bots-data";
 
 export const INSTRUCTIONS_MAX = 32_768;
-const INSTRUCTIONS_PLACEHOLDER = "e.g. Review each child session’s pull request before telling me it’s done";
+// This release reads committed files and reports; it starts no sessions and edits nothing.
+export const generalCopy = {
+  instructionsPlaceholder: "e.g. Cite file paths and line numbers for each finding",
+  instructionsHint: (name: string) => `${name} reviews committed files and reports findings.`,
+  restore: (name: string) => `${name} is archived. Restore brings it back, asleep, with its history and queue.`,
+  resume: (name: string) => `${name} is paused. Resume to send again. Queued messages wait for you.`,
+  pause: (_name: string) => `Stop new messages until you resume. Queued messages stay.`,
+  archive: (name: string) => `Stop ${name} and keep its history and queue. You can restore it later.`,
+  delete: (name: string) => `Permanently delete ${name}, its history and its queue. Linked workspace sessions stay.`,
+  archiveConfirm: (name: string) => ({
+    title: `Archive ${name}?`,
+    body: `${name} stops responding and leaves your Bots list. Its history stays readable under Archived and its queued messages are kept. Linked workspace sessions aren’t affected.`,
+    note: `Restoring brings back the same ${name}, asleep. Queued messages wait until you send them.`,
+    action: "Archive",
+  }),
+  deleteConfirm: (name: string) => ({
+    title: `Delete ${name}?`,
+    body: `${name}, its settings, its history and its queued messages are deleted for good. Linked workspace sessions aren’t deleted. This can’t be undone.`,
+    note: `To keep its history, archive ${name} instead.`,
+    action: "Delete",
+  }),
+};
 
 type ProfileEdit = { name?: string; instructions?: string | null; avatar?: BotAvatarConfig };
 
@@ -192,20 +213,20 @@ function GeneralBody({ scope, botId, onClose, onDeleted }: {
               />
               <div className="border-border1 bg-bg1-raised flex flex-col rounded-xl border px-4" data-bot-general-lifecycle="">
                 {bot.lifecycle === "archived" ? (
-                  <SettingRow title="Restore" detail={`${bot.name} is archived. Restore brings it back, asleep.`}>
+                  <SettingRow title="Restore" detail={generalCopy.restore(bot.name)}>
                     <Button type="button" variant="secondary" loading={busy === "restore"} onClick={() => void act("restore")} data-bot-general-restore="">
                       Restore
                     </Button>
                   </SettingRow>
                 ) : bot.lifecycle === "paused" ? (
-                  <SettingRow title="Resume" detail={`${bot.name} is paused. Nothing is sent or woken until you resume.`}>
+                  <SettingRow title="Resume" detail={generalCopy.resume(bot.name)}>
                     <Button type="button" variant="secondary" loading={busy === "resume"} onClick={() => void act("resume")} data-bot-general-pause="resume">
                       <Play strokeWidth={1.5} />
                       Resume
                     </Button>
                   </SettingRow>
                 ) : (
-                  <SettingRow title="Pause" detail={`Hold new requests. ${bot.name} won’t send or wake until you resume.`}>
+                  <SettingRow title="Pause" detail={generalCopy.pause(bot.name)}>
                     <Button type="button" variant="secondary" loading={busy === "pause"} onClick={() => void act("pause")} data-bot-general-pause="pause">
                       <Pause strokeWidth={1.5} />
                       Pause
@@ -213,13 +234,13 @@ function GeneralBody({ scope, botId, onClose, onDeleted }: {
                   </SettingRow>
                 )}
                 {bot.lifecycle !== "archived" && (
-                  <SettingRow title="Archive" detail={`Stop ${bot.name} from responding. You can restore it later.`}>
+                  <SettingRow title="Archive" detail={generalCopy.archive(bot.name)}>
                     <Button type="button" variant="destructive-secondary" onClick={() => setConfirm("archive")} data-bot-general-archive="">
                       Archive
                     </Button>
                   </SettingRow>
                 )}
-                <SettingRow title="Delete" detail={`Permanently delete ${bot.name}, its settings and its sessions.`}>
+                <SettingRow title="Delete" detail={generalCopy.delete(bot.name)}>
                   <Button type="button" variant="destructive" onClick={() => setConfirm("delete")} data-bot-general-delete="">
                     Delete
                   </Button>
@@ -317,7 +338,7 @@ function InstructionsField({ name, value, onSave }: { name: string; value: strin
         id="bot-general-instructions"
         value={draft}
         maxLength={INSTRUCTIONS_MAX}
-        placeholder={INSTRUCTIONS_PLACEHOLDER}
+        placeholder={generalCopy.instructionsPlaceholder}
         className="min-h-28"
         onChange={(event) => { dirty.current = true; setDraft(event.target.value); }}
         onBlur={async () => {
@@ -327,7 +348,7 @@ function InstructionsField({ name, value, onSave }: { name: string; value: strin
         }}
         data-bot-instructions=""
       />
-      <span className="text-fg3 text-3xxs leading-4">{name} supervises and reviews. Its child sessions make the repository changes.</span>
+      <span className="text-fg3 text-3xxs leading-4" data-bot-instructions-hint="">{generalCopy.instructionsHint(name)}</span>
     </div>
   );
 }
@@ -361,21 +382,7 @@ export function LifecycleConfirm({ kind, name, busy, onCancel, onConfirm }: {
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const copy = kind === "archive"
-    ? {
-        title: `Archive ${name}?`,
-        body: [`${name} stops responding and leaves your Bots list. Its history stays readable under Archived; workspace sessions it started stay as they are.`],
-        note: `Restoring later brings back the same ${name}, asleep. It never replays work.`,
-        action: "Archive",
-      }
-    : kind === "delete"
-      ? {
-          title: `Delete ${name}?`,
-          body: [`${name}, its settings, its conversation and the sessions it started are deleted for good. This can’t be undone.`],
-          note: `To keep its history, archive ${name} instead.`,
-          action: "Delete",
-        }
-      : null;
+  const copy = kind === "archive" ? generalCopy.archiveConfirm(name) : kind === "delete" ? generalCopy.deleteConfirm(name) : null;
   return (
     <Dialog open={!!copy} onOpenChange={(open) => { if (!open) onCancel(); }}>
       {copy && (
@@ -391,7 +398,7 @@ export function LifecycleConfirm({ kind, name, busy, onCancel, onConfirm }: {
             <DialogTitle>{copy.title}</DialogTitle>
           </DialogHeader>
           <DialogBody className="gap-2">
-            {copy.body.map((line) => <p key={line} className="text-fg2 m-0 text-xs leading-4.5">{line}</p>)}
+            <p className="text-fg2 m-0 text-xs leading-4.5">{copy.body}</p>
             <p className="text-fg3 m-0 text-3xxs leading-4">{copy.note}</p>
           </DialogBody>
           <DialogFooter>

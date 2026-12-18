@@ -211,6 +211,10 @@ describe("recovery and retry", () => {
     expect(dockKind({ ...base, recovery: "restart", queueLength: 2 })).toBe("recovery");
     expect(dockKind({ ...base, queueLength: 2, lifecycle: "paused" })).toBe("queue");
     expect(dockKind({ ...base, lifecycle: "paused" })).toBe("paused");
+    // Paused: nothing replaces Resume. A held send joins the queue under it.
+    expect(dockKind({ ...base, lifecycle: "paused", blocked: true })).toBe("queue");
+    expect(dockKind({ ...base, lifecycle: "paused", recovery: "restart" })).toBe("paused");
+    expect(dockKind({ ...base, lifecycle: "paused", recovery: "replace", queueLength: 1 })).toBe("queue");
   });
 
   it("never offers Recover for an ordinary failed turn", () => {

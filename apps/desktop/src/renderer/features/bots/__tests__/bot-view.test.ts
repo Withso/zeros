@@ -104,4 +104,49 @@ describe("BotView", () => {
     await act(async () => { resolveFile({ name: "notes.md", markdown: "# Notes" }); await Promise.resolve(); });
     expect(document.querySelector("[role='dialog']")).toBeNull();
   });
+
+  it("while paused keeps the draft editable, blocks a new send and keeps Resume and queue edits", async () => {
+    const queued = { id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false };
+    client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [queued], lifecycle: "paused", activity: "idle" });
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary: { ...summary, lifecycle: "paused" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+    const input = host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!;
+    const type = (text: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const enter = () => act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+
+    // Resume heads the queue card; Send isn't offered.
+    expect(host.querySelector("[data-bot-pending='queue'] [data-bot-pending-action='resume']")).not.toBeNull();
+    expect(host.querySelector("[data-bot-pending-action='send']")).toBeNull();
+
+    type("Also check taxes");
+    expect(input.disabled).toBe(false);
+    expect(input.value).toBe("Also check taxes");
+    expect(host.querySelector<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(true);
+    enter();
+    await settle();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(input.value).toBe("Also check taxes");
+    expect(host.querySelector("[data-bot-pending='blocker']")).toBeNull();
+
+    // Editing an existing queued message still saves.
+    type("");
+    act(() => { host.querySelector<HTMLElement>(`[data-bot-queue-row='${queued.id}'] [data-bot-queue-edit]`)!.click(); });
+    await settle();
+    expect(client.updateBotQueue).toHaveBeenCalledWith(ORG, BOT, queued.id, { expectedRevision: 5, editing: true });
+    client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [{ ...queued, revision: 6, editing: true }], lifecycle: "paused", activity: "idle" });
+    expect(input.value).toBe("Check refunds");
+    expect(host.querySelector<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(false);
+    type("Check refunds and taxes");
+    enter();
+    await settle();
+    expect(client.updateBotQueue).toHaveBeenLastCalledWith(ORG, BOT, queued.id, { expectedRevision: 6, text: "Check refunds and taxes", editing: false });
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+  });
 });

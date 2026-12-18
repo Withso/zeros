@@ -95,7 +95,9 @@ export function recoveryOf(history: unknown): BotRecovery | null {
   return value === "replace" || value === "restart" ? value : null;
 }
 
-/** What sits above the composer, in priority order: one surface at a time. */
+/** What sits above the composer, in priority order: one surface at a time.
+ * A paused Bot refuses new sends, so nothing may cover its Resume: a message
+ * a blocker kept joins the queue card, whose action is Resume. */
 export type DockKind = "restore" | "blocker" | "recovery" | "queue" | "paused" | null;
 
 export function dockKind(state: {
@@ -105,10 +107,10 @@ export function dockKind(state: {
   queueLength: number;
 }): DockKind {
   if (state.lifecycle === "archived") return "restore";
+  if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
   if (state.blocked) return "blocker";
   if (state.recovery) return "recovery";
   if (state.queueLength > 0) return "queue";
-  if (state.lifecycle === "paused") return "paused";
   return null;
 }
 

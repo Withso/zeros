@@ -90,6 +90,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const queue = history.data?.queue ?? [];
   const messages = history.data?.messages ?? [];
   const archived = lifecycle === "archived";
+  const lifecycleRef = useRef(lifecycle);
+  lifecycleRef.current = lifecycle;
 
   const readError = profile.readError ?? history.readError;
   useEffect(() => {
@@ -126,6 +128,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
 
   const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
+    // A paused Bot refuses new sends: the draft stays editable until Resume.
+    if (lifecycleRef.current === "paused") return;
     if (!retry && !options.keepDraft) setDraft("");
     await sendToBot(scope.organizationId, id, key, text, retry ? { retry } : {});
     // Dispatch advances the Bot's revision even when the send is refused.
@@ -316,7 +320,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     );
   } else if (kind === "queue") {
     const first = queue[0]!;
-    const pendingAction: PendingAction | null = action === "resume"
+    const pendingAction: PendingAction | null = action === "resume" || lifecycle === "paused"
       ? { label: "Resume", icon: "resume", busy: busy === "resume", onClick: () => void runAction("resume") }
       : action === "send"
         ? {
@@ -331,8 +335,22 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             },
           }
         : null;
+    // Paused: a message a blocker kept stays listed here, under Resume.
+    const rows = blocked ? [{ id: "held", text: blocked.text, editable: blocked.blocker?.kind !== "unconfirmed" }, ...queueRows] : queueRows;
     dock = (
-      <PendingCard kind="queue" title={queueCountLabel(queue.length)} rows={queueRows} action={pendingAction} {...rowHandlers} />
+      <PendingCard
+        kind="queue"
+        title={queueCountLabel(rows.length)}
+        rows={rows}
+        action={pendingAction}
+        {...rowHandlers}
+        onEdit={(rowId) => {
+          if (rowId !== "held") return startEdit(rowId);
+          const text = takePendingSend(key);
+          if (text !== null) { setDraft(mergeDrafts(draft, text)); inputRef.current?.focus(); }
+        }}
+        onDelete={(rowId) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId))}
+      />
     );
   } else if (kind === "paused") {
     dock = <PausedLine busy={busy === "resume"} onResume={() => void runAction("resume")} />;
@@ -399,7 +417,9 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             editing={!!editing}
             onCancelEdit={() => void endEdit(false)}
             onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
-            disabledReason={blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined}
+            disabledReason={editing ? undefined
+              : lifecycle === "paused" ? `${name} is paused. Resume to send.`
+                : blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined}
           />
         )}
       </div>
