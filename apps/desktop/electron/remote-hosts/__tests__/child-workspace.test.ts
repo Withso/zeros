@@ -152,7 +152,25 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     message: "Save changes", expectedIndexFingerprint,
   });
   expect(await commit(changed.indexFingerprint)).toMatchObject({ ok: false });
-  expect(await commit(staged.indexFingerprint)).toMatchObject({ ok: true, result: { sha: expect.any(String) } });
+  const published = await commit(staged.indexFingerprint);
+  expect(published).toMatchObject({ ok: true, result: { sha: expect.any(String) } });
+  const { sha } = published.result as { sha: string };
+  const selected = { sha, path: save.path };
+  expect(await resumed.read("git.show", dest, selected)).toMatchObject({ ok: true, result: { ...selected, text: save.text } });
+  expect(await resumed.read("git.show", dest, { ...selected, path: "../README.md" })).toMatchObject({ ok: false });
+  expect(await resumed.read("git.blame", dest, selected)).toMatchObject({ ok: true, result: {
+    ...selected, lines: [{ line: 1, sha }],
+  } });
+  for (const operation of ["git.createBranch", "git.tagCreate"]) {
+    expect(await resumed.operate(operation, dest, { name: "test..ref", expectedHead: sha })).toMatchObject({ ok: false });
+    const ref = { name: operation === "git.createBranch" ? "review/work" : "v1-candidate", expectedHead: sha };
+    expect(await resumed.operate(operation, dest, ref)).toMatchObject({ ok: true, result: { name: ref.name, sha } });
+    expect(await resumed.operate(operation, dest, { name: "stale", expectedHead: "a".repeat(40) })).toMatchObject({ ok: false });
+  }
+  expect(await resumed.read("git.listAllBranches", dest)).toMatchObject({ result: { local: { names: expect.arrayContaining(["review/work"]) },
+    remote: { names: [] } } });
+  expect(await resumed.read("git.remoteBranches", dest)).toMatchObject({ result: { names: [] } });
+  expect(await resumed.read("git.tagList", dest)).toMatchObject({ result: { names: ["v1-candidate"] } });
   expect(await resumed.read("git.hasChanges", dest)).toMatchObject({ ok: true, result: { changed: false } });
   expect(await resumed.read("git.log", dest, { limit: 1 })).toMatchObject({ result: { commits: [{ subject: "Save changes" }] } });
   expect(await resumed.read("git.branches", dest)).toMatchObject({ ok: true });
@@ -175,7 +193,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     expect(await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 })).toMatchObject({ ok: false });
   }
   child.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 12 : 8);
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 14 : 10);
   expect(reports.completions).toBe(1);
   resumed.close();
   await resumed.ended;
@@ -187,7 +205,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(restored.mode).toBe("resynced");
   expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
   restarted.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 12 : 8);
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 14 : 10);
   expect(reports.completions).toBe(1);
   if (shellEnabled) {
     const toolChat = randomUUID();

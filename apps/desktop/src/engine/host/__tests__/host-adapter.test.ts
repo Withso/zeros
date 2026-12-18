@@ -260,7 +260,8 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_CANCEL", "AGENT_PROMPT", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
       "chats.list", "chats.upsert", "checkout.list", "checkout.read", "checkout.write",
-      "git.branches", "git.commit", "git.diff", "git.hasChanges", "git.log", "git.stage", "git.status", "git.tagList",
+      "git.blame", "git.branches", "git.commit", "git.createBranch", "git.diff", "git.hasChanges", "git.listAllBranches",
+      "git.log", "git.remoteBranches", "git.show", "git.stage", "git.status", "git.tagCreate", "git.tagList",
       "git.unstage", "messages.window",
       "workspace.create", "workspace.get", "workspace.list",
     ]);

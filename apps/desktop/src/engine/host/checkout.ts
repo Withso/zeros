@@ -72,7 +72,39 @@ export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
+  const refs = async (namespace: "heads" | "remotes" | "tags") => {
+    const raw = await read("for-each-ref", "--count=" + (MAX_ENTRIES + 1), "--sort=refname", "--format=%(refname:strip=2)",
+      "refs/" + namespace + "/");
+    const names = raw.split("\n").filter(Boolean);
+    return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
+  };
   switch (request.operation) {
+    case "git.show":
+    case "git.blame": {
+      // Never accept a raw object lookup, a symbolic path, or another
+      // checkout's private refs. Only regular files in this HEAD's history.
+      const { sha, path: name } = request.params;
+      await read("merge-base", "--is-ancestor", sha, "HEAD");
+      const entry = await read("ls-tree", "-z", sha, "--", `:(literal)${name}`);
+      const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)\0$/s.exec(entry);
+      if (!match || match[2] !== name || !current()) throw new Error("Unavailable revision");
+      const text = await read("cat-file", "blob", match[1]!);
+      if (text.includes("\0") || text.includes("\uFFFD") || Buffer.byteLength(text) > MAX_TEXT_BYTES)
+        throw new Error("Unavailable text");
+      if (request.operation === "git.show") return { sha, path: name, text, digest: digest(Buffer.from(text)) };
+      const { start = 1, limit = MAX_ENTRIES } = request.params;
+      const count = text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
+      const end = Math.min(start + limit - 1, count);
+      if (end < start) return { sha, path: name, lines: [], truncated: false };
+      const blame = await read("blame", "--line-porcelain", "--no-textconv", "-L", start + "," + end, sha, "--", name);
+      const lines = [];
+      for (const line of blame.split("\n")) {
+        const header = /^([0-9a-f]{40}|[0-9a-f]{64}) [0-9]+ ([0-9]+)(?: [0-9]+)?$/.exec(line);
+        if (header) lines.push({ sha: header[1]!, line: Number(header[2]) });
+      }
+      if (lines.length !== end - start + 1) throw new Error("Unavailable blame");
+      return { sha, path: name, lines, truncated: end < count };
+    }
     case "checkout.list": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
       const files = await trackedFiles(root);
@@ -113,12 +145,9 @@ export async function readCheckout(
         commits.push({ sha: fields[i], subject: fields[i + 1]!.slice(0, 1024) });
       return { commits, truncated: fields.length > 2 * limit + 1 };
     }
-    case "git.tagList":
-    case "git.branches": {
-      const refs = await read("for-each-ref", "--count=" + (MAX_ENTRIES + 1), "--sort=refname", "--format=%(refname:strip=2)",
-        request.operation === "git.tagList" ? "refs/tags/" : "refs/heads/");
-      const names = refs.split("\n").filter(Boolean);
-      return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
-    }
+    case "git.tagList": return refs("tags");
+    case "git.branches": return refs("heads");
+    case "git.remoteBranches": return refs("remotes");
+    case "git.listAllBranches": return { local: await refs("heads"), remote: await refs("remotes") };
   }
 }

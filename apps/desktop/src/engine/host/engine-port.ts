@@ -364,6 +364,20 @@ export class RealHostEnginePort implements HostEnginePort {
         if (request.operation === "git.commit") {
           return await commit({ workspaceId: nativeWorkspaceId, ...request.params }, beforeSpawn);
         }
+        if (request.operation === "git.createBranch" || request.operation === "git.tagCreate") {
+          const { name, expectedHead } = request.params;
+          const ref = (request.operation === "git.createBranch" ? "refs/heads/" : "refs/tags/") + name;
+          await runGitRead(proof.path, ["check-ref-format", ref]);
+          const head = await runGitRead(proof.path, ["rev-parse", "--verify", "HEAD"]);
+          if (head.stdout.trim() !== expectedHead) return null;
+          // Verify HEAD and create the new ref in one Git transaction.
+          // Never move an existing branch, tag or symbolic ref.
+          await runGit(proof.path, ["update-ref", "--stdin"], {
+            input: `verify HEAD ${expectedHead}\noption no-deref\ncreate ${ref} ${expectedHead}\n`,
+            beforeSpawn, timeoutMs: 15_000,
+          });
+          return { name, sha: expectedHead };
+        }
         const { paths } = request.params;
         const args = await stageArguments(proof.path, paths, request.operation === "git.stage");
         const eligible = () => paths.every(file => regularPath(proof.path, file, true));
