@@ -1,0 +1,151 @@
+import { execFile } from "node:child_process";
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
+import type { CheckoutWrite } from "../../../shared/remote-checkout-contract";
+import { runGit, runGitRead } from "../git/git-exec";
+
+const scope = RemotePrincipalSchema.extend({
+  repositoryId: z.string().min(1).max(256),
+  workspaceId: z.uuid().refine(id => id === id.toLowerCase()),
+  bindingGeneration: z.int().positive(),
+});
+export type PublishScope = Omit<z.infer<typeof scope>, "repositoryId">;
+export const publishBinding = z.strictObject({
+  scope,
+  target: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("loopback"), port: z.int().min(1024).max(65535) }),
+    z.strictObject({
+      kind: z.literal("github"),
+      owner: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/),
+      name: z.string().regex(/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/).refine(name => !name.endsWith(".") && !/\.git$/i.test(name)),
+      token: z.instanceof(Buffer).refine(key => key.length > 0 && key.length <= 4096),
+    }),
+  ]),
+});
+export type PublishBinding = z.infer<typeof publishBinding>;
+type Transfer = Extract<CheckoutWrite, { operation: "git.fetch" | "git.push" }>;
+
+const exec = promisify(execFile);
+const refused = () => new Error("Git transfer unavailable");
+const oid = /^[0-9a-f]{40}$/;
+
+function identify(path: string) {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isDirectory() || realpathSync.native(path) !== path) throw refused();
+  return stat.dev + ":" + stat.ino;
+}
+
+export function approvedScope(binding: PublishBinding, current: PublishBinding["scope"]) {
+  return scope.keyof().options.every(key => binding.scope[key] === current[key]);
+}
+
+// Only the host-side launch channel supplies this target. Run transport Git in
+// a fresh bare repository so checkout config, hooks and URL rewrites cannot
+// select a different peer or a helper. Ordinary host Git remains offline.
+export async function exchangeBranch(
+  binding: PublishBinding, current: PublishBinding["scope"], root: string, checkout: string,
+  change: Transfer, authorized: () => boolean, beforeMutation: () => void,
+) {
+  if (!approvedScope(binding, current)) return null;
+  const { target } = binding;
+  const project = target.kind === "github" ? target.owner + "/" + target.name : "test/published";
+  if (change.operation === "git.push" && project !== change.params.project) return null;
+  const url = target.kind === "github" ? "https://github.com/" + project + ".git"
+    : "http://127.0.0.1:" + target.port + "/published.git";
+  const branch = "zeros/" + current.workspaceId;
+  const ref = "refs/heads/" + branch;
+  const tracking = "refs/remotes/" + branch;
+  const objects = join(root, ".git", "objects");
+  const identity = identify(objects);
+  function check() {
+    if (!authorized() || identify(objects) !== identity) throw refused();
+    for (const name of ["info", "pack"]) {
+      const child = join(objects, name);
+      if (lstatSync(child, { throwIfNoEntry: false })) identify(child);
+    }
+    if (lstatSync(join(objects, "info", "alternates"), { throwIfNoEntry: false })) throw refused();
+  }
+  check();
+  const bin = process.platform === "win32"
+    ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe")
+    : "/usr/bin/git";
+  const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-transfer-"));
+  const env: NodeJS.ProcessEnv = {
+    HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: join(home, "empty"),
+    PATH: process.platform === "win32" ? dirname(bin) + ";" + process.env.SystemRoot + "\\System32" : "/usr/bin:/bin",
+    ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home, USERPROFILE: home }),
+    LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0",
+  };
+  async function git(args: string[], network = false, mutating = false) {
+    const launch = { ...env };
+    if (network) launch.GIT_ALLOW_PROTOCOL = target.kind === "github" ? "https" : "http";
+    if (network && target.kind === "github") {
+      const auth = Buffer.concat([Buffer.from("x-access-token:"), target.token]);
+      launch.GIT_CONFIG_COUNT = "1";
+      launch.GIT_CONFIG_KEY_0 = "http." + url + ".extraHeader";
+      launch.GIT_CONFIG_VALUE_0 = "Authorization: Basic " + auth.toString("base64");
+      auth.fill(0);
+    }
+    check();
+    if (mutating) beforeMutation();
+    const { stdout } = await exec(bin, [
+      // Avoid replay of a receive-pack POST after a reused socket loses its response.
+      "-c", "http.version=HTTP/1.1", "-c", "http.extraHeader=Connection: close",
+      "-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "fetch.fsckObjects=true", "-c", "fetch.unpackLimit=1",
+      "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args,
+    ], { env: launch, cwd: home, timeout: 45_000, maxBuffer: 64 * 1024, windowsHide: true });
+    check();
+    return stdout.trim();
+  }
+  try {
+    await git(["init", "--bare", "--quiet", "--template=", "--object-format=sha1", "."]);
+    env.GIT_OBJECT_DIRECTORY = objects;
+    const remote = await git(["ls-remote", "--refs", "--", url, ref], true);
+    const sha = remote ? remote.split("\t")[0]! : null;
+    if (remote && (!sha || !oid.test(sha) || remote !== sha + "\t" + ref)) throw refused();
+    const report = { project, branch, sha };
+    if (change.operation === "git.fetch") {
+      if (!sha) return { ...report, state: "missing" };
+      const old = (await runGitRead(checkout, ["for-each-ref", "--format=%(objectname) %(refname) %(symref)", tracking])).stdout.trim();
+      if (old && (!oid.test(old.slice(0, 40)) || old.slice(40) !== " " + tracking)) return null;
+      await git(["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", url, ref + ":refs/heads/incoming"], true);
+      if (await git(["rev-parse", "--verify", "refs/heads/incoming^{commit}"]) !== sha) return null;
+      await runGit(checkout, ["update-ref", "--no-deref", tracking, sha, old ? old.slice(0, 40) : "0".repeat(40)], {
+        beforeSpawn: () => { check(); beforeMutation(); }, timeoutMs: 10_000,
+      });
+      return { ...report, state: "fetched" };
+    }
+
+    const { expectedHead, expectedRemote } = change.params;
+    const conflict = { ...report, state: "conflict" };
+    if (expectedRemote !== sha) return conflict;
+    if (!oid.test(expectedHead)) return null;
+    if (sha && sha !== expectedHead) {
+      // An explicit lease alone would permit rewriting history. Prove
+      // ancestry independently, without consulting the checkout's grafts.
+      try { await git(["merge-base", "--is-ancestor", sha, expectedHead]); }
+      catch { check(); return conflict; }
+    }
+    const head = await runGitRead(checkout, ["rev-parse", "--verify", "HEAD"]);
+    if (head.stdout.trim() !== expectedHead) return null;
+    if (sha !== expectedHead) {
+      try {
+        await git(["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease=" + ref + ":" + (sha ?? ""),
+          "--", url, expectedHead + ":" + ref], true, true);
+      } catch (error) {
+        const output = (error as { stdout?: string }).stdout;
+        const rejected = "!\t" + expectedHead + ":" + ref + "\t[remote rejected]";
+        if (output?.split("\n").some(line => line.startsWith(rejected))) return { branch, project, state: "rejected" };
+        throw refused();
+      }
+    }
+    return { project, branch, sha: expectedHead, state: "published" };
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}

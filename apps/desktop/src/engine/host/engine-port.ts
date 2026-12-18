@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
+import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
+import { GitError } from "../git/errors";
 import { changeFile } from "./checkout-files";
 import { bytesAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
 import { allChangesFloor } from "../git/diff";
@@ -58,6 +60,7 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly textTurns?: HostTextTurns | null,
     private readonly terminals?: HostTerminals,
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
+    private readonly publishing?: PublishBinding,
   ) {
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
@@ -378,7 +381,9 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.stillOwned(proof) && current() ? result : null;
   }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean) {
+  get publishingEnabled() { return !!this.publishing; }
+
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return null;
     return withWorkspaceGitMutation(proof.path, async () => {
@@ -407,6 +412,33 @@ export class RealHostEnginePort implements HostEnginePort {
         dispatched = true;
       };
       try {
+        if (request.operation === "git.fetch" || request.operation === "git.push") {
+          const root = this.repositories.recordedRoot(repositoryId);
+          if (!root || !scope || !this.publishing) return null;
+          return await exchangeBranch(this.publishing, { ...scope, repositoryId }, root, proof.path, request,
+            () => this.stillInPlace(proof) && authorize(), beforeSpawn);
+        }
+        if (request.operation === "git.merge") {
+          if (!scope || !this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })) return null;
+          const { expectedHead, expectedTarget } = request.params;
+          const read = async (...args: string[]) => (await runGitRead(proof.path, args, { timeoutMs: 15_000 })).stdout.trim();
+          const incoming = "refs/remotes/zeros/" + scope.workspaceId;
+          if (await read("rev-parse", "--verify", "HEAD") !== expectedHead ||
+              await read("rev-parse", "--verify", incoming) !== expectedTarget) return null;
+          if (await read("status", "--porcelain=v1", "--untracked-files=normal"))
+            return { state: "dirty", sha: expectedHead };
+          try { await read("merge-base", "--is-ancestor", expectedHead, expectedTarget); }
+          catch (error) {
+            if (error instanceof GitError && error.context?.exitCode === 1)
+              return { state: "diverged", sha: expectedHead };
+            throw error;
+          }
+          await runGit(proof.path, ["merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", expectedTarget],
+            { beforeSpawn, timeoutMs: 30_000 });
+          if (await read("rev-parse", "--verify", "HEAD") !== expectedTarget || !this.stillOwned(proof))
+            throw new CheckoutUncertain();
+          return { state: "merged", sha: expectedTarget };
+        }
         if (request.operation === "git.checkoutBranch") {
           const { name, expectedHead, expectedTarget } = request.params;
           const ref = "refs/heads/" + name;

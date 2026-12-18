@@ -1464,7 +1464,7 @@ export function remoteLocalRefusal(input: {
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return "repository-not-granted";
   if (!allowed.includes(capability)) return "capability-not-granted";
-  if (input.operation === "git.checkoutBranch" && !allowed.includes("edit")) return "capability-not-granted";
+  if ((input.operation === "git.checkoutBranch" || input.operation === "git.merge") && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
   if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
@@ -1491,6 +1491,19 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "PTY_KILL": {
       const id = (params as { terminalId?: string } | undefined)?.terminalId;
       return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
+    }
+    case "git.merge": {
+      const report = result as { state: string; sha: string };
+      const input = params as { expectedHead: string; expectedTarget: string };
+      return report.sha === (report.state === "merged" ? input.expectedTarget : input.expectedHead);
+    }
+    case "git.push":
+    case "git.fetch": {
+      const report = result as { branch: string; project: string; state: string; sha: string | null };
+      const input = params as { expectedHead: string; project: string };
+      if (destination?.kind !== "workspace" || report.branch !== "zeros/" + destination.workspaceId) return false;
+      return operation === "git.fetch" || (input.project === report.project &&
+        (report.state !== "published" || report.sha === input.expectedHead));
     }
     case "git.checkoutBranch": {
       const ref = result as { name: string; sha: string };
