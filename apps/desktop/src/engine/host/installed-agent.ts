@@ -14,14 +14,16 @@ export const hostExecutable = z.strictObject({
   executable: z.string().refine(value => isAbsolute(value) && !value.includes("\0")),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
+declare const __ZEROS_INTERNAL_CLAUDE__: boolean;
 declare const __ZEROS_INTERNAL_CURSOR__: boolean;
+const paidTurn = z.strictObject({
+  scope, commands: z.literal(true),
+  credential: z.instanceof(Buffer).refine(key => key.length > 0 && key.length <= 8192),
+});
 export const installedAgent = z.discriminatedUnion("provider", [hostExecutable.extend({
   provider: z.literal("opencode"), scope, port: z.int().min(1024).max(65535),
   commands: z.boolean(),
-}), z.strictObject({
-  provider: z.literal("cursor"), scope, commands: z.literal(true),
-  credential: z.instanceof(Buffer).refine(key => key.length > 0 && key.length <= 8192),
-})]);
+}), paidTurn.extend({ provider: z.literal("cursor") }), paidTurn.extend({ provider: z.literal("claude") })]);
 
 const action = z.union([
   z.strictObject({ command: z.string().trim().min(1).max(8192) }),
@@ -92,7 +94,36 @@ export function verifiedExecutable({ executable, sha256 }: z.infer<typeof hostEx
   };
 }
 
+/** Internal paid checks require a fresh approval for a second turn. */
+export function singleCommandTurn(credential: Buffer, create: (key: string) => GenerateText): GenerateText {
+  let used = false;
+  return async function* (request) {
+    const { signal, runCommand } = request;
+    signal.throwIfAborted();
+    if (!runCommand || used || !credential.length) throw new Error("Agent unavailable");
+    used = true;
+    const secret = credential.toString("utf8");
+    credential.fill(0);
+    let active = true;
+    try {
+      yield* create(secret)({ ...request, runCommand(command) {
+        signal.throwIfAborted();
+        if (!active) throw new Error("Command unavailable");
+        active = false;
+        return runCommand(command);
+      } });
+    } finally { active = false; }
+  };
+}
+
 export function installedTurns(config: z.infer<typeof installedAgent>, emit: (event: HostAgentEvent) => void) {
+  if (config.provider === "claude") {
+    if (typeof __ZEROS_INTERNAL_CLAUDE__ === "undefined" || !__ZEROS_INTERNAL_CLAUDE__) throw new Error("Claude unavailable");
+    const sdk: typeof import("./dev-claude") = require(join(__dirname, "claude.cjs"));
+    const generate = singleCommandTurn(config.credential, key =>
+      sdk.devClaudeText({ apiKey: key }, join(__dirname, "claude")));
+    return devAgentLogin({ provider: "claude", source: "host", scope: config.scope, agentCommands: true, generate }, emit);
+  }
   if (config.provider === "cursor") {
     if (typeof __ZEROS_INTERNAL_CURSOR__ === "undefined" || !__ZEROS_INTERNAL_CURSOR__) throw new Error("Cursor unavailable");
     const sdk: typeof import("@cursor/sdk") = require(join(__dirname, "cursor.cjs"));

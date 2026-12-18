@@ -34,6 +34,19 @@ if (process.platform === "win32") {
   assets["pty.node"] = readFileSync(pty);
   if (process.platform === "darwin") assets["spawn-helper"] = readFileSync(join(dirname(pty), "spawn-helper"));
 }
+const claude = process.env.ZEROS_INTERNAL_CLAUDE === "1";
+if (claude) {
+  if (process.platform === "win32") throw Error("Agent commands require an isolated shell.");
+  const sdk = createRequire(require.resolve("@anthropic-ai/claude-agent-sdk"));
+  assets.claude = readFileSync(sdk.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`));
+  const result = await build({
+    entryPoints: ["apps/desktop/src/engine/host/dev-claude.ts"],
+    platform: "node", format: "cjs", target: "node24", bundle: true, write: false, minify: true,
+    define: { "import.meta.url": "entryUrl" },
+    banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
+  });
+  assets["claude.cjs"] = result.outputFiles[0].contents;
+}
 const cursor = process.env.ZEROS_INTERNAL_CURSOR === "1";
 if (cursor) {
   // The SDK uses relative requires for numbered chunks. Stage only its
@@ -56,7 +69,7 @@ const built = await build({
   entryPoints: ["apps/desktop/src/internal-host-entry.ts"], platform: "node", target: "node24", bundle: true,
   write: false, format: "cjs", minify: true, metafile: true,
   external: ["bun:sqlite", "@cursor/sdk"],
-  define: { "import.meta.url": "entryUrl", __ZEROS_INTERNAL_CURSOR__: String(cursor) },
+  define: { "import.meta.url": "entryUrl", __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CLAUDE__: String(claude) },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
   plugins: [{
     name: "packaged-sqlite",
@@ -92,7 +105,7 @@ const {lstatSync, readFileSync} = require("node:fs");
 function digest(name) {
   const file = join(__dirname, name);
   const stat = lstatSync(file);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128 * 1024 * 1024) throw Error("Invalid host file");
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > (name === "claude" ? 512 : 128) * 1024 * 1024) throw Error("Invalid host file");
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 const key = createPublicKey({format:"der",type:"spki",key: Buffer.from("${publicKey.export({ format: "der", type: "spki" }).toString("base64")}","base64")});
@@ -103,6 +116,6 @@ require("./host.cjs");
 `;
 mkdirSync(out, { mode: 0o700 });
 for (const [name, bytes] of Object.entries({ ...assets, "zeros.cjs": launcher })) {
-  writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || name === "spawn-helper" ? 0o700 : 0o600 });
+  writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || name === "claude" || name === "spawn-helper" ? 0o700 : 0o600 });
 }
 console.log("Internal host launcher SHA-256", sha(launcher));
