@@ -23,6 +23,8 @@ struct TranscriptScreen: View {
     @State private var expandedRuns: Set<String> = []
     /// You have moved the chat yourself, so opening it no longer pulls it to the end.
     @State private var userScrolled = false
+    /// The first read since the chat opened has finished: "Updating…" shows only while the saved copy is caught up.
+    @State private var caughtUp = false
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
     private var agentOptions: CloudAgentOptions? {
@@ -66,7 +68,9 @@ struct TranscriptScreen: View {
             if case .unavailableInThisVersion = workspaces.detail(key)?.value {
                 Label("Not available in this version", systemImage: "lock")
             }
-            if store.transcript.failed {
+            if let notice = chatNotice {
+                ChatNotice(kind: notice) { await store.open() }
+            } else if store.transcript.failed && store.transcript.value == nil {
                 Button("Couldn’t load chat. Try again") { Task { await store.open(older: store.requestedOlder) } }
             }
             if isNew && store.created {
@@ -113,6 +117,30 @@ struct TranscriptScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { workspaceMenu }
             }
         }
+    }
+
+    /// One line above a chat that can't be brought up to date, or whose workspace sleeps, as on the Send board. A
+    /// page of history that failed says so in its own place instead.
+    private var chatNotice: ChatNotice.Kind? {
+        guard store.transcript.value != nil else { return nil }
+        if !store.sender.pathOnline { return .offline(store.readAt) }
+        if store.transcript.failed && !store.requestedOlder { return .refreshFailed }
+        // Only where you can send: an archived or view-only workspace sleeps too, but nothing you do here wakes it.
+        if workspaces.document(key)?.state == .known(.stopped), workspaces.canStartSession(in: key) { return .asleep }
+        return nil
+    }
+
+    /// Where this phone's Stops landed: each after the newest group with a row stored before it.
+    private func stopMarks(_ page: TranscriptPage) -> [String: [Date]] {
+        guard let stops = store.sender.queue.stops, !stops.isEmpty else { return [:] }
+        var marks: [String: [Date]] = [:]
+        for stop in stops {
+            let stoppedAt = Int((stop.timeIntervalSince1970 * 1000).rounded(.down))
+            guard let group = page.groups.last(where: { $0.entries.contains { ($0.createdAt ?? .max) <= stoppedAt } })
+            else { continue }
+            marks[group.id, default: []].append(stop)
+        }
+        return marks
     }
 
     private var hasWorkspaceActions: Bool {
@@ -207,12 +235,26 @@ struct TranscriptScreen: View {
     }
 
     private func timeline(_ page: TranscriptPage) -> some View {
-        ScrollView {
+        let marks = stopMarks(page)
+        return ScrollView {
             stack(lazy: page.groups.count > 40) {
+                // The saved copy shows at once; this line says it is being brought up to date.
+                if !caughtUp && store.transcript.loading && !store.requestedOlder && !refreshing {
+                    HistoryLine(text: "Updating…", busy: true).accessibilityIdentifier("updating")
+                }
                 if page.read.nextRangeRequest != nil {
-                    Button("Load earlier messages") {
-                        Task { await store.open(older: true) }
-                    }.frame(minHeight: 44).disabled(store.transcript.loading)
+                    if !store.sender.pathOnline {
+                        HistoryLine(text: "Connect to load earlier messages", image: "lucide-wifi-off")
+                    } else if store.transcript.failed && store.requestedOlder {
+                        HistoryLine(text: "Couldn’t load earlier", image: "lucide-triangle-alert") {
+                            Task { await store.open(older: true) }
+                        }
+                        .accessibilityIdentifier("load-earlier-failed")
+                    } else {
+                        Button("Load earlier messages") {
+                            Task { await store.open(older: true) }
+                        }.frame(minHeight: 44).disabled(store.transcript.loading)
+                    }
                 } else {
                     SessionStart(summary: store.metadata, options: agentOptions)
                 }
@@ -231,7 +273,9 @@ struct TranscriptScreen: View {
                             ForEach(group.entries) { entry in row(entry, page: page) }
                         }
                     }
+                    ForEach(marks[group.id] ?? [], id: \.self) { StopDivider(date: $0) }
                 }
+                if let note = store.sender.stopNote { StopNoteLine(note: note) }
                 ForEach(store.asks.asks) { ask in
                     LiveAskCard(ask: ask, connection: store.asks).id("ask-" + ask.id).padding(.vertical, 6)
                 }
@@ -255,7 +299,9 @@ struct TranscriptScreen: View {
             if needsScroll { settleAtEnd() }
         }
         // The read settled after the first layout: open at the newest message.
+        .onAppear { if !store.transcript.loading { caughtUp = true } }
         .onChange(of: store.transcript.loading) { _, loading in
+            if !loading { caughtUp = true }
             guard !loading, !placedTimeline, store.transcript.value?.groups.last != nil else { return }
             placedTimeline = true
             settleAtEnd()
@@ -926,5 +972,131 @@ struct SessionStart: View {
         .padding(.bottom, 4)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session-start")
+    }
+}
+
+/// One quiet, centred line at the top of the history, as on the Send board: "Updating…" while the saved copy is caught
+/// up, or why earlier messages aren't shown, with Retry where it can.
+private struct HistoryLine: View {
+    let text: LocalizedStringKey
+    var image: String? = nil
+    var busy = false
+    var retry: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if busy { ProgressView().controlSize(.mini) }
+            if let image { Image(image).accessibilityHidden(true) }
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            if let retry {
+                // A drawn dot, not the "·" glyph: the glyph's few pixels fail the contrast audit at any colour.
+                Circle().fill(ZerosColor.secondary).frame(width: 3, height: 3).accessibilityHidden(true)
+                Button("Retry", action: retry)
+                    .buttonStyle(.plain).foregroundStyle(Color("accent-text"))
+                    .frame(minHeight: 44).contentShape(.rect)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(ZerosColor.secondary)
+        .frame(maxWidth: .infinity, minHeight: 32)
+        // Retry stays its own button for VoiceOver; a line without one reads as one sentence.
+        .accessibilityElement(children: retry == nil ? .combine : .contain)
+    }
+}
+
+/// Where a Stop from this phone landed: "Stopped by you · 9:41" between two hairlines, as on the Send board.
+private struct StopDivider: View {
+    let date: Date
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Color("border2")).frame(height: 1)
+            Text("Stopped by you · \(date, format: .dateTime.hour().minute())")
+                .font(.footnote).foregroundStyle(ZerosColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center)
+                .layoutPriority(1)
+            Rectangle().fill(Color("border2")).frame(height: 1)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("stopped-by-you")
+    }
+}
+
+/// One quiet line after a Stop that ended nothing here.
+private struct StopNoteLine: View {
+    let note: ChatSender.StopNote
+
+    var body: some View {
+        Label {
+            switch note {
+            case .alreadyFinished: Text("Already finished. Nothing to stop.")
+            case .newerTurn: Text("A new turn started on another device.")
+            }
+        } icon: {
+            Image("lucide-info").accessibilityHidden(true)
+        }
+        .font(.footnote)
+        .foregroundStyle(ZerosColor.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("stop-note")
+    }
+}
+
+/// One line above the chat in the app's one notice style: a neutral capsule, with tone only on the icon.
+private struct ChatNotice: View {
+    enum Kind: Equatable {
+        /// With the time the chat was last read in this launch, when there is one.
+        case offline(Date?)
+        case refreshFailed
+        case asleep
+    }
+
+    let kind: Kind
+    let retry: () async -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch kind {
+            case .offline(let saved):
+                Label {
+                    if let saved {
+                        Text("Offline · saved \(saved, format: .dateTime.hour().minute())")
+                    } else {
+                        Text("Offline")
+                    }
+                } icon: {
+                    Image("lucide-wifi-off")
+                }
+            case .refreshFailed:
+                Label {
+                    Text("Couldn’t refresh")
+                } icon: {
+                    Image("lucide-circle-alert").foregroundStyle(Color("orange-text"))
+                }
+                Spacer(minLength: 8)
+                Button("Retry") { Task { await retry() } }
+                    .buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(ZerosColor.ink)
+                    .frame(minWidth: 44, minHeight: 44)
+            case .asleep:
+                Label {
+                    Text("Asleep · sending wakes it")
+                } icon: {
+                    Image("lucide-moon")
+                }
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(ZerosColor.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-notice")
     }
 }

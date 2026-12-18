@@ -51,6 +51,8 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
+        revisited["state"] = Self.asleep ? "stopped" : "running"
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
@@ -65,6 +67,7 @@ actor FixtureTransport: ShellTransport {
     /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and three that finished within
     /// the day, dated from the real clock so their times read as on the board.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
+    static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
     static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
 
     private nonisolated static func listRows(_ sample: CloudWorkspaceDocument) throws -> [[String: Any]] {
@@ -84,7 +87,9 @@ actor FixtureTransport: ShellTransport {
             row["repository"] = item.1
             row["branch"] = "zeros/" + item.2
             row["github"] = nil
-            if let state = item.4 { row["state"] = state }
+            // Yours to run, so a working row can be swiped to Stop.
+            row["readOnly"] = false
+            row["state"] = item.4 ?? "running"
             let when = Date().addingTimeInterval(-item.3 * 60).formatted(.iso8601)
             row["createdAt"] = when
             row["activeAt"] = when

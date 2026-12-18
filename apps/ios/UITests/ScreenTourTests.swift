@@ -56,6 +56,28 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "home-11-working")
         app.buttons["chip-example/notes"].tap()
         shoot(app, "home-12-working-one-repository")
+        // Swipe a working row to stop it, as on the Send board.
+        let working = app.buttons["workspace-70000000-0000-4000-8000-000000000002"]
+        if working.waitForExistence(timeout: 5) {
+            working.swipeLeft()
+            _ = app.buttons["Stop"].waitForExistence(timeout: 3)
+            shoot(app, "home-13-stop-from-list")
+        }
+    }
+
+    /// The Send board's reading states: a chat read offline from what the phone saved, and a sleeping workspace.
+    @MainActor func testReadingStates() throws {
+        for (argument, name) in [("-fixture-offline", "send-10-offline"), ("-fixture-asleep", "send-11-asleep")] {
+            let app = launch([argument])
+            try writable(app)
+            let planning = app.buttons["Planning session"]
+            if planning.waitForExistence(timeout: 10) {
+                planning.tap()
+                _ = app.descendants(matching: .any)["chat-notice"].firstMatch.waitForExistence(timeout: 10)
+                shoot(app, name)
+            }
+            app.terminate()
+        }
     }
 
     @MainActor func testHomeAndSettings() {

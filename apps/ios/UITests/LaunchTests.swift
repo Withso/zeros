@@ -471,6 +471,10 @@ final class LaunchTests: XCTestCase {
 
         app.buttons["stop"].tap()
         expect(card, label: "Paused after Stop")
+        // The chat marks where it stopped, as on the Send board.
+        let divider = app.descendants(matching: .any)["stopped-by-you"].firstMatch
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        XCTAssertTrue(divider.label.hasPrefix("Stopped by you"))
         let resume = app.buttons["resume-queue"]
         XCTAssertTrue(resume.exists)
         let paused = XCTAttachment(screenshot: app.screenshot())

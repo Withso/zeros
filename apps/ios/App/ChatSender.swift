@@ -65,10 +65,22 @@ final class ChatSender {
         case unconfirmed(throughEpoch: String)
     }
 
+    /// One quiet line under the chat after a Stop that ended nothing here, as on the Send board.
+    enum StopNote: Equatable {
+        /// The turn ended by itself before the Stop: nothing was cancelled.
+        case alreadyFinished
+        /// Another device stopped the chat first, and a turn that started after that is running: this Stop doesn't
+        /// reach forward to it.
+        case newerTurn
+    }
+
     let key: ChatCacheKey
     private(set) var queue = ChatSendQueue()
     private(set) var loaded = false
     private(set) var stop = StopState.idle
+    private(set) var stopNote: StopNote?
+    /// When you tapped Stop, for the "Stopped by you" line once the server confirms it.
+    private var stopTappedAt: Date?
     /// The chat's turn from the account stream; nil when idle or unknown.
     var live: AccountStreamLiveState? {
         didSet { if live != oldValue { liveChanged(from: oldValue) } }
@@ -178,6 +190,7 @@ final class ChatSender {
         let pending: CloudPendingSend
         do { pending = try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
         let wasPaused = queue.pausedAfterStop
+        stopNote = nil
         queue.enqueue(QueuedSend(pending, id: id, text: trimmed, attachments: attachments.map(\.name), createdAt: created))
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
@@ -277,6 +290,8 @@ final class ChatSender {
         if !loaded { await load() }
         guard valid, loaded, stop == .idle || stop == .failed, queue.pendingStop == nil else { return }
         stop = .stopping
+        stopNote = nil
+        stopTappedAt = now()
         turnSinceStop = false
         let epoch: String
         do {
@@ -286,6 +301,15 @@ final class ChatSender {
             return
         }
         guard valid else { return }
+        // The turn ended by itself while you reached for Stop: nothing runs, so nothing is stopped. What waits still
+        // holds for Resume, as you asked.
+        if !busy, queue.delivered == nil {
+            queue.stopSeen()
+            try? await persist()
+            stopNote = .alreadyFinished
+            stop = .idle
+            return
+        }
         queue.requestStop(through: epoch)
         do { try await persist() } catch {
             queue.withdrawStop(through: epoch)
@@ -305,6 +329,10 @@ final class ChatSender {
             if valid { stop = .unconfirmed(throughEpoch: sent) }
             return
         }
+        // The epoch moved past the one the Stop named: it took.
+        if let reached = Int64(page.epoch), let asked = Int64(sent), reached > asked {
+            queue.markStopped(at: stopTappedAt ?? now())
+        }
         queue.settleStop(epoch: page.epoch)
         stop = .idle
         try? await persist()
@@ -315,9 +343,13 @@ final class ChatSender {
             let outcome = try await transport.stop(key, CloudPromptStopRequest(chatId: key.chatID, throughEpoch: epoch))
             guard valid else { return }
             switch outcome {
-            case .epochAdvanced: queue.stopped(through: epoch)
+            case .epochAdvanced:
+                queue.stopped(through: epoch)
+                queue.markStopped(at: stopTappedAt ?? now())
             // The epoch the Stop named is not the chat's now: settle it as one that never arrived and offer Stop again.
-            case .readEpochAndOfferStop: queue.settleStop(epoch: epoch)
+            case .readEpochAndOfferStop:
+                queue.settleStop(epoch: epoch)
+                if busy { stopNote = .newerTurn }
             }
             stop = .idle
         } catch {
@@ -411,6 +443,9 @@ final class ChatSender {
 
     private func liveChanged(from old: AccountStreamLiveState?) {
         if live == .stopping { turnSinceStop = false }
+        // A note about the last Stop lasts until the chat moves on: a new turn, or the newer turn ending.
+        if busy, live != .stopping, !Self.running(old), stopNote == .alreadyFinished { stopNote = nil }
+        if !busy, stopNote == .newerTurn { stopNote = nil }
         // A turn starting after the Stop is one Send now can join; a stream that never left the stopped turn is not.
         if busy, live != .stopping, !Self.running(old) { turnSinceStop = true }
         if live == .stopping, !queue.pausedAfterStop, queue.entries.contains(where: { $0.state == .waiting }) {

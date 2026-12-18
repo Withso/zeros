@@ -7,6 +7,8 @@ final class ChatStore {
     let key: ChatCacheKey
     private var markdown = TranscriptMarkdownCache()
     private(set) var requestedOlder = false
+    /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".
+    private(set) var readAt: Date?
     let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
@@ -32,6 +34,7 @@ final class ChatStore {
     private let transport: any ShellTransport
     private let lookup: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
+    private let now: () -> Date
 
     /// `findSummary` rereads the workspace's sessions, for a session started here that the server has just created.
     init(key: ChatCacheKey, cache: any AppCache, transport: any ShellTransport,
@@ -43,6 +46,7 @@ final class ChatStore {
         self.transport = transport
         lookup = metadata
         self.findSummary = findSummary ?? { _ in }
+        self.now = now
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
         sender.accepted = { [weak self] in
@@ -101,6 +105,7 @@ final class ChatStore {
                held.read.snapshot == next.snapshot { return held }
             return await self.markdown.prepare(next)
         }
+        if !transcript.failed, transcript.value != nil { readAt = now() }
     }
 
     /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one

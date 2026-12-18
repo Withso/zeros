@@ -135,6 +135,8 @@ struct SendTests {
         #expect(await transport.stops == [CloudPromptStopRequest(chatId: "chat", throughEpoch: "0")])
         #expect(sender.queue.pausedAfterStop && sender.queue.delivered == nil)
         #expect(sender.queue.entries.map(\.text) == ["second"])
+        // The chat marks where it stopped, at the time you tapped.
+        #expect(sender.queue.stops == [Date(timeIntervalSince1970: 1)] && sender.stopNote == nil)
         await sender.drain()
         #expect(await transport.posts.count == 1)
 
@@ -344,6 +346,28 @@ struct SendTests {
         #expect(await transport.posts.count == 1)
         #expect(relaunched.queue.entries.first?.state == .notSent)
         await transport.release()
+    }
+
+    @Test func aStopAfterTheTurnEndedStopsNothingAndSaysSo() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("next", options: SendOptions())
+        #expect(await transport.posts.isEmpty)
+        // The turn ends by itself just as Stop is tapped.
+        sender.live = nil
+        await sender.stopTurn()
+        #expect(await transport.stops.isEmpty)
+        #expect(sender.stopNote == .alreadyFinished && sender.stop == .idle && sender.queue.stops == nil)
+        // What waited holds for Resume, as the tap asked.
+        #expect(sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["next"])
+        await sender.drain()
+        #expect(await transport.posts.isEmpty)
+        // Writing again moves the chat on: the note goes and the queue resumes.
+        try await sender.send("again", options: SendOptions())
+        #expect(sender.stopNote == nil && !sender.queue.pausedAfterStop)
+        try await waitUntil { await transport.posts.count == 1 }
     }
 
     @Test func aStopTheServerTookBeforeTheAppClosedKeepsTheQueuePausedAfterRelaunch() async throws {

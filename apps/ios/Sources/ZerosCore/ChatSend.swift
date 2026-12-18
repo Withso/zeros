@@ -139,6 +139,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// the answer comes it doesn't pause the queue again. Nil for a Stop seen from another device, or saved before
     /// this was kept: then everything waiting pauses.
     public private(set) var stopFence: [String]?
+    /// When Stops from this phone took, newest last: the chat draws "Stopped by you" where each one landed. Kept with
+    /// the queue, so it lasts while messages wait for Resume; nil in a queue saved before this was kept.
+    public private(set) var stops: [Date]?
 
     public init() {}
 
@@ -315,6 +318,13 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     }
 
     public mutating func resume() { pausedAfterStop = false }
+
+    /// A Stop from this phone took at `date`. Only the newest few are kept.
+    public mutating func markStopped(at date: Date) {
+        stops = Array(((stops ?? []) + [date]).suffix(Self.keptStops))
+    }
+
+    static let keptStops = 20
 
     /// The delivered turn's status, from a read of the chat's receipts.
     public mutating func observe(_ status: CloudPromptStatus) {

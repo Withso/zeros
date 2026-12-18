@@ -330,6 +330,19 @@ struct ChatSendQueueTests {
         #expect(queue.pendingStop == nil && queue.pausedAfterStop)
     }
 
+    @Test func stopsFromThisPhoneAreKeptWithTheQueueNewestLast() throws {
+        var queue = ChatSendQueue()
+        #expect(try JSONDecoder().decode(ChatSendQueue.self, from: Data(#"{"entries":[],"pausedAfterStop":false}"#.utf8))
+            .stops == nil)
+        for offset in 0..<(ChatSendQueue.keptStops + 2) { queue.markStopped(at: now.addingTimeInterval(Double(offset))) }
+        let stops = try #require(queue.stops)
+        #expect(stops.count == ChatSendQueue.keptStops)
+        #expect(stops.last == now.addingTimeInterval(Double(ChatSendQueue.keptStops + 1)))
+        // A mark alone isn't something to send: the queue still reads as empty.
+        #expect(queue.isEmpty)
+        #expect(try JSONDecoder().decode(ChatSendQueue.self, from: JSONEncoder().encode(queue)).stops == stops)
+    }
+
     @Test func aMessageSavedBeforeAttachmentsStillOpens() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))

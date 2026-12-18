@@ -17,6 +17,8 @@ struct ChatComposerArea: View {
     @State private var sendFailed = false
     @State private var tooLarge = false
     @State private var voice = VoiceInput()
+    /// The agent and model sheet, which the queue card opens too when a message's agent is no longer set up.
+    @State private var choosingAgent = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
@@ -49,7 +51,7 @@ struct ChatComposerArea: View {
             } else {
                 VStack(spacing: 8) {
                     if let status = sender.card(inChat: inChat) {
-                        QueueCard(sender: sender, status: status) { text, attachments in
+                        QueueCard(sender: sender, status: status, chooseAgent: { choosingAgent = true }) { text, attachments in
                             if !text.isEmpty { store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft }
                             store.restore(attachments)
                         }
@@ -81,7 +83,8 @@ struct ChatComposerArea: View {
                         VoiceBar(voice: voice, send: sendSpoken)
                             .transition(.opacity)
                     } else {
-                        ChatComposer(store: store, agentOptions: agentOptions, canSend: !noAgent, waitingOn: waitingOn, send: send,
+                        ChatComposer(store: store, agentOptions: agentOptions, canSend: !noAgent, waitingOn: waitingOn,
+                                     choosingAgent: $choosingAgent, send: send,
                                      dictate: { Task { await voice.start() } }) {
                             await workspaces.loadAgentOptions(key, again: true)
                         }
@@ -177,11 +180,11 @@ private struct ChatComposer: View {
     let agentOptions: AgentOptionsRead?
     let canSend: Bool
     let waitingOn: ComposerWaitingOn?
+    @Binding var choosingAgent: Bool
     let send: () -> Void
     let dictate: () -> Void
     let refreshAgents: () async -> Void
     @FocusState private var focused: Bool
-    @State private var choosingAgent = false
 
     /// The workspace's options and what the next message runs with; nil while unknown or on an older server.
     private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
@@ -304,6 +307,8 @@ private struct ChatComposer: View {
 private struct QueueCard: View {
     let sender: ChatSender
     let status: SendCardStatus
+    /// Opens the agent and model sheet, for a message whose agent is no longer set up.
+    let chooseAgent: () -> Void
     let edit: (String, [PromptAttachment]) -> Void
     @State private var expanded = false
 
@@ -329,6 +334,11 @@ private struct QueueCard: View {
         }
         // A solid surface, not glass: glass makes the footnote text vibrant and it fails the contrast audit.
         .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 20))
+        // Drag down to close the opened card, as on the Send board.
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+            guard expanded, drag.translation.height > 40, abs(drag.translation.width) < drag.translation.height else { return }
+            withAnimation(.snappy) { expanded = false }
+        })
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued messages")
     }
@@ -381,7 +391,7 @@ private struct QueueCard: View {
             }
         case .offline: Text("Sends when online")
         case .pausedAfterStop(let count): Text("\(count) queued")
-        case .notSent(let reason): Text(Self.reason(reason))
+        case .notSent: notSentReason
         case .unconfirmed: Text("Paused so nothing sends twice")
         }
     }
@@ -393,9 +403,30 @@ private struct QueueCard: View {
             Button("Resume") { Task { await sender.resume() } }
                 .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("resume-queue")
         case .notSent:
-            if let failed = sender.queue.entries.first(where: { $0.state == .notSent }), Self.retryable(failed.reason) {
-                Button("Retry") { Task { await sender.retry(failed.id) } }
-                    .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("retry-send")
+            if let failed = sender.queue.entries.first(where: { $0.state == .notSent }) {
+                switch Self.recovery(failed.reason) {
+                case .retry:
+                    Button("Retry") { Task { await sender.retry(failed.id) } }
+                        .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("retry-send")
+                // Without access nothing can send it: what you wrote can still be copied.
+                case .copyText:
+                    Button("Copy text") {
+                        // Kept on this iPhone, as the chat's own copy does.
+                        UIPasteboard.general.setItems([["public.utf8-plain-text": failed.text]], options: [.localOnly: true])
+                    }
+                        .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("copy-unsent")
+                // The message carries its agent: it comes back to the composer to go with the one you choose.
+                case .chooseAgent:
+                    Button("Choose agent") {
+                        Task {
+                            await editEntry(failed.id)
+                            chooseAgent()
+                        }
+                    }
+                    .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("choose-agent")
+                case nil:
+                    EmptyView()
+                }
             }
         case .unconfirmed:
             Button("Check") { Task { await sender.check() } }
@@ -460,24 +491,47 @@ private struct QueueCard: View {
         if let back = await sender.remove(id) { edit(back.text, back.attachments) }
     }
 
-    private static func retryable(_ reason: String?) -> Bool {
+    private enum Recovery { case retry, copyText, chooseAgent }
+
+    /// The card's one action for a message that didn't send, as in the Send board's reason table.
+    private static func recovery(_ reason: String?) -> Recovery? {
         switch reason {
-        case "workspace_archived", "conversation_deleted", "http_403", "http_404", "mismatched_owner", "payload_too_large":
-            false
-        default: true
+        case "http_403", "http_404", "mismatched_owner": .copyText
+        case "agent_credentials_unavailable": .chooseAgent
+        case "workspace_archived", "conversation_deleted", "payload_too_large": nil
+        default: .retry
+        }
+    }
+
+    @ViewBuilder private var notSentReason: some View {
+        let failed = sender.queue.entries.first { $0.state == .notSent }
+        if failed?.reason == "agent_credentials_unavailable", let agent = failed.flatMap(Self.agentName) {
+            Text("\(agent) isn’t set up")
+        } else {
+            Text(Self.reason(failed?.reason))
+        }
+    }
+
+    /// The agent the message was written for, by the name the Mac uses.
+    private static func agentName(_ send: QueuedSend) -> String? {
+        guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: send.body) else { return nil }
+        switch request.agentId {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .cursor: return "Cursor"
         }
     }
 
     private static func reason(_ code: String?) -> LocalizedStringKey {
         switch code {
-        case "not_received": "The server didn’t receive it"
+        case "not_received": "Workspace unreachable"
         case "workspace_archived": "The workspace is archived"
         case "conversation_deleted": "This session was deleted"
-        case "workspace_unavailable": "The workspace is unavailable"
+        case "workspace_unavailable": "Workspace didn’t start"
         case "prompt_outbox_full": "The workspace’s queue is full"
         case "payload_too_large": "The message is too large"
-        case "http_403", "http_404", "mismatched_owner": "You no longer have access"
-        case "agent_credentials_unavailable": "The agent isn’t set up for this workspace"
+        case "http_403", "http_404", "mismatched_owner": "No access"
+        case "agent_credentials_unavailable": "The agent isn’t set up"
         default: "Couldn’t send"
         }
     }

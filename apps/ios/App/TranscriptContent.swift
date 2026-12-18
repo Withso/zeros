@@ -398,7 +398,9 @@ nonisolated enum SessionStartText {
         }
         let agent = text("agentId").flatMap { options?.agent($0) }
         let name = agent?.name ?? text("agentName")
-        let model = text("model").map { id in agent?.models.first { $0.id == id }?.label ?? id }
+        // "claude-opus-5-5[1m]" is "claude-opus-5-5" with a larger context: the same model to the reader.
+        func base(_ id: String) -> Substring { id.prefix { $0 != "[" } }
+        let model = text("model").map { id in agent?.models.first { base($0.id) == base(id) }?.label ?? id }
         return ([String(localized: "In the cloud")] + [name, model].compactMap { $0 }).joined(separator: " · ")
     }
 }
