@@ -180,7 +180,13 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
               method: "POST", body: JSON.stringify(body),
               headers: { ...headers, authorization: "Bearer " + accessToken, "content-type": "application/json" },
             });
-            return { status: reply.status, data: reply.status === 204 ? null : await json(reply) };
+            // Only success payloads are JSON contracts. Preserve proxy and
+            // authorization status even when the error body is HTML or empty.
+            if (reply.status !== 200) {
+              await reply.body?.cancel().catch(() => {});
+              return { status: reply.status, data: null };
+            }
+            return { status: reply.status, data: await json(reply) };
           },
         });
       }

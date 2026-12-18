@@ -137,7 +137,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         }
         if (!current()) throw new MirrorError("Cloud mirror folder changed.");
         engine ??= await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device.deviceId },
-          { signal, isCurrent: () => !!active && current() });
+          { signal, isCurrent: () => !!active && current(), retryGitFailure: interrupted });
         const result = await engine.pull(connection);
         if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.");
         if (result.state === "retry") throw new RetryablePull();
@@ -145,8 +145,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
           throw new MirrorError("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
       } catch (error) {
         // A mid-read close also prevents the engine's final state write.
-        // Preserve the close reason and reopen at the last durable position.
-        if (disconnected) engine = undefined;
+        // Keep ownership of published files even if the final state write
+        // was interrupted. The engine advances only a committed cursor.
         throw renewalFailure ?? disconnected ?? error;
       } finally {
         connection?.close();

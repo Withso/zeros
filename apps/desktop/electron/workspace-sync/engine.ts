@@ -268,8 +268,7 @@ export class SyncEngine {
       const stats = { kind: full ? "full" as const : "delta" as const, ...this.counts };
       if (this.changedInCycle) { await this.commit(); return { state: "retry", problems: [], skipped, stats }; }
       this.requireCurrent();
-      this.state.epoch = reply.epoch; this.state.seq = reply.seq;
-      await this.commit();
+      await this.commit({ epoch: reply.epoch, seq: reply.seq });
       await this.pruneOverwritten();
       const git = early ?? (head ? await this.syncGit(source, head) : undefined);
       if (git === "too_many_bytes") return { state: "stopped", problems, skipped, stopped: "too_many_bytes", stats };
@@ -297,7 +296,8 @@ export class SyncEngine {
       this.state.git = next;
       await this.commit();
       return "ok";
-    } catch {
+    } catch (error) {
+      if (this.deps.retryGitFailure?.(error)) throw error;
       // The files stay in sync; the clone is finished next cycle (nothing was recorded).
       return "failed";
     }
@@ -524,10 +524,12 @@ export class SyncEngine {
   }
 
   /** One state.json write at a time, in order (writes run concurrently). */
-  private commit(): Promise<void> {
-    const next = this.committing.catch(() => {}).then(() => {
+  private commit(cursor?: { epoch: string; seq: number }): Promise<void> {
+    const next = this.committing.catch(() => {}).then(async () => {
       this.requireCurrent();
-      return writeAtomic(join(this.root, META), "state.json", JSON.stringify(this.state), () => this.requireCurrent());
+      const state = cursor ? { ...this.state, ...cursor } : this.state;
+      await writeAtomic(join(this.root, META), "state.json", JSON.stringify(state), () => this.requireCurrent());
+      if (cursor) Object.assign(this.state, cursor);
     });
     this.committing = next;
     return next;
@@ -549,6 +551,7 @@ export interface SyncEngineDeps {
   now(): number; sleep(ms: number): Promise<void>; paceBytesPerSecond: number; commitEvery: number; overwrittenBytes: number;
   git: Pick<GitMirror, "available" | "apply"> & Partial<Pick<GitMirror, "current" | "storage">>;
   gitFactory?(root: string, meta: string): GitMirror;
+  retryGitFailure?(error: unknown): boolean;
   archivedCleanup?: boolean;
   signal?: AbortSignal;
   isCurrent?(): boolean;

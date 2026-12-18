@@ -221,7 +221,7 @@ it("never adopts an existing folder or guesses another signed-in user's workspac
   expect(deps.send.mock.calls.every(([url]) => url.endsWith("/v1/me"))).toBe(true);
 });
 
-it.each(["recover", "mid-read", "revoke", "replace", "stop", "exhaust", "once", "policy", "change", "offline", "sleep", "expired-asleep"])(
+it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "replace", "stop", "exhaust", "once", "policy", "change", "offline", "sleep", "expired-asleep"])(
   "keeps a passive registration bounded across a failed pull (%s)", async scenario => {
     const { run, deps, home, account, setTime, lines } = setup();
     expect(await run("login")).toBe(0);
@@ -242,6 +242,7 @@ it.each(["recover", "mid-read", "revoke", "replace", "stop", "exhaust", "once", 
       if (op !== "grant") throw Error();
       issued++;
       if (scenario === "revoke" && issued > 1) return Response.json({}, { status: 403 });
+      if (scenario === "proxy" && issued === 1) return new Response("<html>temporarily down</html>", { status: 503 });
       if (scenario === "offline" && issued === 1) throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
       return Response.json({ url: "https://worker.example.test/", portAuth: "synthetic-auth-value",
         grant: "v1.payload" + issued + ".signature", expiresAt: new Date(60000).toISOString() });
@@ -263,15 +264,22 @@ it.each(["recover", "mid-read", "revoke", "replace", "stop", "exhaust", "once", 
         return Object.assign(events, {
           readyState: 1, close() { events.emit("close", 1000); }, terminate() { events.emit("close", 1006); },
           send(raw: string) {
-            const { id, op } = JSON.parse(raw);
-            if (scenario === "mid-read" && op === "sync.snapshot") {
+            const { id, op, params } = JSON.parse(raw);
+            if (scenario === "git-change" && issued === 1 && op === "sync.snapshot") {
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { full: [], seq: 1, epoch: randomUUID(), head: { branch: "main", sha: "a".repeat(40) } } }), false);
+            } else if ((scenario === "mid-read" || scenario === "two-files") && op === "sync.snapshot") {
               const full = [{ path: "text", size: 1, sha256: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", mode: 420, mtimeMs: 1 }];
+              if (scenario === "two-files") full.push({ ...full[0]!, path: "next" });
               events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
                 result: { full, seq: 1, epoch: randomUUID() } }), false);
-            } else if (scenario === "mid-read" && issued > 1 && op === "sync.read") {
+            } else if (scenario === "two-files" && issued === 1 && params.path === "next") {
+              void vi.waitFor(() => expect(readFileSync(join(folder, "text"), "utf8")).toBe("a"))
+                .then(() => events.emit("close", 1006), () => events.emit("close", 1008));
+            } else if ((scenario === "mid-read" && issued > 1 || scenario === "two-files") && op === "sync.read") {
               events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
                 result: { bytes: 1, base64: "YQ==" } }), false);
-            } else if (scenario === "change" && issued === 1) {
+            } else if ((scenario === "change" || scenario === "git-change" && op === "sync.bootstrap") && issued === 1) {
               events.emit("message", JSON.stringify({ type: "WORKSPACE_ERROR", source: "engine", requestId: id, code: "SYNC_CHANGED" }), false);
             } else if (issued === 1 || scenario === "exhaust") events.emit("close", scenario === "policy" ? 1008 : 1006);
             else events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
@@ -280,7 +288,7 @@ it.each(["recover", "mid-read", "revoke", "replace", "stop", "exhaust", "once", 
         });
       },
     });
-    const recovered = ["recover", "mid-read", "change", "offline"].includes(scenario);
+    const recovered = ["recover", "mid-read", "two-files", "proxy", "git-change", "change", "offline"].includes(scenario);
     const retries = scenario === "exhaust" ? [1000, 3000, 10000] : ["once", "policy"].includes(scenario) ? [] : [1000];
     expect(delays).toEqual(recovered ? [...retries, 30000] : retries);
     expect(result).toBe(recovered || scenario === "stop" ? 0 : 1);
@@ -294,7 +302,8 @@ it.each(["recover", "mid-read", "revoke", "replace", "stop", "exhaust", "once", 
     }
     expect(issued).toBe(scenario === "exhaust" ? 4 : recovered || scenario === "revoke" ? 2 : 1);
     expect(grants).toEqual(Array.from({ length: issued }, (_, i) => "v1.payload" + (i + 1) + ".signature")
-      .filter((_, i) => !(scenario === "offline" && !i || scenario === "revoke" && i)));
+      .filter((_, i) => !(["offline", "proxy"].includes(scenario) && !i || scenario === "revoke" && i)));
     if (scenario === "replace") expect(readdirSync(folder)).toEqual([]);
-    if (scenario === "mid-read") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
+    if (scenario === "two-files") expect(readFileSync(join(folder, "next"), "utf8")).toBe("a");
+    if (scenario === "mid-read" || scenario === "two-files") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
   });
