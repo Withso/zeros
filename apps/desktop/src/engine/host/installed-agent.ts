@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { openSync, closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { HostAgentEvent } from "./adapter";
 import { devAgentLogin } from "./dev-agent-login";
+import { cursorAutoTurn } from "./installed-cursor";
 import { devOpenCodeText } from "./dev-opencode";
 import type { GenerateText, HostTextProvider } from "./text-turns";
 
@@ -13,10 +14,14 @@ export const hostExecutable = z.strictObject({
   executable: z.string().refine(value => isAbsolute(value) && !value.includes("\0")),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
-export const installedAgent = hostExecutable.extend({
+declare const __ZEROS_INTERNAL_CURSOR__: boolean;
+export const installedAgent = z.discriminatedUnion("provider", [hostExecutable.extend({
   provider: z.literal("opencode"), scope, port: z.int().min(1024).max(65535),
   commands: z.boolean(),
-});
+}), z.strictObject({
+  provider: z.literal("cursor"), scope, commands: z.literal(true),
+  credential: z.instanceof(Buffer).refine(key => key.length > 0 && key.length <= 8192),
+})]);
 
 const action = z.union([
   z.strictObject({ command: z.string().trim().min(1).max(8192) }),
@@ -88,6 +93,12 @@ export function verifiedExecutable({ executable, sha256 }: z.infer<typeof hostEx
 }
 
 export function installedTurns(config: z.infer<typeof installedAgent>, emit: (event: HostAgentEvent) => void) {
+  if (config.provider === "cursor") {
+    if (typeof __ZEROS_INTERNAL_CURSOR__ === "undefined" || !__ZEROS_INTERNAL_CURSOR__) throw new Error("Cursor unavailable");
+    const sdk: typeof import("@cursor/sdk") = require(join(__dirname, "cursor.cjs"));
+    const generate = cursorAutoTurn(config.credential, options => sdk.Agent.create(options));
+    return devAgentLogin({ provider: "cursor", source: "host", scope: config.scope, agentCommands: true, generate }, emit);
+  }
   const { port, scope: approval, commands } = config;
   const verified = verifiedExecutable(config);
   return selectedAgent(config.provider, async function* (request) {

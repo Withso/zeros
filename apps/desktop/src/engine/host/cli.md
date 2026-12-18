@@ -105,3 +105,9 @@ ZEROS_TEST_INSTALLED_SSH=1 pnpm test:git installed-ssh.test.ts
 The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler and a disposable private worktree. The native helper refuses unrelated folders.
 
 For an additional local model check set `ZEROS_TEST_OPENCODE` to a verified OpenCode 2.4.4 executable and `ZEROS_TEST_LOCAL_MODEL_PORT` to a private loopback inference server serving the qwenlocal alias. Verify the downloads independently first. The trusted parent pins both executables. It authorizes one controller, repository and grant epoch after pairing. The controller never supplies a binary, endpoint or credential. This check also requires the terminal option and an isolated Linux or macOS shell.
+
+### One-turn Cursor Auto check
+
+Only the internal build with `ZEROS_INTERNAL_CURSOR=1` includes the separate signed Cursor SDK payload. The trusted host launcher must send the key as a buffer over its inherited startup channel. Never pass it in command arguments or give it to the controller. Use a disposable home, a private temporary directory and an empty environment except for required OS paths in the host child.
+
+The host permits one SDK send per provisioned instance, with Auto, transport retries off, no external MCP servers or built-in file or shell tools, and one isolated workspace command. The device requires Run agent, Read, Edit and Terminal. The SDK limits steps and output but cannot enforce a dollar ceiling. Obtain separate operator approval for any paid turn.

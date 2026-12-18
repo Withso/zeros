@@ -34,11 +34,26 @@ if (process.platform === "win32") {
   assets["pty.node"] = readFileSync(pty);
   if (process.platform === "darwin") assets["spawn-helper"] = readFileSync(join(dirname(pty), "spawn-helper"));
 }
+const cursor = process.env.ZEROS_INTERNAL_CURSOR === "1";
+if (cursor) {
+  // Isolate the prebundled SDK from sibling files. Its optional relative
+  // require must never turn into an esbuild glob over the source checkout.
+  const empty = mkdtempSync(join(tmpdir(), "cursor-build-"));
+  try {
+    const result = await build({
+      stdin: { contents: readFileSync(require.resolve("@cursor/sdk"), "utf8"), resolveDir: empty },
+      nodePaths: [resolve("node_modules")], platform: "node", format: "cjs", target: "node24",
+      bundle: true, write: false, minify: true, external: ["bun:sqlite"],
+      logOverride: { "empty-glob": "silent" },
+    });
+    assets["cursor.cjs"] = result.outputFiles[0].contents;
+  } finally { rmSync(empty, { recursive: true, force: true }); }
+}
 const built = await build({
   entryPoints: ["apps/desktop/src/internal-host-entry.ts"], platform: "node", target: "node24", bundle: true,
   write: false, format: "cjs", minify: true, metafile: true,
   external: ["bun:sqlite", "@cursor/sdk"],
-  define: { "import.meta.url": "entryUrl" },
+  define: { "import.meta.url": "entryUrl", __ZEROS_INTERNAL_CURSOR__: String(cursor) },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
   plugins: [{
     name: "packaged-sqlite",
