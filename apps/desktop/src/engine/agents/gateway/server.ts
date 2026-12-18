@@ -34,7 +34,6 @@ import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
-  McpError,
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
@@ -59,6 +58,7 @@ import { re2CompatibleTools } from "./re2-schema";
 import { reportedServerIcons, type McpServerIcon } from "./server-icons";
 import { gatewayToolMode, isReadOnlyTool, type McpToolMode } from "./tool-permissions";
 import { McpGatewayCallers, type McpGatewayCaller } from "./callers";
+import { isLostMcpSession } from "./lost-session";
 
 type BackendTransport = StreamableHTTPClientTransport | SSEClientTransport;
 
@@ -114,20 +114,6 @@ function isUnauthorizedTransport(error: unknown): boolean {
     // The installed SSE SDK loses the status type on POST failures without an
     // OAuth provider. Match only its transport prefix, never tool-result text.
     (error instanceof Error && /^Error POSTing to endpoint \(HTTP 401\):/.test(error.message));
-}
-
-/** The backend no longer knows the gateway's session, so it never ran the
- * request: it restarted (a 404 for the session, or the SDK's "Server not
- * initialized"), or nothing listens yet. Opening a new session and sending
- * the request again cannot run a call twice. */
-function isLostBackendSession(error: unknown): boolean {
-  const code = error instanceof StreamableHTTPError || error instanceof SseError || error instanceof McpError ? error.code : undefined;
-  const message = error instanceof Error ? error.message : "";
-  if (code === 404 || /^Error POSTing to endpoint \(HTTP 404\):/.test(message)) return true;
-  if ((code === 400 || /\(HTTP 400\)/.test(message)) && /Server not initialized|Session not found|No valid session/i.test(message)) return true;
-  // Refused: the request never left. A reset could come after the server read it.
-  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined;
-  return /ECONNREFUSED/.test(`${message} ${cause?.message ?? ""} ${(cause as { code?: string } | undefined)?.code ?? ""}`);
 }
 
 /** Per-backend connection state, for the Settings UI status pill. */
@@ -1033,7 +1019,7 @@ export class McpGateway {
         } catch (error) {
           // The server restarted since this chat connected (task 9, 1.8):
           // open a new session to it, then send the call once more.
-          if (!isLostBackendSession(error)) throw error;
+          if (!isLostMcpSession(error)) throw error;
           const reopened = await this.reopenBackend(r.server, client);
           if (!reopened) throw error;
           client = reopened;
