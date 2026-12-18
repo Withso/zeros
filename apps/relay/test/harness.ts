@@ -29,7 +29,7 @@ export async function ownerRooms(owner: string) {
   return ns.get(ns.idFromName(owner)) as unknown as Owner;
 }
 const root = mkdtempSync(join(tmpdir(), "zeros-room-"));
-export async function start(enabled = "1") {
+export async function start(enabled = "1", environment = "dev") {
   const { outputFiles } = await build({
     stdin: {
       resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
@@ -99,7 +99,7 @@ export async function start(enabled = "1") {
   });
   mf = localRuntime(root, outputFiles[0].text, {
     ENABLED: enabled,
-    ENVIRONMENT: "dev",
+    ENVIRONMENT: environment,
     TICKET_PUBLIC_KEY: Buffer.from(issuer.publicKey).toString("base64url"),
   });
   await mf.ready;

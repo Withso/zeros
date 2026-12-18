@@ -6,10 +6,13 @@ with live accounts. Run `pnpm test:git apps/relay` from the repository root.
 
 ## Who owns the room
 
-The Mac enabling Relay needs an authenticated Zeros host session. The account
-service must supply a stable opaque 32-byte owner reference across that owner's
-sessions. It keeps the account identifier and signing key private. Tests inject
-a synthetic session and an ephemeral signing key.
+The machine enabling Relay needs an authenticated Zeros host session.
+The private account adapter in `src/host-account.ts` derives a stable 32-byte
+owner reference from the account and environment with a dedicated HMAC key.
+Keep that key separate from the ticket signing key. Replacing it changes
+owner identities and requires migration of existing room ownership.
+The adapter checks the session and entitlement again after reservation.
+It is unmounted. Tests inject a synthetic session and ephemeral keys.
 
 Room usage counts against the host owner’s limits. Controller access stays subject to
 device pairing and repository grants. SSH works independently. Desktop feature
@@ -58,7 +61,11 @@ The directory is a private binding within each environment. It maps a room to
 its public key and registration slot so invalid requests can be rejected before
 opening a room. Its global enable and budget switches invalidate old connections
 at the next policy refresh, within 60 seconds of active traffic. A failed
-refresh pauses traffic. No operator API or billing integration is exposed.
+refresh pauses traffic. Fresh production directories start with both the
+operator switch and the budget switch off. A valid ticket alone cannot
+register a room while either is off. The directory checks again at publication.
+A deployment must provision both controls through a trusted private binding.
+No operator API or billing integration is exposed.
 
 ## Recovery and costs
 

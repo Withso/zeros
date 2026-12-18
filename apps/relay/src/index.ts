@@ -1,4 +1,4 @@
-import { Directory, routeRequest } from "./access";
+import { Directory, directory, routeRequest } from "./access";
 import { Room } from "./room";
 export { Room, Directory };
 import type { ReservationResult } from "./issuer";
@@ -183,6 +183,11 @@ export default {
     );
     if (!r) return new Response(null, { status: 401 });
     try {
+      // Verify the ticket first. Even a previously issued ticket must
+      // respect the current operator and budget holds before allocating.
+      const policy = await directory(env).policy();
+      if (policy.enabled !== true || policy.budgetAvailable !== true)
+        return new Response(null, { status: 503 });
       const result = await env.OWNERS.getByName(r.owner).activate(r);
       const status = { invalid: 401, active: 204, conflict: 409, created: 201 }[
         result

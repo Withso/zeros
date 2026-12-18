@@ -298,3 +298,26 @@ it("keeps a retry alarm when erasing the room fails after route removal", async 
   ).toBe(true);
   expect((await (await inspect(a.roomId)).inspect()).deadline).toBeNull();
 });
+
+it.each(["setEnabled", "setBudgetAvailable"] as const)(
+  "blocks registration while the room directory is paused by %s, without consuming a reservation",
+  async method => {
+    const pending = await ticket();
+    const ns = await mf.getDurableObjectNamespace("DIRECTORY");
+    const directory = ns.get(ns.idFromName("dev")) as unknown as {
+      setEnabled(value: boolean): Promise<void>;
+      setBudgetAvailable(value: boolean): Promise<void>;
+      lookup(id: string): Promise<unknown>;
+    };
+    await directory[method](false);
+    try {
+      expect(await register(pending.headers)).toBe(503);
+      expect(await directory.lookup(pending.roomId)).toBeUndefined();
+      expect(await register({})).toBe(401);
+    } finally {
+      await directory[method](true);
+    }
+    expect(await register(pending.headers)).toBe(201);
+    expect(await register(pending.headers)).toBe(204);
+  },
+);
