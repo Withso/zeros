@@ -353,9 +353,9 @@ struct WorkspaceCreator: View {
 
     /// Words spoken before leaving the sheet are kept in the draft, never sent.
     private func keepSpoken() {
-        guard voice.active else { return }
+        guard let leaving = voice.leave() else { return }
         Task {
-            let words = await voice.leave()
+            let words = await leaving.value
             if !words.isEmpty { draft.text = VoiceText.join(draft.text, words) }
         }
     }

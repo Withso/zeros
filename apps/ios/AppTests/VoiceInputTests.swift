@@ -58,7 +58,8 @@ struct VoiceInputTests {
         let tick = Task { await voice.finish() }
         while engine.held == nil { await Task.yield() }
         #expect(voice.phase == .finishing)
-        #expect(await voice.leave().isEmpty)
+        // Leaving marks the tick before anything awaits, so the tick sees it however the two resume.
+        #expect(voice.leave() == nil)
         #expect(voice.leftWhileFinishing)
         engine.release()
         #expect(await tick.value == "Yes, switch them")
@@ -72,7 +73,9 @@ struct VoiceInputTests {
         let voice = VoiceInput { engine }
         await voice.start()
         engine.onEvent?(.words("Plan the next change", isFinal: true))
-        #expect(await voice.leave() == "Plan the next change")
+        let leaving = voice.leave()
+        #expect(voice.phase == .finishing)
+        #expect(await leaving?.value == "Plan the next change")
         #expect(voice.phase == .idle)
     }
 

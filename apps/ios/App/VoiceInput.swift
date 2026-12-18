@@ -33,15 +33,20 @@ import SwiftUI
     /// instead of sending them.
     private(set) var leftWhileFinishing = false
 
-    /// The screen is going away: words still being heard are finished and returned, a start is called off, and a
-    /// finish the tick already began is left to it (finishing twice would cancel and lose the words).
-    func leave() async -> String {
+    /// The screen is going away. Call it as the screen goes, before anything is awaited, so a finish the tick already
+    /// began sees it before it can resume. Words still being heard are finished and come back from the task; a start
+    /// is called off; a finish the tick already began is left to it (finishing twice would cancel and lose the words)
+    /// and keeps its words in the draft.
+    func leave() -> Task<String, Never>? {
         switch phase {
-        case .listening: return await finish()
-        case .starting: cancel(); return ""
-        case .finishing: leftWhileFinishing = true; return ""
-        case .idle: return ""
+        case .listening:
+            guard let engine = beginFinishing() else { return nil }
+            return Task { await self.endFinishing(engine) }
+        case .starting: cancel()
+        case .finishing: leftWhileFinishing = true
+        case .idle: break
         }
+        return nil
     }
 
     var text: String { VoiceText.join(settled, volatile) }
@@ -77,11 +82,20 @@ import SwiftUI
 
     /// Ends listening once the last guess has settled, and returns every word heard.
     func finish() async -> String {
+        guard let engine = beginFinishing() else { return "" }
+        return await endFinishing(engine)
+    }
+
+    private func beginFinishing() -> (any VoiceEngine)? {
         guard phase == .listening, let engine else {
             cancel()
-            return ""
+            return nil
         }
         phase = .finishing
+        return engine
+    }
+
+    private func endFinishing(_ engine: any VoiceEngine) async -> String {
         await engine.finish()
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         reset()

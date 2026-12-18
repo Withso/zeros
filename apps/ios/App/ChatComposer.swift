@@ -140,10 +140,10 @@ struct ChatComposerArea: View {
     }
 
     private func keepSpoken() {
-        guard voice.active else { return }
+        guard let leaving = voice.leave() else { return }
         let store = store
         Task {
-            let words = await voice.leave()
+            let words = await leaving.value
             if !words.isEmpty { store.draft = VoiceText.join(store.draft, words) }
         }
     }
