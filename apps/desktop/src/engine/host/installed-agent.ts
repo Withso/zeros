@@ -5,6 +5,7 @@ import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { HostAgentEvent } from "./adapter";
 import { devAgentLogin } from "./dev-agent-login";
+import { codexCommandTurn } from "./installed-codex";
 import { cursorAutoTurn } from "./installed-cursor";
 import { devOpenCodeText } from "./dev-opencode";
 import type { GenerateText, HostTextProvider } from "./text-turns";
@@ -14,6 +15,7 @@ export const hostExecutable = z.strictObject({
   executable: z.string().refine(value => isAbsolute(value) && !value.includes("\0")),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
+declare const __ZEROS_INTERNAL_CODEX__: boolean;
 declare const __ZEROS_INTERNAL_CLAUDE__: boolean;
 declare const __ZEROS_INTERNAL_CURSOR__: boolean;
 const paidTurn = z.strictObject({
@@ -23,7 +25,8 @@ const paidTurn = z.strictObject({
 export const installedAgent = z.discriminatedUnion("provider", [hostExecutable.extend({
   provider: z.literal("opencode"), scope, port: z.int().min(1024).max(65535),
   commands: z.boolean(),
-}), paidTurn.extend({ provider: z.literal("cursor") }), paidTurn.extend({ provider: z.literal("claude") })]);
+}), paidTurn.extend({ provider: z.literal("cursor") }), paidTurn.extend({ provider: z.literal("claude") }),
+  paidTurn.extend({ provider: z.literal("codex") })]);
 
 const action = z.union([
   z.strictObject({ command: z.string().trim().min(1).max(8192) }),
@@ -117,6 +120,11 @@ export function singleCommandTurn(credential: Buffer, create: (key: string) => G
 }
 
 export function installedTurns(config: z.infer<typeof installedAgent>, emit: (event: HostAgentEvent) => void) {
+  if (config.provider === "codex") {
+    if (typeof __ZEROS_INTERNAL_CODEX__ === "undefined" || !__ZEROS_INTERNAL_CODEX__) throw new Error("Codex unavailable");
+    const generate = singleCommandTurn(config.credential, apiKey => codexCommandTurn(join(__dirname, "codex"), { apiKey }));
+    return devAgentLogin({ provider: "codex", source: "host", scope: config.scope, agentCommands: true, generate }, emit);
+  }
   if (config.provider === "claude") {
     if (typeof __ZEROS_INTERNAL_CLAUDE__ === "undefined" || !__ZEROS_INTERNAL_CLAUDE__) throw new Error("Claude unavailable");
     const sdk: typeof import("./dev-claude") = require(join(__dirname, "claude.cjs"));
