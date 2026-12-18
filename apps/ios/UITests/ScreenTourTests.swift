@@ -218,6 +218,59 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "chat-20-working")
     }
 
+    /// The Chat board's Code and tables: wide code and a wide table scroll in their own box with a fade and Expand,
+    /// and Expand opens the table on a screen of its own.
+    @MainActor func testCodeAndTables() {
+        let app = launch()
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        let chat = app.buttons["List every MCP server and where it is declared"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        chat.tap()
+        let table = app.buttons["Expand table"]
+        guard table.waitForExistence(timeout: 20) else { return }
+        // The chat opens at its end; bring the code above the tables down from under the bar.
+        let code = app.buttons["Expand code"]
+        let timeline = app.scrollViews["transcript-timeline"]
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<4 where code.exists && code.frame.minY < bar.frame.maxY + 8 { timeline.swipeDown(velocity: .slow) }
+        shoot(app, "chat-21-code-and-tables", settled: table)
+        guard table.isHittable else { return }
+        table.tap()
+        let close = app.buttons["Close"]
+        if close.waitForExistence(timeout: 5) {
+            shoot(app, "chat-22-expanded-table")
+            close.tap()
+        }
+    }
+
+    /// The Accessibility board's Session at large text: a tool row that no longer fits on one line breaks into its
+    /// label, file and counts.
+    @MainActor func testSessionAtLargeText() {
+        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
+        workspace.tap()
+        let chat = app.buttons["List every MCP server and where it is declared"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        chat.tap()
+        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored")).firstMatch
+        guard run.waitForExistence(timeout: 20) else { return }
+        let timeline = app.scrollViews["transcript-timeline"]
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<10 where !(run.isHittable && run.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
+        run.tap()
+        let edit = app.buttons["tool-run-7"]
+        guard edit.waitForExistence(timeout: 5) else { return }
+        for _ in 0..<4 where edit.frame.maxY > app.frame.height * 0.6 { timeline.swipeUp(velocity: .slow) }
+        shoot(app, "a11y-01-session-large-text", settled: edit)
+    }
+
     @MainActor func testNewActivity() {
         let app = launch(["-fixture-new-activity"])
         let all = app.buttons["list-all"]

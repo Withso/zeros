@@ -295,7 +295,8 @@ private struct ChatComposer: View {
                 Image(systemName: "stop.fill").font(.footnote).frame(width: 32, height: 32)
             }
             .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-            .accessibilityLabel("Stop").accessibilityIdentifier("stop")
+            .accessibilityLabel("Stop").accessibilityHint("Stops the running turn; queued messages wait.")
+            .accessibilityIdentifier("stop")
         } else {
             mic
         }
@@ -347,7 +348,7 @@ private struct QueueCard: View {
     /// each wraps in its place, since a line limit fails the Dynamic Type and clipped-text audits.
     private var header: some View {
         HStack(spacing: 8) {
-            lead.foregroundStyle(ZerosColor.secondary)
+            lead.foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)

@@ -90,31 +90,7 @@ struct TranscriptMarkdown: View {
                 case let .code(text, language):
                     CodeBlock(text: text.last == "\n" ? String(text.dropLast()) : text, language: language, copy: copy)
                 case .table(let rows):
-                    ScrollView(.horizontal) {
-                        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                            ForEach(rows.indices, id: \.self) { row in
-                                GridRow {
-                                    ForEach(rows[row].indices, id: \.self) { column in
-                                        let cell = Text(Self.styled(rows[row][column]))
-                                            .padding(.horizontal, 14).padding(.vertical, 10)
-                                            .frame(minHeight: 44)
-                                        // Header labels are small, so as selectable text the audit counts them as
-                                        // targets under 44 pt. The rows below stay selectable.
-                                        if row == 0 {
-                                            cell.font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
-                                                .textSelection(.disabled).accessibilityAddTraits(.isHeader)
-                                        } else {
-                                            cell.font(.body).foregroundStyle(ZerosColor.ink)
-                                        }
-                                    }
-                                }
-                                if row < rows.count - 1 { Divider().overlay(Color("border2")).gridCellUnsizedAxes(.horizontal) }
-                            }
-                        }
-                    }
-                    .scrollIndicators(.hidden)
-                    .background(ZerosColor.surface, in: .rect(cornerRadius: 12))
-                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color("border2")) }
+                    MarkdownTable(rows: rows)
                 }
             }
         }
@@ -136,38 +112,39 @@ struct TranscriptMarkdown: View {
     }
 }
 
-/// A fenced code block: its language and a Copy button above Geist Mono that scrolls sideways, never wraps.
+/// A fenced code block: its language and a Copy button above Geist Mono that scrolls sideways, never wraps. Code
+/// wider than the box fades at the edge it continues past and offers Expand, as on the Chat board.
 private struct CodeBlock: View {
     let text: String
     let language: String?
     let copy: (String) -> Void
     @State private var copied = false
+    @State private var edges = SidewaysEdges()
+    @State private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 0) {
                 Text(verbatim: language ?? "code").font(ZerosType.codeLabel).foregroundStyle(ZerosColor.secondary)
                     .textSelection(.disabled).accessibilityHidden(true)
                 Spacer()
+                if edges.overflows {
+                    Button { expanded = true } label: { headerIcon("lucide-maximize-2") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Expand code")
+                }
                 Button {
                     copy(text)
                     copied = true
-                } label: {
-                    Image(copied ? "lucide-check" : "lucide-copy").font(.footnote).foregroundStyle(ZerosColor.secondary)
-                        .frame(width: 44, height: 36).contentShape(.rect)
-                }
+                } label: { headerIcon(copied ? "lucide-check" : "lucide-copy") }
                 .buttonStyle(.plain)
                 .accessibilityLabel(copied ? "Copied" : "Copy code")
             }
             .padding(.leading, 14)
             Divider().overlay(Color("border2"))
-            ScrollView(.horizontal) {
-                Text(verbatim: text).font(ZerosType.code).foregroundStyle(ZerosColor.ink)
-                    .lineSpacing(4).padding(14).frame(minHeight: 44)
-            }
-            .scrollIndicators(.hidden)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: (language.map { $0 + " code: " } ?? "Code: ") + text))
+            SidewaysScroll(edges: $edges) { code }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: (language.map { $0 + " code: " } ?? "Code: ") + text))
         }
         .background(ZerosColor.surface, in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color("border2")) }
@@ -176,5 +153,188 @@ private struct CodeBlock: View {
             try? await Task.sleep(for: .seconds(2))
             copied = false
         }
+        .fullScreenCover(isPresented: $expanded) {
+            ExpandedView(title: language ?? String(localized: "Code")) {
+                code.textSelection(.enabled)
+                    .background(ZerosColor.surface, in: .rect(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color("border2")) }
+            }
+        }
     }
+
+    private var code: some View {
+        Text(verbatim: text).font(ZerosType.code).foregroundStyle(ZerosColor.ink)
+            .lineSpacing(4).padding(14).frame(minHeight: 44)
+    }
+
+    private func headerIcon(_ name: String) -> some View {
+        Image(name).font(.footnote).foregroundStyle(ZerosColor.secondary)
+            .frame(width: 44, height: 36).contentShape(.rect)
+    }
+}
+
+/// A table. Two columns wrap to fit the screen. A wider table that fits does too; one that doesn't scrolls sideways
+/// in its own box, fading at the edge it continues past, with a glass button that opens it full screen.
+private struct MarkdownTable: View {
+    let rows: [[AttributedString]]
+    @State private var edges = SidewaysEdges()
+    @State private var expanded = false
+
+    private var columns: Int { rows.map(\.count).max() ?? 0 }
+
+    var body: some View {
+        Group {
+            if columns <= 2 {
+                TableGrid(rows: rows, wraps: true)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    TableGrid(rows: rows, wraps: false)
+                    SidewaysScroll(edges: $edges) { TableGrid(rows: rows, wraps: false) }
+                        .overlay(alignment: .topTrailing) {
+                            if edges.overflows {
+                                Button { expanded = true } label: {
+                                    Image("lucide-maximize-2").font(.footnote).foregroundStyle(ZerosColor.ink)
+                                        .frame(width: 32, height: 32)
+                                        .glassEffect(.regular.interactive(), in: .circle)
+                                        .frame(width: 44, height: 44).contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Expand table")
+                            }
+                        }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 12))
+        .clipShape(.rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color("border2")) }
+        .fullScreenCover(isPresented: $expanded) {
+            ExpandedView(title: String(localized: "Table")) {
+                TableGrid(rows: rows, wraps: false)
+                    .background(ZerosColor.surface, in: .rect(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color("border2")) }
+            }
+        }
+    }
+}
+
+/// The cells of a table, a header row over the rest. Wrapping cells share the width; the last column takes what is
+/// left, so the table fills its box.
+private struct TableGrid: View {
+    let rows: [[AttributedString]]
+    let wraps: Bool
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            ForEach(rows.indices, id: \.self) { row in
+                GridRow {
+                    ForEach(rows[row].indices, id: \.self) { column in
+                        let cell = Text(TranscriptMarkdown.styled(rows[row][column]))
+                            .fixedSize(horizontal: !wraps, vertical: true)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .frame(minHeight: 44)
+                            .frame(maxWidth: column == rows[row].count - 1 ? .infinity : nil, alignment: .leading)
+                        // Header labels are small, so as selectable text the audit counts them as
+                        // targets under 44 pt. The rows below stay selectable.
+                        if row == 0 {
+                            cell.font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+                                .textSelection(.disabled).accessibilityAddTraits(.isHeader)
+                        } else {
+                            cell.font(.body).foregroundStyle(ZerosColor.ink)
+                        }
+                    }
+                }
+                if row < rows.count - 1 { Divider().overlay(Color("border2")).gridCellUnsizedAxes(.horizontal) }
+            }
+        }
+    }
+}
+
+/// Whether content scrolled sideways runs past its box, and whether it has been scrolled to its end.
+private nonisolated struct SidewaysEdges: Equatable {
+    var overflows = false
+    var atEnd = false
+}
+
+/// Code or a table wider than its box: it scrolls sideways inside the box, never past the screen edge, and fades at
+/// the edge it continues past until it is scrolled to its end.
+private struct SidewaysScroll<Content: View>: View {
+    @Binding var edges: SidewaysEdges
+    let content: Content
+
+    init(edges: Binding<SidewaysEdges>, @ViewBuilder content: () -> Content) {
+        _edges = edges
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView(.horizontal) { content }
+            .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: SidewaysEdges.self) { geometry in
+                let overflow = geometry.contentSize.width - geometry.containerSize.width
+                return SidewaysEdges(overflows: overflow > 1, atEnd: geometry.contentOffset.x >= overflow - 1)
+            } action: { _, new in
+                edges = new
+            }
+            .mask {
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, edges.overflows && !edges.atEnd ? .clear : .black],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 32)
+                }
+            }
+    }
+}
+
+/// Wide code or a table on a screen of its own: it scrolls both ways and zooms with a pinch, up to four times its
+/// size. A double tap zooms in, or back out.
+private struct ExpandedView<Content: View>: View {
+    let title: String
+    let content: Content
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1
+    @State private var settled: CGFloat = 1
+    @State private var size: CGSize = .zero
+
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView([.horizontal, .vertical]) {
+                content
+                    .fixedSize()
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .frame(width: size.width * scale, height: size.height * scale, alignment: .topLeading)
+                    .padding(16)
+                    .onTapGesture(count: 2) { zoom(to: scale > 1 ? 1 : 2) }
+            }
+            .simultaneousGesture(MagnifyGesture()
+                .onChanged { value in scale = Self.clamped(settled * value.magnification) }
+                .onEnded { _ in settled = scale })
+            .accessibilityZoomAction { action in
+                zoom(to: action.direction == .zoomIn ? scale * 1.5 : scale / 1.5)
+            }
+            .background(ZerosColor.canvas)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func zoom(to value: CGFloat) {
+        scale = Self.clamped(value)
+        settled = scale
+    }
+
+    private static func clamped(_ value: CGFloat) -> CGFloat { min(max(value, 1), 4) }
 }

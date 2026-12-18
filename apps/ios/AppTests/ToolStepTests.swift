@@ -159,3 +159,12 @@ private func page(_ rows: [(String, String, String, Int)]) throws -> TranscriptP
     let edit = try #require(entries.first { $0.id == "edit" }?.tool)
     #expect(edit.command == nil && edit.diff?.lines.map(\.text) == ["a", "b"])
 }
+
+/// VoiceOver says how long a step took in words, as on the Accessibility board: "48 seconds", not "48s".
+@Test func spokenDurationsAreWords() {
+    #expect(spokenDuration(milliseconds: 999) == nil)
+    let short = spokenDuration(milliseconds: 48_400)
+    #expect(short?.contains("48") == true && short?.contains("second") == true && short?.contains("s ") != true)
+    let long = spokenDuration(milliseconds: 134_000)
+    #expect(long?.contains("2 minute") == true && long?.contains("14 second") == true)
+}

@@ -193,6 +193,8 @@ struct TranscriptScreen: View {
         }
         .menuOrder(.fixed)
         .accessibilityLabel(title)
+        // "iOS coordinator, working": the Run stream beside the title is spoken as words.
+        .accessibilityValue(store.sender.busy || !outgoing.isEmpty ? String(localized: "working") : "")
         .accessibilityHint("Switch sessions")
         .accessibilityIdentifier("session-switcher")
     }
@@ -567,6 +569,8 @@ private struct TranscriptRow: View {
     var tail = false
     @State private var showingPrevious = false
     @State private var selecting = false
+    /// The message's width, so its long-press card lays it out as wide as it reads here.
+    @State private var width: CGFloat = 0
 
     @ViewBuilder var body: some View {
         switch entry.content {
@@ -574,19 +578,30 @@ private struct TranscriptRow: View {
             VStack(alignment: .trailing, spacing: 6) {
                 if !attachments.isEmpty { attachmentChips(attachments) }
                 if !text.full.isEmpty {
-                    VStack(alignment: .leading) { literal(text, selectable: false) }.font(.body).foregroundStyle(ZerosColor.ink)
+                    VStack(alignment: .leading) { Text(verbatim: text.visible) }.font(.body).foregroundStyle(ZerosColor.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
+                        // One stop, read as a sentence that says who wrote it, as on the Accessibility board. The
+                        // words go on the bubble, a new element, not on the text: a text labelled longer than it
+                        // shows fails the audit as clipped.
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("You said: \(text.visible)"))
                         .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
                         .contextMenu { messageMenu(text.full, formatted: false) }
                         .sheet(isPresented: $selecting) { SelectTextSheet(text: text.full) }
+                    if text.truncated { truncation(text.full) }
                 }
             }
             .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
         case let .assistant(text, blocks):
             TranscriptMarkdown(blocks: blocks, copy: copy).frame(maxWidth: .infinity, alignment: .leading)
-                .contextMenu { messageMenu(text.full, formatted: true) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                // A long press lifts the start of the message as a bounded card above the menu, as on the Chat
+                // board, never the whole of a long answer.
+                .contextMenu { messageMenu(text.full, formatted: true) } preview: {
+                    MessagePreview(blocks: blocks, width: width)
+                }
                 .sheet(isPresented: $selecting) { SelectTextSheet(text: plainText(markdown: text.full)) }
             if text.truncated { truncation(text.full) }
         case .tool(let tool):
@@ -626,7 +641,8 @@ private struct TranscriptRow: View {
                     if live && tail && entry.duration == nil {
                         LiveThought(id: entry.id, text: text)
                     } else if let duration = entry.duration.flatMap(runDuration) {
-                        ToolRow(face: ToolFace(icon: .thinking, label: String(localized: "Thought for \(duration)")))
+                        ToolRow(face: ToolFace(icon: .thinking, label: String(localized: "Thought for \(duration)")),
+                                spokenTitle: entry.duration.flatMap(spokenDuration).map { String(localized: "Thought for \($0)") })
                     } else {
                         ToolRow(face: ToolFace(icon: .thinking, label: String(localized: "Thinking"),
                                                target: ToolFace.oneLine(text.visible, limit: 80)))
@@ -690,13 +706,10 @@ private struct TranscriptRow: View {
         .accessibilityIdentifier("sent-attachments")
     }
 
-    @ViewBuilder private func literal(_ text: TranscriptText, selectable: Bool = true) -> some View {
-        // A message's own text is selected through its long-press menu, so a long press opens the menu.
-        if selectable {
-            Text(verbatim: text.visible).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text(verbatim: text.visible).fixedSize(horizontal: false, vertical: true)
-        }
+    /// Selectable text. A message's own text is selected through its long-press menu instead, so a long press there
+    /// opens the menu.
+    @ViewBuilder private func literal(_ text: TranscriptText) -> some View {
+        Text(verbatim: text.visible).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         if text.truncated { truncation(text.full) }
     }
 
@@ -708,7 +721,7 @@ private struct TranscriptRow: View {
             Button { copy(source) } label: { Label { Text("Copy as Markdown") } icon: { Image("lucide-file-text") } }
         }
         Button { selecting = true } label: {
-            Label { Text("Select text") } icon: { Image("lucide-square-dashed-text") }
+            Label { Text("Select text") } icon: { Image("lucide-text-cursor") }
         }
         ShareLink(item: plain) { Label { Text("Share…") } icon: { Image("lucide-share") } }
     }
@@ -736,53 +749,98 @@ private struct TranscriptRow: View {
 }
 
 /// One tool row: icon, what it did, the target, then its result, on one line, as the Mac draws it. A step still
-/// running in a live turn swaps its icon for the Run stream and counts its time, as on the Chat board.
+/// running in a live turn swaps its icon for the Run stream and counts its time, as on the Chat board. At the
+/// accessibility text sizes the row breaks into label, target and result, top to bottom, as on the Accessibility
+/// board, and VoiceOver reads it as one sentence: "Edited ActivityLead.swift, 6 added, 2 removed."
 private struct ToolRow: View {
     let face: ToolFace
     /// The row's id, which seeds its Run stream.
     var id = ""
     /// The turn is running, so a step that hasn't settled is running now.
     var live = false
+    /// What VoiceOver says for the label when the words on screen are short: "Thought for 8 seconds".
+    var spokenTitle: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var running: Bool { live && face.running }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Group {
-                if running {
-                    PuzzleGlyph(seed: id, working: true, style: .stream)
-                } else {
-                    Image(face.icon.rawValue).font(.subheadline)
-                        .foregroundStyle(face.failed ? Color("red-text") : ZerosColor.secondary)
-                }
+        if running, let startedAt = face.startedAt {
+            // Redrawn each second, so the time and what VoiceOver reads keep up.
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let elapsed = Int((context.date.timeIntervalSince1970 * 1000).rounded(.down)) - startedAt
+                // A phone clock a little behind the server's still counts from one second.
+                row(result: runDuration(milliseconds: max(elapsed, 1000)), spokenResult: spokenDuration(milliseconds: max(elapsed, 1000)))
             }
-            .frame(width: 20, height: 20)
-            .accessibilityHidden(true)
-            label
-            if let target = face.target {
-                if face.targetIsFile {
-                    FileTag(name: target)
-                } else {
-                    Text(verbatim: target)
-                        .font(face.targetIsCode ? ZerosType.toolTarget : .subheadline)
-                        .foregroundStyle(ZerosColor.secondary).lineLimit(1).truncationMode(.tail)
+        } else {
+            row(result: face.result, spokenResult: spokenResult)
+        }
+    }
+
+    @ViewBuilder private func row(result: String?, spokenResult: String?) -> some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                HStack(alignment: .top, spacing: 8) {
+                    icon
+                    VStack(alignment: .leading, spacing: 4) {
+                        label.fixedSize(horizontal: false, vertical: true)
+                        if let target = face.target {
+                            Text(verbatim: target)
+                                .font(face.targetIsCode ? ZerosType.toolTarget : .subheadline)
+                                .foregroundStyle(face.targetIsFile ? ZerosColor.ink : ZerosColor.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        trailing(result)
+                    }
+                    Spacer(minLength: 0)
                 }
-            }
-            Spacer(minLength: 4)
-            if let added = face.added, let removed = face.removed, !face.failed {
-                DiffCounts(added: added, removed: removed)
-            } else if running, let startedAt = face.startedAt {
-                ElapsedTime(since: startedAt)
-            } else if let result = face.result {
-                Text(verbatim: result).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary).fixedSize()
+                .padding(.vertical, 6)
+            } else {
+                HStack(spacing: 8) {
+                    icon
+                    label.lineLimit(1)
+                    if let target = face.target {
+                        if face.targetIsFile {
+                            FileTag(name: target)
+                        } else {
+                            Text(verbatim: target)
+                                .font(face.targetIsCode ? ZerosType.toolTarget : .subheadline)
+                                .foregroundStyle(ZerosColor.secondary).lineLimit(1).truncationMode(.tail)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    trailing(result)
+                }
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: spoken(result: spokenResult)))
+    }
+
+    private var icon: some View {
+        Group {
+            if running {
+                PuzzleGlyph(seed: id, working: true, style: .stream)
+            } else {
+                Image(face.icon.rawValue).font(.subheadline)
+                    .foregroundStyle(face.failed ? Color("red-text") : ZerosColor.secondary)
+            }
+        }
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func trailing(_ result: String?) -> some View {
+        if let added = face.added, let removed = face.removed, !face.failed {
+            DiffCounts(added: added, removed: removed)
+        } else if let result {
+            Text(verbatim: result).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary).fixedSize()
+        }
     }
 
     /// Settled steps read quietly, a running one in full ink with the board's shimmer, a failed one in red.
     @ViewBuilder private var label: some View {
-        let text = Text(face.title).font(.subheadline).lineLimit(1)
+        let text = Text(face.title).font(.subheadline)
         if face.failed {
             text.foregroundStyle(Color("red-text")).layoutPriority(1)
         } else if running {
@@ -790,6 +848,31 @@ private struct ToolRow: View {
         } else {
             text.foregroundStyle(ZerosColor.secondary).layoutPriority(1)
         }
+    }
+
+    /// The result in words: "48 seconds", "exit code 1", "6 added, 2 removed".
+    private var spokenResult: String? {
+        if let added = face.added, let removed = face.removed, !face.failed {
+            return String(localized: "\(added) added, \(removed) removed")
+        }
+        if face.failed { return face.exitCode.flatMap { $0 == 0 ? nil : String(localized: "exit code \($0)") } }
+        if face.trailing == nil, let startedAt = face.startedAt, let settledAt = face.settledAt, face.duration != nil {
+            return spokenDuration(milliseconds: settledAt - startedAt)
+        }
+        return face.result
+    }
+
+    /// The row as one sentence, as on the Accessibility board: "Running: Run iOS unit tests, 48 seconds."
+    private func spoken(result: String?) -> String {
+        var title = spokenTitle ?? face.title
+        if face.icon == .edit, face.label == String(localized: "Edit"), !face.failed, !running {
+            title = String(localized: "Edited")
+        }
+        if running { title = String(localized: "Running: \(title)") }
+        var sentence = title
+        if let target = face.target { sentence += face.targetIsFile ? " " + target : ", " + target }
+        if let result { sentence += ", " + result }
+        return sentence
     }
 }
 
@@ -806,21 +889,6 @@ private struct DiffCounts: View {
         .font(ZerosType.toolTarget).fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("\(added) lines added, \(removed) removed"))
-    }
-}
-
-/// A running step's time, counting up each second: "48s", "2m 14s".
-private struct ElapsedTime: View {
-    /// When the step started, in milliseconds since 1970.
-    let since: Int
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let elapsed = Int((context.date.timeIntervalSince1970 * 1000).rounded(.down)) - since
-            // A phone clock a little behind the server's still counts from one second.
-            Text(verbatim: runDuration(milliseconds: max(elapsed, 1000)) ?? "1s")
-        }
-        .font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary).fixedSize()
     }
 }
 
@@ -876,7 +944,9 @@ private struct LiveThought: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .accessibilityElement(children: .combine)
+        // The Run stream is spoken as "Working", never as a picture.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Working. Thinking: \(ToolFace.oneLine(text.visible, limit: 160))"))
     }
 }
 
@@ -1223,6 +1293,22 @@ private struct FinishedChanges: View {
         .padding(.top, 4).padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("finished-changes")
+    }
+}
+
+/// The card a long press lifts above a message's menu: its first blocks on the message surface, at most 360 pt tall.
+private struct MessagePreview: View {
+    let blocks: [MarkdownBlock]
+    /// The message's width in the chat; the card adds its padding around it.
+    let width: CGFloat
+
+    var body: some View {
+        TranscriptMarkdown(blocks: Array(blocks.prefix(3)))
+            .frame(width: max(width, 240) - 24, alignment: .leading)
+            .padding(14)
+            .frame(maxHeight: 360, alignment: .top)
+            .clipped()
+            .background(ZerosColor.surface)
     }
 }
 

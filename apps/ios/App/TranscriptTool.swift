@@ -292,6 +292,13 @@ nonisolated func workedDuration(milliseconds: Int) -> String? {
     return minutes == 0 ? "\(seconds / 3600)h" : "\(seconds / 3600)h \(minutes)m"
 }
 
+/// How long something took, in words for VoiceOver: "8 seconds", "2 minutes, 14 seconds". Nothing under a second.
+nonisolated func spokenDuration(milliseconds: Int) -> String? {
+    let seconds = milliseconds / 1000
+    guard seconds > 0 else { return nil }
+    return Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+}
+
 extension CloudJSONValue {
     nonisolated var text: String? { if case .string(let text) = self { text } else { nil } }
     /// A whole number, written as an integer or as a number with no fraction.

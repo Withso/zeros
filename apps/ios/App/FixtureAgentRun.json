@@ -50,7 +50,7 @@
   {
     "msgId": "run-9",
     "kind": "text",
-    "payload": "{\"role\": \"agent\", \"text\": \"## Where the server is declared\\n\\nThe `computer` server is declared in exactly one of the files you listed:\\n\\n```json\\n{ \\\"mcpServers\\\": { \\\"computer\\\": { \\\"command\\\": \\\"computer-mcp\\\" } } }\\n```\\n\\nNone of the other files declare it:\\n\\n- `~/.claude/settings.json`\\n- `/etc/claude-code/managed-mcp.json`\\n- every `.mcp.json` from the current folder up to `/`\\n\\n| File | Declares it |\\n| --- | --- |\\n| `~/.claude.json` | Yes |\\n| `.mcp.json` | No |\\n\\nSee the [MCP reference](https://modelcontextprotocol.io/) for the file format.\"}",
+    "payload": "{\"role\": \"agent\", \"text\": \"## Where the server is declared\\n\\nThe `computer` server is declared in exactly one of the files you listed:\\n\\n```json\\n{ \\\"mcpServers\\\": { \\\"computer\\\": { \\\"command\\\": \\\"computer-mcp\\\" } } }\\n```\\n\\nNone of the other files declare it:\\n\\n- `~/.claude/settings.json`\\n- `/etc/claude-code/managed-mcp.json`\\n- every `.mcp.json` from the current folder up to `/`\\n\\n| File | Declares it |\\n| --- | --- |\\n| `~/.claude.json` | Yes |\\n| `.mcp.json` | No |\\n\\nWhat it runs:\\n\\n| Server | Declared in | Transport | Command |\\n| --- | --- | --- | --- |\\n| `computer` | `~/.claude.json` | stdio | `computer-mcp --port 0` |\\n\\nSee the [MCP reference](https://modelcontextprotocol.io/) for the file format.\"}",
     "createdAt": 1700000016000
   }
 ]

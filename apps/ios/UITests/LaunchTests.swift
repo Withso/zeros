@@ -239,7 +239,10 @@ final class LaunchTests: XCTestCase {
             XCTAssertFalse(app.buttons["Workspace status"].exists)
             XCTAssertFalse(app.buttons["Try again"].exists)
             app.buttons["Planning session"].tap()
-            XCTAssertTrue(app.staticTexts["What changed in the notebook?"].waitForExistence(timeout: 5))
+            // Your own message reads as who said it, as on the Accessibility board.
+            let asked = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", "You said: What changed in the notebook?")).firstMatch
+            XCTAssertTrue(asked.waitForExistence(timeout: 5))
             XCTAssertTrue(app.staticTexts["Not available in this version"].exists)
             // Nothing to offer: the ⋯ menu is left out, or holds no status.
             if app.buttons["Workspace menu"].exists {
