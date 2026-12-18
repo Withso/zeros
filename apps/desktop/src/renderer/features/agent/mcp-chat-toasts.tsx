@@ -8,7 +8,7 @@ import {
 import type { CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
-import { mcpGatewayServerKey } from "../../../../shared/mcp-tool-identity";
+import { mcpGatewayServerKey, mcpScriptCallFailures } from "../../../../shared/mcp-tool-identity";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { workspaceOp } from "../../platform/bridge/workspace-bridge";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
@@ -103,9 +103,12 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
   const bridge = useBridge();
   const subscribe = useCallback((listener: () => void) => subscribeMcpChatToasts(listener), []);
   const toasts = useSyncExternalStore(subscribe, () => mcpChatToastsSnapshot(chatId), () => mcpChatToastsSnapshot(chatId));
-  // A failed MCP row is when the engine may have recorded a notice.
+  // A failed MCP row, or a script's failed MCP call, is when the engine may
+  // have recorded a notice.
   const failedCalls = useMemo(() => cloud ? 0 : messages.reduce((count, message) =>
-    message.kind === "tool" && message.toolKind === "mcp" && message.status === "failed" ? count + 1 : count, 0), [cloud, messages]);
+    message.kind !== "tool" ? count
+      : message.toolKind === "mcp" ? count + (message.status === "failed" ? 1 : 0)
+        : message.status === "failed" || message.status === "completed" ? count + mcpScriptCallFailures(message).length : count, 0), [cloud, messages]);
   const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages, { running }) : [], [cloud, messages, running]);
   const current = useRef(chatId);
   current.current = chatId;

@@ -138,3 +138,49 @@ describe("Retry on a Local chat's toast (C5)", () => {
     await expect(service.handle("mcp.chatNotices.retry", { serverKey: "" }, { hostLocalResources: true })).rejects.toThrow();
   });
 });
+
+/** OpenCode 2.4.4's `execute` result when an MCP call inside its script failed
+ * (captured from `opencode acp`): the script itself reports completed. */
+function openCodeScript(text: string, status = "completed") {
+  return {
+    toolKind: "other",
+    status,
+    title: "execute",
+    content: [{ type: "content", content: { type: "text", text } }],
+    rawOutput: { metadata: { toolCalls: [{ tool: "zeros-gateway.Linear__list_issues", status: "error" }], error: true } },
+  };
+}
+
+describe("noteMcpToolFailure for script tools", () => {
+  it("records each failed MCP call an OpenCode script reports, by the server the gateway fronts", () => {
+    freshDb();
+    const text = [
+      'Error: MCP tool "Linear__list_issues" on server "zeros-gateway" failed: MCP error -32603: Linear needs sign-in. Sign in to it in Zeros, then try again.',
+      "    at <program>:2:19",
+      "",
+      'Failed call: zeros-gateway.Linear__list_issues({})',
+      'Error: MCP tool "query" on server "Sentry" failed: MCP error -32001: Request timed out',
+      // Through a Zeros per-server route (mcp_gateway_all on), as the Mac pass saw it.
+      'Error: MCP tool "whoami" on server "fixture-http" failed: MCP error -32603: Zeros could not reach this MCP server. Check its settings, then try again.',
+      // Straight to the server (flag off).
+      'Error: MCP tool "whoami" on server "fixture-cmd" failed: ECONNREFUSED',
+    ].join("\n");
+    expect(noteMcpToolFailure("chat-1", openCodeScript(text))).toBe(true);
+    expect(listPendingMcpChatNotices("chat-1")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ serverKey: "Linear", reason: "sign-in-needed" }),
+      expect.objectContaining({ serverKey: "Sentry", reason: "failed" }),
+      expect.objectContaining({ serverKey: "fixture-http", reason: "failed" }),
+      expect.objectContaining({ serverKey: "fixture-cmd", reason: "failed" }),
+    ]));
+    // Once per server per chat.
+    expect(noteMcpToolFailure("chat-1", openCodeScript(text))).toBe(false);
+  });
+
+  it("ignores a script whose MCP call answered with the tool's own error, and a running script", () => {
+    freshDb();
+    expect(noteMcpToolFailure("chat-1", openCodeScript('Error: MCP tool "get_issue" on server "Linear" failed: Issue ZER-9 not found'))).toBe(false);
+    expect(noteMcpToolFailure("chat-1", openCodeScript('Error: MCP tool "q" on server "Sentry" failed: Request timed out', "in_progress"))).toBe(false);
+    expect(noteMcpToolFailure("chat-1", openCodeScript("Error: x is not defined"))).toBe(false);
+    expect(listPendingMcpChatNotices("chat-1")).toEqual([]);
+  });
+});
