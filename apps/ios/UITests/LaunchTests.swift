@@ -652,19 +652,23 @@ final class LaunchTests: XCTestCase {
     /// skipped too.
     /// `insetSheet` is a sheet at a small height: iOS 26 floats it inset from the screen's edges by drawing it about 4%
     /// smaller (the CI shot measures its "Claude Opus 5.5" at 324 px against 337 px in the chat), so the audit reads its
-    /// text as clipped and can't place the text it renders.
+    /// text as clipped and can't place the text it renders. Now and then it also fails the contrast of text there that
+    /// the failure's own crop shows in ink on the dark sheet ("Claude Opus 5.5", run 50335355128).
     /// `decorativeGlyphs` is a screen whose agent tiles and ticks are images hidden from VoiceOver, which the contrast
     /// guideline leaves out; the audit reports their thin strokes with no element, while every text there measures
     /// at least 6:1 (secondary text is 160 grey on the 20 grey canvas, 7:1).
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null,
                                               insetSheet: CGRect = .null, decorativeGlyphs: Bool = false) throws {
         let bar = app.navigationBars.firstMatch
+        // Each read once: on a loaded runner every read is a snapshot of the whole screen, and one has timed out.
+        let barBottom = bar.exists ? bar.frame.maxY : nil
+        let width = app.frame.width
         // Rows scrolled up past the top of the screen sit at negative y and still reach the audit; they are under
         // the bar too, so both areas reach up from far above the screen.
         let above: CGFloat = -10_000
-        let underBar = bar.exists ? CGRect(x: 0, y: above, width: app.frame.width, height: bar.frame.maxY - above) : .null
+        let underBar = barBottom.map { CGRect(x: 0, y: above, width: width, height: $0 - above) } ?? .null
         // The bar's scroll edge effect fades a little further down than the bar itself.
-        let faded = bar.exists ? CGRect(x: 0, y: above, width: app.frame.width, height: bar.frame.maxY + 32 - above) : .null
+        let faded = barBottom.map { CGRect(x: 0, y: above, width: width, height: $0 + 32 - above) } ?? .null
         let skipped = other.union(underBar)
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
             guard let element = issue.element else {
@@ -676,7 +680,7 @@ final class LaunchTests: XCTestCase {
             }
             switch issue.auditType {
             case .dynamicType: return skipped.intersects(element.frame)
-            case .contrast: return faded.intersects(element.frame)
+            case .contrast: return faded.intersects(element.frame) || insetSheet.intersects(element.frame)
             case .textClipped: return insetSheet.intersects(element.frame)
             default: return false
             }
@@ -684,32 +688,42 @@ final class LaunchTests: XCTestCase {
         // The Dynamic Type check resizes the text and reflows the screen while it runs, so everything else is judged
         // first, on the screen as the test left it.
         let passes: [XCUIAccessibilityAuditType] = [.all.subtracting(.dynamicType), .dynamicType]
-        // On a slow runner a push or reflow can still be fading in, which fails Contrast on every frame it touches.
-        // A real issue is still there a second later, so only a finding that repeats fails the test.
-        var found = false
+        // On a slow runner a push, a reflow or the Dynamic Type pass's own resizing can still be settling, which fails
+        // whatever it touches: once "High" in white on the black Agent sheet failed Contrast. A real issue is still
+        // there two seconds later, so only a finding seen in both rounds fails the test.
+        var first: Set<String> = []
         for types in passes {
             try app.performAccessibilityAudit(for: types) { issue in
-                if systemOwned(issue) { return true }
-                found = true
+                if !systemOwned(issue) { first.insert(Self.key(issue)) }
                 return true
             }
         }
-        guard found else { return }
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
-        for types in passes { try audit(app, types, systemOwned: systemOwned) }
+        guard !first.isEmpty else { return }
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        for types in passes { try audit(app, types, seen: first, systemOwned: systemOwned) }
     }
 
-    /// One audit pass that fails the test on each issue the system doesn't own, naming it in the log.
-    @MainActor private func audit(_ app: XCUIApplication, _ types: XCUIAccessibilityAuditType,
+    /// One audit pass that fails the test on each issue the system doesn't own and the first round saw too, naming
+    /// every issue in the log.
+    @MainActor private func audit(_ app: XCUIApplication, _ types: XCUIAccessibilityAuditType, seen: Set<String>,
                                   systemOwned: @escaping (XCUIAccessibilityAuditIssue) -> Bool) throws {
         try app.performAccessibilityAudit(for: types) { issue in
             let element = issue.element
             if systemOwned(issue) { return true }
-            XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
+            let repeated = seen.contains(Self.key(issue))
+            XCTContext.runActivity(named: (repeated ? "Audit issue: " : "Audit issue seen once, not failed: ")
+                + "\(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
                 + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)"
                 + (element == nil ? " (no element: \(issue.detailedDescription))" : "")) { _ in }
-            return false
+            return !repeated
         }
+    }
+
+    /// What makes two findings the same: their kind, and their element's identifier and label (a frame can move a
+    /// little between rounds), or what the audit says when it names no element.
+    @MainActor private static func key(_ issue: XCUIAccessibilityAuditIssue) -> String {
+        guard let element = issue.element else { return "\(issue.auditType.rawValue) \(issue.compactDescription)" }
+        return "\(issue.auditType.rawValue) \(element.identifier) \(element.label)"
     }
 
     /// Scrolls the sheet's list until the row is on screen.
