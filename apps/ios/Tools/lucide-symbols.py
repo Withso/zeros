@@ -30,6 +30,12 @@ MAP = json.loads((IOS / "Tools/lucide-symbols.json").read_text())
 WIDTHS = [w * 1.5 / 1.7 for w in (0.9, 1.12, 1.4, 1.7, 1.85, 2.1, 2.35, 2.65, 2.9)]
 WEIGHTS = ["Ultralight", "Thin", "Light", "Regular", "Medium", "Semibold", "Bold", "Heavy", "Black"]
 SIZES = ["S", "M", "L"]
+# The boards draw a Lucide icon about 1.06 times the size of the text beside it (an 18 pt icon beside 17 pt text),
+# as the Mac does. A template's cap height is 100 units and SF Pro's cap height is 0.705 em, so the 24-unit
+# Lucide box spans 150 units, centred on the middle of the cap height like an SF Symbol.
+BOX = 150
+SCALE = BOX / 24
+LIFT = (BOX - 100) / 2
 KEY = re.compile(r'([{,]\s*)([A-Za-z][\w-]*):')
 
 
@@ -48,7 +54,7 @@ def outline(nodes, width):
     shapes = "".join(
         f"<{tag} " + " ".join(f'{k}="{v}"' for k, v in attrs.items()) + "/>" for tag, attrs in nodes)
     svg = SVG.fromstring(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><g transform="scale(4)" fill="none" '
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {BOX} {BOX}"><g transform="scale({SCALE:g})" fill="none" '
         f'stroke="#000" stroke-width="{width:.4f}" stroke-linecap="round" stroke-linejoin="round">{shapes}</g></svg>')
     union = pathops.Path()
     for path in svg.topicosvg().shapes():
@@ -67,7 +73,7 @@ def glyph(nodes):
     for i, size in enumerate(SIZES):
         top = 100 + i * 200
         for j, weight in enumerate(WEIGHTS):
-            masters += (f'<g id="{weight}-{size}" transform="translate({100 + j * 200} {top})">'
+            masters += (f'<g id="{weight}-{size}" transform="translate({100 + j * 200} {top - LIFT:g})">'
                         f'<path class="hierarchical-0:primary" d="{paths[j]}"/></g>\n')
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="700" viewBox="0 0 2000 700">\n'
