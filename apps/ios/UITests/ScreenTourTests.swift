@@ -587,5 +587,11 @@ final class ScreenTourTests: XCTestCase {
         let removed = launch(["-fixture-access-removed"])
         _ = removed.buttons["switch-organization"].waitForExistence(timeout: 20)
         shoot(removed, "access-06-access-removed")
+        removed.terminate()
+
+        // No connection as the app opens: Home opens on what an earlier launch saved (Opening the app, offline).
+        let offline = launch(["-fixture-offline-launch"])
+        _ = offline.descendants(matching: .any)["stale-notice"].firstMatch.waitForExistence(timeout: 20)
+        shoot(offline, "access-07-offline-launch")
     }
 }

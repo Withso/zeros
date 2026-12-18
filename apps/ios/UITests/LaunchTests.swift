@@ -80,6 +80,26 @@ final class LaunchTests: XCTestCase {
         try auditNamingIssues(app)
     }
 
+    /// No connection as the app opens: Home opens on what an earlier launch saved and says how old it is (Access
+    /// board, Opening the app), and a workspace opened then opens on its saved sessions.
+    @MainActor
+    func testOfflineLaunchOpensHomeOnTheSavedCopy() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-offline-launch")
+        app.launch()
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["stale-notice"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Offline · saved")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Couldn’t load account"].exists)
+        try auditNamingIssues(app)
+        openAllAgents(app)
+        let row = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.buttons["Planning session"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Couldn’t load workspace. Try again"].exists)
+    }
+
     @MainActor
     func testSettingsShowsTheAccountOrganizationAndSupportDetails() throws {
         let app = fixtureApp()

@@ -56,24 +56,31 @@ public actor AuthSession {
     private var terminal: AuthFailure?
     private var cursor: Int64?
     private var unboundAccess: String?
+    /// Who this iPhone's saved sign-in belongs to, from the saved copy, while it can't be checked with the server.
+    /// Reads refresh it first, and the first refresh that reaches the server checks it.
+    private var saved: CloudMeResponse?
+    private let savedIdentity: @Sendable (ChatCacheKey.Account) async -> CloudMeResponse?
 
     public init(config: NativeAuthConfig, accessGroup: String, cache: any ChatCache,
+                savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
                 signedOut: @escaping @Sendable () async -> Void) {
         let network = NativeAuthNetwork()
         self.init(config: config, vault: KeychainAuthVault(group: accessGroup), cache: cache,
                   send: network.send, events: network.events, now: Date.init, sleep: { seconds in
                       try await Task.sleep(for: .seconds(seconds))
-                  }, signedOut: signedOut)
+                  }, savedIdentity: savedIdentity, signedOut: signedOut)
     }
 
     init(config: NativeAuthConfig, vault: any AuthVault, cache: any ChatCache, send: @escaping @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse),
          events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
          now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
+         savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
          signedOut: @escaping @Sendable () async -> Void = {}) {
         wire = NativeAuthWire(config: config, send: send, sleep: sleep)
         self.vault = vault
         self.cache = cache
         self.now = now
+        self.savedIdentity = savedIdentity
         self.signedOut = signedOut
         self.events = events
     }
@@ -104,7 +111,7 @@ public actor AuthSession {
 
     /// How and when this device signed in, while it is signed in.
     public func signIn() -> AuthSignIn? {
-        guard current != nil, let bound = try? vault.read()?.active else { return nil }
+        guard current != nil || saved != nil, let bound = try? vault.read()?.active else { return nil }
         return AuthSignIn(method: bound.method, since: bound.since)
     }
 
@@ -333,6 +340,39 @@ public actor AuthSession {
         try vault.write(record.empty ? nil : record)
     }
 
+    /// After `restore` couldn't reach the server: this iPhone's saved sign-in, named by the saved copy of who it belongs
+    /// to, so the app can open on what it saved. Nothing here is checked: the next read refreshes the sign-in first, and
+    /// a refusal then signs out and erases the copy as it would have at launch.
+    public func restoreSaved() async -> CloudMeResponse? {
+        guard terminal == nil, !transitioning, current == nil, flight == nil,
+              let record = try? vault.read(), let bound = record.active, record.unbound == nil,
+              record.pending.isEmpty, record.cleanup.isEmpty,
+              let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID,
+              // Nothing changed the sign-in while the saved copy was read.
+              terminal == nil, !transitioning, current == nil,
+              (try? vault.read())?.active?.account == bound.account else { return nil }
+        saved = me
+        return me
+    }
+
+    /// Checks a sign-in restored from the saved copy with the server, sharing a refresh a read already started.
+    /// Answers who it belongs to now.
+    public func verify() async throws -> CloudMeResponse {
+        if let terminal { throw terminal }
+        if let current { return current.me }
+        guard saved != nil else { throw AuthFailure.signedOut }
+        _ = try await savedAccess()
+        guard let current else { throw AuthFailure.signedOut }
+        return current.me
+    }
+
+    /// One try, without the backoff a checked sign-in's refresh waits out: offline, a read falls back to the saved
+    /// copy at once, and the app checks again later on its own schedule.
+    private func savedAccess() async throws -> AuthAccess {
+        do { return try await refreshedAccess(retry: false) }
+        catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
+    }
+
     private func saveActive(_ bound: BoundRefresh) throws {
         var record = try vault.read() ?? AuthRecord()
         record.active = bound
@@ -369,6 +409,7 @@ public actor AuthSession {
     private func publish(_ reply: TokenReply, _ hints: TokenReply.Hints, _ me: CloudMeResponse) {
         let expiry = Date(timeIntervalSince1970: hints.exp)
         current = Access(value: reply.access_token, expiry: expiry, me: me)
+        saved = nil
         needsRefresh = false
         wake?.cancel()
         let delay = expiry.timeIntervalSince(now()) - 60
@@ -386,7 +427,12 @@ public actor AuthSession {
 
     public func access() async throws -> AuthAccess {
         if let terminal { throw terminal }
-        guard !transitioning, let current else { throw AuthFailure.signedOut }
+        guard !transitioning else { throw AuthFailure.signedOut }
+        guard let current else {
+            // A sign-in restored from the saved copy has no access yet: its first refresh checks it.
+            guard saved != nil else { throw AuthFailure.signedOut }
+            return try await savedAccess()
+        }
         if needsRefresh || flight != nil || current.expiry.timeIntervalSince(now()) <= 60 {
             return try await refreshedAccess()
         }
@@ -400,15 +446,15 @@ public actor AuthSession {
         return try await refreshedAccess()
     }
 
-    private func refreshedAccess() async throws -> AuthAccess {
+    private func refreshedAccess(retry: Bool = true) async throws -> AuthAccess {
         let started = generation
-        let fresh = try await refresh()
+        let fresh = try await refresh(retry: retry)
         if let terminal { throw terminal }
         guard started == generation, !transitioning, current?.value == fresh.value else { throw AuthFailure.signedOut }
         return AuthAccess(generation: started, bearer: fresh.value)
     }
 
-    private func refresh() async throws -> Access {
+    private func refresh(retry: Bool = true) async throws -> Access {
         if let flight { return try await flight.value }
         guard let bound = try vault.read()?.active else { throw AuthFailure.signedOut }
         let started = generation
@@ -417,7 +463,7 @@ public actor AuthSession {
             defer { flight = nil }
             try checkRotation(started)
             let reply: TokenReply
-            do { reply = try await rotate(bound) }
+            do { reply = try await rotate(bound, retry: retry) }
             catch AuthFailure.invalidGrant {
                 try checkRotation(started)
                 try await forget(bound, pending: nil)
@@ -557,7 +603,7 @@ public actor AuthSession {
     public func cloudRead(_ source: URLRequest, owner: ChatCacheKey.Account, route: CloudReadRoute) async throws -> Data {
         guard let url = source.url, url.scheme == "https", url.host == wire.config.api.host,
               url.port == nil, url.user == nil, url.password == nil, url.path.hasPrefix("/v1/"),
-              owner.environment == wire.config.environment, owner.accountID == current?.me.user.id
+              owner.environment == wire.config.environment, owner.accountID == (current?.me ?? saved)?.user.id
         else { throw AuthFailure.binding }
         var issued = try await access()
         for attempt in 0...1 {
@@ -671,6 +717,7 @@ public actor AuthSession {
         wake?.cancel()
         wake = nil
         current = nil
+        saved = nil
         cursor = nil
         terminal = nil
         generation = UUID()

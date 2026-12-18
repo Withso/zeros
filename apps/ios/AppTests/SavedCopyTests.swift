@@ -1,0 +1,203 @@
+import Foundation
+import Testing
+import ZerosCore
+@testable import Zeros
+
+/// The saved copy an offline launch opens on (Access board, Opening the app; Home board, Offline).
+@MainActor
+struct SavedCopyTests {
+    private static let firstLaunch = Date(timeIntervalSince1970: 1_790_000_000)
+    private static let secondLaunch = firstLaunch.addingTimeInterval(3600)
+
+    private func owner() async throws -> OrganizationKey {
+        let organization = try await FixtureTransport().identity(for: FixtureTransport.account).organizations[0]
+        return OrganizationKey(account: FixtureTransport.account, organizationID: organization.id)
+    }
+
+    @Test func homeOpensOnTheSavedCopyWhileTheServerCantBeReachedAndReadsAgainOnceItCan() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        let shown = first.documents.map(\.id)
+        try #require(!shown.isEmpty)
+        await first.savesSettled()
+
+        await transport.set(.unreachable)
+        let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+        await relaunched.openHome()
+        let page = try #require(relaunched.page)
+        #expect(page.value?.confirmedAt == Self.firstLaunch)
+        #expect(page.failed)
+        #expect(relaunched.documents.map(\.id) == shown)
+        #expect(StaleNotice.of(page, online: false) == .offline(Self.firstLaunch))
+        #expect(StaleNotice.of(page, online: true) == .refreshFailed(Self.firstLaunch))
+
+        // Back online, Home reads what showed only the saved copy, and keeps the new answer for next time.
+        await transport.set(.reachable)
+        await relaunched.openHome()
+        #expect(relaunched.page?.value?.confirmedAt == Self.secondLaunch)
+        #expect(relaunched.page?.failed == false)
+        await relaunched.savesSettled()
+        await transport.set(.unreachable)
+        let third = WorkspaceStore(owner: owner, transport: transport, now: { .distantFuture }, saved: cache)
+        await third.load()
+        #expect(third.page?.value?.confirmedAt == Self.secondLaunch)
+    }
+
+    /// A refusal is not a missing connection: the list never opens on what was saved when the server answers no.
+    @Test func aRefusedOrFailedReadNeverOpensOnTheSavedCopy() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        await first.savesSettled()
+        for answer in [SwitchTransport.Answer.refusing, .failing] {
+            await transport.set(answer)
+            let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+            await relaunched.load()
+            #expect(relaunched.page?.value == nil)
+            #expect(relaunched.page?.failed == true)
+        }
+        // Nothing is kept without a store for it.
+        await transport.set(.unreachable)
+        let unsaved = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch })
+        await unsaved.load()
+        #expect(unsaved.page?.value == nil)
+    }
+
+    @Test func aWorkspaceAndItsSessionsOpenOnTheSavedCopyUntilTheServerAnswers() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        let key = owner.workspace(try #require(first.documents.first).id)
+        await first.openWorkspace(key)
+        let sessions = try #require(first.sessions(in: key)?.value?.chats.map(\.id))
+        try #require(!sessions.isEmpty)
+        await first.savesSettled()
+
+        await transport.set(.unreachable)
+        let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+        await relaunched.openWorkspace(key)
+        guard case .available(let row) = relaunched.detail(key)?.value else { Issue.record("no saved workspace"); return }
+        #expect(row.id == key.workspaceID)
+        #expect(relaunched.detail(key)?.failed == true)
+        #expect(relaunched.sessions(in: key)?.value?.chats.map(\.id) == sessions)
+        #expect(relaunched.sessions(in: key)?.failed == true)
+
+        await transport.set(.reachable)
+        let reads = await transport.detailReads
+        await relaunched.refreshSaved()
+        #expect(await transport.detailReads == reads + 1)
+        #expect(relaunched.detail(key)?.failed == false)
+        #expect(relaunched.sessions(in: key)?.failed == false)
+    }
+
+    /// A workspace whose access ended leaves the saved copy with its chats: an offline launch never shows it again.
+    @Test func aWorkspaceWhoseAccessEndedLeavesTheSavedCopy() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        let removed = owner.workspace(try #require(first.documents.first).id)
+        await first.openWorkspace(removed)
+        await first.savesSettled()
+        try await cache.purge(removed)
+
+        await transport.set(.unreachable)
+        let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+        await relaunched.load()
+        #expect(relaunched.page?.value != nil)
+        #expect(!relaunched.documents.contains { $0.id == removed.workspaceID })
+        await relaunched.openWorkspace(removed)
+        #expect(relaunched.detail(removed)?.value == nil)
+        #expect(relaunched.sessions(in: removed)?.value == nil)
+    }
+
+    /// Who the account is was saved by the launch that read it; an offline launch opens Home on it.
+    @Test func theAccountOpensOnWhoItWasWhileTheServerCantBeReached() async throws {
+        let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()
+        let first = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: { Self.firstLaunch }, uuid: UUID.init)
+        await first.open()
+        let organizations = first.organizations.map(\.id)
+        try #require(!organizations.isEmpty)
+        await first.identitySaved()
+
+        await transport.set(.unreachable)
+        let relaunched = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                      now: { Self.secondLaunch }, uuid: UUID.init)
+        await relaunched.open()
+        #expect(relaunched.organizations.map(\.id) == organizations)
+        #expect(relaunched.scope?.key.organizationID == organizations.first)
+
+        // A refusal opens nothing from the saved copy.
+        await transport.set(.refusing)
+        let refused = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                   now: { Self.secondLaunch }, uuid: UUID.init)
+        await refused.open()
+        #expect(refused.identity.value == nil)
+        #expect(refused.scope == nil)
+    }
+}
+
+/// The fixture's answers, or none: no connection, a refusal, or a server error.
+private actor SwitchTransport: ShellTransport {
+    enum Answer { case reachable, unreachable, refusing, failing }
+    private var answer = Answer.reachable
+    private let fixture = FixtureTransport()
+    private(set) var detailReads = 0
+
+    func set(_ next: Answer) { answer = next }
+
+    private func check() throws {
+        switch answer {
+        case .reachable: return
+        case .unreachable: throw URLError(.notConnectedToInternet)
+        case .refusing: throw CloudRefusal(status: 404, code: "not_found")
+        case .failing: throw ShellError.missingFixture
+        }
+    }
+
+    func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse {
+        try check()
+        return try await fixture.identity(for: account)
+    }
+
+    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
+        try check()
+        return try await fixture.workspaces(owner, query: query)
+    }
+
+    func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        try check()
+        detailReads += 1
+        return try await fixture.detail(key)
+    }
+
+    func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        try check()
+        return try await fixture.sessions(workspace)
+    }
+
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+        try check()
+        return try await fixture.range(key, request: request)
+    }
+
+    func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        try check()
+        return try await fixture.since(key, revision: revision)
+    }
+
+    func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing {
+        try check()
+        return try await fixture.repositories(owner)
+    }
+
+    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
+        throw ShellError.missingFixture
+    }
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { .refused("unexpected_send") }
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+        throw ShellError.missingFixture
+    }
+    func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? { nil }
+}

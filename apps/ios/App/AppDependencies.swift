@@ -96,7 +96,8 @@ struct AppDependencies {
             let config = NativeAuthConfig(channel: channel, version: version, clientID: id)
             let cache = GRDBChatCache()
             let native = NativeAccount(config: config, liveReads: true) { signedOut in
-                AuthSession(config: config, accessGroup: group, cache: cache, signedOut: signedOut)
+                AuthSession(config: config, accessGroup: group, cache: cache,
+                            savedIdentity: { account in await SavedIdentity.read(cache, account) }, signedOut: signedOut)
             }
             return Self(native: native, cache: cache)
         }
@@ -107,8 +108,11 @@ struct AppDependencies {
     #if DEBUG
     static func fixture() -> Self {
         var counter: UInt32 = 0
-        return Self(transport: FixtureTransport(), credentials: { FixtureTransport.account },
-                    cache: GRDBChatCache.inMemory(), now: { Date(timeIntervalSince1970: 0) }, uuid: {
+        let cache = GRDBChatCache.inMemory(), fixture = FixtureTransport()
+        let transport: any ShellTransport = OfflineLaunchTransport.enabled
+            ? OfflineLaunchTransport(saving: fixture, into: cache) : fixture
+        return Self(transport: transport, credentials: { FixtureTransport.account },
+                    cache: cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
                         counter += 1
                         return UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                            UInt8(truncatingIfNeeded: counter >> 24), UInt8(truncatingIfNeeded: counter >> 16),
@@ -144,6 +148,8 @@ final class SessionStore {
     @ObservationIgnored private var checkingAccess = false
     /// A refusal that came while another check read the account, with the organization's name from before that read.
     @ObservationIgnored private var checkAfter: (key: OrganizationKey, name: String?)?
+    /// Who the account is, kept for a launch without a connection, in the order it was read.
+    @ObservationIgnored private let identitySaves = SerialSaves()
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any AppCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
@@ -230,14 +236,28 @@ final class SessionStore {
         let request = identity
         // Sign-in's copy only seeds an empty read: a later open must not put it back over a newer server answer.
         if let bound, !fresh, request.value == nil { request.retain(bound) }
-        let read: @MainActor @Sendable () async throws -> CloudMeResponse = { [transport] in
-            let result = try await transport.identity(for: current)
-            guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
-            return result
+        let read: @MainActor @Sendable () async throws -> CloudMeResponse = { [transport, cache] in
+            do {
+                let result = try await transport.identity(for: current)
+                guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
+                return result
+            } catch {
+                // Nothing to show and no server: the account opens on who it was when last read.
+                if request.value == nil, showsSavedCopy(error), let saved = await SavedIdentity.read(cache, current),
+                   request.value == nil {
+                    request.retain(saved)
+                }
+                throw error
+            }
         }
         let reading = fresh || request.value == nil
         if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
         guard identity === request, account == current, request.value != nil else { return }
+        // A server's answer is kept for a launch without a connection; a copy that was only saved isn't saved again.
+        if !request.failed, native?.unverified != true, let me = request.value {
+            let cache = cache, at = now()
+            identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
+        }
         // The server's complete membership list: chats, queued messages and creates of an organization it no longer
         // names go before any of this account's queues can resume, and stay refused until a later list names it.
         if reading || scope == nil {
@@ -248,6 +268,16 @@ final class SessionStore {
               let id = organizations.first?.id else { return }
         select(id)
     }
+
+    /// The saved sign-in was checked after the app opened on the saved copy: who the account is now, then what
+    /// showed only that copy, is read again.
+    func verified() async {
+        await open(fresh: true)
+        await scope?.workspaces.refreshSaved()
+    }
+
+    /// Finishes once who the account is has been saved for the next launch.
+    func identitySaved() async { await identitySaves.settled() }
 
     private func resetScope() {
         scope?.invalidate()
@@ -281,7 +311,7 @@ final class SessionStore {
 }
 
 /// The app keeps queued messages in the same per-account store as transcripts, so sign-out removes both.
-typealias AppCache = ChatCache & SendJournal & CreateJournal & PreferenceJournal
+typealias AppCache = ChatCache & SendJournal & CreateJournal & PreferenceJournal & SavedReadJournal
 
 enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
@@ -304,7 +334,8 @@ final class OrganizationStores {
         self.generation = generation
         self.cache = cache
         newWorkspace = WorkspaceDraft(journal: cache, owner: key)
-        let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now, views: views)
+        let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now, views: views,
+                                        saved: cache)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
                              findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) })

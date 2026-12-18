@@ -68,6 +68,12 @@ final class WorkspaceStore {
     /// The organization's list was refused as if it didn't exist, as the server answers once your access ends.
     @ObservationIgnored var accessRefused: (@MainActor () -> Void)?
     private let views: ViewPreferences?
+    /// What this organization's reads last answered, kept for the next launch. Nil keeps nothing.
+    private let savedReads: SavedCopy?
+    @ObservationIgnored private let saves = SerialSaves()
+    /// Lists and workspaces showing only what an earlier launch saved: opening them reads them again.
+    private var savedPages: Set<ListFilter> = []
+    private var savedDetails: Set<ChatCacheKey.Workspace> = []
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
     /// Known once the archived list (or a personal organization's single list) has loaded.
@@ -96,13 +102,14 @@ final class WorkspaceStore {
     }
 
     init(owner: OrganizationKey, transport: any ShellTransport, isPersonal: Bool = false, now: @escaping () -> Date,
-         uuid: @escaping () -> UUID = UUID.init, views: ViewPreferences? = nil) {
+         uuid: @escaping () -> UUID = UUID.init, views: ViewPreferences? = nil, saved: (any SavedReadJournal)? = nil) {
         self.isPersonal = isPersonal
         self.owner = owner
         self.transport = transport
         self.now = now
         self.uuid = uuid
         self.views = views
+        savedReads = saved.map { SavedCopy(journal: $0, owner: owner) }
         if let saved = views?.current {
             apply(saved)
         } else if let views {
@@ -175,6 +182,13 @@ final class WorkspaceStore {
             do { reply = try await self.transport.workspaces(self.owner, query: query) }
             catch {
                 if self.valid, Self.refusesOrganization(error) { self.accessRefused?() }
+                // Nothing to show and no server: the list opens on what an earlier launch saved, and says how old.
+                if prior == nil, resource.value == nil, showsSavedCopy(error), let copy = await self.savedReads?.page(filter),
+                   self.valid, !Task.isCancelled, resource.value == nil {
+                    self.seed(copy.rows)
+                    resource.retain(copy.page)
+                    self.savedPages.insert(filter)
+                }
                 throw error
             }
             guard self.valid, !Task.isCancelled else { throw CancellationError() }
@@ -201,9 +215,36 @@ final class WorkspaceStore {
                                                      creation: creation)
                 }
             }
-            return WorkspacePage(ids: ids, nextCursor: self.isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor,
-                                 confirmedAt: self.now())
+            let page = WorkspacePage(ids: ids, nextCursor: self.isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor,
+                                     confirmedAt: self.now())
+            self.savedPages.remove(filter)
+            // Only a first page is kept: it is what the list opens on.
+            if prior == nil, let copy = self.savedReads {
+                let saved = rows.filter { self.confirmed[$0.id]?.order == order }
+                self.saves.enqueue { await copy.save(page, rows: saved, filter: filter) }
+            }
+            return page
         }
+    }
+
+    /// Rows from the saved copy, under any row a read of this launch confirmed. A workspace whose access ended in
+    /// this launch stays out.
+    private func seed(_ rows: [CloudWorkspaceDocument]) {
+        for row in rows where confirmed[row.id] == nil && revoked[row.id.lowercased()] == nil {
+            let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? .distantPast
+            confirmed[row.id] = Record(order: 0, document: row, activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation,
+                                       creation: creation)
+        }
+    }
+
+    /// Finishes once what was read so far is saved for the next launch.
+    func savesSettled() async { await saves.settled() }
+
+    /// The sign-in was checked after the app opened on the saved copy: what shows only that copy is read again.
+    func refreshSaved() async {
+        guard valid else { return }
+        for filter in savedPages { await load(filter: filter) }
+        for key in savedDetails { await openWorkspace(key) }
     }
 
     /// A 404 for the organization's own list: the server no longer shows it to you, or never did. Its 403s refuse
@@ -224,9 +265,11 @@ final class WorkspaceStore {
 
     func openHome(refresh: Bool = false) async {
         await viewRestored()
-        if refresh || page?.value == nil { await load() }
+        if refresh || page?.value == nil || savedPages.contains(readFilter) { await load() }
         // Home's Archived row says how many there are; a personal organization's one list already holds them.
-        if !isPersonal, refresh || page(archivedFilter)?.value == nil { await load(filter: archivedFilter) }
+        if !isPersonal, refresh || page(archivedFilter)?.value == nil || savedPages.contains(readFilter(archivedFilter)) {
+            await load(filter: archivedFilter)
+        }
     }
 
     /// Workspaces whose changes the account stream should announce: what Home shows, plus the one open.
@@ -287,6 +330,7 @@ final class WorkspaceStore {
         revoked[id] = (order, removals)
         live[id] = nil
         for key in details.keys where key.workspaceID.lowercased() == id { details.removeValue(forKey: key)?.invalidate() }
+        savedDetails = savedDetails.filter { $0.workspaceID.lowercased() != id }
         for key in sessionLists.keys where key.workspaceID.lowercased() == id { sessionLists.removeValue(forKey: key)?.invalidate() }
         for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
         for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
@@ -329,18 +373,33 @@ final class WorkspaceStore {
         guard valid, owner.workspace(key.workspaceID) == key, !isRevoked(key.workspaceID) else { return }
         let resource = details[key] ?? Resource()
         details[key] = resource
-        if resource.value == nil {
+        if resource.value == nil || savedDetails.contains(key) {
             await resource.load { [transport] in
+                let detail: WorkspaceDetail
                 do {
                     let row = try await transport.detail(key).workspace
                     guard row.id == key.workspaceID, row.organizationId == key.organizationID else {
                         throw ShellError.mismatchedOwner
                     }
-                    return row.access(for: key.account.accountID) == .unavailableInThisVersion
+                    detail = row.access(for: key.account.accountID) == .unavailableInThisVersion
                         ? .unavailableInThisVersion : .available(row)
                 } catch let refusal as CloudRefusal where refusal.status == 409 && refusal.code == "team_ownership_required" {
-                    return .unavailableInThisVersion
+                    detail = .unavailableInThisVersion
+                } catch {
+                    // Opened before, in an earlier launch: the workspace opens on what that read answered.
+                    if resource.value == nil, showsSavedCopy(error), let saved = await self.savedReads?.detail(key.workspaceID),
+                       self.valid, !Task.isCancelled, resource.value == nil, !self.isRevoked(key.workspaceID) {
+                        resource.retain(saved)
+                        self.savedDetails.insert(key)
+                    }
+                    throw error
                 }
+                self.savedDetails.remove(key)
+                if let copy = self.savedReads {
+                    let at = self.now()
+                    self.saves.enqueue { await copy.save(detail, of: key.workspaceID, at: at) }
+                }
+                return detail
             }
         }
         if resource.value != nil { await loadSessions(in: key) }
@@ -409,10 +468,22 @@ final class WorkspaceStore {
         let resource = sessionLists[key] ?? Resource()
         sessionLists[key] = resource
         let fetch: @MainActor () async throws -> CloudChatListResult = { [transport] in
-            let reply = try await transport.sessions(key)
+            let reply: CloudHistoryReply<CloudChatListResult>
+            do { reply = try await transport.sessions(key) }
+            catch {
+                if resource.value == nil, showsSavedCopy(error), let saved = await self.savedReads?.sessions(key.workspaceID),
+                   self.valid, !Task.isCancelled, resource.value == nil, !self.isRevoked(key.workspaceID) {
+                    resource.retain(saved)
+                }
+                throw error
+            }
             if let workspace = reply.workspace,
                workspace.id != key.workspaceID || workspace.organizationId != key.organizationID {
                 throw ShellError.mismatchedOwner
+            }
+            if let copy = self.savedReads {
+                let at = self.now(), result = reply.result
+                self.saves.enqueue { await copy.save(result, of: key.workspaceID, at: at) }
             }
             return reply.result
         }
@@ -456,6 +527,8 @@ final class WorkspaceStore {
         for options in agentOptions.values { options.invalidate() }
         agentOptions.removeAll()
         pages.removeAll()
+        savedPages.removeAll()
+        savedDetails.removeAll()
         confirmed.removeAll()
         sessionLists.removeAll()
         started.removeAll()
