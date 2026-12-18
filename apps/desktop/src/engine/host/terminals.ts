@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { TerminalChange, TerminalQuery } from "./terminal-contract";
 
 export interface IsolatedPty {
+  ready?: Promise<void>;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal: string): void;
@@ -20,6 +21,7 @@ const owner = (s: HostTerminalScope) => JSON.stringify([s.controllerId, s.grantE
 const LIMIT = 256 * 1024;
 
 interface Active {
+  ready: boolean;
   pty: IsolatedPty;
   owner: string;
   output: string;
@@ -36,14 +38,14 @@ export class HostTerminals {
   private stopped = false;
   constructor(private readonly spawn: IsolatedShell) {}
 
-  open(scope: HostTerminalScope, directory: string, size: { cols: number; rows: number }, authorized: () => boolean) {
+  async open(scope: HostTerminalScope, directory: string, size: { cols: number; rows: number }, authorized: () => boolean) {
     if (this.stopped || this.draining.size >= 4 || !authorized()) throw unavailable();
     const terminalId = randomUUID();
     const pty = this.spawn(directory, size, authorized);
     let finish!: () => void;
     const ended = new Promise<void>(resolve => { finish = resolve; });
     this.draining.add(ended);
-    const deadline = Date.now() + 30 * 60_000;
+    const deadline = performance.now() + 30 * 60_000;
     const monitor = setInterval(() => session.live(), 1000);
     monitor.unref();
     const forget = () => {
@@ -52,11 +54,11 @@ export class HostTerminals {
       return this.sessions.delete(terminalId);
     };
     const session: Active = {
-      pty, owner: owner(scope), output: "", next: 0,
+      ready: false, pty, owner: owner(scope), output: "", next: 0,
       live: () => {
         if (!this.sessions.has(terminalId)) return false;
         try {
-          if (!this.stopped && Date.now() < deadline && authorized()) return true;
+          if (!this.stopped && performance.now() < deadline && authorized()) return true;
         } catch { /* loss of the authority store terminates the shell */ }
         session.close();
         return false;
@@ -77,12 +79,25 @@ export class HostTerminals {
       session.next += chunk.length;
       session.output = (session.output + chunk).slice(-LIMIT);
     });
-    return { terminalId };
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      if (pty.ready) {
+        await Promise.race([pty.ready, ended, new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(unavailable()), 5000);
+        })]);
+      }
+      if (!session.live()) throw unavailable();
+      session.ready = true;
+      return { terminalId };
+    } catch {
+      session.close();
+      throw unavailable();
+    } finally { clearTimeout(timeout); }
   }
 
   private get(scope: HostTerminalScope, id: string) {
     const session = this.sessions.get(id);
-    if (!session || session.owner !== owner(scope) || !session.live()) throw unavailable();
+    if (!session?.ready || session.owner !== owner(scope) || !session.live()) throw unavailable();
     return session;
   }
 
@@ -101,7 +116,7 @@ export class HostTerminals {
     if (!("terminalId" in query)) {
       const terminals = [];
       for (const [terminalId, session] of this.sessions) {
-        if (session.owner === owner(scope) && session.live()) terminals.push({ terminalId });
+        if (session.ready && session.owner === owner(scope) && session.live()) terminals.push({ terminalId });
       }
       return { terminals };
     }

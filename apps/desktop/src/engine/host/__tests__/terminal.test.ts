@@ -21,7 +21,7 @@ it("isolates output and control by controller, grant and binding and stops on lo
   onTestFinished(() => pool.stop());
   let allowed = true;
   const owner = scope();
-  const { terminalId } = pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => allowed);
+  const { terminalId } = await pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => allowed);
   emit("secret");
   expect(pool.list(owner, { terminalId })).toMatchObject({ output: "secret", next: 6, gap: false });
   for (const other of [scope(), { ...owner, bindingGeneration: 2 }, { ...owner, grantEpoch: 2 },
@@ -54,7 +54,7 @@ it.skipIf(!binary || process.platform !== "linux")("runs a real interactive Linu
   onTestFinished(() => pool.stop());
   const owner = scope();
   let active = true;
-  const { terminalId } = pool.open(owner, root, { cols: 80, rows: 24 }, () => active);
+  const { terminalId } = await pool.open(owner, root, { cols: 80, rows: 24 }, () => active);
   const write = (data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data } });
   const output = () => pool.list(owner, { terminalId }).output;
   await expect.poll(output).toContain("bash-");
@@ -95,3 +95,22 @@ it.skipIf(!binary || process.platform !== "linux")("runs agent commands without 
   stop.abort();
   await expect(run(root, "exit 0", stop.signal, ok)).rejects.toThrow();
 }, 15_000);
+
+it("does not hand out a terminal before isolation succeeds or if it closes during launch", async () => {
+  let exited!: () => void;
+  let fail!: () => void;
+  const launched = new Promise<void>((_, reject) => { fail = () => reject(new Error("not isolated")); });
+  const pty: IsolatedPty = {
+    ready: launched, write: vi.fn(), resize: vi.fn(), kill: vi.fn(() => exited()),
+    onData: vi.fn(), onExit: callback => { exited = callback; },
+  };
+  const pool = new HostTerminals(() => pty);
+  onTestFinished(() => pool.stop());
+  const owner = scope();
+  const pending = pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => true);
+  expect(pool.list(owner, {})).toEqual({ terminals: [] });
+  fail();
+  await expect(pending).rejects.toThrow();
+  expect(pty.kill).toHaveBeenCalled();
+  expect(pool.list(owner, {})).toEqual({ terminals: [] });
+});

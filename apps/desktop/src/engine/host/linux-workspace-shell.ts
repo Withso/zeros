@@ -45,7 +45,7 @@ if os.fork() == 0:
             os.kill(parent, signal.SIGWINCH)
             size = changed
     os._exit(0)
-os.execl("/usr/bin/script", "script", "-qefc", "/bin/bash --noprofile --norc -i", "/dev/null")
+os.execl("/usr/bin/script", "script", "-qefc", "printf ZEROS_READY; exec /bin/bash --noprofile --norc -i", "/dev/null")
 `;
 
 function isolation() {
@@ -68,10 +68,35 @@ export function linuxWorkspaceShell(bwrap: string): IsolatedShell {
   return (root, { cols, rows }, authorized) => {
     const identity = checkout(root);
     if (!authorized()) throw new Error("terminal-access-changed");
-    return spawn(bwrap, [
+    const pty = spawn(bwrap, [
       ...isolation(),
       "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity,
     ], { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
+    const marker = "ZEROS_READY";
+    let acknowledge!: () => void;
+    const ready = new Promise<void>(resolve => { acknowledge = resolve; });
+    return {
+      ready,
+      write: data => pty.write(data), resize: (x, y) => pty.resize(x, y),
+      kill: signal => pty.kill(signal), onExit: cb => pty.onExit(cb),
+      onData(cb) {
+        // Suppress sandbox diagnostics before startup, including host paths.
+        let pending: string | null = "";
+        pty.onData(chunk => {
+          if (pending === null) return cb(chunk);
+          pending += chunk;
+          if (pending.startsWith(marker)) {
+            const rest = pending.slice(marker.length);
+            pending = null;
+            acknowledge();
+            if (rest) cb(rest);
+          } else if (!marker.startsWith(pending)) {
+            pending = "";
+            try { pty.kill("SIGKILL"); } catch { /* already stopped */ }
+          }
+        });
+      },
+    };
   };
 }
 
