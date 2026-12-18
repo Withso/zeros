@@ -17,6 +17,16 @@ export class ProviderShutdownError extends Error {
   }
 }
 
+export async function finishProvider(stop: () => void | Promise<unknown>, clean: () => void) {
+  try { await stop(); }
+  catch {
+    // Failure to release a provider must keep the profile locked.
+    try { clean(); } catch { /* secondary cleanup failure */ }
+    throw new ProviderShutdownError();
+  }
+  clean();
+}
+
 interface Running {
   turnId: string;
   abort: AbortController;
