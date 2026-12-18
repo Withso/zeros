@@ -35,11 +35,16 @@ final class LiveAskConnection {
     @ObservationIgnored private var seen: [String: Date] = [:]
     @ObservationIgnored private let transport: any ShellTransport
     @ObservationIgnored private let now: () -> Date
+    /// The phone's own clock, for "Waiting for you · 1m", which the screen counts on against the time it shows. `now`
+    /// stamps what is sent, and a test or the fixture can hold it still.
+    @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored private let uuid: () -> UUID
 
-    init(transport: any ShellTransport, now: @escaping () -> Date, uuid: @escaping () -> UUID) {
+    init(transport: any ShellTransport, now: @escaping () -> Date, clock: @escaping () -> Date = Date.init,
+         uuid: @escaping () -> UUID) {
         self.transport = transport
         self.now = now
+        self.clock = clock
         self.uuid = uuid
     }
 
@@ -55,7 +60,7 @@ final class LiveAskConnection {
     /// When the ask was first seen here; the first call notes now.
     func firstSeen(_ askID: String) -> Date {
         if let date = seen[askID] { return date }
-        let date = now()
+        let date = clock()
         seen[askID] = date
         return date
     }

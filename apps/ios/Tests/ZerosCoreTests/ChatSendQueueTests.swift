@@ -162,6 +162,27 @@ struct ChatSendQueueTests {
         #expect(saved.next(busy: false)?.id == "b")
     }
 
+    /// The answer to a Stop can come only after a relaunch: the tap time is saved with it, for "Stopped by you".
+    @Test func aStopKeepsWhenYouTappedItUntilItSettles() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        queue.settle("a", .accepted(try receipt("a", epoch: "3")), at: now)
+        queue.requestStop(through: "3", at: now)
+        var saved = try JSONDecoder().decode(ChatSendQueue.self, from: JSONEncoder().encode(queue))
+        #expect(saved.pendingStopAt == now)
+        saved.settleStop(epoch: "4")
+        #expect(saved.pendingStop == nil && saved.pendingStopAt == nil)
+        queue.withdrawStop(through: "3")
+        #expect(queue.pendingStopAt == nil)
+        // A queue saved before the time was kept still reads, without one.
+        var older = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ChatSendQueue())) as? [String: Any] ?? [:]
+        older["pendingStop"] = "3"
+        older.removeValue(forKey: "pendingStopAt")
+        let read = try JSONDecoder().decode(ChatSendQueue.self, from: JSONSerialization.data(withJSONObject: older))
+        #expect(read.pendingStop == "3" && read.pendingStopAt == nil)
+    }
+
     @Test func aStopTheServerNeverTookPausesTheQueueAndIsNotSentAgain() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))

@@ -11,8 +11,9 @@ struct TranscriptScreen: View {
     @State private var atBottom: Bool
     /// The group you left at the top when the chat was last open, while the saved copy still has it.
     @State private var openedAt: String?
-    /// The group at the top of the screen as you scroll, kept outside the view's state so scrolling doesn't redraw it.
-    @State private var topGroup = TopGroup()
+    /// Where the chat is scrolled to and what is moving it there, kept outside the view's state so scrolling doesn't
+    /// redraw it.
+    @State private var track = ScrollTrack()
     /// The chat changed while you were scrolled up: the jump button says so, and your place stays where it is.
     @State private var unseen = false
     /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
@@ -241,11 +242,13 @@ struct TranscriptScreen: View {
     /// A short chat lays out every row at once. A lazy stack only measures what it shows and estimates the rest, and in
     /// a chat about one screen tall, shrinking it during a pull to refresh (a sent message leaving the list) set its
     /// estimates and the scroll offset chasing each other, which froze the app. A long chat still needs the lazy stack.
+    /// Each stack is itself the scroll target layout, so its groups' ids are what the chat scrolls to when it opens
+    /// where you left it, and what it reads as you scroll.
     @ViewBuilder private func stack<Content: View>(lazy: Bool, @ViewBuilder _ content: () -> Content) -> some View {
         if lazy {
-            LazyVStack(alignment: .leading, spacing: 14, content: content)
+            LazyVStack(alignment: .leading, spacing: 14, content: content).scrollTargetLayout()
         } else {
-            VStack(alignment: .leading, spacing: 14, content: content)
+            VStack(alignment: .leading, spacing: 14, content: content).scrollTargetLayout()
         }
     }
 
@@ -259,9 +262,7 @@ struct TranscriptScreen: View {
     private func timeline(_ page: TranscriptPage) -> some View {
         let marks = stopMarks(page)
         // A running turn's steps show one line at a time, as on the board's Working frame; they fold once it ends.
-        // Until the message you sent is in the transcript, the turn at work is its own, not the one before it.
-        let liveTurn: Set<String> = store.sender.busy && store.sender.queue.delivered == nil
-            ? Set(page.groups.reversed().prefix { !$0.entries.contains(where: \.isUser) }.map(\.id)) : []
+        let liveTurn = turnAtWork(in: page)
         return ScrollView {
             stack(lazy: page.groups.count > 40) {
                 // The saved copy shows at once; this line says it is being brought up to date.
@@ -317,6 +318,14 @@ struct TranscriptScreen: View {
                             }
                         }
                     }
+                    // The group across the top edge as you scroll, should the scroll view not say which groups it
+                    // shows.
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        let frame = proxy.frame(in: .scrollView)
+                        return frame.minY <= 0 && frame.maxY > 0
+                    } action: { atTop in
+                        if atTop { track.topEdge = group.id }
+                    }
                 }
                 if let note = store.sender.stopNote { StopNoteLine(note: note) }
                 ForEach(store.asks.asks) { ask in
@@ -329,7 +338,6 @@ struct TranscriptScreen: View {
                 }
                 ForEach(outgoing) { bubble($0).id("outgoing-" + $0.id) }
             }
-            .scrollTargetLayout()
         }
         .contentMargins(.horizontal, 20, for: .scrollContent)
         .contentMargins(.vertical, 12, for: .scrollContent)
@@ -338,10 +346,12 @@ struct TranscriptScreen: View {
         .defaultScrollAnchor(openedAt == nil ? UnitPoint.bottom : nil, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
-        // The place you leave is the first group still on screen: the position itself names no view once you scroll.
+        // The place you leave is the first group still on screen. A screen being taken away can report none on
+        // screen, which is no place: the last one shown stays.
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
             let shown = Set(visible)
-            topGroup.id = page.groups.first { shown.contains($0.id) }?.id
+            guard let first = page.groups.first(where: { shown.contains($0.id) }) else { return }
+            track.topGroup = first.id
         }
         .onScrollGeometryChange(for: Bool?.self) { geometry in
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
@@ -374,18 +384,32 @@ struct TranscriptScreen: View {
             placedTimeline = true
             if let place = leftPlace(in: latest) { settle(at: place) } else { settleAtEnd() }
         }
-        // Leaving keeps your place for the next time this chat opens; left at its end, it opens at the newest.
-        .onDisappear { store.place = atBottom ? nil : topGroup.id ?? position.viewID(type: String.self) }
-        .onScrollPhaseChange { _, phase in
-            if phase == .interacting { userScrolled = true }
+        // Leaving keeps the place you last stopped at for the next time this chat opens; left at its end, it opens at
+        // the newest. A chat you only looked at keeps the place it opened at. Left while still scrolling, it keeps
+        // where the scroll had got to.
+        .onDisappear {
+            if track.scrolling { keepPlace() }
+            if track.moved { store.place = track.place }
         }
-        .onScrollGeometryChange(for: TimelineEnd.self) { geometry in
-            TimelineEnd(near: geometry.visibleRect.maxY >= geometry.contentSize.height - 16,
-                        height: geometry.containerSize.height)
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting {
+                userScrolled = true
+                track.toLatest = false
+            }
+            track.scrolling = phase != .idle
+            // Read where you stop, not as the screen is taken away: by then it can report nothing on screen.
+            if phase == .idle { keepPlace() }
+        }
+        .onScrollGeometryChange(for: TimelineEnd?.self) { geometry in
+            // A screen being taken away can report no size, which says nothing about where the chat is.
+            guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
+            return TimelineEnd(near: geometry.visibleRect.maxY >= geometry.contentSize.height - 16,
+                               height: geometry.containerSize.height)
         } action: { old, new in
+            guard let new else { return }
             // When the composer grows (photos, the keyboard) the chat that was at its end stays at its end. A chat
             // opened again where you left it starts away from its end, even while its first layout begins there.
-            if new.height < old.height, old.near, atBottom, !new.near, !refreshing {
+            if let old, new.height < old.height, old.near, atBottom, !new.near, !refreshing {
                 position.scrollTo(edge: .bottom)
             } else {
                 atBottom = new.near
@@ -416,20 +440,20 @@ struct TranscriptScreen: View {
             let fresh = new.filter { !announced.contains($0) }
             announced.formUnion(new)
             guard let id = fresh.last, !refreshing else { return }
-            withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
+            jumpToLatest()
             let words = id.hasPrefix("p:") ? String(localized: "The agent needs your approval.")
                                            : String(localized: "The agent has a question.")
             AccessibilityNotification.Announcement(words).post()
         }
         // Your own new message always brings the chat to its end; one leaving the list once delivered does not.
         .onChange(of: outgoing.count) { old, new in
-            if new > old, !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
+            if new > old, !refreshing { jumpToLatest() }
         }
         .overlay(alignment: .bottom) {
             if !atBottom {
                 Group {
                     if unseen {
-                        Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                        Button { jumpToLatest() } label: {
                             Label {
                                 Text("New activity")
                             } icon: {
@@ -442,7 +466,7 @@ struct TranscriptScreen: View {
                         .buttonStyle(.glass)
                         .buttonBorderShape(.capsule)
                     } else {
-                        Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                        Button { jumpToLatest() } label: {
                             Image("lucide-arrow-down").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
                                 .accessibilityHidden(true)
                                 .frame(width: 32, height: 32)
@@ -482,6 +506,26 @@ struct TranscriptScreen: View {
         }
     }
 
+    /// The groups of the turn at work: those after the newest message in the transcript. A turn this phone started
+    /// follows its own message: until the transcript has it, the turn before is not the one running.
+    private func turnAtWork(in page: TranscriptPage) -> Set<String> {
+        guard store.sender.busy else { return [] }
+        if let delivered = store.sender.queue.delivered {
+            let newest = page.groups.last(where: { $0.entries.contains(where: \.isUser) })
+            guard newest?.entries.contains(where: { $0.id == delivered.id }) == true else { return [] }
+        }
+        return Set(page.groups.reversed().prefix { !$0.entries.contains(where: \.isUser) }.map(\.id))
+    }
+
+    /// Notes where you are now as the place to open at next time: the first group on screen, or nil at the end.
+    /// Called as a scroll stops, yours or a jump to the latest, which counts as the end even if it stopped short.
+    private func keepPlace() {
+        track.place = atBottom || track.toLatest ? nil
+            : track.topGroup ?? track.topEdge ?? position.viewID(type: String.self)
+        track.toLatest = false
+        track.moved = true
+    }
+
     /// The group you left at the top of the screen, while this copy still has it.
     private func leftPlace(in page: TranscriptPage) -> String? {
         guard let place = store.place, page.groups.contains(where: { $0.id == place }) else { return nil }
@@ -491,26 +535,39 @@ struct TranscriptScreen: View {
     /// Opens the chat at the group you left at the top, repeated while rows settle as at the end.
     private func settle(at place: String) {
         position.scrollTo(id: place, anchor: .top)
-        Task {
+        track.settling?.cancel()
+        track.settling = Task {
             for _ in 0..<3 {
                 try? await Task.sleep(for: .milliseconds(150))
-                guard !userScrolled else { return }
+                guard !Task.isCancelled, !userScrolled else { return }
                 position.scrollTo(id: place, anchor: .top)
             }
         }
     }
 
     /// Opens the chat at its end. Rows lay out lazily with estimated heights, so the first jump can stop short; it is
-    /// repeated while rows settle, unless you have started scrolling.
+    /// repeated while rows settle, unless you have started scrolling or asked for the latest meanwhile.
     private func settleAtEnd() {
         position.scrollTo(edge: .bottom)
-        Task {
+        track.settling?.cancel()
+        track.settling = Task {
             for _ in 0..<3 {
                 try? await Task.sleep(for: .milliseconds(150))
-                guard !userScrolled else { return }
+                guard !Task.isCancelled, !userScrolled else { return }
                 position.scrollTo(edge: .bottom)
             }
         }
+    }
+
+    /// Brings the chat to its newest message, because you asked or something there needs you. A jump still bringing
+    /// the chat to where it opened would pull it back: it stops.
+    private func jumpToLatest() {
+        track.settling?.cancel()
+        // The end is the place to keep from now, whether or not the jump reports its scroll stopping.
+        track.place = nil
+        track.moved = true
+        track.toLatest = true
+        withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
     }
 
     private nonisolated struct ChatRevision: Equatable {
@@ -1122,7 +1179,8 @@ private struct CommandBox: View {
     var body: some View {
         ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 2) {
-                if !face.failed {
+                // A failed step shows what it printed; with nothing printed, the command it ran.
+                if !face.failed || output.visible.isEmpty {
                     Text("\(Text(verbatim: "$").foregroundStyle(ZerosColor.secondary)) \(command.visible)")
                 }
                 if !output.visible.isEmpty { Text(Self.marked(output.visible)) }
@@ -1205,9 +1263,10 @@ private struct RunHeader: View {
         // From the first step's start to the last step's end, where the steps say when they settled.
         let starts = group.entries.compactMap(\.createdAt)
         let ends = starts + faces.compactMap(\.settledAt)
-        guard let first = starts.min(), let last = ends.max(), let duration = runDuration(milliseconds: last - first) else {
-            return sentence
-        }
+        // A row's own time comes from the server unchecked: a span that doesn't fit leaves the time out.
+        guard let first = starts.min(), let last = ends.max() else { return sentence }
+        let (span, overflow) = last.subtractingReportingOverflow(first)
+        guard !overflow, let duration = runDuration(milliseconds: span) else { return sentence }
         return sentence + " · " + duration
     }
 
@@ -1593,7 +1652,21 @@ private struct ChatNotice: View {
     }
 }
 
-/// Where the chat is scrolled to, read when you leave it. A class, so updating it as you scroll redraws nothing.
-@MainActor private final class TopGroup {
-    var id: String?
+/// Where the chat is scrolled to, kept as you scroll and read when you leave it, and the jumps bringing it to where it
+/// opens. A class, so updating it redraws nothing.
+@MainActor private final class ScrollTrack {
+    /// The first group on screen.
+    var topGroup: String?
+    /// The group across the top edge, by its own position.
+    var topEdge: String?
+    /// Where the last scroll stopped: the group then first on screen, or nil at the end.
+    var place: String?
+    /// A scroll stopped on this visit. Until one does, a chat you only looked at keeps the place it opened at.
+    var moved = false
+    /// A scroll is under way: yours, or an animated jump.
+    var scrolling = false
+    /// The last scroll was a jump to the latest, until you scroll yourself.
+    var toLatest = false
+    /// The repeated jumps that bring the chat to where it opens, while rows settle. A jump you ask for ends them.
+    var settling: Task<Void, Never>?
 }

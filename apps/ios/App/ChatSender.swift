@@ -305,12 +305,22 @@ final class ChatSender {
         // holds for Resume, as you asked.
         if !busy, queue.delivered == nil {
             queue.stopSeen()
-            try? await persist()
+            // Said before the save: a message sent meanwhile clears it, and must not find it said again after.
             stopNote = .alreadyFinished
-            stop = .idle
+            do {
+                try await persist()
+                stop = .idle
+            } catch {
+                // The pause holds on this phone until Resume, but unsaved a relaunch would send what waits: the Stop
+                // is reported as not taken, not as a turn that had finished.
+                if stopNote == .alreadyFinished { stopNote = nil }
+                stop = .failed
+            }
+            // A message sent while this saved means "go on", as Resume would.
+            await drain()
             return
         }
-        queue.requestStop(through: epoch)
+        queue.requestStop(through: epoch, at: stopTappedAt)
         do { try await persist() } catch {
             queue.withdrawStop(through: epoch)
             try? await persist()
@@ -329,9 +339,9 @@ final class ChatSender {
             if valid { stop = .unconfirmed(throughEpoch: sent) }
             return
         }
-        // The epoch moved past the one the Stop named: it took.
+        // The epoch moved past the one the Stop named: it took. After a relaunch the tap time is the one saved with it.
         if let reached = Int64(page.epoch), let asked = Int64(sent), reached > asked {
-            queue.markStopped(at: stopTappedAt ?? now())
+            queue.markStopped(at: queue.pendingStopAt ?? stopTappedAt ?? now())
         }
         queue.settleStop(epoch: page.epoch)
         stop = .idle
@@ -344,8 +354,9 @@ final class ChatSender {
             guard valid else { return }
             switch outcome {
             case .epochAdvanced:
+                let tapped = queue.pendingStopAt ?? stopTappedAt ?? now()
                 queue.stopped(through: epoch)
-                queue.markStopped(at: stopTappedAt ?? now())
+                queue.markStopped(at: tapped)
             // The epoch the Stop named is not the chat's now: settle it as one that never arrived and offer Stop again.
             case .readEpochAndOfferStop:
                 queue.settleStop(epoch: epoch)

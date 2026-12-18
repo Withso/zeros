@@ -26,6 +26,12 @@ struct ChatComposerArea: View {
     private var agentOptions: AgentOptionsRead? { workspaces.agentOptions(key)?.value }
     /// The workspace answered with no agent this app can send with.
     private var noAgent: Bool { store.sendOptions(agentOptions) == nil }
+    /// A new session can take another agent only from the workspace's own list: without it the agent sheet has
+    /// nothing to offer, and Retry stays the way on.
+    private var canChooseAgent: Bool {
+        guard store.savedAgent == nil, case .options(let options) = agentOptions else { return false }
+        return options.choice(preferring: store.picked ?? store.lastRun, keepingAgent: nil) != nil
+    }
     /// The list couldn't be read and nothing is known yet. Sending continues the chat's own agent meanwhile.
     private var optionsFailed: Bool {
         guard let read = workspaces.agentOptions(key) else { return false }
@@ -70,7 +76,7 @@ struct ChatComposerArea: View {
                 VStack(spacing: 8) {
                     if let status = sender.card(inChat: inChat) {
                         QueueCard(sender: sender, status: status, chooseAgent: { choosingAgent = true },
-                                  canChooseAgent: store.savedAgent == nil && !noAgent) { text, attachments in
+                                  canChooseAgent: canChooseAgent) { text, attachments in
                             if !text.isEmpty { store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft }
                             store.restore(attachments)
                         }
@@ -446,10 +452,8 @@ private struct QueueCard: View {
                 // The message carries its agent: it comes back to the composer to go with the one you choose.
                 case .chooseAgent:
                     Button("Choose agent") {
-                        Task {
-                            await editEntry(failed.id)
-                            chooseAgent()
-                        }
+                        // Only once the message is back in the composer: the agent you pick goes with what you send.
+                        Task { if await editEntry(failed.id) { chooseAgent() } }
                     }
                     .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("choose-agent")
                 case nil:
@@ -515,8 +519,11 @@ private struct QueueCard: View {
         .accessibilityIdentifier("queued-" + entry.id)
     }
 
-    private func editEntry(_ id: String) async {
-        if let back = await sender.remove(id) { edit(back.text, back.attachments) }
+    /// Puts a queued message back in the composer. False when it couldn't come off the queue, and stays there.
+    @discardableResult private func editEntry(_ id: String) async -> Bool {
+        guard let back = await sender.remove(id) else { return false }
+        edit(back.text, back.attachments)
+        return true
     }
 
     private enum Recovery { case retry, copyText, chooseAgent }

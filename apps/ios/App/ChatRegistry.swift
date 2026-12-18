@@ -104,11 +104,13 @@ final class ChatStore {
             }
             let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
                 .read(base, count: summary.historyCache?.messageCount, older: older)
+            // Only this read reaching the newest messages brings the chat up to date: a read already on its way that
+            // this one joined says so itself, and an earlier page says nothing about what is new.
+            if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
             return await self.markdown.prepare(next)
         }
-        if !transcript.failed, transcript.value != nil { readAt = now() }
     }
 
     /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one
