@@ -34,7 +34,6 @@ SIZES = ["S", "M", "L"]
 # as the Mac does. A template's cap height is 100 units and SF Pro's cap height is 0.705 em, so the 24-unit
 # Lucide box spans 150 units, centred on the middle of the cap height like an SF Symbol.
 BOX = 150
-SCALE = BOX / 24
 LIFT = (BOX - 100) / 2
 KEY = re.compile(r'([{,]\s*)([A-Za-z][\w-]*):')
 
@@ -54,12 +53,16 @@ def outline(nodes, width):
     shapes = "".join(
         f"<{tag} " + " ".join(f'{k}="{v}"' for k, v in attrs.items()) + "/>" for tag, attrs in nodes)
     svg = SVG.fromstring(
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {BOX} {BOX}"><g transform="scale({SCALE:g})" fill="none" '
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><g transform="scale(4)" fill="none" '
         f'stroke="#000" stroke-width="{width:.4f}" stroke-linecap="round" stroke-linejoin="round">{shapes}</g></svg>')
     union = pathops.Path()
     for path in svg.topicosvg().shapes():
         union = pathops.op(union, skia_path(path.as_cmd_seq(), path.fill_rule), pathops.PathOp.UNION)
-    d = "".join(cmd + " ".join(f"{v:.2f}".rstrip("0").rstrip(".") for v in args) for cmd, args in svg_commands(union))
+    # The union runs on the 96-unit drawing it was tuned on (at the final size it merges the globe's openings away);
+    # the outline is scaled to the box afterwards. Every command pathops writes is absolute, so each value scales.
+    grow = BOX / 96
+    d = "".join(cmd + " ".join(f"{v * grow:.2f}".rstrip("0").rstrip(".") for v in args)
+                for cmd, args in svg_commands(union))
     return d
 
 

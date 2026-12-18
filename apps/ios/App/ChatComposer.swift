@@ -3,13 +3,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ZerosCore
 
-/// The bottom of a chat: the queue card, a Stop notice when one is needed, and the composer. A chat you can only read
-/// shows one quiet line instead.
 /// A card in the chat that waits on you: a live question or approval, or a set-aside plan.
 enum ComposerWaitingOn {
     case reply, plan
 }
 
+/// The bottom of a chat: the queue card, a Stop notice when one is needed, and the composer. A chat you can only read
+/// shows one quiet line instead.
 struct ChatComposerArea: View {
     let store: ChatStore
     let workspaces: WorkspaceStore
