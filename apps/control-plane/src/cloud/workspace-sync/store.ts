@@ -50,7 +50,7 @@ export class CloudWorkspaceSync {
 
   private read(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, transaction?: Tx, kind: DirectGrantKind = "sync"): Promise<Route> {
     const read = async (tx: Tx) => {
-      await this.devices.verify(tx, user, binding);
+      await this.devices.verify(tx, user, binding, false, kind === "sync" ? workspaceId : undefined);
       // Recheck session and device in the route's statement snapshot too: the
       // earlier device read can have waited while either was revoked.
       const row = (await tx.query<Route>(`SELECT w.access_epoch::text,w.login_revision::text,w.stop_generation::text,w.folder,
@@ -125,7 +125,7 @@ export class CloudWorkspaceSync {
       const started = Date.now(), monotonic = performance.now(), iat = Math.floor(started / 1000), expiresAt = (iat + 60) * 1000;
       return withSystemTx(this.pool, async tx => {
         await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
-        await this.devices.verify(tx, user, binding, true);
+        await this.devices.verify(tx, user, binding, true, workspaceId);
         const after = await this.read(workspaceId, user, binding, tx);
         for (const field of ["execution_mode", "access_epoch", "stop_generation", "worker_boot_id", "boat_sandbox_id", "worker_token_hash",
           "worker_route_url", "connected_at"] as const) if (after[field] !== before[field]) throw notRunning();

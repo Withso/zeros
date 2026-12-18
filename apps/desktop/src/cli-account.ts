@@ -19,7 +19,7 @@ const session = z.object({
   providerSubject: z.string().min(1), sessionId: z.string().min(1), expiresAt: z.int().positive(),
 });
 const saved = z.strictObject({ account: z.string().uuid(), session });
-type Dependencies = {
+export type CliAccountDependencies = {
   home?: string; secret?: typeof hiddenLine; out?: (line: string) => void;
   send?: (url: string, init: RequestInit) => Promise<Response>;
   client?: Pick<WorkOSDesktopClient, "verifyIssuedSession" | "refresh">;
@@ -44,7 +44,14 @@ async function json(response: Response): Promise<unknown> {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-export async function runCliAccount(args: readonly string[], deps: Dependencies = {}) {
+export type VerifiedCliAccount = {
+  accountId: string;
+  expiresAt: number;
+  post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown }>;
+};
+
+export async function runCliAccount(args: readonly string[], deps: CliAccountDependencies = {},
+  onVerified?: (account: VerifiedCliAccount) => Promise<number>) {
   const [command, flag, lease] = args;
   const out = deps.out ?? console.log;
   if (args.length === 2 && flag === "--help") { out(usage); return 0; }
@@ -159,6 +166,24 @@ export async function runCliAccount(args: readonly string[], deps: Dependencies 
       }
       const id = await identify(record.session.accessToken);
       if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.");
+      if (onVerified) {
+        const { accessToken, expiresAt } = record.session;
+        // Release the login lock before the caller starts a long-lived mirror.
+        // A disconnect or logout in another process needs the same vault.
+        return onVerified({
+          accountId: id,
+          expiresAt,
+          async post(path, body, headers) {
+            if (now() >= expiresAt || !/^\/v1\/cloud-v2\/workspaces\/[a-f0-9-]{36}\/sync\/(?:grant|device(?:\/disconnect)?)$/.test(path))
+              throw new Error("Invalid Cloud request");
+            const reply = await request(base + path, {
+              method: "POST", body: JSON.stringify(body),
+              headers: { ...headers, authorization: "Bearer " + accessToken, "content-type": "application/json" },
+            });
+            return { status: reply.status, data: reply.status === 204 ? null : await json(reply) };
+          },
+        });
+      }
       out("Zeros Dev account " + id);
       return 0;
     } finally { vault.release(); }

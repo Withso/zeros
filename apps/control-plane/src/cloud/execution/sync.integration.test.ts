@@ -10,7 +10,7 @@ database("active direct sync authority", () => {
   let pool: pg.Pool, f: ExecutionFixture;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 4000 }); });
   beforeEach(async () => {
-    f = await executionFixture(pool); await f.activate();
+    f = await executionFixture(pool, { cliMirrors: true }); await f.activate();
     await f.cp.store.setWorkerRoute(f.workspace.id, "bx_fixture1234", "https://worker.example.test/",
       sealPortToken("synthetic-sync-port-token", f.workspace.id, f.keys));
     expect((await f.hello(`${f.features},sync-v1,sync-context-v1`)).status).toBe(200);
@@ -35,6 +35,22 @@ database("active direct sync authority", () => {
     const reply = await response.json();
     return JSON.parse(Buffer.from(reply.grant.split(".")[1], "base64url").toString());
   };
+
+  it("issues an active context to a passive preview device and retires it on disconnect", async () => {
+    const path = "/v1/cloud-v2/workspaces/" + f.workspace.id + "/sync/device";
+    const requestId = randomUUID();
+    const reply = await f.call(path, "POST", { requestId, platform: "darwin" }, f.viewer);
+    expect(reply.status).toBe(200);
+    const device = await reply.json();
+    const headers = { "x-zeros-device-id": device.deviceId, "x-zeros-device-registration": device.registrationId,
+      "x-zeros-device-instance": device.instanceId };
+    const response = await grant({ user: f.viewer, device, headers });
+    const token = await claims(response);
+    expect(token).toMatchObject({ dev: device.deviceId, sub: f.viewer.id, scope: "sync" });
+    expect((await f.call(path + "/disconnect", "POST", { requestId }, f.viewer)).status).toBe(204);
+    expect((await grant({ user: f.viewer, device, headers })).status).toBe(409);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_execution_contexts WHERE id=$1 AND state='active'", [token.ctx])).rowCount).toBe(0);
+  });
 
   it("requires sync-context-v1 on the exact activated boot", async () => {
     expect((await f.hello(`${f.features},sync-v1`)).status).toBe(200);
