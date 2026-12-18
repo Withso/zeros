@@ -9,7 +9,7 @@ import {
 import { join } from "node:path";
 import { z } from "zod";
 import {
-  assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, hostProfileLayout,
+  assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
 } from "../../src/engine/host/profile";
 import { acquireHostProfileLock } from "../../src/engine/host/profile-lock";
 import { assertWindowsStorage, createPrivateWindowsProfile, publishWindowsLedger } from "../../src/engine/host/windows-profile";
@@ -85,6 +85,24 @@ function publish(root: string, file: string, bytes: Buffer) {
   if (!windows) syncDirectory(root);
 }
 
+async function fetchRelease(download: Options["download"], signal: AbortSignal, live: () => boolean) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const cancelled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(unavailable()), { once: true });
+  });
+  const monitor = setInterval(() => { if (!live()) abort(); }, 500);
+  const deadline = setTimeout(abort, 120_000);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([cancelled, download(controller.signal)]);
+  } finally {
+    clearInterval(monitor);
+    clearTimeout(deadline);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 /** Ensure the pinned host is available on demand. Keep the installation
  * locked through child exit and never grant the child the parent's login. */
 export async function startInstalledHost(options: Options) {
@@ -96,7 +114,7 @@ export async function startInstalledHost(options: Options) {
   };
   const requireLive = () => { if (!live()) throw unavailable(); };
   requireLive();
-  if (layout.root !== root || process.versions.electron) throw unavailable();
+  if (layout.root !== root || canonicalHostPath(root) !== root || process.versions.electron) throw unavailable();
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
   if (!lstatSync(root, { throwIfNoEntry: false })) {
@@ -123,7 +141,8 @@ export async function startInstalledHost(options: Options) {
       if (!match || match[1] !== release.environment || Number(match[2]) >= release.version) throw unavailable();
     }
     if (!entries.includes(name)) {
-      const data = await download(signal);
+      const data = await fetchRelease(download, signal, live);
+      assertHostProfilePathsSafe(layout);
       owned();
       if (data.byteLength !== release.bytes) throw unavailable();
       const bytes = Buffer.from(data);

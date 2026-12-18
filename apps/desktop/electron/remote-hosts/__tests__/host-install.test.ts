@@ -86,3 +86,41 @@ it("closes an interrupted startup and releases the installation for a later run"
     initialize: () => { stop.abort(); } })).rejects.toThrow();
   await (await startInstalledHost({ ...options, ...hanging, signal: new AbortController().signal })).stop();
 });
+
+it("rejects an indirect parent before creating an installation", async () => {
+  const { options, temp } = fixture();
+  const alias = join(temp, "indirect");
+  symlinkSync(temp, alias, "junction");
+  await expect(startInstalledHost({ ...options, root: join(alias, "new") })).rejects.toThrow();
+  expect(readdirSync(temp)).toEqual(["indirect"]);
+});
+
+it("does not run after the private installation directory changes during download", async () => {
+  const { options, root } = fixture();
+  const { mkdirSync, renameSync } = await import("node:fs");
+  await expect(startInstalledHost({ ...options, download: async () => {
+    renameSync(root, root + "-saved");
+    mkdirSync(root, { mode: 0o700 });
+    return options.download();
+  } })).rejects.toThrow();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it("never hands out the child after the owner changed during initialization", async () => {
+  const { options } = fixture();
+  let current = true;
+  await expect(startInstalledHost({ ...options, current: () => current,
+    initialize: () => { current = false; } })).rejects.toThrow();
+  await (await startInstalledHost(options)).stop();
+});
+
+it("ends a blocked download when access expires even if the source ignores cancellation", async () => {
+  const { options, root } = fixture();
+  let current = true;
+  const downloading = startInstalledHost({ ...options, current: () => current, download: async () => {
+    current = false;
+    return new Promise<Buffer>(() => {});
+  } });
+  await expect(downloading).rejects.toThrow();
+  expect(readdirSync(root)).toEqual([]);
+}, 4000);
