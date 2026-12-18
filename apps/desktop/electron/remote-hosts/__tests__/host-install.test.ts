@@ -1,4 +1,4 @@
-import { linkSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -127,3 +127,137 @@ it("ends a blocked download when access expires even if the source ignores cance
   await expect(downloading).rejects.toThrow();
   expect(readdirSync(root)).toEqual([]);
 }, process.platform === "win32" ? 30_000 : 4000);
+
+it("stages a signed update without launching it and removes only authenticated releases after exit", async () => {
+  const { stageHostRelease, uninstallHostReleases } = await import("../host-install");
+  const { options, root, temp } = fixture();
+  const start = vi.fn();
+  const one = { ...options, initialize: start };
+  expect(await stageHostRelease(one)).toEqual({ version: 1, installed: true });
+  expect(await stageHostRelease(one)).toEqual({ version: 1, installed: false });
+  expect(start).not.toHaveBeenCalled();
+  expect(options.download).toHaveBeenCalledTimes(1);
+  const next = releaseFixture(boot, 2);
+  const two = { ...options, ...next };
+  expect(await stageHostRelease(two)).toEqual({ version: 2, installed: true });
+  const uninstall = () => uninstallHostReleases(options, [options, next]);
+  const saved = readdirSync(root);
+  expect(saved).toHaveLength(2);
+  const host = await startInstalledHost(two);
+  try { expect(uninstall).toThrow(); } finally { await host.stop(); }
+  expect(() => uninstallHostReleases(options, [next])).toThrow();
+  expect(() => uninstallHostReleases({ ...options, current: () => false }, [options, next])).toThrow();
+  expect(readdirSync(root)).toEqual(saved);
+  const unrelated = join(temp, "work");
+  mkdirSync(unrelated);
+  expect(uninstall()).toBe(2);
+  expect(readdirSync(root)).toEqual([]);
+  expect(readdirSync(temp)).toContain("work");
+}, installTimeout);
+
+it("refuses uninstall before removing anything on unexpected or damaged content", async () => {
+  const { stageHostRelease, uninstallHostReleases } = await import("../host-install");
+  const { options, root } = fixture();
+  const next = releaseFixture(boot, 2);
+  await stageHostRelease(options);
+  await stageHostRelease({ ...options, ...next });
+  const uninstall = () => uninstallHostReleases(options, [options, next]);
+  const saved = readdirSync(root);
+  const file = join(root, "unrelated");
+  writeFileSync(file,"preserve");
+  expect(uninstall).toThrow();
+  expect(readdirSync(root).length).toBe(3);
+  const { unlinkSync } = await import("node:fs");
+  unlinkSync(file);
+  writeFileSync(join(root, saved.find(f => f.startsWith("dev-2-"))!), "changed");
+  expect(uninstall).toThrow();
+  expect(readdirSync(root)).toEqual(saved);
+}, installTimeout);
+
+it("restarts a crashed child from the verified cache without re-enrolling or relaunching after stop", async () => {
+  const { superviseInstalledHost } = await import("../host-install");
+  const { options } = fixture();
+  const modes: string[] = [];
+  const processes: import("node:child_process").ChildProcess[] = [];
+  const service = await superviseInstalledHost({
+    ...options, initialize(child, mode) { modes.push(mode); processes.push(child); },
+  });
+  expect(modes).toEqual(["initial"]);
+  processes[0]!.kill("SIGKILL");
+  await expect.poll(() => service.generation, { timeout: installTimeout / 2 }).toBe(2);
+  expect(modes).toEqual(["initial", "resume"]);
+  expect(options.download).toHaveBeenCalledTimes(1);
+  await Promise.all([service.stop(), service.stop()]);
+  expect(await service.ended).toBe("stopped");
+  expect(processes[1]!.connected).toBe(false);
+}, installTimeout);
+
+it("never restarts when the owner withdraws permission or the installed file changes", async () => {
+  const { superviseInstalledHost } = await import("../host-install");
+  for (const tamper of [false, true]) {
+    const { options, root } = fixture();
+    let authorized = true;
+    const processes: import("node:child_process").ChildProcess[] = [];
+    const service = await superviseInstalledHost({
+      ...options, current: () => authorized, initialize(child) { processes.push(child); },
+    });
+    if (tamper) writeFileSync(join(root, readdirSync(root).find(name => name.endsWith(".cjs"))!), "changed");
+    else authorized = false;
+    processes[0]!.kill("SIGKILL");
+    expect(await service.ended).toBe(tamper ? "restart-failed" : "access-ended");
+    expect(processes.length).toBe(1);
+    expect(options.download).toHaveBeenCalledTimes(1);
+  }
+}, installTimeout);
+
+it("bounds restarts and never retries a failed first start", async () => {
+  const { superviseInstalledHost } = await import("../host-install");
+  const { options, root } = fixture();
+  const attempts: import("node:child_process").ChildProcess[] = [];
+  const service = await superviseInstalledHost({
+    ...options, initialize(child) { attempts.push(child); },
+  });
+  try {
+    for (let n = 1; n <= 3; n++) {
+      await expect.poll(() => service.generation, { timeout: installTimeout / 2 }).toBe(n);
+      attempts[n - 1]!.kill("SIGKILL");
+    }
+    expect(await service.ended).toBe("restart-limit");
+    expect(attempts).toHaveLength(3);
+    expect(options.download).toHaveBeenCalledTimes(1);
+  } finally { await service.stop(); }
+  const initialize = vi.fn();
+  await expect(superviseInstalledHost({
+    ...options, root, ...releaseFixture("process.exit(1)", 2), initialize,
+  })).rejects.toThrow();
+  expect(initialize).toHaveBeenCalledTimes(1);
+}, installTimeout);
+
+it("never resumes a replaced installation with identical signed bytes or recreates a missing installation", async () => {
+  const { superviseInstalledHost } = await import("../host-install");
+  const { renameSync, existsSync } = await import("node:fs");
+  for (const replace of [true, false]) {
+    const { options, root, temp } = fixture();
+    const children: import("node:child_process").ChildProcess[] = [];
+    const service = await superviseInstalledHost({
+      ...options, initialize(child) { children.push(child); if (children.length > 1) child.kill("SIGKILL"); },
+    });
+    try {
+      const file = readdirSync(root).find(entry => entry.endsWith(".cjs"))!;
+      children[0]!.kill("SIGKILL");
+      await new Promise(resolve => children[0]!.once("exit", resolve));
+      renameSync(root, join(temp, "original"));
+      if (replace) {
+        if (process.platform === "win32") {
+          const { createPrivateWindowsProfile } = await import("../../../src/engine/host/windows-profile");
+          createPrivateWindowsProfile(root);
+        } else mkdirSync(root, { mode: 0o700 });
+        writeFileSync(join(root, file), boot, { mode: 0o600 });
+      }
+      expect(await service.ended).toBe("restart-failed");
+      expect(children).toHaveLength(1);
+      expect(existsSync(root)).toBe(replace);
+      expect(options.download).toHaveBeenCalledTimes(1);
+    } finally { await service.stop(); }
+  }
+}, installTimeout);
