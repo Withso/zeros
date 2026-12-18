@@ -6,8 +6,9 @@ import { deviceKey, encoded, uuid } from "@zeros/protocol/relay/credentials";
 import { RelayChildLink } from "../transport/relay-child";
 import { RelayIngress } from "../transport/relay-ingress";
 import { HostTerminals } from "./terminals";
-import { linuxWorkspaceShell } from "./linux-workspace-shell";
-import { macWorkspaceShell } from "./mac-workspace-shell";
+import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
+import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
+import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
 import { RealHostEnginePort } from "./engine-port";
 import { protectedHostKeys } from "./protected-host";
@@ -23,7 +24,7 @@ const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !p
 const repo = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
 const start = request.extend({
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
-  terminal: z.boolean().default(false),
+  terminal: z.boolean().default(false), agent: installedAgent.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
   environment: z.enum(["dev", "staging"]), roomId: encoded(16), roomKey: deviceKey,
 });
@@ -73,10 +74,22 @@ export async function runInstalledRelay() {
   const service = await serveHost(hostServeSteps({
     root, expectRoot: checkRoot(options),
     createPort: (repos, emit) => {
-      const shell = !options.terminal ? undefined : process.platform === "darwin" ? macWorkspaceShell()
-        : process.platform === "win32" ? windowsWorkspaceShell(join(__dirname, "terminal.exe"))
-          : linuxWorkspaceShell("/usr/bin/bwrap");
-      return new RealHostEnginePort(repos, emit, Date.now, null, shell && new HostTerminals(shell));
+      const provider = options.agent && installedTurns(options.agent, emit);
+      if (!options.terminal) {
+        if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
+        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null);
+      }
+      if (process.platform === "win32") {
+        if (options.agent?.commands) throw new Error("Agent commands unavailable");
+        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))));
+      }
+      if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand());
+      const binary = options.bubblewrap ? verifiedExecutable(options.bubblewrap) : () => "/usr/bin/bwrap";
+      return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+        new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
+        (...args) => linuxWorkspaceCommand(binary())(...args));
     },
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);

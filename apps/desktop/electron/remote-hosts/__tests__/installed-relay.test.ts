@@ -1,5 +1,5 @@
 import { execFileSync, fork } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,12 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
   const settings = config(run, true);
   const runtime = localRuntime(worker.dir, readFileSync(join(worker.dir, settings.main), "utf8"), settings.vars);
   const terminal = process.env.ZEROS_INSTALLED_TERMINAL === "1";
+  const binary = (path: string) => ({ executable: realpathSync.native(path), sha256: createHash("sha256").update(readFileSync(path)).digest("hex") });
+  const bubblewrap = process.env.ZEROS_TEST_BWRAP ? binary(process.env.ZEROS_TEST_BWRAP) : undefined;
+  const local = process.env.ZEROS_TEST_OPENCODE;
+  const port = Number(process.env.ZEROS_TEST_LOCAL_MODEL_PORT);
+  if (local && (!terminal || !port)) throw new Error("Local coding test needs a terminal and loopback inference");
+  let agent: Record<string, unknown> | undefined;
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "win-shell-"));
   const root = join(dir, "private");
   const pkg = join(dir, "portable");
@@ -77,7 +83,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         if (!reply?.ok) throw new Error("Installed host rejected " + action);
         return reply;
       };
-      const result = await admin("start", { mode, unlock, token, root, terminal, environment: "staging", roomId, roomKey: roomKey.publicKey });
+      const result = await admin("start", { mode, unlock, token, root, terminal, agent, bubblewrap, environment: "staging", roomId, roomKey: roomKey.publicKey });
       unlock.fill(0);
       const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
         staging: { origin, signer }, signal: stop.signal };
@@ -97,7 +103,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       confirmCode: async view => { code = view.code; return true; } });
     await expect.poll(async () => (await first.admin("review")).offer, { timeout: 15000 }).toMatchObject({ confirmed: true });
     const { offer } = await first.admin("review") as { offer: { pairingId: string } };
-    await first.admin("approve", { pairingId: offer.pairingId, code, repositories: { web: ["read", "edit", "create-workspace", "terminal", "commit-local"] } });
+    await first.admin("approve", { pairingId: offer.pairingId, code, repositories: { web: ["read", "edit", "create-workspace", "terminal", "commit-local", "run-agent"] } });
     const paired = await pairing;
     if (!paired.ok) throw Error(paired.reason);
     const { hostId, controllerId } = paired.host;
@@ -110,10 +116,13 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     client.shutdown();
     await cleanup!();
     cleanup = undefined;
+    if (local) agent = { ...binary(local), provider: "opencode", port, commands: true,
+      scope: { hostId, profileId: paired.host.profileId, controllerId, grantEpoch: paired.host.grant.grantEpoch, repositoryId: "web" } };
     const next = await start("resume");
     expect(next.identity).toEqual(first.identity);
     client = controller();
-    const restored = await client.connect(hostId);
+    const events: string[] = [];
+    const restored = await client.connect(hostId, { onEvent: event => events.push(event.kind) });
     if (!restored.ok) throw Error(restored.reading.state);
     expect(restored.session.mode).toBe("resynced");
     expect(await restored.session.read("checkout.read", dest, { path: "sample.txt" })).toMatchObject({ result: { text: "from peer" } });
@@ -127,6 +136,20 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         { timeout: 15000 }).toMatchObject({ output: expect.stringContaining("from peer") });
       expect(await restored.session.operate("PTY_RESIZE", dest, { terminalId, cols: 120, rows: 30 })).toMatchObject({ ok: true });
     }
+    if (local) {
+      const chatId = randomUUID();
+      expect(await restored.session.operate("chats.upsert", dest, { chat: { chatId } })).toMatchObject({
+        ok: true, result: { chat: { agentId: "opencode" } },
+      });
+      const prompt = 'Edit sample.txt with exactly one command. First return {"command":"printf fixed > sample.txt"}. ' +
+        'After a successful command return {"reply":"done"}. Do not include any other text.';
+      expect(await restored.session.operate("AGENT_PROMPT", dest, { prompt, chatId })).toMatchObject({ ok: true });
+      await expect.poll(() => events.filter(kind => kind === "done").length, { timeout: 95000 }).toBe(1);
+      expect(await restored.session.read("checkout.read", dest, { path: "sample.txt" })).toMatchObject({ result: { text: "fixed" } });
+      expect(await restored.session.read("messages.window", dest, { chatId })).toMatchObject({ result: { entries: [
+        { kind: "user" }, { kind: "text", text: "done" }, { kind: "done", stopReason: "end_turn" },
+      ] } });
+    }
     await next.admin("revoke", { controllerId });
     expect(await restored.session.ended).toMatchObject({ state: "access-revoked" });
   } finally {
@@ -139,4 +162,4 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       }
     }
   }
-}, 120000);
+}, 200000);
