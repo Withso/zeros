@@ -10,7 +10,7 @@ import { releaseFixture } from "./installation-fixtures";
 const installTimeout = process.platform === "win32" ? 120_000 : 20_000;
 const boot = 'process.on("message", () => {}); process.send({ready:true});';
 function fixture() {
-  const temp = mkdtempSync(join(realpathSync(tmpdir()), "install-"));
+  const temp = mkdtempSync(join(realpathSync.native(tmpdir()), "install-"));
   onTestFinished(() => rmSync(temp, { recursive: true, force: true, maxRetries: 3 }));
   const root = join(temp, "runtime");
   const stop = new AbortController();
@@ -260,4 +260,58 @@ it("never resumes a replaced installation with identical signed bytes or recreat
       expect(options.download).toHaveBeenCalledTimes(1);
     } finally { await service.stop(); }
   }
+}, installTimeout);
+
+it("keeps child AppData and working files out of the release inventory across restarts", async () => {
+  const { root, options } = fixture();
+  const app = releaseFixture(`
+    const fs = require("node:fs"), path = require("node:path");
+    const home = process.env.USERPROFILE;
+    const dir = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    fs.mkdirSync(dir, {recursive:true});
+    fs.writeFileSync(path.join(dir, "cache"), "temporary");
+    fs.writeFileSync("run.tmp", "temporary");
+    process.on("message", () => {});
+    process.send({ready:true, home, cwd:process.cwd(), dir, temp:require("node:os").tmpdir()});
+  `);
+  const homes: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    let seen!: { home: string; cwd: string; dir: string; temp: string };
+    const host = await startInstalledHost({ ...options, ...app,
+      initialize(child) { child.once("message", value => { seen = value as typeof seen; }); },
+    });
+    try {
+      expect(seen.home).not.toBe(root);
+      expect(seen.cwd).toBe(seen.home);
+      expect(seen.temp).toBe(seen.home);
+      expect(seen.dir).toBe(join(seen.home, "AppData", "Local"));
+      expect(homes).not.toContain(seen.home);
+      homes.push(seen.home);
+    } finally { await host.stop(); }
+    expect(() => readdirSync(seen.home)).toThrow();
+    expect(readdirSync(root)).toEqual([expect.stringMatching(/^dev-1-[a-f0-9]{64}\.cjs$/)]);
+  }
+  expect(app.download).toHaveBeenCalledOnce();
+  mkdirSync(join(root, "AppData"));
+  await expect(startInstalledHost({ ...options, ...app })).rejects.toThrow();
+}, installTimeout);
+
+it.skipIf(process.platform === "win32")("does not remove a substituted launch home and releases the installation lock", async () => {
+  // Windows locks the working directory for the life of a process.
+  const { options } = fixture();
+  const { readFileSync, renameSync } = await import("node:fs");
+  let home = "";
+  const host = await startInstalledHost({
+    ...options, ...releaseFixture('process.on("message", () => {}); process.send({ ready: true, home: process.env.HOME });'),
+    initialize(child) { child.once("message", value => { home = (value as { home: string }).home; }); },
+  });
+  expect(home).not.toBe(options.root);
+  const moved = home + "-moved";
+  renameSync(home, moved);
+  mkdirSync(home, { mode: 0o700 });
+  onTestFinished(() => { for (const dir of [home, moved]) rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(home, "keep"), "preserve");
+  await expect(host.stop()).rejects.toThrow();
+  expect(readFileSync(join(home, "keep"), "utf8")).toBe("preserve");
+  expect(readdirSync(options.root)).not.toContain("install.lock");
 }, installTimeout);
