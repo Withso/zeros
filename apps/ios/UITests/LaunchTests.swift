@@ -698,6 +698,9 @@ final class LaunchTests: XCTestCase {
         let faded = barBottom.map { CGRect(x: 0, y: above, width: width, height: $0 + 32 - above) } ?? .null
         let skipped = other.union(underBar)
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
+            // The keyboard's word suggestions are its own cells; an empty one has no description (run 50380507047).
+            if issue.auditType == .sufficientElementDescription,
+               issue.detailedDescription.contains("TUIPredictionViewCell") { return true }
             guard let element = issue.element else {
                 switch issue.auditType {
                 case .elementDetection: return !insetSheet.isNull

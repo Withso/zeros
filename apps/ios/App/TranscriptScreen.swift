@@ -9,6 +9,8 @@ struct TranscriptScreen: View {
     @State private var position: ScrollPosition
     @State private var placedTimeline = false
     @State private var atBottom: Bool
+    /// The group you left at the top when the chat was last open, while the saved copy still has it.
+    @State private var openedAt: String?
     /// The group at the top of the screen as you scroll, kept outside the view's state so scrolling doesn't redraw it.
     @State private var topGroup = TopGroup()
     /// The chat changed while you were scrolled up: the jump button says so, and your place stays where it is.
@@ -41,6 +43,7 @@ struct TranscriptScreen: View {
         }
         _position = State(initialValue: place.map { ScrollPosition(id: $0, anchor: .top) } ?? ScrollPosition(idType: String.self))
         _atBottom = State(initialValue: place == nil)
+        _openedAt = State(initialValue: place)
     }
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
@@ -286,7 +289,7 @@ struct TranscriptScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         // Only a turn in Plan mode ends in a plan: the board marks where that turn's work starts.
                         if page.planModeStarts.contains(group.id) {
-                            LineDivider { Text("Plan mode") }.accessibilityIdentifier("plan-mode")
+                            LineDivider(identifier: "plan-mode") { Text("Plan mode") }
                         }
                         if group.entries.count >= 3 && !liveTurn.contains(group.id) {
                             RunHeader(group: group, open: expandedRuns.contains(group.id)) {
@@ -309,8 +312,9 @@ struct TranscriptScreen: View {
                             }
                         }
                         ForEach(marks[group.id] ?? [], id: \.self) { date in
-                            LineDivider { Text("Stopped by you · \(date, format: .dateTime.hour().minute())") }
-                                .accessibilityIdentifier("stopped-by-you")
+                            LineDivider(identifier: "stopped-by-you") {
+                                Text("Stopped by you · \(date, format: .dateTime.hour().minute())")
+                            }
                         }
                     }
                 }
@@ -329,7 +333,9 @@ struct TranscriptScreen: View {
         }
         .contentMargins(.horizontal, 20, for: .scrollContent)
         .contentMargins(.vertical, 12, for: .scrollContent)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        // A chat opened again starts where you left it: the end would otherwise win over the saved place, and with
+        // the copy already laid out nothing else moves it (run 50380507047).
+        .defaultScrollAnchor(openedAt == nil ? UnitPoint.bottom : nil, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
         // The place you leave is the first group still on screen: the position itself names no view once you scroll.
@@ -355,7 +361,13 @@ struct TranscriptScreen: View {
             if needsScroll { settleAtEnd() }
         }
         // The read settled after the first layout: open where you left it, else at the newest message.
-        .onAppear { if !store.transcript.loading { caughtUp = true } }
+        .onAppear {
+            if !store.transcript.loading { caughtUp = true }
+            if let place = openedAt, !placedTimeline {
+                placedTimeline = true
+                settle(at: place)
+            }
+        }
         .onChange(of: store.transcript.loading) { _, loading in
             if !loading { caughtUp = true }
             guard !loading, !placedTimeline, let latest = store.transcript.value, latest.groups.last != nil else { return }
@@ -1482,20 +1494,27 @@ private struct HistoryLine: View {
 /// A centred line between two hairlines, as the boards mark a moment in the chat: "Stopped by you · 9:41",
 /// "Plan mode".
 private struct LineDivider<Words: View>: View {
+    var identifier = ""
     @ViewBuilder let words: () -> Words
 
     var body: some View {
         HStack(spacing: 10) {
-            Rectangle().fill(Color("border2")).frame(height: 0.5)
+            line
+            // Only the words are read and audited: an element that took in the faint lines failed Contrast on them
+            // (run 50380507047).
             words()
                 .font(.footnote).foregroundStyle(ZerosColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.center)
                 .layoutPriority(1)
-            Rectangle().fill(Color("border2")).frame(height: 0.5)
+                .accessibilityIdentifier(identifier)
+            line
         }
         .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
+    }
+
+    private var line: some View {
+        Rectangle().fill(Color("border2")).frame(height: 0.5).accessibilityHidden(true)
     }
 }
 
