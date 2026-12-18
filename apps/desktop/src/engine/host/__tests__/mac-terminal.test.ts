@@ -1,3 +1,7 @@
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,4 +71,19 @@ it.skipIf(!native)("limits a Mac agent command to the checkout and stops it when
   await expect(pending).rejects.toThrow();
   linkSync(join(parent, "outside"), join(root, "hard"));
   await expect(run(root, "cat hard", signal, ok)).rejects.toThrow();
+}, 15_000);
+
+it.skipIf(!native)("blocks network access to a reachable loopback listener", async () => {
+  const { root } = checkout();
+  const listener = createServer(socket => socket.destroy());
+  onTestFinished(() => { listener.close(); });
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const address = listener.address();
+  if (!address || typeof address === "string") throw new Error("Missing listener");
+  const args = ["-z", "-G", "1", "127.0.0.1", String(address.port)];
+  await promisify(execFile)("/usr/bin/nc", args, { timeout: 3000 });
+  const result = await macWorkspaceCommand()(root, "/usr/bin/nc " + args.join(" "), new AbortController().signal, () => true);
+  expect(result.exitCode).not.toBe(0);
+  await promisify(execFile)("/usr/bin/nc", args, { timeout: 3000 });
 }, 15_000);

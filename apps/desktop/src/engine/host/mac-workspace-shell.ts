@@ -18,11 +18,15 @@ const policy = `
 (allow file-map-executable (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library"))
 (allow file-read* (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library")
   (subpath "/usr/share") (literal "/dev/random") (literal "/dev/urandom"))
-(allow file-read* file-write* (literal "/dev/null") (literal "/dev/tty"))
+(allow file-read* file-write* (literal "/dev/null"))
 (allow file-read* file-write* (subpath (param "ROOT")))
 (deny file-read* file-write* (subpath (param "GIT")) (subpath (param "STATE")))
 (deny file-write-unlink (literal (param "ROOT")))
 `;
+
+// The PTY owns its controlling device. Reopen it by the session-relative
+// name so ioctl access never has to extend to another user's tty.
+const interactivePolicy = policy + '(allow file-read* file-write* file-ioctl (literal "/dev/tty"))';
 
 function checkHost() {
   if (process.platform !== "darwin" || !process.getuid?.()) throw new Error("terminal-unavailable");
@@ -36,10 +40,10 @@ function options(root: string) {
 function command(root: string, identity: string, interactive: boolean) {
   const setup = '[[ $(/usr/bin/stat -f "%d:%i" .) == "$1" ]] || exit 1; ';
   const start = interactive
-    ? "printf ZEROS_READY; exec /bin/bash --noprofile --norc -i"
+    ? "exec </dev/tty >/dev/tty 2>/dev/tty || exit 1; printf ZEROS_READY; exec /bin/bash --noprofile --norc -i"
     : "exec /bin/bash --noprofile --norc -s";
   return ["-D", "ROOT=" + root, "-D", "GIT=" + root + "/.git", "-D", "STATE=" + root + "/.zeros",
-    "-p", policy, "/bin/bash", "--noprofile", "--norc", "-c", setup + start, "workspace", identity];
+    "-p", interactive ? interactivePolicy : policy, "/bin/bash", "--noprofile", "--norc", "-c", setup + start, "workspace", identity];
 }
 
 export function macWorkspaceShell(): IsolatedShell {
