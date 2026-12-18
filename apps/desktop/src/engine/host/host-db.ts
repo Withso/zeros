@@ -546,6 +546,23 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ) STRICT, WITHOUT ROWID;
     `,
   },
+  {
+    version: 12,
+    name: "protected host device and invitation keys",
+    sql: `
+      CREATE TABLE host_sealed_keys (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        sealed BLOB NOT NULL CHECK(length(sealed) = 108)
+      ) STRICT;
+      CREATE TRIGGER host_sealed_keys_once BEFORE INSERT ON host_sealed_keys
+        WHEN EXISTS (SELECT 1 FROM host_sealed_keys)
+        BEGIN SELECT RAISE(ABORT, 'host keys already exist'); END;
+      CREATE TRIGGER host_sealed_keys_fixed BEFORE UPDATE ON host_sealed_keys
+        BEGIN SELECT RAISE(ABORT, 'host keys are fixed'); END;
+      CREATE TRIGGER host_sealed_keys_kept BEFORE DELETE ON host_sealed_keys
+        BEGIN SELECT RAISE(ABORT, 'host keys are retained'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

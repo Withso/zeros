@@ -1,7 +1,13 @@
+import type { TerminalChange, TerminalQuery } from "./terminal-contract";
+import type { HostTerminals, HostTerminalScope } from "./terminals";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
-import { runGitRead } from "../git/git-exec";
+import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "./checkout-contract";
+import { readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
+import { commit } from "../git/ops";
+import { withWorkspaceGitMutation } from "../git/mutation-lock";
+import { runGit, runGitRead } from "../git/git-exec";
 import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
@@ -12,7 +18,7 @@ import type {
   HostDiffView, HostEnginePort, HostWorkspaceView,
 } from "./adapter";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
-import type { HostTextTurns } from "./text-turns";
+import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostRepositories } from "./repositories";
 
 export class HostEnginePortError extends Error {
@@ -46,6 +52,8 @@ export class RealHostEnginePort implements HostEnginePort {
     emit: (event: HostAgentEvent) => void,
     private readonly now: () => number = Date.now,
     private readonly textTurns?: HostTextTurns,
+    private readonly terminals?: HostTerminals,
+    private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
   ) {
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
@@ -263,7 +271,19 @@ export class RealHostEnginePort implements HostEnginePort {
       throw new HostEnginePortError("That chat belongs to another workspace.");
     if (getChat(input.chatId)?.agentId !== (this.textTurns?.agentId ?? FIXTURE_AGENT))
       throw new HostEnginePortError("The chat belongs to another agent.");
-    if (this.textTurns) return this.textTurns.start(input);
+    if (this.textTurns) {
+      const execute = this.isolatedCommand;
+      const repo = input.scope?.repositoryId;
+      if (!execute || !repo) return this.textTurns.start(input);
+      return this.textTurns.start({
+        ...input,
+        command: async (script, signal, current) => {
+          const proof = await this.ownedCheckout(input.nativeWorkspaceId, repo);
+          if (!proof || !current()) throw new HostEnginePortError("Command unavailable.");
+          return execute(proof.path, script, signal, () => this.stillInPlace(proof) && current());
+        },
+      });
+    }
     // Nothing is awaited between this check and the start.
     if (!input.authorize()) return false;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
@@ -277,7 +297,18 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async stopTurns(): Promise<void> {
-    await this.textTurns?.stop();
+    await Promise.all([this.textTurns?.stop(), this.terminals?.stop()]);
+  }
+
+  async terminal(native: string, repository: string, scope: HostTerminalScope,
+    command: TerminalChange | { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean) {
+    if (!this.terminals) return null;
+    const proof = await this.ownedCheckout(native, repository);
+    if (!proof || !authorized()) return null;
+    const valid = () => this.stillInPlace(proof) && authorized();
+    if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid);
+    if (command.operation === "PTY_LIST") return this.terminals.list(scope, command.params);
+    return this.terminals.control(scope, command);
   }
 
   async answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean> {
@@ -295,6 +326,62 @@ export class RealHostEnginePort implements HostEnginePort {
     const read = await this.readDiff(proof.path, limits);
     // Git ran in whatever was at the path: a folder replaced meanwhile delivers nothing.
     return this.stillOwned(proof) ? read : null;
+  }
+
+  async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead) {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    if (!proof) return null;
+    const index = worktreeIndexIdentity(proof);
+    const current = () => !!index && this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index;
+    if (!current()) return null;
+    const result = await readCheckout(proof.path, request, current, (fd, full) => this.openedAt(fd, full));
+    return this.stillOwned(proof) && current() ? result : null;
+  }
+
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean) {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    if (!proof) return null;
+    return withWorkspaceGitMutation(proof.path, async () => {
+      if (!this.stillOwned(proof) || !authorize()) return null;
+      if (request.operation === "checkout.write") {
+        const { path: name, expectedDigest, text } = request.params;
+        const outcome = await this.containedWrite(nativeWorkspaceId, repositoryId, name, text,
+          () => this.stillOwned(proof), authorize, expectedDigest);
+        if (outcome === "uncertain") throw new CheckoutUncertain();
+        if (outcome !== "written") return null;
+        return { path: name, digest: createHash("sha256").update(text).digest("hex") };
+      }
+
+      const index = worktreeIndexIdentity(proof);
+      if (!index) return null;
+      let dispatched = false;
+      const beforeSpawn = () => {
+        if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !authorize())
+          throw new HostEnginePortError("Checkout or access changed.");
+        dispatched = true;
+      };
+      try {
+        if (request.operation === "git.commit") {
+          return await commit({ workspaceId: nativeWorkspaceId, ...request.params }, beforeSpawn);
+        }
+        const { paths } = request.params;
+        const args = await stageArguments(proof.path, paths, request.operation === "git.stage");
+        const eligible = () => paths.every(file => regularPath(proof.path, file, true));
+        if (!args || !eligible()) return null;
+        await runGit(proof.path, args, {
+          beforeSpawn: () => {
+            if (!eligible()) throw new HostEnginePortError("Files changed.");
+            beforeSpawn();
+          },
+          timeoutMs: 15_000,
+        });
+        return { paths };
+      } catch (error) {
+        // Even a failed reply after update-ref may represent a published commit.
+        if (dispatched) throw new CheckoutUncertain();
+        throw error;
+      }
+    });
   }
 
   private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView> {
@@ -389,7 +476,7 @@ export class RealHostEnginePort implements HostEnginePort {
    */
   private async containedWrite(
     nativeWorkspaceId: string, repositoryId: string, relative: string, content: string,
-    verify: () => boolean, authorize: () => boolean,
+    verify: () => boolean, authorize: () => boolean, expectedDigest?: string,
   ): Promise<HostFixtureWriteOutcome> {
     if (!containedRelativePath(relative)) return "refused";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
@@ -398,8 +485,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const index = worktreeIndexIdentity(proof);
     if (!index) return "refused";
     try {
-      const { stdout } = await runGitRead(root, ["-c", "core.quotePath=false", "ls-files", "-z", "--error-unmatch", "--", `:(literal)${relative}`]);
-      if (stdout !== `${relative}\0`) return "refused";
+      if (!(await trackedFiles(root, [relative])).includes(relative)) return "refused";
     } catch {
       return "refused";
     }
@@ -407,7 +493,8 @@ export class RealHostEnginePort implements HostEnginePort {
     const full = path.join(root, relative);
     let fd: number;
     try {
-      fd = openSync(full, fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+      if (!regularPath(root, relative)) return "refused";
+      fd = openSync(full, (expectedDigest ? fsConstants.O_RDWR : fsConstants.O_WRONLY) | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     } catch {
       return "refused";
     }
@@ -416,6 +503,7 @@ export class RealHostEnginePort implements HostEnginePort {
       if (!verify() || !this.stillOwned(proof)) return "refused";
       // The final checks: none runs Git, and the grant and clock are read last.
       if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !this.openedAt(fd, full)) return "refused";
+      if (expectedDigest && textAt(fd).digest !== expectedDigest) return "refused";
       if (!authorize()) return "refused";
       const bytes = Buffer.from(content, "utf8");
       try {
@@ -465,7 +553,7 @@ function sameCheckout(proof: CheckoutProof, again: CheckoutProof | null): boolea
 function worktreeIndexIdentity(proof: CheckoutProof): string | null {
   try {
     const stat = lstatSync(path.join(proof.admin, "index"), { bigint: true });
-    if (!stat.isFile()) return null;
+    if (!stat.isFile() || stat.nlink !== 1n) return null;
     return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
   } catch {
     return null;

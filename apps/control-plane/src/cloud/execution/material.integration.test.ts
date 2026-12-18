@@ -321,6 +321,32 @@ database("execution material ownership and pins", () => {
       expect(() => CloudV2TurnLeaseSchema.parse({ ...material, expiresAt: Date.now() + 60_000 })).not.toThrow();
     });
 
+    it("names each server's account on the lease of a worker that reads it, never in the sealed material (mcp-tool-account-v1)", async () => {
+      const { mcp, id } = await setup();
+      const fallback = randomUUID(), work = randomUUID();
+      await pool.query(`INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label,identity)
+        VALUES($1,$3,$4,$5,true,'Personal','ada@acme.example'),($2,$3,$4,$5,false,'Work',NULL)`, [fallback, work, id, f.organizationId, f.viewer.id]);
+      const leased = async (chatId: string) => {
+        const active = await f.dispatch(f.prompt(randomUUID(), { chatId }), f.viewer);
+        const servers = async (features?: string) => (await (await f.worker("turn-lease", active.lease, features ? { features } : {})).json())
+          .mcpServers as { id: string; account?: string }[];
+        return { active, servers };
+      };
+      const first = await leased("named");
+      // The address the provider gave, else the label; an older worker gets neither.
+      expect((await first.servers(`${f.features},mcp-tool-permissions-v1,mcp-tool-account-v1`)).map(server => server.account)).toEqual(["ada@acme.example"]);
+      expect(await first.servers(`${f.features},mcp-tool-permissions-v1`)).toEqual([expect.not.objectContaining({ account: expect.anything() })]);
+      const context = (await pool.query("SELECT * FROM cloud_v2_execution_contexts WHERE id=$1", [first.active.begun.contextId])).rows[0];
+      const material = openExecution(context.material, { id: context.id, workspaceId: context.workspace_id, organizationId: context.org_id,
+        userId: context.user_id, kind: "material" }, f.keys) as { mcpServers: Record<string, unknown>[] };
+      expect(material.mcpServers[0]).not.toHaveProperty("account");
+      await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: work });
+      expect((await (await leased("chosen")).servers(`${f.features},mcp-tool-permissions-v1,mcp-tool-account-v1`)).map(server => server.account)).toEqual(["Work"]);
+      // Another person's account is never named, even if a turn's record pointed at it.
+      await pool.query("UPDATE cloud_v2_execution_contexts SET mcp_accounts=$2 WHERE id=$1", [first.active.begun.contextId, JSON.stringify({ [id]: randomUUID() })]);
+      expect((await first.servers(`${f.features},mcp-tool-permissions-v1,mcp-tool-account-v1`))[0]).not.toHaveProperty("account");
+    });
+
     it("signs a turn sealed before accounts were recorded in with the current account", async () => {
       const { mcp, id, authorization } = await setup();
       const work = randomUUID();

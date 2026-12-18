@@ -2,10 +2,14 @@ import type { HostAgentEvent, HostEnginePort } from "./adapter";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
 
 type Request = Parameters<HostEnginePort["startTurn"]>[0];
-type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "authorize" | "scope">;
+export interface CommandResult { exitCode: number; output: string }
+export type WorkspaceCommand = (command: string, signal: AbortSignal, current: () => boolean) => Promise<CommandResult>;
+type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "authorize" | "scope" | "mayRunCommand"> & {
+  command?: WorkspaceCommand;
+};
 export const HOST_TEXT_PROVIDERS = ["claude", "codex", "cursor", "opencode", "antigravity"] as const;
 export type HostTextProvider = typeof HOST_TEXT_PROVIDERS[number];
-export type GenerateText = (input: { prompt: string; signal: AbortSignal }) => AsyncIterable<string>;
+export type GenerateText = (input: { prompt: string; signal: AbortSignal; runCommand?: (command: string) => Promise<CommandResult> }) => AsyncIterable<string>;
 
 export class ProviderShutdownError extends Error {
   constructor() {
@@ -19,7 +23,7 @@ interface Running {
   ended: Promise<void>;
 }
 
-/** A host-selected, tool-free provider. It receives no checkout, provider settings or controller identity. */
+/** The provider receives no host paths or controller identity. A scoped command tool requires separate opt-in. */
 export class HostTextTurns {
   private readonly active = new Map<string, Running>();
   private stopped = false;
@@ -57,7 +61,7 @@ export class HostTextTurns {
     if (this.shutdownError) throw this.shutdownError;
   }
 
-  private async run({ turnId, prompt, authorize }: TextRequest, abort: AbortController): Promise<void> {
+  private async run({ turnId, prompt, authorize, command, mayRunCommand }: TextRequest, abort: AbortController): Promise<void> {
     const { signal } = abort;
     const allowed = () => {
       if (signal.aborted) return false;
@@ -82,8 +86,27 @@ export class HostTextTurns {
     let bytes = 0;
     let count = 0;
     let complete = false;
+    const commandAllowed = () => {
+      try { return allowed() && mayRunCommand?.() === true; } catch { return false; }
+    };
+    let pending: Promise<CommandResult> | undefined;
+    let remaining = 12;
+    const runCommand = async (script: string) => {
+      if (!command || !commandAllowed() || pending || remaining < 1 || typeof script !== "string" || !script.trim() ||
+        script.includes("\0") || Buffer.byteLength(script) > 8192) throw new Error("command-unavailable");
+      remaining--;
+      try {
+        pending = command(script, signal, commandAllowed);
+        const result = await pending;
+        if (!commandAllowed()) throw new Error("command-access-changed");
+        return result;
+      } finally {
+        pending = undefined;
+      }
+    };
     try {
-      for await (const text of this.generate({ prompt, signal, turnId })) {
+      const tools = command && commandAllowed() ? { runCommand } : {};
+      for await (const text of this.generate({ prompt, signal, turnId, ...tools })) {
         if (!allowed()) break;
         if (!text) continue;
         bytes += Buffer.byteLength(text);
@@ -104,6 +127,7 @@ export class HostTextTurns {
       clearInterval(monitor);
       clearTimeout(deadline);
       abort.abort();
+      if (pending) await Promise.allSettled([pending]);
       publish({ kind: "done", turnId, stopReason: complete ? "end_turn" : "cancelled" });
     }
   }

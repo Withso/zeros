@@ -22,6 +22,7 @@ import { CloudExecutionSync } from "./sync.js";
 import { executionContextAuthority, matchesExecutionSignature, type VersionedExecutionAuthority } from "./signatures.js";
 import { openExecution, sealExecution } from "./envelope.js";
 import { mcpEditableServers } from "../../mcp/editable.js";
+import { withMcpAccountNames } from "../../mcp/accounts.js";
 import type { ExecutionAuthorizationCache } from "./authorization-cache.js";
 import { EXECUTION_MINIMUM_LIFETIME_MS, assertExecutionLifetime, withExecutionLifetimeRetry } from "./lifetime.js";
 import { backgroundTurnCurrentSql, backgroundTurnHasForegroundSql, reusableBackgroundPromptSql, revokeStaleBackgroundTurns } from "./background-turn.js";
@@ -713,6 +714,8 @@ export class CloudExecutionContexts {
         // first, not as that trigger's raw error (statements-1 review 2).
         if (!selected && !current.material && current.selection) await this.deps.logins.assertPayer(tx, current.org_id, current.selection);
         let value: Record<string, unknown>;
+        // The accounts the turn's servers sign in with: those sealed with its material, or those it is sealed with now.
+        const accounts = current.material ? current.mcp_accounts : material?.mcpAccounts;
         if (current.material) value = openExecution(current.material, envelopeBinding(current), this.deps.keys) as Record<string, unknown>;
         else {
           const agents = await this.deps.agentConfig({ [current.agent!]: (login ?? selected)!.material }, this.deps.proxyBase,
@@ -729,10 +732,14 @@ export class CloudExecutionContexts {
         // the sealed material; the worker route drops it for a worker that does not read it.
         const servers = (value.mcpServers as RuntimeMcpServer[] | undefined) ?? [];
         const editable = await mcpEditableServers(tx, current.org_id, current.user_id!, servers.map(server => server.id));
+        // Each server's account name, for the Ask card (mcp-tool-account-v1), as it is now. Added to the lease only, never
+        // to the sealed material, which a replica without the field re-issues; the worker route drops it for older workers.
+        const named = await withMcpAccountNames(tx, current.user_id!, value.mcpServers as RuntimeMcpServer[] | undefined, accounts);
         current = await this.issueLease(tx, current, proof, true);
         await dispatch(tx, current);
         assertExecutionLifetime(current.expires_at.getTime());
-        return CloudV2TurnLeaseSchema.parse({ ...value, ...(editable.length ? { mcpEditable: editable } : {}), expiresAt: current.expires_at.getTime() });
+        return CloudV2TurnLeaseSchema.parse({ ...value, ...(named ? { mcpServers: named } : {}), ...(editable.length ? { mcpEditable: editable } : {}),
+          expiresAt: current.expires_at.getTime() });
         } catch (error) {
           // Same precedence as before: an access or context refusal wins over whatever the writes refused with
           // (a 503 from a login read included).

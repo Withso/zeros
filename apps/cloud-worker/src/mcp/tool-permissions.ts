@@ -5,7 +5,8 @@ import { mcpServerOrigin, mcpToolAskTitle } from "@zeros/protocol/mcp-tool-ask";
 
 export type McpToolMode = "off" | "ask" | "allow";
 /** What the gateway asks the chat about before an Ask tool runs. */
-export interface McpToolApprovalRequest { serverId: string; server: string; tool: string; readOnly: boolean; arguments: Record<string, unknown>; /** The server's URL; the card shows only its origin, for the logo. */ url?: string }
+export interface McpToolApprovalRequest { serverId: string; server: string; tool: string; readOnly: boolean; arguments: Record<string, unknown>; /** The server's URL; the card shows only its origin, for the logo. */ url?: string;
+  /** The person's account on the server, by its address or label (mcp-tool-account-v1), for "· as ada@acme.example". */ account?: string }
 export type McpToolDecision = "allow" | "deny" | "expired";
 /** The card's answer: Always allow (mcp-always-allow-v1) runs the call like Allow once, and also saves the rule. */
 export type McpToolAnswer = McpToolDecision | "allow_always";
@@ -42,6 +43,8 @@ function modeIn(permissions: McpToolPermissions, tool: string, readOnly: boolean
  * `mcpEditable`), so the card offers Always allow too. */
 export function mcpToolPermissionRequest(request: McpToolApprovalRequest, executionId: string, options: { alwaysAllow?: boolean } = {}): RequestPermissionRequest {
   const origin = mcpServerOrigin(request.url);
+  // "· as ada@acme.example" (Cust-MCP-Chat #1), bounded as Local's card is.
+  const account = request.account?.trim().slice(0, 128).trim() || undefined;
   return {
     sessionId: executionId, executionId,
     toolCall: { toolCallId: `mcp-ask:${randomUUID()}`, title: request.tool, kind: "other", status: "pending", rawInput: request.arguments },
@@ -51,7 +54,7 @@ export function mcpToolPermissionRequest(request: McpToolApprovalRequest, execut
     title: mcpToolAskTitle(request.server, request.tool),
     contextItems: [request.tool, request.readOnly ? "Read-only" : "Can make changes"],
     useOptionNames: true, allowLocalPolicies: false,
-    mcpTool: { server: request.server, tool: request.tool, readOnly: request.readOnly, ...(origin ? { origin } : {}) },
+    mcpTool: { server: request.server, tool: request.tool, readOnly: request.readOnly, ...(origin ? { origin } : {}), ...(account ? { account } : {}) },
   };
 }
 

@@ -14,7 +14,8 @@ import { RelayChildLink } from "../../../src/engine/transport/relay-child";
 import { RemoteHostController, type RemoteHostEventView } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
-import { testController } from "./controller-fixtures";
+import { hostLaunchKeys } from "../host-launch-keys";
+import { fixtureSealing, testController } from "./controller-fixtures";
 
 it("pairs, edits and resumes a workspace on an offline child without a local listener", async () => {
   const hostKey = generateDeviceKey().signer;
@@ -25,43 +26,56 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   const runtime = localRuntime(worker.dir, readFileSync(join(worker.dir, settings.main), "utf8"), settings.vars);
   onTestFinished(async () => { await runtime.dispose(); worker.dispose(); });
   const { origin } = await runtime.ready;
-  const roomKey = generateDeviceKey().signer;
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "h-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const profile = { userData: join(folder, "private"), account: "owner", installation: randomUUID(),
+    environment: "staging" as const, sealing: fixtureSealing() };
+  const keys = await hostLaunchKeys(profile, "provision");
+  const roomKey = keys.roomKey;
   const slot = await rehearsal(origin, run).reserveFor(0, roomKey.publicKey);
   const { roomId } = slot;
-  const token = randomToken(32);
-  const folder = mkdtempSync(join(realpathSync(tmpdir()), "h-"));
-  const child = fork(join(__dirname, "../../../src/engine/transport/__tests__/relay-workspace-host.ts"), [], {
-    execArgv: ["--import", "tsx"], serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"],
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: folder, USERPROFILE: folder, TMPDIR: folder },
-  });
-  const exit = once(child, "exit");
-  const link = new RelayChildLink(child);
-  const stop = new AbortController();
-  const connection: { current?: RelayConnector } = {};
-  onTestFinished(async () => {
-    stop.abort();
-    await connection.current?.ended;
-    if (child.connected) child.disconnect();
-    const timer = setTimeout(() => child.kill(), 5000);
-    const [code] = await exit;
-    clearTimeout(timer);
-    link.close();
-    rmSync(folder, { recursive: true, force: true });
-    expect((await slot.remove()).status).toBe(204);
-    expect(code).toBe(0);
-  });
+  const bwrap = process.platform === "linux" ? process.env.ZEROS_TEST_BWRAP : undefined;
   const reports: Record<string, unknown> = {};
-  child.on("message", message => {
-    if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
+  let finish: (() => Promise<void>) | undefined;
+  onTestFinished(async () => {
+    try { await finish?.(); } finally { expect((await slot.remove()).status).toBe(204); }
   });
-  child.send({ token, roomId, roomKey: roomKey.publicKey, folder });
-  await expect.poll(() => reports.ready, { timeout: 15_000 }).toBe(true);
-  const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
-    staging: { origin, signer: hostKey }, signal: stop.signal };
-  await registerDevRoom(options, slot.ticket);
-  connection.current = await RelayConnector.connect(options);
-  child.send({ action: "invite" });
-  await expect.poll(() => !!reports.invitation).toBe(true);
+  const runHost = async (mode: "provision" | "resume", agentOwner?: import("@zeros/protocol/remote-host").RemotePrincipal) => {
+    const { roomKey, unlock } = mode === "provision" ? keys : await hostLaunchKeys(profile, mode);
+    const token = randomToken(32);
+    const child = fork(join(__dirname, "../../../src/engine/transport/__tests__/relay-workspace-host.ts"), [], {
+      execArgv: ["--import", "tsx"], serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"],
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: folder, USERPROFILE: folder, TMPDIR: folder },
+    });
+    const exit = once(child, "exit");
+    const link = new RelayChildLink(child);
+    const stop = new AbortController();
+    const connection: { current?: RelayConnector } = {};
+    finish = async () => {
+      stop.abort();
+      await connection.current?.ended;
+      if (child.connected) child.disconnect();
+      const timer = setTimeout(() => child.kill(), 5000);
+      const [code] = await exit;
+      clearTimeout(timer);
+      link.close();
+      expect(code).toBe(0);
+    };
+    for (const k of Object.keys(reports)) delete reports[k];
+    child.on("message", message => {
+      if (message && typeof message === "object" && !("channel" in message)) Object.assign(reports, message);
+    });
+    child.send({ agentOwner, bwrap, token, roomId, roomKey: roomKey.publicKey, folder, unlock, mode }, () => unlock.fill(0));
+    await expect.poll(() => reports.ready, { timeout: 15_000 }).toBe(true);
+    const options = { enabled: true, roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
+      staging: { origin, signer: hostKey }, signal: stop.signal };
+    if (mode === "provision") await registerDevRoom(options, slot.ticket);
+    connection.current = await RelayConnector.connect(options);
+    child.send({ action: mode === "provision" ? "invite" : "publish" });
+    await expect.poll(() => !!(reports.invitation || reports.published)).toBe(true);
+    return child;
+  };
+  const child = await runHost("provision");
   const open = () => { throw new Error("unexpected SSH"); };
   const c = await testController(open);
   const relay = new DevControllerRelay({ enabled: true, staging: { origin, signer: controllerKey },
@@ -105,7 +119,76 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     { decision: "allow" })).ok).toBe(true);
   await expect.poll(() => events.map(e => e.kind), { timeout: 8000 }).toContain("done");
   expect(await resumed.read("git.diff", dest)).toMatchObject({ ok: true, result: { files: [{ path: "README.md" }] } });
+  expect(await resumed.read("checkout.list", dest)).toMatchObject({ ok: true, result: { paths: ["README.md"] } });
+  const file = await resumed.read("checkout.read", dest, { path: "README.md" });
+  expect(file).toMatchObject({ ok: true, result: { path: "README.md", text: expect.stringContaining("Zeros fixture") } });
+  const { digest } = file.result as { digest: string };
+  const save = { path: "README.md", text: "Edited from the controller.\n", expectedDigest: digest };
+  expect(await resumed.operate("checkout.write", dest, save)).toMatchObject({ ok: true });
+  expect(await resumed.operate("checkout.write", dest, { ...save, text: "stale" })).toMatchObject({ ok: false });
+  expect(await resumed.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
+  const status = async () => {
+    const result = await resumed.read("git.status", dest);
+    expect(result.ok).toBe(true);
+    return result.result as { indexFingerprint: string; files: unknown[] };
+  };
+  const changed = await status();
+  expect(changed.files).toEqual([{ path: save.path, index: " ", worktree: "M" }]);
+  const paths = [save.path];
+  const stage = async () => resumed.operate("git.stage", dest, { paths });
+  expect(await stage()).toMatchObject({ ok: true });
+  const staged = await status();
+  expect(staged.files).toEqual([{ path: save.path, index: "M", worktree: " " }]);
+  expect(await resumed.operate("git.unstage", dest, { paths })).toMatchObject({ ok: true });
+  expect((await status()).files).toEqual(changed.files);
+  expect(await stage()).toMatchObject({ ok: true });
+  const commit = (expectedIndexFingerprint: string) => resumed.operate("git.commit", dest, {
+    message: "Save changes", expectedIndexFingerprint,
+  });
+  expect(await commit(changed.indexFingerprint)).toMatchObject({ ok: false });
+  expect(await commit(staged.indexFingerprint)).toMatchObject({ ok: true, result: { sha: expect.any(String) } });
+  expect(await resumed.read("git.hasChanges", dest)).toMatchObject({ ok: true, result: { changed: false } });
+  expect(await resumed.read("git.log", dest, { limit: 1 })).toMatchObject({ result: { commits: [{ subject: "Save changes" }] } });
+  expect(await resumed.read("git.branches", dest)).toMatchObject({ ok: true });
+  expect(await resumed.read("git.tagList", dest)).toMatchObject({ ok: true });
+  if (bwrap) {
+    const created = await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
+    expect(created.ok).toBe(true);
+    const { terminalId } = created.result as { terminalId: string };
+    const output = async () => {
+      const read = await resumed.read("PTY_LIST", dest, { terminalId });
+      return (read.result as { output?: string } | undefined)?.output;
+    };
+    await expect.poll(output).toContain("bash-");
+    expect(await resumed.operate("PTY_WRITE", dest, { terminalId, data: "cat README.md\r" })).toMatchObject({ ok: true });
+    await expect.poll(output).toContain(save.text.trim());
+    expect(await resumed.operate("PTY_RESIZE", dest, { terminalId, cols: 100, rows: 32 })).toMatchObject({ ok: true });
+    expect(await resumed.operate("PTY_KILL", dest, { terminalId })).toMatchObject({ ok: true });
+    expect(await resumed.read("PTY_LIST", dest)).toMatchObject({ result: { terminals: [] } });
+  } else {
+    expect(await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 })).toMatchObject({ ok: false });
+  }
   child.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(3);
+  await expect.poll(() => reports.receipts).toBe(bwrap ? 12 : 8);
   expect(reports.completions).toBe(1);
-}, 60_000);
+  resumed.close();
+  await resumed.ended;
+  await finish!();
+  if (!paired.ok) throw new Error("pairing failed");
+  const { profileId, controllerId, grant } = paired.host;
+  const restarted = await runHost("resume", bwrap ? { hostId, profileId, controllerId, grantEpoch: grant.grantEpoch } : undefined);
+  const restored = await connect();
+  expect(restored.mode).toBe("resynced");
+  expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
+  restarted.send({ action: "verify" });
+  await expect.poll(() => reports.receipts).toBe(bwrap ? 12 : 8);
+  expect(reports.completions).toBe(1);
+  if (bwrap) {
+    const toolChat = randomUUID();
+    expect(await restored.operate("chats.upsert", dest, { chat: { chatId: toolChat } })).toMatchObject({ ok: true });
+    expect(await restored.operate("AGENT_PROMPT", dest, { chatId: toolChat, prompt: "Exercise the tool" })).toMatchObject({ ok: true });
+    await expect.poll(() => events.some(e => e.kind === "text" && e.chatId === toolChat && e.text === "tool-check\n"),
+      { timeout: 8000 }).toBe(true);
+    expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text + "tool-check\n" } });
+  }
+}, 90_000);

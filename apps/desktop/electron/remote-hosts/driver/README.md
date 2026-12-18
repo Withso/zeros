@@ -162,7 +162,7 @@ Then, on the host Mac:
 3. Grant `read create-workspace run-agent edit`.
 4. Answer `yes`.
 
-Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices. The review prints this right after the capability list, and the driver's `paired` line carries it as `readScope`.
+Read access includes all existing and future remote workspaces, tracked files, Git history, conversations and diffs in this repository, including those created by other paired devices. The review prints this right after the capability list, and the driver's `paired` line carries it as `readScope`.
 
 The controller prints `paired` with the host id. `zr hosts --profile "$P/controller"` lists it.
 
@@ -188,7 +188,6 @@ Wait for the event of kind `done`, then:
 {"id":6,"op":"read","operation":"messages.window","destination":{"workspace":"<workspaceId>"},"params":{"chatId":"<chatId>"}}
 {"id":7,"op":"disconnect"}
 {"id":8,"op":"reconnect"}
-{"op":"quit"}
 ```
 
 - A question takes `"text":"…"` in place of `"decision"`. An `AGENT_CANCEL` operation stops a turn.
@@ -198,7 +197,19 @@ Wait for the event of kind `done`, then:
 
 The fixture provider edits `README.md` in the workspace's own worktree on the host, never in `$P/repo`.
 
-After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
+To review the tracked checkout, use these commands in the connected session before quitting.
+
+```json
+{"op":"read","operation":"checkout.list","destination":{"workspace":"<workspaceId>"}}
+{"op":"read","operation":"checkout.read","destination":{"workspace":"<workspaceId>"},"params":{"path":"README.md"}}
+{"op":"operate","operation":"checkout.write","destination":{"workspace":"<workspaceId>"},"params":{"path":"README.md","expectedDigest":"<digest from checkout.read>","text":"Reviewed text\n"}}
+{"op":"operate","operation":"git.stage","destination":{"workspace":"<workspaceId>"},"params":{"paths":["README.md"]}}
+{"op":"read","operation":"git.status","destination":{"workspace":"<workspaceId>"}}
+```
+
+File reads and writes require a single tracked UTF-8 file of at most 96 KiB. A stale digest refuses the save. Stage and unstage take explicit paths and require Edit. Status covers tracked files. A local commit requires the separate `commit-local` grant, a configured host repository author and the reviewed status. Copy `git.status`’s `indexFingerprint` into the commit request’s `expectedIndexFingerprint`. The host stays offline.
+
+To close this session, send `{"op":"quit"}`. After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
 
 To prove refusal without Edit:
 
