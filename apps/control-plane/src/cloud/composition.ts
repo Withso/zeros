@@ -1139,7 +1139,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       }
       const actor = await lifecycleSource(workspace);
       const credential = actor?.credential ?? await creatorCheckout(workspace);
-      const repository = actor?.repository ?? (await github.binding(workspace)).repository;
+      // A private parent cannot use the ordinary workspace metadata endpoint.
+      const repository = actor?.repository ?? (workspace.botParent
+        ? (await github.identities.primary(workspace)).repository
+        : (await github.binding(workspace)).repository);
       const input = `Authorization: Basic ${Buffer.from(`x-access-token:${credential.token}`).toString("base64")}\n`;
       await actor?.check();
       const result = await compute.execLong(sandboxId, hydrateCloudRepository(workspace, repository), 900, input);
