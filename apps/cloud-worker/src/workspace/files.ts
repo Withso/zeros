@@ -108,7 +108,20 @@ export class FileService {
     return result.content;
   }
 
+  async designConflicts(): Promise<string[]> {
+    const { stdout } = await this.run("git", ["ls-files", "--unmerged", "-z"], { readOnly: true, timeout: 4000 });
+    const paths = new Set<string>();
+    for (const entry of stdout.split("\0")) {
+      if (!entry) continue;
+      paths.add(this.scope.relative(entry.slice(entry.indexOf("\t") + 1)));
+      if (paths.size === 64) break;
+    }
+    return [...paths];
+  }
+
   async replaceDesignText(path: string, expected: string, content: string, live: () => boolean): Promise<boolean> {
+    // A matching working-tree file can still have unresolved index stages.
+    if ((await this.designConflicts()).length || !live()) return false;
     const result = await this.write(path, content, expected, live) as { kind: string };
     return result.kind === "success";
   }

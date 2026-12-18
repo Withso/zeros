@@ -8,6 +8,7 @@
 // app-owned, nonce-gated, and removed from every screenshot clone.
 
 import { DESIGN_RELOCATION_INHERITED_PROPERTIES, DESIGN_RELOCATION_MAX_INHERITED_STYLES, type DesignRuntimeRelocationContext } from "./design-relocation";
+import { DESIGN_RUNTIME_STYLE_PROPERTIES } from "./design-style-properties";
 import { DESIGN_STILL_TIMELINES_SOURCE } from "./design-capture";
 
 export const DESIGN_RUNTIME_PROTOCOL = "zeros-design-runtime";
@@ -1405,38 +1406,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   // against a pathological or cyclic parent chain.
   var MAX_TRANSFORM_CHAIN = 128;
   var LINEAR_IDENTITY = [1, 0, 0, 1];
-  var STYLE_PROPERTIES = [
-    "position", "left", "top", "right", "bottom", "width", "height",
-    "minWidth", "minHeight", "maxWidth", "maxHeight", "boxSizing", "zIndex",
-    "display", "visibility", "float", "clear",
-    "flexDirection", "flexWrap", "flexGrow", "flexShrink", "flexBasis", "order",
-    "gap", "rowGap", "columnGap", "alignItems", "alignSelf", "alignContent",
-    "justifyContent", "justifyItems", "justifySelf",
-    "gridTemplateColumns", "gridTemplateRows", "gridAutoFlow", "gridAutoColumns",
-    "gridAutoRows", "gridColumn", "gridRow",
-    "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
-    "margin", "marginTop", "marginRight", "marginBottom", "marginLeft",
-    "background", "backgroundColor", "backgroundImage", "backgroundPosition",
-    "backgroundSize", "backgroundRepeat", "backgroundBlendMode",
-    "border", "borderWidth", "borderStyle", "borderColor", "borderRadius",
-    "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
-    "borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius",
-    "borderBottomLeftRadius", "outline", "outlineWidth", "outlineStyle",
-    "outlineColor", "outlineOffset", "color",
-    "fontFamily", "fontSize", "fontWeight", "fontStyle", "fontStretch",
-    "fontVariant", "fontKerning", "fontFeatureSettings", "fontVariationSettings",
-    "lineHeight", "letterSpacing", "wordSpacing", "textIndent", "textAlign", "textTransform",
-    "textDecoration", "textOverflow", "textWrap", "whiteSpace", "wordBreak",
-    "overflowWrap", "verticalAlign", "writingMode", "direction", "unicodeBidi", "hyphens",
-    "overflow", "overflowX", "overflowY", "aspectRatio", "objectFit", "objectPosition",
-    "opacity", "mixBlendMode", "isolation", "boxShadow", "textShadow", "filter",
-    "backdropFilter", "clipPath",
-    "transform", "transformOrigin", "rotate", "scale", "translate", "perspective", "perspectiveOrigin",
-    "transition", "transitionProperty", "transitionDuration", "transitionTimingFunction",
-    "transitionDelay", "animation", "animationName", "animationDuration",
-    "animationTimingFunction", "animationDelay", "animationIterationCount",
-    "animationDirection", "animationFillMode", "cursor", "pointerEvents"
-  ];
+  var STYLE_PROPERTIES = ${JSON.stringify(DESIGN_RUNTIME_STYLE_PROPERTIES)};
   var NON_TEXT_EDITABLE_TAGS = new Set([
     "area", "audio", "base", "br", "canvas", "col", "embed", "hr",
     "iframe", "img", "input", "link", "meta", "object", "param", "path",

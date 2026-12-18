@@ -80,8 +80,6 @@ import { useDesignHistoryStep } from "./use-design-history-step";
 import { designShiftAConvertsInPlace } from "./design-frame-insertion";
 import {
   designAutoLayoutFlow,
-  designAutoLayoutUpdates,
-  designInferredAutoLayoutFlow,
   designFrameRootFixedStyles,
   designHugFrameSize,
   designSizingMode,
@@ -174,6 +172,7 @@ import {
 import { DesignFrameLintBadge } from "./design-frame-lint-badge";
 import { blockingDesignLintReason, designLintFindingsByFrame, frameBlockingDesignLintErrors } from "./design-lint-summary";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
+import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
 import {
@@ -263,7 +262,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { DesignInspectorTabs } from "./design-inspector-tabs";
+import { DesignBaseCssContext, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -1227,7 +1226,7 @@ function InspectorFrameGeometryField({
   return <InspectorEditField {...field} value={shown} />;
 }
 
-const InspectorStyleField = React.memo(function InspectorStyleField({
+export const InspectorStyleField = React.memo(function InspectorStyleField({
   workspaceId,
   frame,
   nodeId,
@@ -1269,11 +1268,11 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
   revalidating?: boolean;
   active: boolean;
   applied: boolean;
-  onPreviewStyles: (
+  onPreviewStyles?: (
     styles: Record<string, string | null>,
     perNode?: (nodeId: string) => Record<string, string | null>,
   ) => void | Promise<void>;
-  onCancelPreview: () => void | Promise<void>;
+  onCancelPreview?: () => void | Promise<void>;
   onCommitStyles: (
     styles: Record<string, string | null>,
     perNode?: (nodeId: string) => Record<string, string | null>,
@@ -1415,9 +1414,9 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
         stepping: (on) => {
           steppingRef.current = on;
         },
-        preview: (styles, perNode) => void Promise.resolve(onPreviewStyles(styles, perNode)).catch(() => {}),
+        preview: (styles, perNode) => void Promise.resolve(onPreviewStyles?.(styles, perNode)).catch(() => {}),
         previewLayout: (action) => void Promise.resolve(onPreviewLayoutAction?.(action)).catch(() => {}),
-        cancel: () => void Promise.resolve(onCancelPreview()).catch(() => {}),
+        cancel: () => void Promise.resolve(onCancelPreview?.()).catch(() => {}),
         commit: (styles, perNode) =>
           void onCommitStyles(styles, perNode, undefined, { gesture: true }).catch((error) =>
             toast.error(`Couldn’t update ${label.toLowerCase()}`, { description: errorMessage(error) }),
@@ -1463,7 +1462,7 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
         steppingRef.current = false;
         return options?.geometry && onPreviewLayoutAction
           ? onPreviewLayoutAction(layoutAction(next))
-          : onPreviewStyles(styleUpdate(next));
+          : onPreviewStyles?.(styleUpdate(next));
       }}
       onCancelPreview={onCancelPreview}
       onCommit={(next) => {
@@ -3108,12 +3107,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           // lay out, exactly as they are.
           if (action.type === "auto-layout" && action.infer &&
             (liveChildren.length === 0 || details.some((node) => designAutoLayoutFlow(node) !== "none"))) return null;
-          updates =
-            action.type === "auto-layout"
-              ? designAutoLayoutUpdates(details, liveChildren,
-                  action.infer ? designInferredAutoLayoutFlow(liveChildren) : action.flow,
-                  { drawnSpacing: action.infer === true })
-              : designLayoutChildUpdates(details, liveChildren, action);
+          updates = designContainerUpdates(details, liveChildren, action);
         } else if (action.type === "sizing" && action.mode === "relative") {
           // A percentage resolves against the parent, so each layer reads its
           // own parent's padding.
@@ -3831,12 +3825,8 @@ export const DesignInspector = React.memo(function DesignInspector({
   );
   const inspectorSelectionHeader = (
     <section className="border-border1 shrink-0 border-b">
-      <div
-        data-design-inspector-header=""
-        data-design-selection-type={selectionName}
-        data-design-component-of={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}
-        className="flex h-10 min-w-0 items-center gap-2 pr-1.5 pl-3"
-      >
+      <DesignSelectionHeader type={selectionName}
+        component={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}>
         {playing ? (
           <>
             <FrameIcon className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
@@ -3927,7 +3917,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
-      </div>
+      </DesignSelectionHeader>
       {/* The frame's findings: one quiet row, not a chip beside the name. */}
       {!playing && frame && workspaceId && folder ? (
         <DesignFrameLintBadge
@@ -4373,12 +4363,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           data-design-style-panel-css-mode="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
           {styleContext && elementDetails ? (
             <div className="flex min-h-0 flex-1 flex-col">
-              <div data-design-base-css-context="" className="border-border1 text-fg2 flex shrink-0 items-center gap-2 border-b px-3 py-2 text-3xxs leading-4">
-                <div className="min-w-0 flex-1">
-                  <div className="text-fg1 font-medium">Base CSS</div>
-                  <div className="truncate">{cssTargetLabel}</div>
-                </div>
-              </div>
+              <DesignBaseCssContext label={cssTargetLabel} />
               <DesignComputedCssEditor
                 key={`${styleOwner.key}:css`}
                 details={elementDetails}

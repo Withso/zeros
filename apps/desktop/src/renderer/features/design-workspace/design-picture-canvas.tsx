@@ -2,6 +2,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Check, Maximize, Pencil, RefreshCw } from "lucide-react";
 import type { DesignPreviewClient, PreviewDirectory, PreviewPage } from "./design-preview-client";
 import { SceneSheetCache } from "./design-scene-cache";
+import { DesignPictureSelection } from "./design-picture-selection";
 import { useLayerEditor } from "./design-layer-editor";
 import { DesignCanvasSurface } from "./design-canvas-surface";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
@@ -82,7 +83,7 @@ export function DesignPictureCanvas({
   const count = status.selection.length;
   const selected = status.selection.at(-1);
   const frame = count === 1 && selected ? scene.byFile.get(selected) : undefined;
-  const editor = useLayerEditor(client, active, frame && editable
+  const editor = useLayerEditor(workspaceId, client, active, frame && editable
     ? { directory: name, directoryId, revision, frameId: frame.file } : undefined, setLayers, onRefresh);
   useLayoutEffect(() => {
     state.current.lockSelection = editor.blocked;
@@ -90,7 +91,7 @@ export function DesignPictureCanvas({
   useLayoutEffect(() => {
     const previous = state.current.editing;
     state.current.editing = editor.canvas;
-    if (previous?.layer !== editor.canvas?.layer || previous?.move !== editor.canvas?.move)
+    if (previous?.layer !== editor.canvas?.layer || previous?.move !== editor.canvas?.move || previous?.rect !== editor.canvas?.rect)
       driver.current?.requestPaint();
   });
   const previousCamera = useRef<SceneView["camera"]>();
@@ -153,17 +154,25 @@ export function DesignPictureCanvas({
           </div>
         )),
         inspector: (
-          <DesignSceneInspector workspaceId={workspaceId} page={page} selection={status.selection}
+          <DesignSceneInspector details={editor.details} code={editor.code} setCode={editor.setCode} workspaceId={workspaceId} page={page} selection={status.selection}
             frame={frame} layers={layers} setLayers={value => { if (!editor.blocked) setLayers(value); }}>
             {editor.inspector}
           </DesignSceneInspector>
         ),
       } : null}
     >
-      <div aria-label={editable ? "Design canvas" : "Read-only Design canvas"} className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
-        <canvas ref={element} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
+      <div data-design-scene="" aria-label={editable ? "Design canvas" : "Read-only Design canvas"} className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
+        <canvas ref={element} onCopy={editor.copy} onPaste={editor.paste} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
           style={{ backgroundColor: "var(--design-canvas-bg)" }} tabIndex={active ? 0 : -1}
           aria-label={page.title + ", " + page.frames.length + " frames. Use the frame picker to navigate."} />
+        {editor.measured && editor.editingClient && frame && (
+          <div ref={node => { state.current.measurements = node; }} data-design-layout-owner={editor.measured.details.oid}
+            className="pointer-events-none absolute left-0 top-0 origin-top-left"
+            style={{ width: editor.measured.details.rect.width, height: editor.measured.details.rect.height }}>
+            <DesignPictureSelection workspaceId={workspaceId} frame={frame.file} selection={editor.measured}
+              zoom={status.zoom} commit={editor.editingClient.onCommitStyles} />
+          </div>
+        )}
         {opening && active && status.busy && !catalogError && !status.failed && (
           <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ backgroundColor: "var(--design-canvas-bg)" }}>
             <DesignOpeningFrame />

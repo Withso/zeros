@@ -4,7 +4,7 @@ import type { DesignFrameInstances } from "@zeros/protocol/design-catalog";
 import { DesignSourceConflict, DesignSourceStore, type DesignFileHost } from "./source-store";
 import { parse } from "parse5";
 import postcss from "postcss";
-import { designNodeElements, healDesignHtmlIdentities, identifyDesignHtmlNodes, mutateDesignNodeAttributeSource, mutateDesignNodeTextSource } from "@zeros/design-web/html";
+import { designNodeElements, healDesignHtmlIdentities, healDesignHtmlIdentitiesForEdit, mutateDesignNodeDuplicateSource, mutateDesignNodeMoveSource, identifyDesignHtmlNodes, mutateDesignNodeAttributeSource, mutateDesignNodeTextSource } from "@zeros/design-web/html";
 import { mutateDesignNodeStyles } from "@zeros/design-web/css";
 import { createDesignWebDocumentState } from "@zeros/design-web/revision";
 import {
@@ -56,6 +56,7 @@ function readLayerDocument(source: string, revision: string): DesignLayers {
 }
 
 interface Inspection {
+  styleTable?: DesignLayers["styleTable"];
   source: string;
   boxes: (DesignLayerBox & { id: string })[];
   instances?: DesignFrameInstances;
@@ -75,10 +76,32 @@ function instanceOptions(instances: DesignFrameInstances | undefined, layer: Des
   }).slice(0, 32);
 }
 
+function applyInlineStyles(html: string, nodeId: string, styles: Record<string, string | null>) {
+  const entryFile = "frame.html";
+  const state = createDesignWebDocumentState({ documentId: "frame", entryFile, files: { [entryFile]: html } });
+  return mutateDesignNodeStyles(state, { nodeId, styles, scope: "inline" }).files[entryFile]!;
+}
+
 function editLayerDocument(source: string, before: DesignLayers, nodeId: string, patch: DesignLayerPatch, instances?: DesignFrameInstances) {
   const layer = before.layers.find(item => item.id === nodeId);
   if (!layer || (patch.text !== undefined && layer.text === undefined)) throw new Error("Unsupported layer edit.");
-  let next = healDesignHtmlIdentities(source, { native: true, only: new Set([nodeId]) }).source;
+  if (patch.transfer) {
+    const { parentId, duplicate, beforeId, styles } = patch.transfer;
+    const parent = before.layers.find(item => item.id === parentId);
+    if (!parent || !/^(?:div|section|main|article|header|footer|aside|nav|form|figure|fieldset|li|address|blockquote)$/.test(parent.tag))
+      throw new Error("Select a container.");
+    const transfer = (html: string) => mutateDesignNodeMoveSource(
+      duplicate ? mutateDesignNodeDuplicateSource(html, nodeId, duplicate) : html,
+      duplicate ?? nodeId, parentId, beforeId ?? null);
+    const operands = new Set([nodeId, parentId]);
+    if (beforeId) operands.add(beforeId);
+    const moved = transfer(healDesignHtmlIdentitiesForEdit(source, operands, transfer, nodeId).source);
+    if (!styles) return moved;
+    return applyInlineStyles(moved, duplicate ?? nodeId, styles);
+  }
+  const operands = new Set([nodeId, ...patch.updates?.map(update => update.nodeId) ?? []]);
+  if (before.layers.filter(item => operands.has(item.id)).length !== operands.size) throw new DesignSourceConflict();
+  let next = healDesignHtmlIdentities(source, { native: true, only: operands }).source;
   if (patch.text !== undefined) next = mutateDesignNodeTextSource(next, nodeId, patch.text);
   if (patch.options) {
     const declared = instanceOptions(instances, layer);
@@ -88,12 +111,12 @@ function editLayerDocument(source: string, before: DesignLayers, nodeId: string,
       next = mutateDesignNodeAttributeSource(next, nodeId, name, value);
     }
   }
+  const changes = new Map(patch.updates?.map(update => [update.nodeId, update.styles]));
   if (patch.move || Object.keys(patch.styles ?? {}).length) {
     const translate = patch.move && `${patch.move.x}px ${patch.move.y}px`;
-    const entryFile = "frame.html";
-    const state = createDesignWebDocumentState({ documentId: "frame", entryFile, files: { [entryFile]: next } });
-    next = mutateDesignNodeStyles(state, { nodeId, styles: { ...patch.styles, ...(translate ? { translate } : {}) }, scope: "inline" }).files[entryFile]!;
+    changes.set(nodeId, { ...changes.get(nodeId), ...patch.styles, ...(translate ? { translate } : {}) });
   }
+  for (const [id, styles] of changes) next = applyInlineStyles(next, id, styles);
   return next;
 }
 
@@ -111,6 +134,7 @@ export class DesignLayerStore extends DesignSourceStore {
     const edit = request.op === "design.layers.apply" ? request.params : undefined;
     if (edit) {
       DesignLayerPatchSchema.parse(edit.patch);
+      if ((edit.patch.transfer || edit.patch.updates) && (!params.tools || !params.layout)) throw new Error("Canvas tools required.");
       if (!params.layout && (edit.patch.move || edit.patch.restore || edit.patch.options)) throw new Error("Layout required.");
     }
     const declared = edit?.patch.options && inspect ? await inspect(true) : undefined;
@@ -127,9 +151,22 @@ export class DesignLayerStore extends DesignSourceStore {
           restore.canvas !== params.revision)) throw new DesignSourceConflict();
       const source = restore?.source ?? editLayerDocument(current.source, before, nodeId, patch, declared?.instances);
       const result = readLayerDocument(source, snapshot(source).revision);
-      if (result.layers.length !== before.layers.length ||
+      if (patch.transfer) {
+        const { parentId, duplicate } = patch.transfer;
+        const index = before.layers.findIndex(item => item.id === nodeId);
+        const root = before.layers[index]!;
+        let size = 1;
+        while ((before.layers[index + size]?.depth ?? -1) > root.depth) size++;
+        const moved = result.layers.findIndex(item => item.id === (duplicate ?? nodeId));
+        const movedRoot = result.layers[moved];
+        const parent = movedRoot && result.layers.slice(0, moved).reverse().find(item => item.depth < movedRoot.depth);
+        const retained = new Set(result.layers.map(item => item.id));
+        if (parent?.id !== parentId || result.layers.length !== before.layers.length + (duplicate ? size : 0) ||
+            before.layers.some(item => !retained.has(item.id)))
+          throw new Error("Transfer would change the layer tree.");
+      } else if (!restore && (result.layers.length !== before.layers.length ||
           result.layers.some((item, i) => item.id !== before.layers[i]?.id || item.depth !== before.layers[i]?.depth) ||
-          (patch.text !== undefined && result.layers.find(item => item.id === nodeId)?.text !== patch.text))
+          (patch.text !== undefined && result.layers.find(item => item.id === nodeId)?.text !== patch.text)))
         throw new Error("Edit changed layer structure.");
       if (params.layout && source !== current.source) {
         inverse = { source: current.source, revision: result.revision, canvas: params.revision, nodeId };
@@ -158,7 +195,7 @@ export class DesignLayerStore extends DesignSourceStore {
         ({ name, fallback, value, overridden }));
       return { ...layer, box: boxes.get(layer.id), ...(options.length ? { options } : {}) };
     });
-    const enriched = DesignLayersSchema.safeParse({ ...result, layers });
+    const enriched = DesignLayersSchema.safeParse({ ...result, layers, ...(params.tools && measured.styleTable ? { styleTable: measured.styleTable } : {}) });
     return enriched.success && Buffer.byteLength(JSON.stringify(enriched.data)) <= DESIGN_LIMITS.bytes - 1024
       ? enriched.data : result;
   }

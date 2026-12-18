@@ -705,3 +705,172 @@ it("selects and drags a measured nested layer without sending pointer events, th
   await act(async () => control("Redo edit").click());
   expect(vm.layers.mock.calls[3]?.[3]).toMatchObject({ expectedRevision: doc.revision, patch: { restore: second } });
 });
+
+const measured = {
+  ...layerDoc, styleTable: [
+    { display: "flex", position: "relative", paddingTop: "20px", paddingBottom: "20px",
+      paddingLeft: "20px", paddingRight: "20px", flexDirection: "column", boxSizing: "border-box" },
+    { display: "block", fontSize: "24px", color: "currentcolor", position: "static" },
+  ],
+  layers: layerDoc.layers.map((layer, i) => ({ ...layer, box: {
+    x: 20 * i, y: 20 * i, width: i ? 160 : 800, height: i ? 42 : 600,
+    order: 0, computed: {}, styleIndex: i, offset: { x: 0, y: 0 },
+  } })),
+};
+
+async function openMeasuredFrame() {
+  vm.layers.mockResolvedValueOnce(measured);
+  await selectPlacedFrame();
+  await act(async () => control("Edit frame").click());
+  const canvas = container.querySelector("canvas")!;
+  for (const type of ["pointerdown", "pointerup"]) {
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 400, clientY: 300 })); });
+  }
+  return canvas;
+}
+
+it("uses the original style editor and inline spacing tools on measured layers", async () => {
+  await openMeasuredFrame();
+  expect(container.querySelector("[data-design-layout-section]")).toBeTruthy();
+  expect(container.textContent).toContain("Appearance");
+  expect(container.textContent).not.toContain("Inline styles");
+  const padding = container.querySelector<HTMLElement>('[data-design-inline-spacing="padding-left"]')!;
+  expect(padding).toBeTruthy();
+  act(() => { padding.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  expect(vm.layers).toHaveBeenCalledOnce();
+  vm.layers.mockResolvedValueOnce(measured);
+  await act(async () => control("Save changes").click());
+  expect(vm.layers.mock.calls[1]?.[3].patch.updates[0]).toMatchObject({
+    nodeId: "root", styles: { "padding-left": "21px" },
+  });
+});
+
+it("copies a nested layer using a private clipboard token and pastes into the selected container", async () => {
+  const canvas = await openMeasuredFrame();
+  const choose = async (term: string) => {
+    const tab = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(item => item.textContent === "Layers")!;
+    await act(async () => { tab.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true })); tab.click(); });
+    const search = control("Search layers");
+    act(() => changeField(search, term));
+    act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    canvas.focus();
+  };
+  const data = new Map<string, string>();
+  const dispatch = async (type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: (k: string) => data.get(k), setData: (k: string, v: string) => data.set(k, v) } });
+    await act(async () => { canvas.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  await choose("Title");
+  expect(await dispatch("copy")).toBe(true);
+  expect(data.get("text/plain")).toMatch(/^Zeros Design selection: /);
+  expect(JSON.stringify([...data])).not.toContain("Original");
+  await choose("Container");
+  vm.layers.mockResolvedValueOnce(measured);
+  expect(await dispatch("paste")).toBe(true);
+  expect(vm.layers.mock.calls[1]?.[3]).toMatchObject({ nodeId: "heading", expectedRevision: measured.revision,
+    patch: { transfer: { parentId: "root", duplicate: expect.stringMatching(/^copy-/) } } });
+});
+
+it("pauses for unmerged VM files and keeps the current draft through conflict resolution", async () => {
+  await editHeading();
+  vm.catalog.mockResolvedValueOnce({ directories: [], conflicts: ["Design/page/home.html"] });
+  await agentFinished();
+  expect(container.querySelector("[data-design-conflict-pause]")).toBeTruthy();
+  expect(control("Text content")).toBeNull();
+  expect(control("Open Design/page/home.html in Changes")).toBeTruthy();
+  await agentFinished();
+  expect(container.querySelector("[data-design-conflict-pause]")).toBeNull();
+  expect((control("Text content") as HTMLTextAreaElement).value).toBe("Updated");
+  expect(vm.layers).toHaveBeenCalledOnce();
+});
+
+it("uses the shared selection header and Code tab on a measured layer", async () => {
+  await openMeasuredFrame();
+  expect(container.querySelector("[data-design-inspector-title]")?.textContent).toBe("Container");
+  const code = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(item => item.textContent === "Code")!;
+  expect(code).toBeTruthy();
+  await act(async () => { code.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); code.click(); });
+  expect(container.querySelector("[data-design-base-css-context]")?.textContent).toContain("Base CSS");
+  expect(vm.layers).toHaveBeenCalledOnce();
+});
+
+it("nests a layer on drop using measured canvas coordinates and leaves the decision local while moving", async () => {
+  const { measuredDesignDrop } = await import("../design-canvas-editing");
+  const doc = { ...measured, styleTable: [{ display: "block", position: "relative" }, { display: "block", position: "absolute" }],
+    layers: [
+      measured.layers[0]!,
+      { ...measured.layers[1]!, box: { ...measured.layers[1]!.box, x: 10, y: 10, width: 80, height: 30 } },
+      { ...measured.layers[0]!, id: "destination", depth: 1, tag: "section",
+        box: { ...measured.layers[0]!.box, x: 300, y: 50, width: 260, height: 260 } },
+    ] };
+  const resolve = measuredDesignDrop(doc, "heading", 1);
+  expect(resolve?.({ x: 362, y: 118 }, { x: 350, y: 100 })).toMatchObject({
+    parentId: "destination", styles: { left: "50px", top: "50px" },
+  });
+  expect(resolve?.({ x: 48, y: 27 }, { x: 25, y: 16 })).toBeNull();
+  expect(vm.layers).not.toHaveBeenCalled();
+});
+
+it("uses the existing resize handles and cancels without a write on lost input", async () => {
+  await openMeasuredFrame();
+  const handle = container.querySelector<HTMLElement>('[data-design-resize-handle="se"]')!;
+  expect(handle).toBeTruthy();
+  const point = (type: string, x: number) => act(() => {
+    const event = new MouseEvent(type, { clientX: x, clientY: x, bubbles: true, cancelable: true });
+    (type === "pointerdown" ? handle : window).dispatchEvent(event);
+  });
+  point("pointerdown", 20);
+  point("pointermove", 52);
+  point("pointercancel", 52);
+  expect((control("Save changes") as HTMLButtonElement).disabled).toBe(true);
+  point("pointerdown", 20);
+  point("pointermove", 47);
+  point("pointerup", 47);
+  expect(vm.layers).toHaveBeenCalledOnce();
+  vm.layers.mockResolvedValueOnce(measured);
+  await act(async () => control("Save changes").click());
+  const styles = vm.layers.mock.calls[1]?.[3].patch.updates[0].styles;
+  expect(parseFloat(styles.width)).toBeGreaterThan(800);
+  expect(parseFloat(styles.height)).toBeGreaterThan(600);
+});
+
+it("keeps a copied token out of a replacement editor and ignores a stale delayed paste", async () => {
+  const canvas = await openMeasuredFrame();
+  const data = new Map<string, string>();
+  const send = async (type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: (k: string) => data.get(k), setData: (k: string, v: string) => data.set(k, v) } });
+    await act(async () => { canvas.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  await act(async () => { const tab = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(item => item.textContent === "Layers")!;
+    tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); tab.click(); });
+  const search = control("Search layers");
+  act(() => changeField(search, "Title"));
+  act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(await send("copy")).toBe(true);
+  await act(async () => control("Finish editing").click());
+  vm.layers.mockResolvedValueOnce(measured);
+  await act(async () => control("Edit frame").click());
+  for (const type of ["pointerdown", "pointerup"]) {
+    act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 400, clientY: 300 })); });
+  }
+  expect(await send("paste")).toBe(false);
+  expect(vm.layers).toHaveBeenCalledTimes(2);
+});
+
+it("lets a plain drag start over the padding band while keeping Option-click for spacing", async () => {
+  const canvas = await openMeasuredFrame();
+  const capture = vi.fn();
+  canvas.setPointerCapture = capture;
+  const band = container.querySelector<HTMLElement>("[data-design-padding-band]")!;
+  act(() => { band.dispatchEvent(new MouseEvent("pointerdown", { clientX: 400, clientY: 300, button: 0, bubbles: true })); });
+  expect(capture).toHaveBeenCalledOnce();
+  act(() => { canvas.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true })); });
+  act(() => { band.dispatchEvent(new MouseEvent("pointerdown", { altKey: true, clientX: 400, clientY: 300, bubbles: true })); });
+  expect(capture).toHaveBeenCalledOnce();
+  expect(container.querySelector("[data-design-inline-spacing-input]")).toBeTruthy();
+  expect(vm.layers).toHaveBeenCalledOnce();
+});

@@ -248,3 +248,23 @@ steps. A worker retains at most 64 inverses and 4 MiB of source string data.
 Expired or conflicting inverses require a reload. History is never written
 to the project, control plane or database. A worker without measurements
 continues to support the operations it advertises.
+
+### Sharing canvas controls
+
+The existing inspector, Code editor, resize handles and inline spacing tools
+consume the same selection and style actions on Local and measured VM layers.
+Local keeps its resident document, gesture previews and save queue. On a
+`direct-design-tools-v1` worker, opening an active frame supplies a bounded
+table of computed styles. Equal styles share an entry. Navigation, hover and
+pointer samples do not request more measurements. Older workers and layers
+outside the table retain the previous property fields.
+
+VM inspector changes are staged for Save changes. A paste or a drop into
+another container in the same HTML file is a single revision-checked edit.
+Clipboard data contains only an opaque token. The source stays in its checkout.
+A replaced editor cannot reuse a token. Cross-file transfers, multi-frame
+operations and cut still use the Local editor only.
+
+Unmerged index entries pause the affected repository on catalog refresh.
+A checked write also examines the index before publication. The actor resolves
+conflicts in the checkout and retries. Local retains its Git operation controls.

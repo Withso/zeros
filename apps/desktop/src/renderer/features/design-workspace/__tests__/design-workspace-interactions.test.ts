@@ -294,8 +294,9 @@ describe("design workspace interaction wiring", () => {
     expect(source).not.toMatch(/< 3 \/ view\.zoom\)/);
     expect(source).not.toMatch(/, 6 \/ view\.zoom\)/);
     // Spacing travel is projected onto the owner's own axis at that zoom.
-    expect(source).toContain("zoom: liveDesignZoom(),");
-    expect(source).toContain("delta: designLocalAxisDelta({");
+    expect(source).toContain("designSpacingDragSample(control, pointer, dx, dy, baseline, liveDesignZoom())");
+    const tools = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-layout-tools.ts"), "utf8");
+    expect(tools).toContain("const delta = designLocalAxisDelta({");
   });
 
   /** A second drag can begin before the first one's commit has been adopted,
@@ -957,9 +958,11 @@ describe("design workspace interaction wiring", () => {
     expect(inspector).toContain("!designShiftAConvertsInPlace([context.elementDetails]))) return;");
     expect(inspector).toContain("layoutShortcutRef.current = commitLayoutAction;");
     // Only where there is no auto layout yet, in the children's own direction.
-    expect(inspector).toContain("designInferredAutoLayoutFlow(liveChildren)");
+    expect(inspector).toContain("designContainerUpdates(details, liveChildren, action)");
+    const editing = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-editing.ts"), "utf8");
+    expect(editing).toContain("designInferredAutoLayoutFlow(children)");
     // Only Shift+A turns drawn offsets into gap and padding.
-    expect(inspector).toContain("{ drawnSpacing: action.infer === true })");
+    expect(editing).toContain("{ drawnSpacing: action.infer === true })");
     expect(source).not.toContain('aria-keyshortcuts="Shift+M"');
     expect(source).not.toContain('aria-keyshortcuts="Shift+A"');
   });

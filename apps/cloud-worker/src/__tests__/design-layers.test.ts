@@ -30,7 +30,7 @@ function fixture(initial = html) {
   return {
     read: () => store.layers(host, read, () => true),
     edit: (expectedRevision: string, nodeId: string, patch: unknown) =>
-      store.layers(host, { ...base, op: "design.layers.apply", params: { ...params, layout: true, expectedRevision, nodeId,
+      store.layers(host, { ...base, op: "design.layers.apply", params: { ...params, layout: true, tools: true, expectedRevision, nodeId,
         patch: patch as import("@zeros/protocol/cloud-design").DesignLayerPatch } }, () => true),
     apply: (expectedRevision: string, nodeId: string, live = () => true) =>
       store.layers(host, { ...base, op: "design.layers.apply", params: { ...params, expectedRevision, nodeId,
@@ -123,4 +123,60 @@ it("rejects mixed history operations, invalid movement and undeclared instance a
     await expect(f.edit(doc.revision, "root", patch)).rejects.toThrow();
   }
   expect(f.replace).not.toHaveBeenCalled();
+});
+
+it("copies a nested frame with fresh identities and restores exactly through history", async () => {
+  const markup = '<main data-oid="outer"><section data-oid="group"><b>Title</b></section><div data-oid="target"></div></main>';
+  const f = fixture(markup);
+  const original = await f.read();
+  const duplicate = "copy-" + randomUUID();
+  const copy = await f.edit(original.revision, "group", { transfer: { parentId: "target", duplicate } });
+  expect(copy.layers.map(item => item.depth)).toEqual([0, 1, 2, 1, 2, 3]);
+  expect(copy.layers[4]?.id).toBe(duplicate);
+  expect(copy.layers[5]?.id).not.toBe(original.layers[2]?.id);
+  expect(copy.layers[5]?.text).toBe("Title");
+  const undo = await f.edit(copy.revision, "group", { restore: copy.restore });
+  expect(f.source()).toBe(markup);
+  await f.edit(undo.revision, "group", { restore: undo.restore });
+  expect(f.source()).toContain(duplicate);
+});
+
+it("reparents a complete subtree and rejects cycles and stale moves without modifying the file", async () => {
+  const f = fixture('<main data-oid="root"><section data-oid="group"><div data-oid="child"></div></section><div data-oid="dest"></div></main>');
+  const original = await f.read();
+  await expect(f.edit(original.revision, "group", { transfer: { parentId: "child" } })).rejects.toThrow();
+  const nested = await f.edit(original.revision, "group", { transfer: { parentId: "dest" } });
+  expect(nested.layers.map(item => [item.id, item.depth])).toEqual([["root", 0], ["dest", 1], ["group", 2], ["child", 3]]);
+  await expect(f.edit(original.revision, "group", { transfer: { parentId: "root" } })).rejects.toThrow();
+  expect(f.replace).toHaveBeenCalledTimes(1);
+});
+
+it("commits inspector and inline padding changes together and rejects unsafe or mixed declarations", async () => {
+  const f = fixture();
+  const doc = await f.read();
+  const selected = doc.layers[1]!.id;
+  for (const styles of [{ color: "red;position:fixed" }, { "background-image": "url(https://example.org)" }, { bogus: "1px" }]) {
+    await expect(f.edit(doc.revision, "root", { updates: [{ nodeId: "root", styles }] })).rejects.toThrow();
+  }
+  expect(f.replace).not.toHaveBeenCalled();
+  const next = await f.edit(doc.revision, "root", { updates: [
+    { nodeId: "root", styles: { display: "flex", "padding-left": "18px", "padding-right": "18px" } },
+    { nodeId: selected, styles: { "font-size": "20px" } },
+  ] });
+  expect(f.source()).toMatch(/padding-left:\s*18px/);
+  expect(f.source()).toMatch(/padding-right:\s*18px/);
+  expect(next.layers[1]?.styles["font-size"]).toBe("20px");
+  expect(f.replace).toHaveBeenCalledOnce();
+});
+
+it("moves a child before a sibling and publishes its placement in the same checked write", async () => {
+  const original = '<main data-oid="root"><div data-oid="tile">A</div><section data-oid="dest"><p data-oid="other">B</p></section></main>';
+  const f = fixture(original);
+  const doc = await f.read();
+  const moved = await f.edit(doc.revision, "tile", { transfer: { parentId: "dest", beforeId: "other", styles: { position: "absolute", left: "50px" } } });
+  expect(moved.layers.map(item => item.id)).toEqual(["root", "dest", "tile", "other"]);
+  expect(f.source()).toMatch(/left:\s*50px/);
+  expect(f.replace).toHaveBeenCalledOnce();
+  await f.edit(moved.revision, "tile", { restore: moved.restore });
+  expect(f.source()).toBe(original);
 });

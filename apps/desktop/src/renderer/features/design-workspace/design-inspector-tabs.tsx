@@ -27,3 +27,27 @@ export function DesignInspectorTabs({ workspaceId, styleTab, options, layers, la
     </PanelHeader>
   );
 }
+
+export function DesignSelectionHeader({ type, component, children }: {
+  type: string;
+  component?: "slot" | "part" | "instance";
+  children: ReactNode;
+}) {
+  return (
+    <div data-design-inspector-header="" data-design-selection-type={type} data-design-component-of={component}
+      className="flex h-10 min-w-0 items-center gap-2 pr-1.5 pl-3">
+      {children}
+    </div>
+  );
+}
+
+export function DesignBaseCssContext({ label }: { label: string }) {
+  return (
+    <div data-design-base-css-context="" className="border-border1 text-fg2 flex shrink-0 items-center gap-2 border-b px-3 py-2 text-3xxs leading-4">
+      <div className="min-w-0 flex-1">
+        <div className="text-fg1 font-medium">Base CSS</div>
+        <div className="truncate">{label}</div>
+      </div>
+    </div>
+  );
+}

@@ -3,6 +3,7 @@ import type { DesignPreviewHost } from "./design-workspace-client";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Maximize, PenTool, RefreshCw, Scan } from "lucide-react";
 import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
+import { DesignCheckoutPause } from "./design-checkout-state";
 import { DesignPictureCanvas } from "./design-picture-canvas";
 import { DesignDirectoryPicker } from "./design-directory-menu";
 import { DesignPageMenu } from "./design-canvas-controls";
@@ -105,6 +106,9 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
   const refresh = generation + retry;
   const load = useCallback(async (signal: AbortSignal, known?: DesignPreviewCatalog) => {
     const next = await client.catalog(signal);
+    // Conflict markers can invalidate registration. Keep a suspended editor
+    // bound to the last confirmed directory until Git has resolved the files.
+    if (next.conflicts && known) return { ...known, conflicts: next.conflicts };
     if (!known || next.sheets !== known.sheets) return next;
     // Keep the spatial index when only HTML or a shared dependency changed.
     // A capability change can add placements without changing the canvas hash.
@@ -118,6 +122,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     return { ...next, directories };
   }, [client]);
   const catalog = usePreviewRead<DesignPreviewCatalog>(active, repository, refresh, load);
+  const conflicts = catalog.value?.conflicts;
   const directories = catalog.value?.directories ?? [];
   const directory = directories.find(item => item.directory === selection.directory) ?? directories[0];
   const page = directory?.pages.find(item => item.id === selection.page) ?? directory?.pages[0];
@@ -134,7 +139,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     if (!signal.aborted) pictures.put(imageKey!, image);
     return image;
   }, [client, name, directoryId, revision, frameId, imageKey, pictures]);
-  const image = usePreviewRead<DesignPreviewImage>(active, imageKey, catalog.confirmedRefresh ?? refresh, render);
+  const image = usePreviewRead<DesignPreviewImage>(active && !conflicts, imageKey, catalog.confirmedRefresh ?? refresh, render);
   const busy = catalog.busy || image.busy;
   const error = catalog.error ? "Couldn’t read Design from this VM." : image.error ? "Couldn’t render this frame. Check the VM’s Chromium installation and frame size." : null;
   const navigation = (
@@ -150,11 +155,20 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     <DesignPageMenu page={page} pages={directory.pages} open={pageMenu} setOpen={setPageMenu}
       active={active} switchPage={page => select({ directory: name, page })} />
   );
+  const pause = conflicts && <DesignCheckoutPause workspaceId={folder} path={folder} active={active}
+    repository={repositories.length > 1 ? repository : undefined}
+    status={{ conflicts, operation: null }} retry={() => setRetry(value => value + 1)} />;
   if (canvas && page && directory) return (
-    <DesignPictureCanvas active={active} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
+    <>
+    {pause}
+    <div className={conflicts ? "hidden" : "contents"}>
+    <DesignPictureCanvas active={active && !conflicts} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
       workspaceId={folder} client={client} pageMenu={pagePicker} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
       editable={catalog.value?.layers === true} confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
+    </div>
+    </>
   );
+  if (pause) return pause;
   const zoom = actualSize ? "Fit frame" : "Actual size";
   return (
     <>

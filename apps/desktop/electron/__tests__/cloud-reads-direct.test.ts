@@ -770,3 +770,23 @@ it.each([false, true])("only opts into measured layer responses with a compatibl
   }
   f.reads.dispose();
 });
+
+it.each([false, true])("gates inspector tools and conflict reads on the connected VM (tools=%s)", async tools => {
+  const f = fixture({ design: true, capabilities: ["direct-design-v1", "direct-design-preview-v1",
+    "direct-design-canvas-v1", "direct-design-layers-v1", "direct-design-layout-v1", ...(tools ? ["direct-design-tools-v1"] : [])] });
+  const socket = await opened(f);
+  const params = { workspaceId: W, repository: "user/repo" };
+  const frame = { type: "WORKSPACE_REQUEST", id: W2, op: "design.preview.catalog", params };
+  const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame });
+  expect(socket.requests()).toEqual([{ ...frame, params: { ...params, canvas: true, layers: true, ...(tools ? { tools: true } : {}) } }]);
+  f.reads.cancel({ workspaceId: W, id: W2 });
+  await pending;
+  if (!tools) {
+    const edit = { ...frame, op: "design.layers.apply", params: { ...params, directory: "Design", directoryId: "design_one",
+      frameId: "home", nodeId: "heading", expectedRevision: "a".repeat(64), revision: "b".repeat(64),
+      patch: { transfer: { parentId: "root" } } } };
+    expect(await f.reads.request({ workspaceId: W, instanceId: INSTANCE, keep: true, frame: edit })).toEqual({ relay: "invalid" });
+    expect(socket.requests()).toHaveLength(1);
+  }
+  f.reads.dispose();
+});

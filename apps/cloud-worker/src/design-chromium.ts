@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import type { Browser, Page } from "playwright-core";
-import { DESIGN_LIMITS, DESIGN_LAYER_PROPERTIES, type DesignLayerBox } from "@zeros/protocol/cloud-design";
+import { DESIGN_LIMITS, DESIGN_LAYER_PROPERTIES, DESIGN_RUNTIME_STYLE_PROPERTIES, type DesignLayers, type DesignLayerBox } from "@zeros/protocol/cloud-design";
 import { DESIGN_SURFACE_STATIC_CSS } from "@zeros/protocol/design-surface";
 import { designCaptureSheetDocument, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
 import type { PreviewHost, SheetItem } from "./design-preview";
@@ -80,13 +80,16 @@ export class ChromiumPreview implements PreviewHost {
     });
   }
 
-  async inspect(source: string, viewport: { width: number; height: number }, signal: AbortSignal) {
+  async inspect(source: string, viewport: { width: number; height: number }, signal: AbortSignal, tools = false) {
     const { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } = await import("@zeros/design-runtime/source");
     const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(source), `<style>${DESIGN_SURFACE_STATIC_CSS}</style>`);
     return this.withBrowser(signal, browser => this.withPage(browser, html, viewport, 1, signal, false,
-      page => page.evaluate(async properties => {
+      page => page.evaluate(async ({ properties, inspector }) => {
         await document.fonts.ready;
         const boxes: (DesignLayerBox & { id: string })[] = [];
+        const styleTable: NonNullable<DesignLayers["styleTable"]> = [];
+        const rows = new Map<string, number>();
+        let remaining = 384 * 1024;
         for (const element of Array.from(document.querySelectorAll("[data-oid]"))) {
           if (boxes.length >= 2048) break;
           const id = element.getAttribute("data-oid")!;
@@ -103,15 +106,31 @@ export class ChromiumPreview implements PreviewHost {
             const value = css.getPropertyValue(key);
             if (value && value.length <= 256) computed[key] = value;
           }
+          let styleIndex: number | undefined;
+          if (inspector) {
+            const styles: NonNullable<DesignLayers["styleTable"]>[number] = {};
+            for (const key of inspector) {
+              const value = css[key];
+              if (value && value.length <= 512 && !/url\s*\(/i.test(value)) styles[key] = value;
+            }
+            const signature = JSON.stringify(styles);
+            styleIndex = rows.get(signature);
+            if (styleIndex === undefined && remaining >= signature.length) {
+              remaining -= signature.length;
+              styleIndex = styleTable.length;
+              rows.set(signature, styleIndex);
+              styleTable.push(styles);
+            }
+          }
           const match = /^(-?\d+)px(?: (-?\d+)px)?$/.exec(css.translate);
           const offset = css.translate === "none" ? { x: 0, y: 0 }
             : match ? { x: Number(match[1]), y: Number(match[2] ?? 0) } : undefined;
           const movable = offset && target === element && css.display !== "inline" && css.transform === "none" &&
             Math.max(Math.abs(offset.x), Math.abs(offset.y)) <= 1_000_000;
-          boxes.push({ id, x, y, width, height, computed, order: Number(css.zIndex) || 0, ...(movable ? { offset } : {}) });
+          boxes.push({ id, x, y, width, height, computed, styleIndex, order: Number(css.zIndex) || 0, ...(movable ? { offset } : {}) });
         }
-        return boxes;
-      }, DESIGN_LAYER_PROPERTIES)));
+        return { boxes, ...(inspector ? { styleTable } : {}) };
+      }, { properties: DESIGN_LAYER_PROPERTIES, inspector: tools ? DESIGN_RUNTIME_STYLE_PROPERTIES : null })));
   }
 
   private rasterize(browser: Browser, html: string, viewport: { width: number; height: number }, scale: number, signal: AbortSignal, sheet = false) {

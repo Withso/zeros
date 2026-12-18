@@ -217,10 +217,8 @@ import {
   designConstraintReferenceGeometry,
   designGapValue,
   designLocalAxisCursor,
-  designLocalAxisDelta,
+  designSpacingDragSample,
   designSizeBadgeText,
-  designSpacingDragValue,
-  designSpacingModifiers,
   type DesignGapProperty,
   type DesignSizeBadgeMode,
   designRadiusBase,
@@ -256,7 +254,7 @@ import {
   designTextInsertionPlacement,
   designTextParentNeedsPosition,
 } from "./design-text-editing";
-import { designClipboardFollowedFrame, designClipboardPasteAllowed } from "./design-clipboard";
+import { designClipboardFollowedFrame, designClipboardPasteAllowed, designPasteParent, matchesDesignClipboardToken, writeDesignClipboardToken } from "./design-clipboard";
 import { DesignThemeEditor } from "./design-theme-editor";
 import { captureDeferredFocus } from "../../shared/ui/deferred-focus";
 import { designThemeView, effectiveDesignTheme } from "./design-themes";
@@ -4574,21 +4572,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             control.rotation,
           );
         }
-        const { mirror, step } = designSpacingModifiers(pointer, padding);
-        const value = designSpacingDragValue({
-          start: baseline,
-          delta: designLocalAxisDelta({
-            dx,
-            dy,
-            axis: control.axis,
-            rotation: control.rotation,
-            linear: control.linear,
-            zoom: liveDesignZoom(),
-            scale: control.scale,
-          }),
-          direction: control.direction,
-          step,
-        });
+        const { value, mirror } = designSpacingDragSample(control, pointer, dx, dy, baseline, liveDesignZoom());
         if (
           latest.commit[control.property] !== undefined &&
           value === latest.value &&
@@ -6443,7 +6427,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   }, [active]);
   useEffect(() => {
     if (!active || !workspaceId || !folder) return;
-    const mime = "application/x-zeros-design-selection";
     const owns = (event: ClipboardEvent) => {
       const activeElement = document.activeElement;
       const surfaceFocused =
@@ -6482,8 +6465,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const writeCopy = (event: ClipboardEvent, clip: NonNullable<ReturnType<typeof captureCopy>>) => {
       if (!event.clipboardData) return;
       clipboardRef.current = clip;
-      event.clipboardData.setData(mime, clip.token);
-      event.clipboardData.setData("text/plain", `Zeros Design selection: ${clip.token}`);
+      writeDesignClipboardToken(event.clipboardData, clip.token);
       event.preventDefault();
     };
     const copy = (event: ClipboardEvent) => {
@@ -6551,8 +6533,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const owner = captureDesignPageOwner(workspaceId);
       if (!designClipboardPasteAllowed({ workspaceId: copied.owner.workspaceId, directoryId: copied.owner.directoryId, directoryRevision: copied.directoryRevision },
         { workspaceId, directoryId: owner.directoryId, directoryRevision: designWorkspaceView(workspaceId).directoryRevision })) return;
-      if (event.clipboardData?.getData(mime) !== copied.token &&
-        event.clipboardData?.getData("text/plain") !== `Zeros Design selection: ${copied.token}`) return;
+      if (!matchesDesignClipboardToken(event.clipboardData, copied.token)) return;
       event.preventDefault();
       const atPaste = designWorkspaceView(workspaceId);
       const followGroup = copied.group?.ownsSelection();
@@ -6602,7 +6583,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const target = selected ? await runtime.getNodeDetails(selected) : (await runtime.getSnapshot()).frame;
         if (!current() || !designSelectionUnchangedSince(workspaceId, destinationView)) return;
         const same = clip.frame.file === destination.file && selected === clip.nodeId;
-        const parentId = target && (same || !(canInsertDesignFrame(target) || target.tag === "body") ? target.layout?.parentId : target.oid);
+        const parentId = target && designPasteParent(target, same, canInsertDesignFrame(target) || target.tag === "body");
         if (!parentId) throw new Error("Select a container to paste into.");
         const pasted = await transferDesignLayerOnCanvas({ workspaceId, folder, frame: clip.frame, frames, details: appearance,
           duplicateNodeId: `copy-${crypto.randomUUID()}`, componentCopy: clip.component?.componentCopy, cutSource: clip.cut?.source,

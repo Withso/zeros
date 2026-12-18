@@ -456,3 +456,13 @@ Measure native Local and hosted Dev separately. For a measured Cloud frame,
 check the layer offset at a fractional camera scale and count writes over
 the whole drag. Wait for an enabled redo control after undo, then compare
 the source byte for byte. Both history buttons may already be mounted.
+
+## Shared canvas editing checks
+
+Compare both native paths using the same authored nested frame. Keep
+selection, spacing, clipboard and layout semantics in the current canvas
+helpers. Test an Option drag and inspect both saved sides. Check the actual
+subtree and stable IDs after copy, nest, undo and redo. A correct screenshot
+alone cannot establish any of those results. Include an unmerged index entry
+even when the working file has valid HTML, then resolve it and verify the
+draft is still attached to its original frame.

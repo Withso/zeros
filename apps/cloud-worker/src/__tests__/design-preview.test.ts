@@ -389,3 +389,16 @@ it("exposes declared component controls and changes only the requested instance"
   expect(result.layers[0]?.options?.[0]?.value).toBe("Changed");
   expect(await files.readDesignText("nested/Design/pages/card.html")).toBe(source);
 });
+
+it("holds a Design write while the checkout has an unmerged entry", async () => {
+  const file = "nested/Design/pages/main.html";
+  const original = await files.readDesignText(file);
+  const hash = execFileSync("git", ["hash-object", "-w", file], { cwd: root, encoding: "utf8" }).trim();
+  execFileSync("git", ["update-index", "--index-info"], { cwd: root, input: "100644 " + hash + " 2\t" + file + "\n" });
+  expect(await files.replaceDesignText(file, original, "replacement", live)).toBe(false);
+  const conflicted = await previews.run(files, { ...catalog, params: { ...params, canvas: true, tools: true } }, live, signal);
+  expect(conflicted).toMatchObject({ conflicts: [file] });
+  expect(await files.readDesignText(file)).toBe(original);
+  execFileSync("git", ["add", file], { cwd: root });
+  expect(await files.replaceDesignText(file, original, "replacement", live)).toBe(true);
+});

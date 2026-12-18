@@ -424,6 +424,20 @@ export function designSpacingDragValue(input: {
   return Math.max(0, Math.round(raw / step) * step);
 }
 
+export function designSpacingDragSample(
+  control: Pick<import("./design-layout-tools-overlay").DesignLayoutSpacingControl,
+    "kind" | "axis" | "rotation" | "linear" | "scale" | "direction">,
+  pointer: { altKey: boolean; shiftKey: boolean },
+  dx: number, dy: number, start: number, zoom: number,
+) {
+  const { mirror, step } = designSpacingModifiers(pointer, control.kind === "padding");
+  const delta = designLocalAxisDelta({
+    dx, dy, axis: control.axis, rotation: control.rotation,
+    linear: control.linear, zoom, scale: control.scale,
+  });
+  return { mirror, value: designSpacingDragValue({ start, delta, direction: control.direction, step }) };
+}
+
 // --- GAPS ---
 
 export type DesignGapProperty = "row-gap" | "column-gap";

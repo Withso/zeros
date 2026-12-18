@@ -11,14 +11,15 @@ import { MAX_DESIGN_TEXT_BYTES } from "@zeros/design-runtime/render-budget";
 import { DesignSourceConflict } from "@zeros/design-runtime/source-store";
 import { layoutDesignCaptureSheets, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
 import type { DesignBatchCaptureRequest } from "@zeros/protocol/design-capture";
-import { DESIGN_LIMITS, type DesignLayerRequest, type DesignLayerBox, type DesignPreviewSheet, type DesignSheetTarget, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewRequest } from "@zeros/protocol/cloud-design";
+import { DESIGN_LIMITS, type DesignLayerRequest, type DesignLayerBox, type DesignLayers, type DesignPreviewSheet, type DesignSheetTarget, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewRequest } from "@zeros/protocol/cloud-design";
 import { sanitizeDesignDirectoryName } from "@zeros/protocol/design-path";
 import type { FileService } from "./workspace/files";
 
 export type SheetItem = DesignBatchCaptureRequest["items"][number];
 export interface PreviewHost {
   warm?(): void;
-  inspect?(html: string, viewport: { width: number; height: number }, signal: AbortSignal): Promise<(DesignLayerBox & { id: string })[]>;
+  inspect?(html: string, viewport: { width: number; height: number }, signal: AbortSignal, tools: boolean):
+    Promise<{ boxes: (DesignLayerBox & { id: string })[]; styleTable?: DesignLayers["styleTable"] }>;
   captureSheet?(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal): Promise<Buffer>;
   capture(html: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension?: number): Promise<Buffer>;
   dispose(): Promise<void>;
@@ -276,10 +277,10 @@ export class DesignPreviews {
       const identity = await registration(files, params.directory);
       if (identity.directoryId !== params.directoryId || identity.revision !== params.revision) throw new DesignSourceConflict();
       const prepared = await prepareFrames(files, identity.canvas, params, check, this.cells).prepare(params.frameId);
-      const boxes = !optionsOnly && this.host.inspect
-        ? await this.host.inspect(prepared.sanitized, prepared.viewport, deadline) : [];
+      const measured = !optionsOnly && this.host.inspect
+        ? await this.host.inspect(prepared.sanitized, prepared.viewport, deadline, !!params.tools) : { boxes: [] };
       check();
-      return { boxes, source: prepared.source, instances: prepared.instances };
+      return { ...measured, source: prepared.source, instances: prepared.instances };
     });
   }
 
@@ -318,6 +319,11 @@ export class DesignPreviews {
     const small = request.op === "design.preview.sheet" && request.params.maxDimension <= 64;
     return this.schedule(live, signal, small, async (check, deadline, acquireCapture) => {
       if (request.op === "design.preview.catalog") {
+        if (request.params.tools) {
+          const conflicts = await files.designConflicts();
+          check();
+          if (conflicts.length) return { directories: [], conflicts };
+        }
         const result = await catalog(files, check, request.params.canvas === true);
         if (request.params.sheets && this.host.captureSheet) result.sheets = true;
         if (request.params.canvas && request.params.layers) result.layers = true;

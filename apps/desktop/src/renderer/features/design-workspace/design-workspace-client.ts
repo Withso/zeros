@@ -5,6 +5,16 @@ import {
   cloudDesignTarget, directDesignCatalog, directDesignLayers, directDesignPicture, directDesignPreview, directDesignSheet,
 } from "../../platform/bridge/direct-design";
 import type { DesignPreviewClient } from "./design-preview-client";
+import type { DesignLayoutAction } from "./design-layout-values";
+
+/** The inspector and Code share one selection owner. Local can preview in a
+ * resident document. Measured selections stage changes until an explicit save. */
+export interface DesignStyleClient {
+  onCommitStyles(styles: Record<string, string | null>): Promise<void>;
+  onLayoutAction(action: DesignLayoutAction): Promise<void>;
+  onPreviewStyles?(styles: Record<string, string | null>): Promise<void>;
+  onCancelStylePreview?(): Promise<void>;
+}
 
 
 function cloudPreviewClient(folder: string, owner: string, repository: string): DesignPreviewClient {
