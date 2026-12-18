@@ -196,17 +196,22 @@ final class SessionStore {
         checkingAccess = true
         await open(fresh: true)
         checkingAccess = false
-        if self.scope === scope, account == key.account, identity.value != nil, !identity.failed,
-           !organizations.contains(where: { $0.id == key.organizationID }) {
-            // The fresh read already erased it; this one follows the stores' end, so nothing they still save stays.
-            scope.invalidate()
-            self.scope = nil
-            removed = name ?? ""
-            try? await cache.purgeOrganizations(of: key.account, keeping: Set(organizations.map(\.id)))
-        }
+        await leaveIfGone(scope, name: name)
         guard let next = checkAfter else { return }
         checkAfter = nil
         await checkAccess(next.key, name: next.name)
+    }
+
+    /// After a fresh read of the account: the organization on screen leaves when the server no longer names it.
+    private func leaveIfGone(_ scope: OrganizationStores, name: String?) async {
+        let key = scope.key
+        guard self.scope === scope, account == key.account, identity.value != nil, !identity.failed,
+              !organizations.contains(where: { $0.id == key.organizationID }) else { return }
+        // The fresh read already erased it; this one follows the stores' end, so nothing they still save stays.
+        scope.invalidate()
+        self.scope = nil
+        removed = name ?? ""
+        try? await cache.purgeOrganizations(of: key.account, keeping: Set(organizations.map(\.id)))
     }
 
     /// `fresh` reads the server even when sign-in already gave the app this account's organizations.
@@ -272,7 +277,11 @@ final class SessionStore {
     /// The saved sign-in was checked after the app opened on the saved copy: who the account is now, then what
     /// showed only that copy, is read again.
     func verified() async {
+        let shown = scope
+        let name = shown.flatMap { shown in organizations.first { $0.id == shown.key.organizationID }?.name }
         await open(fresh: true)
+        // The saved copy can be of an organization you have left since: it goes as a refused read would take it.
+        if let shown { await leaveIfGone(shown, name: name) }
         await scope?.workspaces.refreshSaved()
     }
 

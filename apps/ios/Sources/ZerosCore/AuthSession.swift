@@ -60,6 +60,9 @@ public actor AuthSession {
     /// Reads refresh it first, and the first refresh that reaches the server checks it.
     private var saved: CloudMeResponse?
     private let savedIdentity: @Sendable (ChatCacheKey.Account) async -> CloudMeResponse?
+    /// Told when a refresh checks the saved sign-in, whichever asked for it: a read can check it before the app's own
+    /// check comes round again.
+    private var checked: (@Sendable () -> Void)?
 
     public init(config: NativeAuthConfig, accessGroup: String, cache: any ChatCache,
                 savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
@@ -342,7 +345,7 @@ public actor AuthSession {
 
     /// After `restore` couldn't reach the server: this iPhone's saved sign-in, named by the saved copy of who it belongs
     /// to, so the app can open on what it saved. Nothing here is checked: the next read refreshes the sign-in first, and
-    /// a refusal then signs out and erases the copy as it would have at launch.
+    /// an answer turning it down then ends it as it would have ended the launch.
     public func restoreSaved() async -> CloudMeResponse? {
         guard terminal == nil, !transitioning, current == nil, flight == nil,
               let record = try? vault.read(), let bound = record.active, record.unbound == nil,
@@ -354,6 +357,9 @@ public actor AuthSession {
         saved = me
         return me
     }
+
+    /// `action` runs once a refresh checks the saved sign-in, a read's as well as `verify`'s.
+    public func whenChecked(_ action: @escaping @Sendable () -> Void) { checked = action }
 
     /// Checks a sign-in restored from the saved copy with the server, sharing a refresh a read already started.
     /// Answers who it belongs to now.
@@ -409,7 +415,11 @@ public actor AuthSession {
     private func publish(_ reply: TokenReply, _ hints: TokenReply.Hints, _ me: CloudMeResponse) {
         let expiry = Date(timeIntervalSince1970: hints.exp)
         current = Access(value: reply.access_token, expiry: expiry, me: me)
-        saved = nil
+        if saved != nil {
+            saved = nil
+            checked?()
+        }
+        checked = nil
         needsRefresh = false
         wake?.cancel()
         let delay = expiry.timeIntervalSince(now()) - 60
@@ -718,6 +728,7 @@ public actor AuthSession {
         wake = nil
         current = nil
         saved = nil
+        checked = nil
         cursor = nil
         terminal = nil
         generation = UUID()

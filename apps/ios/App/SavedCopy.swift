@@ -89,6 +89,22 @@ nonisolated struct SavedCopy: Sendable {
         try? await journal.save([SavedReadChange(Self.detail, in: workspace(id), value: value)], of: owner.account, at: date)
     }
 
+    /// Erases a list's saved first page: the server answered it with a refusal, so no later launch opens on it.
+    @concurrent func erase(_ filter: ListFilter, at date: Date) async {
+        try? await journal.save([SavedReadChange(Self.list(filter), in: organization, value: nil)], of: owner.account, at: date)
+    }
+
+    /// Erases what was saved for a workspace the server answered with a refusal: its row, its own read and its sessions.
+    @concurrent func erase(workspace id: String, at date: Date) async {
+        let changes = [Self.row, Self.detail, Self.sessions].map { SavedReadChange($0, in: workspace(id), value: nil) }
+        try? await journal.save(changes, of: owner.account, at: date)
+    }
+
+    /// Erases a workspace's saved sessions: the server answered them with a refusal.
+    @concurrent func eraseSessions(of id: String, at date: Date) async {
+        try? await journal.save([SavedReadChange(Self.sessions, in: workspace(id), value: nil)], of: owner.account, at: date)
+    }
+
     @concurrent func sessions(_ id: String) async -> CloudChatListResult? {
         guard let read = try? await journal.savedRead(Self.sessions, in: workspace(id), of: owner.account) else { return nil }
         return try? JSONDecoder().decode(CloudChatListResult.self, from: read.value)
@@ -121,5 +137,14 @@ nonisolated func showsSavedCopy(_ error: any Error) -> Bool {
     switch error {
     case CloudReadFailure.transient, CloudReadFailure.maintenance: true
     default: NativeAccount.unreachable(error)
+    }
+}
+
+/// The server answered the read itself and gave nothing: a saved copy shown for it no longer stands. A read cut
+/// short, one that never reached the server, and a sign-in that failed say nothing about what was read.
+nonisolated func endsSavedCopy(_ error: any Error) -> Bool {
+    switch error {
+    case is CancellationError, is AuthFailure: false
+    default: !showsSavedCopy(error)
     }
 }

@@ -89,7 +89,9 @@ final class LaunchTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["stale-notice"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Offline · saved")).firstMatch.exists)
+        // The notice settles on being offline: a read failing as Home opens can show "Couldn't refresh" first.
+        let offline = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Offline · saved")).firstMatch
+        XCTAssertTrue(offline.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Couldn’t load account"].exists)
         try auditNamingIssues(app)
         openAllAgents(app)

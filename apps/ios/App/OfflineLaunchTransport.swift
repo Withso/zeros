@@ -7,8 +7,9 @@ import ZerosCore
 /// (Access board, Opening the app; Home board, Offline).
 actor OfflineLaunchTransport: ShellTransport {
     static let enabled = ProcessInfo.processInfo.arguments.contains("-fixture-offline-launch")
-    /// When the earlier launch read what it saved: 9:12 on the fixture's day.
-    static let savedAt = Date(timeIntervalSince1970: 9 * 3600 + 12 * 60)
+    /// When the earlier launch read what it saved: 9:12 on the fixture's day, in the phone's own time zone.
+    static let savedAt = Calendar.current.date(bySettingHour: 9, minute: 12, second: 0, of: Date(timeIntervalSince1970: 0))
+        ?? Date(timeIntervalSince1970: 9 * 3600 + 12 * 60)
     private let saved: Task<Void, Never>
 
     init(saving fixture: FixtureTransport, into cache: any AppCache) {
@@ -32,7 +33,9 @@ actor OfflineLaunchTransport: ShellTransport {
             let query = CloudWorkspaceListQuery(organizationId: owner.organizationID, archived: archived)
             guard let reply = try? await fixture.workspaces(owner, query: query) else { continue }
             let rows = query.workspaces(in: reply)
-            await copy.save(WorkspacePage(ids: rows.map(\.id), nextCursor: reply.nextCursor, confirmedAt: savedAt),
+            // As the list itself keeps it: only a team list pages on.
+            let next = organization.isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor
+            await copy.save(WorkspacePage(ids: rows.map(\.id), nextCursor: next, confirmedAt: savedAt),
                             rows: rows, filter: ListFilter(archived: archived))
             if archived == .exclude { opened = rows }
         }

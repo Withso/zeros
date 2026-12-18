@@ -591,7 +591,8 @@ final class ScreenTourTests: XCTestCase {
 
         // No connection as the app opens: Home opens on what an earlier launch saved (Opening the app, offline).
         let offline = launch(["-fixture-offline-launch"])
-        _ = offline.descendants(matching: .any)["stale-notice"].firstMatch.waitForExistence(timeout: 20)
+        _ = offline.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Offline · saved")).firstMatch
+            .waitForExistence(timeout: 20)
         shoot(offline, "access-07-offline-launch")
     }
 }

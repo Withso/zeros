@@ -142,6 +142,12 @@ final class NativeAccount {
         pathWatch = nil
     }
 
+    /// A read's refresh checked the saved sign-in before the check here came round.
+    private func checkedElsewhere() async {
+        guard unverified, let auth else { return }
+        _ = await verify(auth)
+    }
+
     /// One check of the saved sign-in. True once the server settled it, either way.
     private func verify(_ auth: AuthSession) async -> Bool {
         do {
@@ -160,8 +166,9 @@ final class NativeAccount {
             stop(.clientDisabled)
             return true
         } catch {
-            if Self.unreachable(error) { return false }
-            guard unverified else { return true }
+            // A sign-out from here is under way and ends the saved copy itself; a sign-in changing hands is no answer.
+            if Self.unreachable(error) || error as? AuthFailure == .busy { return false }
+            guard unverified, !leaving else { return true }
             // A refusal already signed this iPhone out and erased the saved copy (Access board, Signed out). Anything
             // else asks to check the account again, as at launch.
             unverified = false
@@ -202,6 +209,10 @@ final class NativeAccount {
             // Offline at launch (Access board, Opening the app): Home opens on the saved copy, and the sign-in is
             // checked once the server answers.
             if Self.unreachable(error), let saved = await auth.restoreSaved(), phase == .restoring || phase == .retry {
+                // A read that reaches the server checks the sign-in too: the check here settles at once, not at its
+                // next try.
+                await auth.whenChecked { [weak self] in Task { @MainActor in await self?.checkedElsewhere() } }
+                guard phase == .restoring || phase == .retry else { return }
                 identity = saved
                 signIn = await auth.signIn()
                 unverified = true

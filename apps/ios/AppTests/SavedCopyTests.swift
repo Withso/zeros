@@ -111,6 +111,66 @@ struct SavedCopyTests {
         #expect(relaunched.sessions(in: removed)?.value == nil)
     }
 
+    /// A refusal answering a read that showed only the saved copy ends that copy: it leaves the screen and the saved
+    /// copy, so no later offline launch opens on it again.
+    @Test func aRefusalEndsTheSavedCopyItAnswers() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        let key = owner.workspace(try #require(first.documents.first).id)
+        await first.openWorkspace(key)
+        await first.savesSettled()
+
+        await transport.set(.unreachable)
+        let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+        await relaunched.load()
+        await relaunched.openWorkspace(key)
+        try #require(relaunched.page?.value != nil)
+        try #require(relaunched.detail(key)?.value != nil)
+        try #require(relaunched.sessions(in: key)?.value != nil)
+
+        await transport.set(.refusing)
+        await relaunched.refreshSaved()
+        #expect(relaunched.page?.value == nil)
+        #expect(relaunched.page?.failed == true)
+        #expect(relaunched.detail(key)?.value == nil)
+        #expect(relaunched.detail(key)?.failed == true)
+        #expect(relaunched.sessions(in: key)?.value == nil)
+        #expect(!relaunched.documents.contains { $0.id == key.workspaceID })
+        await relaunched.savesSettled()
+
+        await transport.set(.unreachable)
+        let third = WorkspaceStore(owner: owner, transport: transport, now: { .distantFuture }, saved: cache)
+        await third.load()
+        await third.openWorkspace(key)
+        #expect(third.page?.value == nil)
+        #expect(third.detail(key)?.value == nil)
+        #expect(third.sessions(in: key)?.value == nil)
+    }
+
+    /// Checked once the server answers, the account no longer names the organization the saved copy showed: it leaves
+    /// at once, as a refused read would take it, instead of staying on what was saved.
+    @Test func anOrganizationLeftSinceTheSavedCopyLeavesOnceTheAccountIsChecked() async throws {
+        let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()
+        let first = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: { Self.firstLaunch }, uuid: UUID.init)
+        await first.open()
+        let shown = try #require(first.scope?.key)
+        await first.identitySaved()
+
+        await transport.set(.unreachable)
+        let relaunched = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                      now: { Self.secondLaunch }, uuid: UUID.init)
+        await relaunched.open()
+        #expect(relaunched.scope?.key == shown)
+
+        await transport.set(.reachable)
+        await transport.leaveOrganizations()
+        await relaunched.verified()
+        #expect(relaunched.scope == nil)
+        #expect(relaunched.removed != nil)
+    }
+
     /// Who the account is was saved by the launch that read it; an offline launch opens Home on it.
     @Test func theAccountOpensOnWhoItWasWhileTheServerCantBeReached() async throws {
         let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()
@@ -144,8 +204,11 @@ private actor SwitchTransport: ShellTransport {
     private var answer = Answer.reachable
     private let fixture = FixtureTransport()
     private(set) var detailReads = 0
+    /// The account has left every organization since.
+    private var left = false
 
     func set(_ next: Answer) { answer = next }
+    func leaveOrganizations() { left = true }
 
     private func check() throws {
         switch answer {
@@ -158,7 +221,14 @@ private actor SwitchTransport: ShellTransport {
 
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse {
         try check()
-        return try await fixture.identity(for: account)
+        let me = try await fixture.identity(for: account)
+        guard left else { return me }
+        guard var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(me)) as? [String: Any] else {
+            throw ShellError.missingFixture
+        }
+        fields["organizations"] = [Any]()
+        fields["teams"] = [Any]()
+        return try JSONDecoder().decode(CloudMeResponse.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {

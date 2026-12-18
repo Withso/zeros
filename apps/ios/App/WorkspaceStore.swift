@@ -74,6 +74,7 @@ final class WorkspaceStore {
     /// Lists and workspaces showing only what an earlier launch saved: opening them reads them again.
     private var savedPages: Set<ListFilter> = []
     private var savedDetails: Set<ChatCacheKey.Workspace> = []
+    private var savedSessions: Set<ChatCacheKey.Workspace> = []
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
     /// Known once the archived list (or a personal organization's single list) has loaded.
@@ -188,6 +189,14 @@ final class WorkspaceStore {
                     self.seed(copy.rows)
                     resource.retain(copy.page)
                     self.savedPages.insert(filter)
+                } else if prior == nil, self.valid, self.savedPages.contains(filter), endsSavedCopy(error) {
+                    // The server answered and gave no list: the copy an earlier launch saved no longer stands.
+                    self.savedPages.remove(filter)
+                    resource.forget()
+                    if let copy = self.savedReads {
+                        let at = self.now()
+                        self.saves.enqueue { await copy.erase(filter, at: at) }
+                    }
                 }
                 throw error
             }
@@ -218,9 +227,9 @@ final class WorkspaceStore {
             let page = WorkspacePage(ids: ids, nextCursor: self.isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor,
                                      confirmedAt: self.now())
             self.savedPages.remove(filter)
-            // Only a first page is kept: it is what the list opens on.
+            // Only a first page is kept: it is what the list opens on, each row as this launch last read it.
             if prior == nil, let copy = self.savedReads {
-                let saved = rows.filter { self.confirmed[$0.id]?.order == order }
+                let saved = rows.compactMap { self.confirmed[$0.id]?.document }
                 self.saves.enqueue { await copy.save(page, rows: saved, filter: filter) }
             }
             return page
@@ -240,11 +249,27 @@ final class WorkspaceStore {
     /// Finishes once what was read so far is saved for the next launch.
     func savesSettled() async { await saves.settled() }
 
+    /// The server answered a workspace that showed only an earlier launch's saved copy, and gave nothing: that copy
+    /// no longer stands. It leaves the screen and the saved copy, its row with it where only the copy named it. Rows
+    /// and reads of this launch stay, as for any refused read.
+    private func dropSaved(_ key: ChatCacheKey.Workspace) {
+        savedDetails.remove(key)
+        details[key]?.forget()
+        if savedSessions.remove(key) != nil { sessionLists[key]?.forget() }
+        if confirmed[key.workspaceID]?.order == 0 { confirmed[key.workspaceID] = nil }
+        if let copy = savedReads {
+            let at = now()
+            saves.enqueue { await copy.erase(workspace: key.workspaceID, at: at) }
+        }
+    }
+
     /// The sign-in was checked after the app opened on the saved copy: what shows only that copy is read again.
     func refreshSaved() async {
         guard valid else { return }
         for filter in savedPages { await load(filter: filter) }
+        // Opening a workspace reads its sessions again too.
         for key in savedDetails { await openWorkspace(key) }
+        for key in savedSessions { await loadSessions(in: key) }
     }
 
     /// A 404 for the organization's own list: the server no longer shows it to you, or never did. Its 403s refuse
@@ -331,6 +356,7 @@ final class WorkspaceStore {
         live[id] = nil
         for key in details.keys where key.workspaceID.lowercased() == id { details.removeValue(forKey: key)?.invalidate() }
         savedDetails = savedDetails.filter { $0.workspaceID.lowercased() != id }
+        savedSessions = savedSessions.filter { $0.workspaceID.lowercased() != id }
         for key in sessionLists.keys where key.workspaceID.lowercased() == id { sessionLists.removeValue(forKey: key)?.invalidate() }
         for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
         for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
@@ -391,6 +417,8 @@ final class WorkspaceStore {
                        self.valid, !Task.isCancelled, resource.value == nil, !self.isRevoked(key.workspaceID) {
                         resource.retain(saved)
                         self.savedDetails.insert(key)
+                    } else if self.valid, self.savedDetails.contains(key), endsSavedCopy(error) {
+                        self.dropSaved(key)
                     }
                     throw error
                 }
@@ -469,18 +497,29 @@ final class WorkspaceStore {
         sessionLists[key] = resource
         let fetch: @MainActor () async throws -> CloudChatListResult = { [transport] in
             let reply: CloudHistoryReply<CloudChatListResult>
-            do { reply = try await transport.sessions(key) }
-            catch {
+            do {
+                reply = try await transport.sessions(key)
+                if let workspace = reply.workspace,
+                   workspace.id != key.workspaceID || workspace.organizationId != key.organizationID {
+                    throw ShellError.mismatchedOwner
+                }
+            } catch {
                 if resource.value == nil, showsSavedCopy(error), let saved = await self.savedReads?.sessions(key.workspaceID),
                    self.valid, !Task.isCancelled, resource.value == nil, !self.isRevoked(key.workspaceID) {
                     resource.retain(saved)
+                    self.savedSessions.insert(key)
+                } else if self.valid, self.savedSessions.contains(key), endsSavedCopy(error) {
+                    // The server answered and gave no sessions: the copy an earlier launch saved no longer stands.
+                    self.savedSessions.remove(key)
+                    resource.forget()
+                    if let copy = self.savedReads {
+                        let at = self.now()
+                        self.saves.enqueue { await copy.eraseSessions(of: key.workspaceID, at: at) }
+                    }
                 }
                 throw error
             }
-            if let workspace = reply.workspace,
-               workspace.id != key.workspaceID || workspace.organizationId != key.organizationID {
-                throw ShellError.mismatchedOwner
-            }
+            self.savedSessions.remove(key)
             if let copy = self.savedReads {
                 let at = self.now(), result = reply.result
                 self.saves.enqueue { await copy.save(result, of: key.workspaceID, at: at) }
@@ -529,6 +568,7 @@ final class WorkspaceStore {
         pages.removeAll()
         savedPages.removeAll()
         savedDetails.removeAll()
+        savedSessions.removeAll()
         confirmed.removeAll()
         sessionLists.removeAll()
         started.removeAll()

@@ -57,6 +57,9 @@ private actor Script {
     var otherAccount = false
     var refuseMe = false
     var disabledClient = false
+    /// The provider turns refreshes down for the app's client, as it does for an unknown or disabled one.
+    var refusedClient = false
+    func refuseClient() { refusedClient = true }
     var upgrade = false
     /// Refresh tokens of sessions signed out earlier whose sign-outs are still owed: the provider answers each once,
     /// beside the sign-in's own, for the person signed in here or for `person`.
@@ -138,6 +141,7 @@ private actor Script {
                 headers["Retry-After"] = "11"
                 break
             }
+            if refusedClient { status = 401; json = ["error": "invalid_client"]; break }
             let owed = body?["grant_type"] == "refresh_token" && body?["refresh_token"].map { owedRefreshes.remove($0) != nil } == true
             if body?["grant_type"] == "refresh_token" {
                 let matches = owed || body?["refresh_token"] == rotation
@@ -1034,6 +1038,8 @@ struct NativeAuthTests {
         await #expect(throws: AuthFailure.binding) { _ = try await h.list(relaunched) }
         #expect(await relaunched.restoreSaved()?.user.id == account)
         #expect(await relaunched.signIn()?.method == "GoogleOAuth")
+        let told = Tally()
+        await relaunched.whenChecked { told.add() }
         let grants = await h.script.grants, waits = await h.script.delays.count
         await #expect(throws: AuthFailure.unavailable) { _ = try await h.list(relaunched) }
         #expect(await h.script.grants == grants, "an offline refresh never reaches the provider")
@@ -1041,12 +1047,14 @@ struct NativeAuthTests {
         await #expect(throws: AuthFailure.binding) { _ = try await h.list(relaunched, account: UUID().uuidString) }
         #expect(try h.vault.read()?.active != nil)
 
+        #expect(told.count == 0, "nothing checked the sign-in while offline")
         await h.script.setNetwork(true)
         async let read = h.list(relaunched)
         let me = try await relaunched.verify()
         _ = try await read
         #expect(me.user.id == account)
         #expect(await h.script.grants == grants + 1, "the read and the check share one refresh")
+        #expect(told.count == 1, "the app hears of the check once, whichever refresh made it")
         _ = try await relaunched.access()
         #expect(await h.script.grants == grants + 1)
         #expect(await !h.wasPurged())
@@ -1084,6 +1092,32 @@ struct NativeAuthTests {
         #expect(await relaunched.restoreSaved() == nil)
         await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.verify() }
         await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.access() }
+    }
+
+    /// A refresh the provider turns down, other than for a used refresh token, is an answer and not an outage: neither a
+    /// launch nor the check from the saved copy takes it for being offline, and the sign-in stays for Try again.
+    @Test(arguments: [false, true]) func aRefusedRefreshIsNotBeingOffline(fromSavedCopy: Bool) async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { _ in h.savedMe(account) })
+        if fromSavedCopy {
+            await h.script.setNetwork(false)
+            await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+            #expect(await relaunched.restoreSaved() != nil)
+            await h.script.setNetwork(true)
+        }
+        await h.script.refuseClient()
+        let grants = await h.script.grants, waits = await h.script.delays.count
+        if fromSavedCopy {
+            await #expect(throws: AuthFailure.refused) { _ = try await relaunched.verify() }
+        } else {
+            await #expect(throws: AuthFailure.refused) { _ = try await relaunched.restore() }
+        }
+        #expect(await h.script.grants == grants + 1, "an answer is not retried")
+        #expect(await h.script.delays.count == waits)
+        #expect(try h.vault.read()?.active != nil)
+        #expect(await !h.wasPurged())
     }
 
     /// Signing out from the saved copy works offline: this iPhone signs out at once and the server hears it later.

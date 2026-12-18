@@ -15,6 +15,12 @@ final class Resource<Value: Sendable> {
         if valid && !Task.isCancelled { value = snapshot }
     }
 
+    /// Stops showing a value that only an earlier launch's saved copy gave, once the server has answered otherwise.
+    /// The read in flight still says how it went.
+    func forget() {
+        if valid { value = nil }
+    }
+
     func load(_ fetch: @escaping @MainActor () async throws -> Value) async {
         await start(fetch)?.value
     }
