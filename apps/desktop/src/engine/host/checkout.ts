@@ -3,14 +3,14 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import path from "node:path";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
-import { checkoutPath, MAX_ENTRIES, MAX_TEXT_BYTES, type CheckoutRead } from "../../../shared/remote-checkout-contract";
+import { checkoutPath, MAX_ENTRIES, MAX_TEXT_BYTES, MAX_TRANSFER_BYTES, type CheckoutRead } from "../../../shared/remote-checkout-contract";
 
 const options = { timeoutMs: 10_000, maxBufferBytes: 4 * 1024 * 1024 };
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-export function textAt(fd: number) {
+export function bytesAt(fd: number, max = MAX_TRANSFER_BYTES) {
   const before = fstatSync(fd, { bigint: true });
-  if (!before.isFile() || before.nlink !== 1n || before.size > MAX_TEXT_BYTES) throw new Error("Unavailable file");
+  if (!before.isFile() || before.nlink !== 1n || before.size > max) throw new Error("Unavailable file");
   const buffer = Buffer.alloc(Number(before.size));
   for (let offset = 0; offset < buffer.length;) {
     const count = readSync(fd, buffer, offset, buffer.length - offset, offset);
@@ -18,8 +18,14 @@ export function textAt(fd: number) {
     offset += count;
   }
   const after = fstatSync(fd, { bigint: true });
-  if (before.size !== after.size || before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs || buffer.includes(0))
+  if (before.size !== after.size || before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs || after.nlink !== 1n)
     throw new Error("Unavailable file");
+  return buffer;
+}
+
+export function textAt(fd: number) {
+  const buffer = bytesAt(fd, MAX_TEXT_BYTES);
+  if (buffer.includes(0)) throw new Error("Unavailable file");
   return { digest: digest(buffer), text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer) };
 }
 
@@ -151,7 +157,8 @@ export async function readCheckout(
       const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         if (!opened(fd, full)) throw new Error("Unavailable file");
-        const file = textAt(fd);
+        const data = request.params.encoding === "base64" ? bytesAt(fd) : undefined;
+        const file = data ? { encoding: "base64", base64: data.toString("base64"), digest: digest(data) } : textAt(fd);
         if (!opened(fd, full) || !current()) throw new Error("Changed file");
         return { path: relative, ...file };
       } finally { closeSync(fd); }

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { build } from "esbuild";
 import { startInstalledHost } from "../host-install";
 import { releaseFixture } from "./installation-fixtures";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -200,6 +200,30 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(await changeBranch({ ...switchTo, expectedTarget: "0".repeat(40) })).toMatchObject({ ok: false });
   expect(await changeBranch(switchTo)).toMatchObject({ ok: true, result: { name: "review/work", sha } });
   expect(await resumed.read("workspace.get", dest)).toMatchObject({ result: { branch: "review/work" } });
+  const asset = "fixture.bin";
+  const bytes = Buffer.alloc(512 * 1024, 0xff);
+  bytes[0] = 0;
+  const transfer = { path: asset, encoding: "base64", base64: bytes.toString("base64") };
+  for (const invalid of [{ ...transfer, text: "also" }, { ...transfer, base64: "/x==" },
+    { ...transfer, base64: bytes.toString("base64") + "AAAA" }, { path: asset, base64: "aWQ=" }]) {
+    expect((await resumed.operate("checkout.create", dest, invalid)).ok).toBe(false);
+  }
+  const binaryDigest = createHash("sha256").update(bytes).digest("hex");
+  const upload = await resumed.operate("checkout.create", dest, transfer);
+  expect(upload).toMatchObject({ ok: true, result: { path: asset, digest: binaryDigest } });
+  expect((await resumed.read("checkout.read", dest, { path: asset })).ok).toBe(false);
+  const downloaded = await resumed.read("checkout.read", dest, { path: asset, encoding: "base64" });
+  expect(downloaded.ok).toBe(true);
+  expect(Buffer.from((downloaded.result as { base64: string }).base64, "base64").equals(bytes)).toBe(true);
+  const replacement = { ...transfer, base64: "AAEC", expectedDigest: binaryDigest };
+  const replaced = await resumed.operate("checkout.write", dest, replacement);
+  expect(replaced.ok).toBe(true);
+  expect((await resumed.operate("checkout.write", dest, replacement)).ok).toBe(false);
+  const moved = { path: asset, to: "moved.bin", expectedDigest: (replaced.result as { digest: string }).digest };
+  expect((await resumed.operate("checkout.rename", dest, moved)).ok).toBe(true);
+  expect(await resumed.read("checkout.read", dest, { path: moved.to, encoding: "base64" }))
+    .toMatchObject({ result: { base64: "AAEC", digest: moved.expectedDigest } });
+  expect((await resumed.operate("checkout.delete", dest, { path: moved.to, expectedDigest: moved.expectedDigest })).ok).toBe(true);
   const extra = { path: "extra file.txt", text: "from the controller ✓" };
   const added = await resumed.operate("checkout.create", dest, extra);
   expect(added).toMatchObject({ ok: true, result: { path: extra.path, digest: expect.any(String) } });
@@ -234,7 +258,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
     expect(await resumed.operate("PTY_CREATE", dest, { cols: 80, rows: 24 })).toMatchObject({ ok: false });
   }
   child.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 18 : 14);
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 22 : 18);
   expect(reports.completions).toBe(1);
   resumed.close();
   await resumed.ended;
@@ -246,7 +270,7 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(restored.mode).toBe("resynced");
   expect(await restored.read("checkout.read", dest, { path: save.path })).toMatchObject({ result: { text: save.text } });
   restarted.send({ action: "verify" });
-  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 18 : 14);
+  await expect.poll(() => reports.receipts).toBe(shellEnabled ? 22 : 18);
   expect(reports.completions).toBe(1);
   if (shellEnabled) {
     const toolChat = randomUUID();
