@@ -86,7 +86,7 @@ export async function readCloudAgentOptions(deps: ReadDeps, workspaceId: string,
 
 /** An expired Cursor key refuses every new turn (worker providerAvailability, execution login selection); Codex
  * account logins renew, so only Cursor's stored expiry counts. */
-async function withoutExpired(tx: Tx, presentation: CloudAgentPresentation, organizationId: string, creatorUserId: string | null) {
+export async function withoutExpired(tx: Tx, presentation: CloudAgentPresentation, organizationId: string, creatorUserId: string | null) {
   if (!presentation.agentLogins.cursor || !creatorUserId) return presentation;
   const expired = (await tx.query(`SELECT 1 FROM cloud_agent_organization_connections c
     JOIN cloud_agent_credentials k ON k.id=c.credential_id AND k.owner_user_id=c.owner_user_id

@@ -1,0 +1,207 @@
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { withSystemTx, withUserTx } from "../db.js";
+import { configureCloudPersonal } from "../db-context.js";
+import { resetMigratedTestDatabase } from "../test-database.js";
+import { grantTestPro } from "../test-pro.js";
+import { CloudBots, type CloudBotCreate } from "./bots.js";
+import { CloudProjects, type CloudProject } from "./projects.js";
+import { CloudRepositoryLevels } from "./repository-levels.js";
+
+const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+const avatar = { version: 1, type: "cog", color: "#4ea8f2", shading: "plastic", glowColor: "#9fe8ff" } as const;
+const hidden = { status: 404, code: "not_found" };
+
+database("private Cloud Bot identity", () => {
+  let pool: pg.Pool, projects: CloudProjects, bots: CloudBots, project: CloudProject, input: CloudBotCreate;
+  const org = randomUUID(), elsewhere = randomUUID(), owner = randomUUID(), admin = randomUUID(), member = randomUUID();
+  const key = randomUUID();
+  const create = () => bots.create(org, member, key, input, project);
+
+  beforeAll(() => {
+    pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6 });
+    projects = new CloudProjects(pool);
+    bots = new CloudBots(pool);
+  });
+  afterAll(() => pool.end());
+  beforeEach(async () => {
+    await resetMigratedTestDatabase(pool);
+    for (const id of [owner, admin, member]) {
+      await pool.query("INSERT INTO users (id,email,display_name) VALUES ($1,$2,'U')", [id, id + "@example.test"]);
+    }
+    await grantTestPro(pool, owner, admin, member);
+    for (const id of [org, elsewhere]) {
+      await pool.query(`INSERT INTO organizations (id,slug,name,created_by,is_personal,cloud_workspaces_allowed)
+        VALUES ($1,$2,'Org',$3,false,true)`, [id, "org-" + id, owner]);
+      await pool.query(`INSERT INTO organization_members (org_id,user_id,role)
+        VALUES ($1,$2,'owner'),($1,$3,'admin'),($1,$4,'member')`, [id, owner, admin, member]);
+    }
+    await new CloudRepositoryLevels(pool).connect(org, owner, { installationId: 701, accountLogin: "example", level: "organization" });
+    project = await projects.create(org, owner, { level: "organization", name: "Ledger", repositories: [
+      { repository: "example/web", repositoryId: "151", defaultBranch: "main", setup: "echo setup" },
+      { repository: "example/api", repositoryId: "152", fetchSubmodules: true },
+    ] });
+    input = { name: "Scout", instructions: "Check the tests", avatar, projectId: project.id,
+      agent: "claude", model: "claude-opus-5-5[1m]", effort: "high", fast: true };
+  });
+
+  it("converges concurrent creates, retains the approved scope and never starts compute", async () => {
+    const [first, replay] = await Promise.all([create(), create()]);
+    expect(first).toEqual(replay);
+    expect(first).toMatchObject({ ...input, organizationId: org, ownerUserId: member, revision: 1 });
+    expect(first.repositories).toEqual([
+      { repository: "example/web", repositoryId: "151", defaultBranch: "main", fetchSubmodules: false },
+      { repository: "example/api", repositoryId: "152", defaultBranch: null, fetchSubmodules: true },
+    ]);
+    const reopened = new CloudBots(pool);
+    expect(await reopened.get(org, member, first.id)).toEqual(first);
+    expect(await reopened.list(org, member)).toEqual([{
+      id: first.id, name: input.name, avatar, revision: 1, updatedAt: first.updatedAt,
+    }]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_workspaces")).rowCount).toBe(0);
+    await expect(bots.create(org, member, key, { ...input, fast: false }, project))
+      .rejects.toMatchObject({ status: 409, code: "idempotency_conflict" });
+  });
+
+  it("allows only one intent when different creates race on one key", async () => {
+    const results = await Promise.allSettled([create(), bots.create(org, member, key, { ...input, name: "Other" }, project)]);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.find(result => result.status === "rejected")?.reason).toMatchObject({ code: "idempotency_conflict" });
+    expect(await bots.list(org, member)).toHaveLength(1);
+  });
+
+  it("orders profile edits by revision and never restores the old profile on create replay", async () => {
+    const first = await create();
+    const patch = { expectedRevision: 1, name: "Beacon", instructions: null, avatar: { ...avatar, type: "card" as const } };
+    const next = await bots.update(org, member, first.id, patch);
+    expect(next).toEqual({ ...first, revision: 2, name: "Beacon", instructions: null, avatar: patch.avatar, updatedAt: expect.any(String) });
+    expect(await create()).toEqual(next);
+    const results = await Promise.allSettled(["A", "B"].map(name => bots.update(org, member, first.id, { expectedRevision: 2, name })));
+    expect(results.find(result => result.status === "rejected")?.reason).toMatchObject({ status: 409, code: "bot_revision_conflict" });
+    expect(await bots.get(org, member, first.id)).toMatchObject({ revision: 3, avatar: patch.avatar, instructions: null });
+  });
+
+  it("isolates keys and IDs even for admins, wrong organizations and stale revisions", async () => {
+    const mine = await create();
+    for (const [organizationId, userId] of [[org, admin], [org, owner], [elsewhere, member]] as const) {
+      expect(await bots.list(organizationId, userId)).toEqual([]);
+      await expect(bots.get(organizationId, userId, mine.id)).rejects.toMatchObject(hidden);
+      await expect(bots.update(organizationId, userId, mine.id, { expectedRevision: 2, name: "Other" })).rejects.toMatchObject(hidden);
+      expect(await withUserTx(pool, userId, async tx => (await tx.query("SELECT id FROM cloud_v2_bots")).rows)).toEqual([]);
+    }
+    const theirs = await bots.create(org, admin, key, { ...input, name: "Other" }, project);
+    expect(theirs.id).not.toBe(mine.id);
+    expect((await bots.list(org, member)).map(bot => bot.id)).toEqual([mine.id]);
+    await expect(bots.create(elsewhere, member, key, input, project)).rejects.toMatchObject(hidden);
+  });
+
+  it("requires a scoped actor even for a system read and protects the original approval from later writes", async () => {
+    const mine = await create();
+    const asActor = (user: string, organization: string, query: string) => withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true)", [user, organization]);
+      return (await tx.query(query)).rows;
+    });
+    const read = "SELECT id FROM cloud_v2_bots";
+    expect(await withSystemTx(pool, async tx => (await tx.query(read)).rows)).toEqual([]);
+    expect(await asActor(member, org, read)).toEqual([{ id: mine.id }]);
+    expect(await asActor(admin, org, read)).toEqual([]);
+    expect(await asActor(member, elsewhere, read)).toEqual([]);
+    await expect(asActor(member, org, "UPDATE cloud_v2_bots SET repositories='[{}]'")).rejects.toMatchObject({ code: "42501" });
+    expect(await asActor(member, org, "DELETE FROM cloud_v2_bots RETURNING id")).toEqual([]);
+  });
+
+  it("rejects another member's personal project and changed or missing approvals", async () => {
+    const personal = await projects.create(org, member, { level: "personal", name: "Mine",
+      repositories: [{ repository: "example/notes", repositoryId: "153" }] });
+    const personalInput = { ...input, projectId: personal.id };
+    await expect(bots.create(org, admin, key, personalInput, personal)).rejects.toMatchObject(hidden);
+    const created = await bots.create(org, member, key, personalInput, personal);
+    expect(created.projectId).toBe(personal.id);
+    await projects.remove(org, member, personal.id);
+    await expect(bots.create(org, member, randomUUID(), personalInput, personal)).rejects.toMatchObject(hidden);
+    expect((await bots.get(org, member, created.id)).projectId).toBe(personal.id);
+  });
+
+  it("rejects a changed checkout even with the same project ID and timestamp", async () => {
+    const first = await create();
+    const changed = await projects.update(org, owner, project.id, { repositories: [
+      { repository: "example/web", repositoryId: "151", defaultBranch: "other" },
+    ] });
+    const stale = { ...project, updatedAt: changed.project.updatedAt };
+    await expect(bots.create(org, member, randomUUID(), input, stale)).rejects.toMatchObject({ code: "project_changed" });
+    await expect(bots.create(org, member, key, input, changed.project)).rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect((await bots.get(org, member, first.id)).repositories).toEqual(first.repositories);
+  });
+
+  it("does not treat a Personal organization as a collaborative one even with Personal Cloud enabled", async () => {
+    const personal = randomUUID();
+    await pool.query(`INSERT INTO organizations (id,slug,name,created_by,is_personal,cloud_workspaces_allowed)
+      VALUES ($1,$2,'Personal',$3,true,false)`, [personal, "personal-" + personal, member]);
+    await pool.query("INSERT INTO organization_members (org_id,user_id,role) VALUES ($1,$2,'owner')", [personal, member]);
+    configureCloudPersonal(pool, true);
+    try {
+      await expect(bots.list(personal, member)).rejects.toMatchObject(hidden);
+    } finally {
+      configureCloudPersonal(pool, false);
+    }
+  });
+
+  it("refuses invalid writes before reserving a request or changing a revision", async () => {
+    for (const requestId of ["", "x".repeat(129)]) {
+      await expect(bots.create(org, member, requestId, input, project)).rejects.toMatchObject({ status: 422 });
+    }
+    await expect(bots.create(org, member, key, { ...input, name: " " }, project)).rejects.toMatchObject({ status: 422 });
+    expect(await bots.list(org, member)).toEqual([]);
+    const first = await create();
+    await expect(bots.update(org, member, first.id, { expectedRevision: 1, instructions: "bad\0text" })).rejects.toMatchObject({ status: 422 });
+    expect(await bots.get(org, member, first.id)).toEqual(first);
+  });
+
+  it("denies access after the organization loses Cloud", async () => {
+    const first = await create();
+    await pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [org]);
+    await expect(bots.list(org, member)).rejects.toMatchObject(hidden);
+    await expect(bots.get(org, member, first.id)).rejects.toMatchObject(hidden);
+    await expect(create()).rejects.toMatchObject(hidden);
+  });
+
+  it("does not admit a project removed while Create waits for the project lock", async () => {
+    const blocker = await pool.connect();
+    try {
+      await blocker.query("BEGIN");
+      const pid = (await blocker.query("SELECT pg_backend_pid() AS id")).rows[0].id;
+      await blocker.query("DELETE FROM cloud_projects WHERE id=$1", [project.id]);
+      const denied = expect(create()).rejects.toMatchObject(hidden);
+      await expect.poll(async () => (await pool.query("SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))", [pid])).rowCount)
+        .toBeGreaterThan(0);
+      await blocker.query("COMMIT");
+      await denied;
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+    }
+    expect(await bots.list(org, member)).toEqual([]);
+  });
+
+  it("sees membership removal committed while an edit is waiting, including on replay", async () => {
+    const first = await create();
+    const blocker = await pool.connect();
+    try {
+      await blocker.query("BEGIN");
+      const pid = (await blocker.query("SELECT pg_backend_pid() AS id")).rows[0].id;
+      await blocker.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, member]);
+      const denied = expect(bots.update(org, member, first.id, { expectedRevision: 1, name: "Rejected" })).rejects.toMatchObject(hidden);
+      await expect.poll(async () => (await pool.query("SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))", [pid])).rowCount)
+        .toBeGreaterThan(0);
+      await blocker.query("COMMIT");
+      await denied;
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+    }
+    await expect(create()).rejects.toMatchObject(hidden);
+    await expect(bots.get(org, member, first.id)).rejects.toMatchObject(hidden);
+    await expect(bots.list(org, member)).rejects.toMatchObject(hidden);
+  });
+});

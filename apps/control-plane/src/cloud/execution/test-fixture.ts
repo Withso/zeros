@@ -19,7 +19,7 @@ import { CloudV2BeginActiveReplySchema } from "../contract.js";
 import { teamSharingFixture } from "../team-sharing/test-fixture.js";
 import { executionIntentAuthority } from "./authority.js";
 
-export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: boolean; lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
+export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: boolean; lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; botsEnabled?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
   authorityRevisionCache?: "off" | "shadow" | "on";
   /** The LISTEN session's own pool, so a suite can end that session alone (others share the test database). */
   listenerPool?: pg.Pool;
@@ -44,6 +44,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       ...(options.personal ? { personalCloud: true } : {}),
       ...(options.live ? { accountStream: true, accountStreamLive: true } : {}),
       ...(options.readyCopies ? { readyCopies: true } : {}),
+      ...(options.botsEnabled ? { botsEnabled: true } : {}),
       ...(options.silentWorkerStop ? { silentWorkerStop: true } : {}),
       ...(options.historyGzip ? { historyGzip: true } : {}),
       ...(options.environmentReloadQuiet ? { environmentReloadQuiet: true } : {}),
