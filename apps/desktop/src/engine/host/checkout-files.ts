@@ -5,7 +5,8 @@ import path from "node:path";
 import { GitError } from "../git/errors";
 import { runGit, runGitRead } from "../git/git-exec";
 import { checkoutPath, CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
-import { regularPath, textAt, trackedFiles } from "./checkout";
+import { createHash } from "node:crypto";
+import { regularPath, bytesAt, trackedFiles } from "./checkout";
 
 type FileChange = Extract<CheckoutWrite, { operation: "checkout.create" | "checkout.delete" | "checkout.rename" }>;
 
@@ -17,14 +18,15 @@ function vacant(root: string, name: string): boolean {
 }
 
 /**
- * Only tracked text may be removed. Use an exclusive destination for both create and move.
+ * Only tracked files may be removed. Use an exclusive destination for both create and move.
  * Intent-to-add makes a new path reviewable without staging its contents. Once the new
  * path exists, any failure is uncertain and must not cause an automatic retry.
  */
-export async function changeTextFile(
+export async function changeFile(
   root: string, change: FileChange, current: () => boolean, indexIdentity: () => string | null,
   opened: (fd: number, name: string) => boolean,
 ) {
+  const digestOf = (fd: number) => createHash("sha256").update(bytesAt(fd)).digest("hex");
   const from = change.operation === "checkout.create" ? undefined : change.params;
   const to = change.operation === "checkout.rename" ? change.params.to :
     change.operation === "checkout.create" ? change.params.path : undefined;
@@ -48,7 +50,7 @@ export async function changeTextFile(
       source = openSync(path.join(root, from.path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     }
     const validSource = () => !from || (source !== undefined && opened(source, path.join(root, from.path)) &&
-      textAt(source).digest === from.expectedDigest);
+      digestOf(source) === from.expectedDigest);
     if (!validSource() || !current()) return null;
     const removeSource = async (validCopy: () => boolean) => {
       if (!from) throw new CheckoutUncertain();
@@ -75,7 +77,8 @@ export async function changeTextFile(
     };
     if (to) {
       const name = path.join(root, to);
-      const contents = change.operation === "checkout.create" ? change.params.text : textAt(source!).text;
+      const contents = change.operation !== "checkout.create" ? bytesAt(source!)
+        : "text" in change.params ? Buffer.from(change.params.text) : Buffer.from(change.params.base64, "base64");
       const mode = source !== undefined && (fstatSync(source).mode & 0o100) ? 0o700 : 0o600;
       if (!vacant(root, to) || !current()) return null;
       const fd = destination = openSync(name, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
@@ -83,7 +86,7 @@ export async function changeTextFile(
       if (!opened(fd, name) || !current()) throw new CheckoutUncertain();
       writeFileSync(fd, contents);
       fsyncSync(fd);
-      const validCopy = () => opened(fd, name) && textAt(fd).text === contents;
+      const validCopy = () => opened(fd, name) && bytesAt(fd).equals(contents);
       await runGit(root, ["add", "--intent-to-add", "--", ":(literal)" + to], {
         timeoutMs: 15_000,
         beforeSpawn: () => {
@@ -92,7 +95,7 @@ export async function changeTextFile(
       });
       if (!(await trackedFiles(root, [to])).includes(to) || !validCopy() || !validSource() || !indexIdentity())
         throw new CheckoutUncertain();
-      const { digest } = textAt(fd);
+      const digest = digestOf(fd);
       if (from) {
         if (digest !== from.expectedDigest || !validSource() || !indexIdentity()) throw new CheckoutUncertain();
         await removeSource(validCopy);

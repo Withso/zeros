@@ -1,6 +1,16 @@
 import { z } from "zod";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
+export const MAX_TRANSFER_BYTES = 512 * 1024;
+const encoding = z.literal("base64");
+// Reject ambiguous encodings, including nonzero unused bits, before claiming a receipt.
+const base64 = z.string().refine(value => {
+  if (value.length % 4 || value.length > Math.ceil(MAX_TRANSFER_BYTES / 3) * 4) return false;
+  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  if (value.length * 3 / 4 - pad > MAX_TRANSFER_BYTES || /[^a-zA-Z0-9+/]/.test(value.slice(0, value.length - pad))) return false;
+  if (pad === 2) return /[AQgw]==$/.test(value);
+  return pad === 0 || /[AEIMQUYcgkosw048]=$/.test(value);
+});
 export const MAX_ENTRIES = 200;
 const empty = z.strictObject({});
 const oid = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
@@ -40,7 +50,7 @@ export const checkoutReads = {
   "git.remoteBranches": empty,
   "git.listAllBranches": empty,
   "checkout.list": page,
-  "checkout.read": z.strictObject({ path: checkoutPath }),
+  "checkout.read": z.strictObject({ path: checkoutPath, encoding: encoding.optional() }),
   "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional() }),
   "git.hasChanges": empty,
   "git.log": page,
@@ -52,10 +62,15 @@ export const checkoutWrites = {
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
   "git.tagCreate": createRef,
-  "checkout.create": z.strictObject({ path: checkoutPath, text: utf8 }),
+  "checkout.create": z.union([
+    z.strictObject({ path: checkoutPath, text: utf8 }), z.strictObject({ path: checkoutPath, encoding, base64 }),
+  ]),
   "checkout.delete": z.strictObject({ path: checkoutPath, expectedDigest: digest }),
   "checkout.rename": z.strictObject({ path: checkoutPath, expectedDigest: digest, to: checkoutPath }),
-  "checkout.write": z.strictObject({ path: checkoutPath, text: utf8, expectedDigest: digest }),
+  "checkout.write": z.union([
+    z.strictObject({ path: checkoutPath, text: utf8, expectedDigest: digest }),
+    z.strictObject({ path: checkoutPath, encoding, base64, expectedDigest: digest }),
+  ]),
   "git.stage": indexPaths,
   "git.unstage": indexPaths,
   "git.commit": z.strictObject({
@@ -74,7 +89,7 @@ export const checkoutReadResults = {
   "git.remoteBranches": names,
   "git.listAllBranches": z.strictObject({ local: names, remote: names }),
   "checkout.list": z.strictObject({ paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
-  "checkout.read": file.extend({ text: utf8 }),
+  "checkout.read": z.union([file.extend({ text: utf8 }), file.extend({ encoding, base64 })]),
   "git.status": z.strictObject({
     indexFingerprint: digest, truncated: z.boolean(),
     files: z.array(z.strictObject({ path: checkoutPath, index: z.string().length(1), worktree: z.string().length(1) })).max(MAX_ENTRIES),
