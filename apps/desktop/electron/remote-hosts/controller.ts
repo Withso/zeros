@@ -1533,9 +1533,13 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "checkout.read":
     case "checkout.create":
     case "checkout.write": {
-      const file = result as { path: string; digest: string; text?: string };
-      const wanted = params as { path: string; text?: string };
-      return file.path === wanted.path && file.digest === sha256(file.text ?? wanted.text!);
+      const file = result as { path: string; digest: string; text?: string; encoding?: string; base64?: string };
+      const wanted = params as { path: string; text?: string; encoding?: string; base64?: string };
+      if (file.path !== wanted.path || (operation === "checkout.read" && file.encoding !== wanted.encoding)) return false;
+      const content = operation === "checkout.read" ? file : wanted;
+      if (content.encoding === "base64" && content.base64 !== undefined)
+        return file.digest === createHash("sha256").update(Buffer.from(content.base64, "base64")).digest("hex");
+      return typeof content.text === "string" && file.digest === sha256(content.text);
     }
     case "git.stage":
     case "git.unstage":

@@ -5,9 +5,9 @@ import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSyn
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
-import { changeTextFile } from "./checkout-files";
-import { readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
 import { GitError } from "../git/errors";
+import { changeFile } from "./checkout-files";
+import { bytesAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles } from "./checkout";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
@@ -389,18 +389,19 @@ export class RealHostEnginePort implements HostEnginePort {
     return withWorkspaceGitMutation(proof.path, async () => {
       if (!this.stillOwned(proof) || !authorize()) return null;
       if (request.operation === "checkout.write") {
-        const { path: name, expectedDigest, text } = request.params;
-        const outcome = await this.containedWrite(nativeWorkspaceId, repositoryId, name, text,
+        const { path: name, expectedDigest } = request.params;
+        const content = "text" in request.params ? request.params.text : Buffer.from(request.params.base64, "base64");
+        const outcome = await this.containedWrite(nativeWorkspaceId, repositoryId, name, content,
           () => this.stillOwned(proof), authorize, expectedDigest);
         if (outcome === "uncertain") throw new CheckoutUncertain();
         if (outcome !== "written") return null;
-        return { path: name, digest: createHash("sha256").update(text).digest("hex") };
+        return { path: name, digest: createHash("sha256").update(content).digest("hex") };
       }
 
       const index = worktreeIndexIdentity(proof);
       if (!index) return null;
       if (request.operation === "checkout.create" || request.operation === "checkout.delete" || request.operation === "checkout.rename") {
-        return changeTextFile(proof.path, request,
+        return changeFile(proof.path, request,
           () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
           () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
       }
@@ -597,7 +598,7 @@ export class RealHostEnginePort implements HostEnginePort {
    * have changed it (`uncertain`).
    */
   private async containedWrite(
-    nativeWorkspaceId: string, repositoryId: string, relative: string, content: string,
+    nativeWorkspaceId: string, repositoryId: string, relative: string, content: string | Buffer,
     verify: () => boolean, authorize: () => boolean, expectedDigest?: string,
   ): Promise<HostFixtureWriteOutcome> {
     if (!containedRelativePath(relative)) return "refused";
@@ -625,9 +626,12 @@ export class RealHostEnginePort implements HostEnginePort {
       if (!verify() || !this.stillOwned(proof)) return "refused";
       // The final checks: none runs Git, and the grant and clock are read last.
       if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !this.openedAt(fd, full)) return "refused";
-      if (expectedDigest && textAt(fd).digest !== expectedDigest) return "refused";
+      if (expectedDigest) {
+        const prior = typeof content === "string" ? textAt(fd).digest : createHash("sha256").update(bytesAt(fd)).digest("hex");
+        if (prior !== expectedDigest) return "refused";
+      }
       if (!authorize()) return "refused";
-      const bytes = Buffer.from(content, "utf8");
+      const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
       try {
         this.beforeWrite?.(fd);
         ftruncateSync(fd, 0);
