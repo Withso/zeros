@@ -68,3 +68,19 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("streams changed pixels and con
     for (const app of [server, other]) { app.closeAllConnections(); app.close(); }
   }
 }, 20_000);
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("extends an explicit live session across the normal pause and stops it on request", async () => {
+  const host = new ChromiumPreview();
+  const { signal } = new AbortController();
+  const request = { owner: "watch", url: "http://127.0.0.1:5136/", viewport: { width: 300, height: 200 },
+    html: '<body><script>setInterval(()=>document.body.textContent=Date.now(),100)</script></body>' };
+  const run = (input: DesignLiveInput) => host.interact({ ...request, input }, signal);
+  try {
+    const page = await run({ kind: "open", app: true });
+    const playing = await run({ kind: "watch", session: page.session!, enabled: true });
+    await new Promise(resolve => setTimeout(resolve, 3200));
+    expect((await host.next(request.owner, playing.session!, signal))?.png).toBeTruthy();
+    const paused = await run({ kind: "watch", session: playing.session!, enabled: false });
+    expect(await host.next(request.owner, paused.session!, signal)).toBeUndefined();
+  } finally { await host.dispose(); }
+}, 18000);

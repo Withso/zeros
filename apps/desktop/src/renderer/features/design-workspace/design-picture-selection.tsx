@@ -1,3 +1,8 @@
+import { DesignRadiusDot } from "./design-radius-dot";
+import { DesignRotationHandles } from "./design-workspace-overlays";
+import { designPointerRotation } from "./design-canvas-math";
+import { DESIGN_RADIUS_CORNERS, designRadiusBase, designRadiusCornerDelta, designRadiusDragStyles,
+  designRadiusDragValue, designRadiusHandleFits, designRadiusHandleInset, type DesignRadiusCorner } from "./design-layout-tools";
 import { useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import type { DesignCanvasSelection } from "./design-canvas-editing";
 import { designResizeStyleAxes, resizeDesignRect, type DesignResizeHandle } from "./design-canvas-math";
@@ -7,7 +12,8 @@ import { DESIGN_SPACING_DRAG_THRESHOLD, designSpacingDragSample, designSpacingMo
 import { designSpacingStyles, type DesignLayoutSpacingControl } from "./design-layout-tools-overlay";
 import { designLayoutToolsKey, publishDesignLayoutToolsLive, releaseDesignLayoutToolsLive } from "./state/design-layout-tools-live";
 
-export function DesignPictureSelection({ workspaceId, frame, selection, zoom, commit }: {
+export function DesignPictureSelection({ workspaceId, frame, selection, zoom, commit, advanced }: {
+  advanced?: boolean;
   workspaceId: string;
   frame: string;
   selection: DesignCanvasSelection;
@@ -18,7 +24,7 @@ export function DesignPictureSelection({ workspaceId, frame, selection, zoom, co
   const key = designLayoutToolsKey(workspaceId, frame, details.oid);
   const pending = useRef<AbortController>();
   useLayoutEffect(() => () => pending.current?.abort(), [key, details.sourceVersion]);
-  const start = (event: ReactPointerEvent<HTMLButtonElement>, tool: DesignLayoutSpacingControl | DesignResizeHandle) => {
+  const start = (event: ReactPointerEvent<HTMLElement>, tool: DesignLayoutSpacingControl | DesignResizeHandle | "rotate" | { corner: DesignRadiusCorner; base: number }) => {
     if (event.button !== 0 || pending.current) return;
     event.preventDefault();
     event.stopPropagation();
@@ -29,6 +35,8 @@ export function DesignPictureSelection({ workspaceId, frame, selection, zoom, co
     let dx = 0, dy = 0, dragged = false;
     let styles: Record<string, string | null> | undefined;
     const overlay = currentTarget.closest<HTMLElement>("[data-design-layout-owner]");
+    const bounds = tool === "rotate" && overlay ? overlay.getBoundingClientRect() : null;
+    const inset = currentTarget.style.getPropertyValue("--design-radius-inset");
     const resize = (handle: DesignResizeHandle, modifiers: MouseEvent | KeyboardEvent) => {
       const axes = designResizeStyleAxes(handle);
       const rect = resizeDesignRect(details.rect, dx / zoom, dy / zoom, handle, {
@@ -51,6 +59,25 @@ export function DesignPictureSelection({ workspaceId, frame, selection, zoom, co
     };
     const sample = (modifiers: MouseEvent | KeyboardEvent) => {
       if (!dragged) return;
+      if (tool === "rotate") {
+        if (!bounds || !overlay) return;
+        const center = { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+        const delta = designPointerRotation(center, { x: clientX, y: clientY }, { x: clientX + dx, y: clientY + dy }, modifiers.shiftKey ? 15 : 0);
+        const angle = parseFloat(details.styles.rotate ?? "") || 0;
+        styles = delta ? { rotate: Math.round(angle + delta) + "deg" } : undefined;
+        overlay.style.rotate = delta + "deg";
+        overlay.style.outline = "2px solid var(--design-selection-stroke)";
+        return;
+      }
+      if (typeof tool === "object" && "corner" in tool) {
+        const { width, height } = details.rect;
+        const offset = designRadiusCornerDelta(tool.corner, { x: dx / zoom, y: dy / zoom });
+        const value = designRadiusDragValue(tool.base, offset, width, height);
+        currentTarget.style.setProperty("--design-radius-inset", designRadiusHandleInset(value, width, height, zoom) + "px");
+        currentTarget.setAttribute("data-value", String(value));
+        styles = value === tool.base ? undefined : designRadiusDragStyles(tool.corner, value, modifiers.altKey);
+        return;
+      }
       if (typeof tool === "string") return resize(tool, modifiers);
       const control = tool;
       const { value, mirror } = designSpacingDragSample(control, modifiers, dx, dy, control.value, zoom);
@@ -65,7 +92,12 @@ export function DesignPictureSelection({ workspaceId, frame, selection, zoom, co
     signal.addEventListener("abort", () => {
       pending.current = undefined;
       if (currentTarget.hasPointerCapture?.(pointerId)) currentTarget.releasePointerCapture(pointerId);
+      if (typeof tool === "object" && "corner" in tool) {
+        currentTarget.style.setProperty("--design-radius-inset", inset);
+        currentTarget.removeAttribute("data-value");
+      }
       if (overlay && typeof tool === "string") {
+        overlay.style.rotate = "";
         overlay.style.width = details.rect.width + "px";
         overlay.style.height = details.rect.height + "px";
         overlay.style.translate = "";
@@ -95,7 +127,7 @@ export function DesignPictureSelection({ workspaceId, frame, selection, zoom, co
       sample(pointer);
       cancel();
       if (!dragged) {
-        if (typeof tool !== "string") tool.openEntry(designSpacingModifiers(event, tool.kind === "padding").mirror);
+        if (typeof tool !== "string" && "openEntry" in tool) tool.openEntry(designSpacingModifiers(event, tool.kind === "padding").mirror);
       }
       else if (styles && Object.entries(styles).some(([property, value]) => {
         const name = property.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
@@ -111,6 +143,26 @@ export function DesignPictureSelection({ workspaceId, frame, selection, zoom, co
       onSpacingPointerDown={start} onSpacingCommit={(_control, styles) => commit(styles)}>
       {children}
     </DesignSelectionMeasurements>
+    {advanced && <>
+      <DesignRotationHandles label={details.name} rotation={parseFloat(details.styles.rotate ?? "") || 0}
+        onPointerDown={event => start(event, "rotate")} />
+      {designRadiusHandleFits(details.rect.width, details.rect.height, zoom) && DESIGN_RADIUS_CORNERS.map(corner => {
+        const { width, height } = details.rect;
+        const property = ("border-" + corner + "-radius").replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+        const base = designRadiusBase(details.styles[property], width, height);
+        return <DesignRadiusDot key={corner} active inset={designRadiusHandleInset(base, width, height, zoom)}
+          data-design-controls="" data-design-radius-handle={corner} className="zd-design-radius-handle"
+          role="slider" tabIndex={0} aria-label={corner.replace("-", " ") + " corner radius"} aria-valuemin={0}
+          aria-valuemax={Math.max(base, Math.min(width, height) / 2)} aria-valuenow={base}
+          onKeyDown={event => {
+            if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const step = (event.shiftKey ? 10 : 1) * (["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
+            void commit(designRadiusDragStyles(corner, designRadiusDragValue(base, { x: step, y: step }, width, height), event.altKey));
+          }} onPointerDown={event => start(event, { corner, base })} />;
+      })}
+    </>}
     <DesignResizeHandles label={details.name}
       screenSize={{ width: details.rect.width * zoom, height: details.rect.height * zoom }}
       onPointerDown={start} />

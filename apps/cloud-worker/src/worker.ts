@@ -320,7 +320,7 @@ export class CloudWorker {
       const service = secondary ? runtime?.service : this.workspace;
       if (!service) throw new Error("Design repository unavailable.");
       const leave = await this.runtimeGate.admit();
-      const writing = frame.op === "design.canvas.apply" || frame.op === "design.source.write" || frame.op === "design.layers.apply";
+      const writing = (frame.op === "design.library" && frame.params.action.kind !== "styles") || frame.op === "design.canvas.apply" || frame.op === "design.source.write" || frame.op === "design.layers.apply";
       if (writing) this.activeMutations++;
       try {
         if (writing) {
@@ -329,6 +329,7 @@ export class CloudWorker {
         }
         if (frame.op === "design.preview.catalog" || frame.op === "design.preview.live" || frame.op === "design.preview.render" || frame.op === "design.preview.sheet")
           return await this.previews.run(service.files, frame, live, signal);
+        if (frame.op === "design.library") return await this.designSources.library(designFiles(service, live), frame.params.action, live);
         if (frame.op === "design.canvas.apply") return await this.designSources.board(designFiles(service, live), frame, live);
         if (frame.op === "design.layers.read" || frame.op === "design.layers.apply")
           return await this.designSources.layers(designFiles(service, live), frame, live,

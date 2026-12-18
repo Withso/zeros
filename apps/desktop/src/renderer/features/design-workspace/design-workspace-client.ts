@@ -2,7 +2,7 @@ import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { Workspace } from "../../platform/git";
 import {
-  cloudDesignTarget, directDesignPlayback, directDesignBoard, directDesignLive, directDesignCatalog, directDesignLayers, directDesignPicture, directDesignPreview, directDesignSheet,
+  cloudDesignTarget, directDesignLibrary, directDesignInspection, directDesignPlayback, directDesignBoard, directDesignLive, directDesignCatalog, directDesignLayers, directDesignPicture, directDesignPreview, directDesignSheet,
 } from "../../platform/bridge/direct-design";
 import type { DesignPreviewClient } from "./design-preview-client";
 import type { DesignLayoutAction } from "./design-layout-values";
@@ -20,6 +20,8 @@ export interface DesignStyleClient {
 function cloudPreviewClient(folder: string, owner: string, repository: string): DesignPreviewClient {
   return {
     identity: { owner, repository },
+    library: (action, signal) => directDesignLibrary(folder, repository, action, signal),
+    inspect: (target, signal) => directDesignInspection(folder, { ...target, repository }, signal),
     play: (target, signal) => directDesignPlayback(folder, { ...target, repository }, signal),
     live: (target, signal) => directDesignLive(folder, { ...target, repository }, signal),
     board: (target, signal) => directDesignBoard(folder, { ...target, repository }, signal),

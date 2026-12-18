@@ -4,7 +4,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   DesignLayerPatchSchema, validLayerValue, type DesignStructure, type DesignLayer, type DesignLayerPatch, type DesignLayerProperty, type DesignLayers,
 } from "@zeros/protocol/cloud-design";
-import { Button, Input, Textarea } from "../../shared/ui/primitives";
+import { Button, Input, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../shared/ui/primitives";
 import { InspectorEditField, InspectorStyleField } from "./design-inspector";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
@@ -70,10 +70,16 @@ function LayerFields({ layer, patch, disabled, update, children }: {
       {(!!layer.options?.length || layer.text !== undefined) && <div className="flex flex-col gap-2 p-3">
       {!!layer.options?.length && (
         <InspectorGroup label="Component">
-          {layer.options.map(({ name, value, fallback, overridden }) => (
+          {layer.options.map(({ name, value, fallback, overridden, choices }) => (
             <label key={name} className="text-fg2 grid grid-cols-2 items-center gap-2 text-xs">
               {name}
-              <Input aria-label={"Option " + name} readOnly={disabled} maxLength={2048} placeholder={fallback}
+              {choices?.length ? <Select disabled={disabled} value={patch.options?.[name] === null ? "" : patch.options?.[name] ?? value}
+                onValueChange={next => update({ ...patch, options: { ...patch.options, [name]: next === "__inherit" ? null : next } })}>
+                <SelectTrigger aria-label={"Option " + name}><SelectValue placeholder={fallback} /></SelectTrigger>
+                <SelectContent><SelectItem value="__inherit">Reset</SelectItem>
+                  {choices.filter(choice => choice && choice !== "__inherit").map(choice => <SelectItem key={choice} value={choice}>{choice}</SelectItem>)}
+                </SelectContent>
+              </Select> : <Input aria-label={"Option " + name} readOnly={disabled} maxLength={2048} placeholder={fallback}
                 value={patch.options?.[name] === null ? "" : patch.options?.[name] ?? value}
                 onChange={event => {
                   const options = { ...patch.options };
@@ -81,7 +87,7 @@ function LayerFields({ layer, patch, disabled, update, children }: {
                   if (next === value || (!next && !overridden)) delete options[name];
                   else options[name] = next || null;
                   update({ ...patch, options });
-                }} />
+                }} />}
             </label>
           ))}
         </InspectorGroup>
@@ -136,7 +142,8 @@ function LayerFields({ layer, patch, disabled, update, children }: {
 /** An edit belongs to the frame the user opened, even if a catalog refresh
  * arrives while they type. Only a checked reply advances its base revision. */
 export function useLayerEditor(workspaceId: string, client: DesignPreviewClient, active: boolean, target: Target | undefined,
-  showLayers: (visible: boolean) => void, refresh: () => void, board?: DesignBoardEditor) {
+  showLayers: (visible: boolean) => void, refresh: () => void, board?: DesignBoardEditor,
+  advanced?: { main(tag: string): string | undefined; visit(file: string): void }) {
   const [session, setSession] = useState<Session>();
   const clipboard = useRef<LayerCopy>();
   const histories = useRef(new Map<string, FrameHistory>());
@@ -232,7 +239,7 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
   const measured = useMemo(() => layer && current?.document
     ? measuredDesignSelection(current.document, layer, { updates }) : undefined, [layer, current?.document, updates]);
   const saving = current?.status === "saving";
-  const dirty = !!current && (!!current.typing || current.patch.text !== undefined || !!current.patch.move || !!current.patch.updates?.length ||
+  const dirty = !!current && (current.patch.name !== undefined || current.patch.variant !== undefined || current.patch.slot !== undefined || !!current.typing || current.patch.text !== undefined || !!current.patch.move || !!current.patch.updates?.length ||
     !!Object.keys(current.patch.styles ?? {}).length || !!Object.keys(current.patch.options ?? {}).length);
   useLayoutEffect(() => {
     if (board && active && target && current?.status === "ready" && !dirty && current.target.revision !== target.revision)
@@ -529,6 +536,10 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
             ) : (
             <>
             {!measured && <div className="px-3 pt-2 text-xs font-medium">{layer.title}</div>}
+            {advanced && current.document && <LayerIdentity layer={layer} document={current.document} patch={current.patch}
+              disabled={saving || !!error} canMove={canTransfer && structure} main={advanced.main(layer.tag)} visit={advanced.visit}
+              update={patch => setSession({ ...current, patch })}
+              move={transfer => void run(true, undefined, transfer)} />}
             <LayerFields key={JSON.stringify([current.document?.revision, layer.id])}
               layer={layer} patch={current.patch} disabled={saving || !!error}
               update={patch => setSession({ ...current, patch })}>
@@ -552,4 +563,40 @@ export function useLayerEditor(workspaceId: string, client: DesignPreviewClient,
       </div>
     ),
   };
+}
+
+function LayerIdentity({ layer, document, patch, disabled, canMove, main, visit, move, update }: {
+  layer: DesignLayer; document: DesignLayers; patch: DesignLayerPatch; disabled: boolean; canMove: boolean;
+  main?: string; visit(id: string): void; move(transfer: Transfer): void; update(patch: DesignLayerPatch): void;
+}) {
+  const index = document.layers.indexOf(layer);
+  const parent = document.layers.slice(0, index).reverse().find(item => item.depth < layer.depth);
+  const siblings: string[] = [];
+  if (parent) for (const item of document.layers.slice(document.layers.indexOf(parent) + 1)) {
+    if (item.depth < layer.depth) break;
+    if (item.depth === layer.depth) siblings.push(item.id);
+  }
+  const at = siblings.indexOf(layer.id);
+  const select = (field: "variant" | "slot", values: string[]) => {
+    const value = patch[field] === undefined ? layer[field] : patch[field];
+    return <Select disabled={disabled} value={value ?? "_default"} onValueChange={next => update({ ...patch, [field]: next === "_default" ? null : next })}>
+      <SelectTrigger aria-label={field === "slot" ? "Slot" : "Variant"}><SelectValue /></SelectTrigger>
+      <SelectContent><SelectItem value="_default">Default</SelectItem>
+        {values.map(name => <SelectItem value={name} key={name}>{name}</SelectItem>)}
+      </SelectContent>
+    </Select>;
+  };
+  return <InspectorSection title="Layer">
+    <Input value={patch.name === undefined ? layer.title : patch.name ?? ""} maxLength={120} aria-label="Layer name"
+      disabled={disabled} onChange={event => update({ ...patch, name: event.target.value || null })} />
+    {parent && siblings.length > 1 && <div className="flex gap-2">
+      <Button variant="secondary" size="compact" disabled={!canMove || at <= 0}
+        onClick={() => move({ nodeId: layer.id, parentId: parent.id, beforeId: siblings[at - 1] })}>Move up</Button>
+      <Button variant="secondary" size="compact" disabled={!canMove || at === siblings.length - 1}
+        onClick={() => move({ nodeId: layer.id, parentId: parent.id, beforeId: siblings[at + 2] ?? null })}>Move down</Button>
+    </div>}
+    {main && <Button variant="secondary" size="compact" disabled={!canMove} onClick={() => visit(main)}>Edit main</Button>}
+    {layer.variants && select("variant", layer.variants)}
+    {layer.slots && select("slot", layer.slots)}
+  </InspectorSection>;
 }

@@ -36,6 +36,7 @@ import {
 /** Shared menu/dialog behavior owns focus; page switches publish no bridge read. */
 export function DesignPagePicker({
   workspaceId,
+  remote,
   directoryId,
   pages,
   activePageId,
@@ -43,6 +44,10 @@ export function DesignPagePicker({
   active,
 }: {
   workspaceId: string;
+  remote?: {
+    visit(id: string): void;
+    apply(action: { kind: "page"; operation: "add" | "rename" | "remove"; title?: string }): Promise<unknown>;
+  };
   directoryId?: string;
   pages: readonly DesignPageSummary[];
   activePageId?: string;
@@ -88,6 +93,7 @@ export function DesignPagePicker({
       focused.closest("[data-design-inspector]")
     )
       focused.blur();
+    if (remote) return remote.visit(id);
     useDesignWorkspaceUiStore
       .getState()
       .setActivePage(workspaceId, id, directoryId, { user: true });
@@ -97,6 +103,12 @@ export function DesignPagePicker({
     submitting.current = true;
     setPending(true);
     try {
+      if (remote) {
+        let index = pages.length + 1;
+        while (pages.some(p => p.title.toLowerCase() === "page " + index)) index++;
+        await remote.apply({ kind: "page", operation: "add", title: "Page " + index });
+        return;
+      }
       const result = await createDesignPageCached(workspaceId);
       if (!isCurrentDesignPageOwner(owner)) return;
       bindDesignWorkspacePages(
@@ -142,6 +154,11 @@ export function DesignPagePicker({
     submitting.current = true;
     setPending(true);
     try {
+      if (remote) {
+        await remote.apply({ kind: "page", operation: "rename", title: parsed.data });
+        finishRename(mayRestoreFocus);
+        return;
+      }
       await renameDesignPageCached(workspaceId, rename.page.id, parsed.data);
       if (isCurrentDesignPageOwner(owner)) {
         finishRename(mayRestoreFocus);
@@ -165,6 +182,11 @@ export function DesignPagePicker({
     const index = pages.findIndex((page) => page.id === confirmed.page.id);
     const neighborId = pages[index + 1]?.id ?? pages[index - 1]?.id;
     try {
+      if (remote) {
+        await remote.apply({ kind: "page", operation: "remove" });
+        setDeletion(null);
+        return;
+      }
       await deleteDesignPageCached(
         workspaceId,
         confirmed.page.id,
@@ -267,7 +289,7 @@ export function DesignPagePicker({
           </DropdownMenuItem>
           <DropdownMenuItem
             className="text-red-text focus:text-red-text h-7"
-            disabled={pending || pages.length === 1}
+            disabled={pending || pages.length === 1 || (!!remote && !!(page.frameIds?.length || page.items?.length))}
             onSelect={requestDelete}
           >
             Delete page…

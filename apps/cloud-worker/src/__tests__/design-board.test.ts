@@ -169,3 +169,60 @@ it("keeps all 100 small steps reversible without charging already consumed token
   for (const token of redo.reverse()) await apply({ kind: "restore", token });
   expect(files).toEqual(latest);
 });
+
+it("checks all frame IDs before saving group geometry or stacking and undoes the group once", async () => {
+  const { apply, files, revision } = fixture();
+  const initial = new Map(files), version = revision();
+  await expect(apply({ kind: "frames", changes: [{ id: "first", x: 2 }, { id: "missing", x: 1 }] })).rejects.toThrow();
+  expect(files).toEqual(initial);
+  const edit = await apply({ kind: "frames", changes: [{ id: "first", title: "First", width: 177, x: -50 },
+    { id: "second", y: 52 }] });
+  const canvas = () => JSON.parse(files.get(file)!);
+  expect(canvas().frames.first).toMatchObject({ width: 177, x: -50, title: "First" });
+  expect(canvas().frames.second.y).toBe(52);
+  await expect(apply({ kind: "frames", changes: [{ id: "first", y: 2 }] }, version)).rejects.toThrow();
+  const front = await apply({ kind: "frames", operation: "front", changes: [{ id: "first" }] });
+  expect(canvas().frames.first.z).toBeGreaterThan(canvas().frames.second.z);
+  await apply({ kind: "restore", token: front.restore });
+  await apply({ kind: "restore", token: edit.restore });
+  expect(files).toEqual(initial);
+});
+
+it("duplicates from registered HTML, preserves original source on removal and rejects unsafe page operations", async () => {
+  const { apply, files } = fixture();
+  const canvas = () => JSON.parse(files.get(file)!);
+  const copy = await apply({ kind: "frames", operation: "duplicate", changes: [{ id: "first", x: 80, y: 90 }] });
+  const frame = canvas().frames[copy.frameId!];
+  expect(frame.x).toBe(80);
+  expect(files.get("Design/" + frame.source)).toBe(markup);
+  await apply({ kind: "frames", operation: "remove", changes: [{ id: "first" }] });
+  expect(canvas().frames.first).toBeUndefined();
+  expect(files.get("Design/page/first.html")).toBe(markup);
+  await expect(apply({ kind: "page", operation: "remove" })).rejects.toThrow();
+  await apply({ kind: "page", operation: "rename", title: "Renamed" });
+  const created = await apply({ kind: "page", operation: "add", title: "Extras" });
+  expect(canvas().pages.map((p: { title: string }) => p.title)).toEqual(["Renamed", "Extras"]);
+  expect(canvas().pages[1].id).toBe(created.pageId);
+  await apply({ kind: "restore", token: created.restore });
+  expect(canvas().pages).toHaveLength(1);
+});
+
+it("creates a directory, edits theme sources by revision and restores the original registration without losing files", async () => {
+  const { host, files } = fixture();
+  const store = new DesignBoardStore();
+  const run = (action: import("@zeros/protocol/cloud-design").DesignLibraryAction) =>
+    store.library({ ...host, reserve: async name => name === "Fresh" }, action, () => true);
+  const target = await run({ kind: "new", directory: "Fresh" });
+  const marker = files.get("Fresh/meta/design.toml");
+  const styles = (await run({ ...target, kind: "styles" })).styles!;
+  const css = ":root { --a: #abc }";
+  const saved = await run({ ...target, kind: "saveStyles", expected: styles.version, css, themes: [{ id: "night", label: "Night" }] });
+  expect((await run({ ...saved, kind: "styles" })).styles).toMatchObject({ css, themes: [{ id: "night", label: "Night" }] });
+  await expect(run({ ...saved, kind: "saveStyles", expected: styles.version, css: "" })).rejects.toThrow();
+  await expect(run({ ...target, kind: "unregister" })).rejects.toThrow();
+  await run({ ...saved, kind: "unregister" });
+  expect(files.has("Fresh/meta/design.toml")).toBe(false);
+  expect(files.get("Fresh/tokens.css")).toBe(css);
+  expect(await run({ kind: "register", directory: "Fresh" })).toEqual(saved);
+  expect(files.get("Fresh/meta/design.toml")).toBe(marker);
+});

@@ -1,3 +1,5 @@
+import { frameKeyboard, sceneTransform, sceneBounds, type FrameCommit } from "./design-scene-geometry";
+import type { DesignResizeHandle } from "./design-canvas-math";
 import { paintDesignCanvasCamera } from "./design-canvas-camera";
 import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
 import type { DesignDrawingTool } from "./design-canvas-controls";
@@ -46,9 +48,12 @@ type LayerDrag = {
 };
 
 type Drawing = { layer: DesignLayer; document: DesignLayers; tool: DesignDrawingTool; frame: SceneFrame };
-type Drag = { pageTool?: PageTool; drawing?: Drawing; layer?: LayerDrag; id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
+type Transform = { layers?: DesignLayer[]; move: ReturnType<typeof sceneTransform>; copy: boolean; frames: SceneFrame[];
+  preview?: ReturnType<ReturnType<typeof sceneTransform>> };
+type Drag = { copyLayer?: boolean; handle?: DesignResizeHandle; transform?: Transform; pageTool?: PageTool; drawing?: Drawing; layer?: LayerDrag; id: number; start: Point; clientX: number; clientY: number; view: DesignViewport; pan: boolean; additive: boolean; moved: boolean };
 
 export interface SceneView {
+  held?: { file: string; image: HTMLImageElement };
   playback?: { file: string; image?: HTMLImageElement; stop(): void };
   world?: HTMLDivElement | null;
   hasItems?: boolean;
@@ -62,6 +67,12 @@ export interface SceneView {
   selection: string[];
   tool: Tool;
   lockSelection?: boolean;
+  advanced?: boolean;
+  frames?: FrameCommit;
+  layerHandles?: HTMLDivElement | null;
+  resizeLayers?: import("./design-workspace-client").DesignStyleClient["onCommitStyles"];
+  handles?: HTMLDivElement | null;
+  resize?(event: PointerEvent, handle: DesignResizeHandle): void;
   editing?: LayerSelection;
   measurements?: HTMLDivElement | null;
   textHost?: HTMLDivElement | null;
@@ -91,6 +102,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   let space = false, generation = 0;
   let opening = !state.camera;
   let hovered: SceneFrame | undefined;
+  let distance: SceneFrame | undefined;
   let previous: SceneStatus | undefined;
   let overview: DesignViewport | undefined;
   const pictures = new DesignScenePictures(read, requestPaint, readSheet, undefined, undefined,
@@ -108,6 +120,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     reveal = undefined;
   }
 
+  const selectedFrames = () => state.selection.map(id => scene.byFile.get(id)).filter((f): f is SceneFrame => !!f);
   function paint() {
     animation = undefined;
     const view = state.camera;
@@ -121,7 +134,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     // The complete page already fits in this backing store. Move only the
     // painted content, leaving the event target fixed. Never slide clipped
     // frames, a hover label or a marquee into the viewport.
-    if (!state.playback && !state.editing && overview?.zoom === zoom && (rest !== undefined || drag?.pan) && !hovered && !marquee) {
+    if (!state.held && !state.playback && !state.editing && overview?.zoom === zoom && (rest !== undefined || drag?.pan) && !hovered && !marquee) {
       canvas.style.objectPosition = `${panX - overview.panX}px ${panY - overview.panY}px`;
       return;
     }
@@ -130,16 +143,27 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     context.clearRect(0, 0, size.width, size.height);
     const frames = scene.visible(view, size);
     if (state.playback && !frames.some(frame => frame.file === state.playback?.file)) state.playback.stop();
+    const transform = drag?.transform;
+    const preview = transform?.layers ? undefined : transform?.preview;
     const selection = new Set(state.selection);
+    if (state.handles && selection.size) {
+      const members = selectedFrames();
+      const bounds = sceneBounds(members);
+      state.handles.style.transform = `translate(${panX + bounds.x * zoom}px, ${panY + bounds.y * zoom}px) scale(${zoom})`;
+      state.handles.style.setProperty("--design-canvas-inverse-zoom", String(1 / zoom));
+      state.handles.style.visibility = drag || rest !== undefined ? "hidden" : "";
+    }
     const dense = frames.length > DENSE_PAGE_THRESHOLD;
     let complete = dense && !hovered && !marquee && frames.length === scene.frames.length;
     let failed = false;
     context.font = '12px ' + palette.font;
-    for (const frame of frames) {
+    const painting = preview
+      ? [...frames.filter(f => transform?.copy || !preview.projected.has(f.file)), ...preview.projected.values()] : frames;
+    for (const frame of painting) {
       const x = panX + frame.x * zoom, y = panY + frame.y * zoom;
       const width = frame.width * zoom, height = frame.height * zoom;
       if (complete && (x < 2 || y < 24 || x + width > size.width - 2 || y + height > size.height - 2)) complete = false;
-      const bitmap = (state.playback?.file === frame.file && state.playback.image) || pictures.get(frame.file);
+      const bitmap = (state.held?.file === frame.file && state.held.image) || (state.playback?.file === frame.file && state.playback.image) || pictures.get(frame.file);
       const error = pictures.error(frame.file);
       failed ||= error;
       const selected = selection.has(frame.file);
@@ -159,6 +183,29 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
         context.fillText(frame.title || frame.file, x, y - 7, width);
       }
     }
+    if (distance && !drag && selection.size === 1 && !selection.has(distance.file)) {
+      const source = selectedFrames()[0];
+      if (source) {
+        context.fillStyle = palette.selection;
+        for (const axis of ["x", "y"] as const) {
+          const horizontal = axis === "x", dim = horizontal ? "width" : "height";
+          const [before, after] = source[axis] < distance[axis] ? [source, distance] : [distance, source];
+          const from = before[axis] + before[dim];
+          const gap = after[axis] - from;
+          if (gap <= 0) continue;
+          const x = panX + (horizontal ? from : source.x + source.width / 2) * zoom;
+          const y = panY + (horizontal ? source.y + source.height / 2 : from) * zoom;
+          const width = horizontal ? gap * zoom : 1, height = horizontal ? 1 : gap * zoom;
+          context.fillRect(x, y, width, height);
+          context.fillText(String(Math.round(gap)), x + width / 2 + 3, y + height / 2 - 4);
+        }
+      }
+    }
+    if (preview) {
+      context.fillStyle = palette.selection;
+      if (preview.guides.x !== undefined) context.fillRect(panX + preview.guides.x * zoom, 0, 1, size.height);
+      if (preview.guides.y !== undefined) context.fillRect(0, panY + preview.guides.y * zoom, size.width, 1);
+    }
     const editing = state.editing;
     const activeFrame = editing && scene.byFile.get(editing.frameId);
     const box = (drag?.layer?.layer ?? editing?.layer)?.box;
@@ -169,7 +216,16 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       const delta = drag?.layer?.move ?? editing.delta;
       context.strokeStyle = palette.selection;
       context.lineWidth = 2;
-      for (const { box } of editing.selectedLayers) if (box)
+      const layers = editing.selectedLayers.map(layer => transform?.preview?.projected.get(layer.id) ?? layer.box).filter((box): box is NonNullable<typeof box> => !!box);
+      if (layers.length && state.layerHandles) {
+        const bounds = sceneBounds(layers);
+        const host = state.layerHandles;
+        host.style.width = bounds.width + "px";
+        host.style.height = bounds.height + "px";
+        host.style.transform = `translate(${panX + (activeFrame.x + bounds.x + (delta?.x ?? 0)) * zoom}px, ${panY + (activeFrame.y + bounds.y + (delta?.y ?? 0)) * zoom}px) scale(${zoom})`;
+        host.style.setProperty("--design-canvas-inverse-zoom", String(1 / zoom));
+      }
+      for (const box of layers)
         context.strokeRect(panX + (activeFrame.x + box.x + (delta?.x ?? 0)) * zoom, panY + (activeFrame.y + box.y + (delta?.y ?? 0)) * zoom,
           box.width * zoom, box.height * zoom);
     } else if (box && activeFrame) {
@@ -255,7 +311,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
 
   function move(view: DesignViewport) {
     revealCanvas();
-    hovered = undefined;
+    hovered = distance = undefined;
     state.camera = view;
     if (rest === undefined) pictures.pause();
     clearTimeout(rest);
@@ -347,13 +403,14 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     cursor();
     settle();
   }
-  function hover(frame?: SceneFrame) {
-    if (hovered === frame) return;
+  function hover(frame?: SceneFrame, peer?: SceneFrame) {
+    if (hovered === frame && distance === peer) return;
+    distance = peer;
     hovered = frame;
     requestPaint();
   }
   canvas.addEventListener("pointerleave", () => hover(), options);
-  function beginPointer(event: PointerEvent) {
+  function beginPointer(event: PointerEvent, handle?: DesignResizeHandle) {
     revealCanvas();
     if (drag || !state.camera || event.button > 1) return;
     const pan = space || state.tool === "hand" || event.button === 1;
@@ -368,7 +425,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     if (!pan && !state.lockSelection) state.clearItem?.();
     const pageTool = !pan && state.place && state.tool !== "select" && state.tool !== "hand" &&
       (!editing || state.tool === "note" || state.tool === "live") ? state.tool : undefined;
-    if (!pan && editing && !pageTool) {
+    if (!pan && editing && !pageTool && !handle) {
       const hit = scenePoint(state.camera, start);
       const frame = scene.hit(hit);
       if (frame?.file === editing.frameId) {
@@ -406,10 +463,23 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     canvas.focus({ preventScroll: true });
     hover();
     canvas.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, start, layer, drawing, pageTool, clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
+    let transform: Transform | undefined;
+    if (!pan && !editing && !pageTool && state.frames && !event.metaKey && !event.ctrlKey) {
+      const hit = scene.hit(scenePoint(state.camera, start));
+      const members = handle ? selectedFrames() : hit ? state.selection.includes(hit.file) ? selectedFrames() : [hit] : [];
+      if (members.length) transform = { frames: members, move: sceneTransform(scene, members, handle), copy: !handle && event.altKey };
+    }
+    if (handle && editing && state.resizeLayers && editing.selectedLayers?.length) {
+      const layers = editing.selectedLayers;
+      const frames = layers.map((l, z) => ({ ...l.box!, title: l.title, file: l.id, z }));
+      if (!layers.every(l => l.box?.offset)) { canvas.releasePointerCapture(event.pointerId); return; }
+      transform = { frames, layers, copy: false, move: sceneTransform(scene, frames, handle) };
+    }
+    drag = { copyLayer: state.advanced && event.altKey && !!layer, handle, transform, id: event.pointerId, start, layer, drawing, pageTool, clientX: event.clientX, clientY: event.clientY, view: state.camera, moved: false,
       pan, additive: event.shiftKey || event.metaKey || event.ctrlKey };
     cursor();
   }
+  state.resize = beginPointer;
   canvas.addEventListener("pointerdown", beginPointer, options);
   if (viewport !== canvas) viewport.addEventListener("pointerdown", event => {
     const target = event.target;
@@ -424,7 +494,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   canvas.addEventListener("pointermove", event => {
     if (!drag && state.camera && rest === undefined && !space && state.tool === "select") {
       const hit = scene.hit(scenePoint(state.camera, point(event)));
-      hover(hit && hit.width * state.camera.zoom < 128 ? hit : undefined);
+      hover(hit && hit.width * state.camera.zoom < 128 ? hit : undefined, state.frames && event.altKey ? hit : undefined);
       return;
     }
     if (!drag || drag.id !== event.pointerId) return;
@@ -434,6 +504,11 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       drag.layer.resolve = measuredDesignDrop(drag.layer.document, drag.layer.layer.id, drag.view.zoom);
     drag.moved = true;
     if (drag.pan) move(panDesignViewport(drag.view, dx, dy));
+    else if (drag.transform) {
+      if ((!state.frames && !state.resizeLayers) || state.lockSelection) return cancelDrag();
+      drag.transform.preview = drag.transform.move(dx / drag.view.zoom, dy / drag.view.zoom, drag.view.zoom, event);
+      requestPaint();
+    }
     else if (drag.layer) {
       const origin = drag.layer.start;
       const target = state.editing && scene.byFile.get(state.editing.frameId);
@@ -451,7 +526,25 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
   }, options);
   canvas.addEventListener("pointerup", event => {
     if (!drag || drag.id !== event.pointerId) return;
-    if (drag.pageTool) {
+    if (drag.handle && !drag.transform?.preview) return cancelDrag();
+    if (drag.transform?.layers && drag.transform.preview && state.resizeLayers && !state.lockSelection) {
+      const projected = drag.transform.preview.projected;
+      const members = drag.transform.layers;
+      void state.resizeLayers({}, (id): Record<string, string | null> => {
+        const before = members.find(item => item.id === id)?.box;
+        const after = projected.get(id);
+        if (!before?.offset || !after) return {};
+        return { width: after.width + "px", height: after.height + "px",
+          translate: (before.offset.x + after.x - before.x) + "px " + (before.offset.y + after.y - before.y) + "px" };
+      });
+    } else if (drag.transform?.preview && !state.lockSelection && state.frames) {
+      const { frames, preview, copy } = drag.transform;
+      state.selection = frames.map(f => f.file);
+      if (copy || preview.changes.some(({ id }) => {
+        const a = scene.byFile.get(id)!, b = preview.projected.get(id)!;
+        return a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height;
+      })) state.frames({ kind: "frames", changes: preview.changes, ...(copy ? { operation: "duplicate" } : {}) });
+    } else if (drag.pageTool) {
       if (state.place && state.tool === drag.pageTool && !state.lockSelection)
         state.place(drag.pageTool, scenePoint(drag.view, drag.start), drag.moved ? scenePoint(drag.view, point(event)) : undefined);
       state.tool = "select";
@@ -468,7 +561,12 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     } else if (drag.layer) {
       if (state.editing?.document === drag.layer.document) {
         const drop = drag.layer.drop;
-        if (drag.layer.group && drag.layer.move) state.editing.moveGroup?.(drag.layer.move);
+        if (drag.copyLayer && drag.layer.move && !drag.layer.group && !state.lockSelection) {
+          const { layer, document, move } = drag.layer;
+          const parent = document.layers.slice(0, document.layers.indexOf(layer)).reverse().find(l => l.depth < layer.depth);
+          if (parent) state.editing.nest({ nodeId: layer.id, parentId: parent.id, duplicate: "copy-" + crypto.randomUUID(),
+            styles: { translate: move.x + "px " + move.y + "px" } });
+        } else if (drag.layer.group && drag.layer.move) state.editing.moveGroup?.(drag.layer.move);
         else if (drop && !event.metaKey && !event.ctrlKey && !state.lockSelection) {
           state.editing.nest({ nodeId: drag.layer.layer.id, parentId: drop.parentId, beforeId: drop.beforeId, styles: drop.styles });
         } else state.editing.select(drag.layer.layer.id, drag.layer.move, event.shiftKey && !drag.moved);
@@ -497,6 +595,10 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
       event.stopPropagation();
       return;
     }
+    if (state.frames && !state.editing && !state.lockSelection && !drag) {
+      frameKeyboard(event, selectedFrames(), state.frames);
+      if (event.defaultPrevented) return;
+    }
     state.editing?.historyKey(event);
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     if (state.place && event.shiftKey && !drag && matchesShortcutLetter(event, "n")) {
@@ -518,6 +620,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     switch (shortcut ?? event.code) {
       case "Space": space = true; cursor(); break;
       case "Escape":
+        if (drag) { cancelDrag(); break; }
         if (state.playback) { state.playback.stop(); break; }
         if (state.tool !== "select") state.tool = "select";
         else if (!state.lockSelection) state.selection = [];
@@ -536,7 +639,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     event.preventDefault();
     event.stopPropagation();
   }, options);
-  canvas.addEventListener("keyup", event => { if (event.code === "Space") { space = false; cursor(); } }, options);
+  canvas.addEventListener("keyup", event => { if (!event.altKey && distance) hover(); if (event.code === "Space") { space = false; cursor(); } }, options);
   canvas.addEventListener("blur", () => { space = false; if (drag) cancelDrag(); cursor(); }, options);
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
@@ -555,6 +658,7 @@ export function attachDesignScene(canvas: HTMLCanvasElement, scene: DesignScene,
     theme() { overview = undefined; palette = colors(); requestPaint(); },
     refresh() { generation++; settle(); },
     dispose() {
+      state.resize = undefined;
       wheel.dispose();
       events.abort();
       observer.disconnect();

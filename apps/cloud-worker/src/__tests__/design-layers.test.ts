@@ -305,3 +305,13 @@ it("matches Local history depth for small edits while retaining exact source", a
   for (const restore of redo.reverse()) doc = await f.edit(doc.revision, "title", { restore });
   expect(f.source()).toBe('<h1 data-oid="title">Title 99</h1>');
 });
+
+it("renames a layer without changing its text or stable ID and permits undo", async () => {
+  const f = fixture();
+  const initial = await f.read();
+  const item = initial.layers.find(l => l.tag === "h1")!;
+  const changed = await f.edit(initial.revision, item.id, { name: "Hero & title" });
+  expect(changed.layers.find(l => l.id === item.id)).toMatchObject({ title: "Hero & title", text: "Hello" });
+  await f.edit(changed.revision, item.id, { restore: changed.restore });
+  expect(f.source()).toBe(html);
+});

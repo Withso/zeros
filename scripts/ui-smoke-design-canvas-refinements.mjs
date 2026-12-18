@@ -544,7 +544,16 @@ export async function runDesignUnrelatedPreparationRenderSmoke({ page: parent, c
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     };
     await quiet();
-    await page.waitForTimeout(300);
+    // Initial thumbnail delivery also changes which documents the canvas
+    // keeps live. Measure revalidation after that independent handoff. The
+    // pictures can be visible before the batched subscriber notification.
+    await page.waitForFunction(() => {
+      const { previews } = window.__zerosHarnessDesignSurface;
+      const { demanded, pictures, producing, reading } = previews.usage();
+      return demanded > 0 && pictures >= demanded && !producing && !reading &&
+        previews.changes() > 0 &&
+        !document.querySelector('[data-design-frame="pricing.html"] iframe[data-design-document-ready]');
+    });
     await quiet();
     const calls = await page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.calls.length);
     await page.evaluate(() => {

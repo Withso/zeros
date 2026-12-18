@@ -6,6 +6,8 @@ export type DesignHandler = (request: DesignRequest, live: () => boolean, signal
 
 export function designFiles(service: Pick<WorkspaceService, "files">, live: () => boolean): DesignFileHost {
   return {
+    reserve: directory => service.files.reserveDesignFolder(directory, live),
+    rename: (directory, name) => service.files.renameDesignFolder(directory, name, live),
     create: (path, content) => service.files.changeDesignFrame(path, content, true, live),
     remove: (path, expected) => service.files.changeDesignFrame(path, expected, false, live),
     read: path => service.files.readDesignText(path),

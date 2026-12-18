@@ -522,12 +522,12 @@ const layerDoc = { revision: "b".repeat(64), layers: [
   { id: "heading", tag: "h1", depth: 1, title: "Title", text: "Original", styles: { color: "transparent" } },
 ] };
 
-async function selectPlacedFrame(editable = true, two = false, board = false, twoPages = false) {
+async function selectPlacedFrame(editable = true, two = false, board = false, twoPages = false, editing = false) {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(600);
   const dir = scene.directories[0]!, page = dir.pages[0]!;
-  vm.catalog.mockResolvedValue({ ...(board ? { board: true } : {}), ...(editable ? { layers: true } : {}), directories: [{ ...dir, pages: [
+  vm.catalog.mockResolvedValue({ ...(editing ? { editing: true } : {}), ...(board ? { board: true } : {}), ...(editable ? { layers: true } : {}), directories: [{ ...dir, pages: [
     { ...page, frames: [{ ...page.frames[0]!, placement: { x: 0, y: 0, z: 0 } },
       ...(two ? [{ ...page.frames[0]!, id: "two", title: "Second", placement: { x: 900, y: 0, z: 0 } }] : [])] },
     ...(twoPages ? [{ id: "other", title: "Other", frames: [] }] : []),
@@ -1336,4 +1336,36 @@ it("receives changed VM frames without a timer and drops a late picture on hide"
   await act(async () => finish({ png: "late" }));
   expect(container.querySelector('img[alt="VM page"]')).toBeNull();
   expect(vm.live.mock.calls.at(-1)?.[1].input).toEqual({ kind: "close", session });
+});
+
+it("moves a registered frame on release, cancels a lost pointer and exposes the shared geometry controls", async () => {
+  vm.board.mockReset().mockReturnValue(new Promise(() => {}));
+  await selectPlacedFrame(true, false, true, false, true);
+  const canvas = container.querySelector("canvas")!;
+  const pointer = (type: string, x: number) => act(() => {
+    canvas.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 300 }));
+  });
+  act(() => control("Toggle properties panel").click());
+  expect((control("Frame name") as HTMLInputElement).value).toBe("First");
+  expect(container.querySelector("[data-design-frame-handles]")).toBeTruthy();
+  pointer("pointerdown", 400);
+  pointer("pointermove", 432);
+  pointer("pointercancel", 432);
+  pointer("pointerdown", 400);
+  pointer("pointermove", 432);
+  expect(vm.board).not.toHaveBeenCalled();
+  pointer("pointerup", 432);
+  expect(vm.board).toHaveBeenCalledTimes(1);
+  expect(vm.board.mock.calls[0]?.[1]).toMatchObject({ pageId: "home", revision: "a".repeat(64),
+    action: { kind: "frames", changes: [{ id: "one", x: expect.any(Number), y: 0 }] } });
+  expect(vm.layers).not.toHaveBeenCalled();
+});
+
+it("only allows top-level nudge on a worker advertising canvas editing", async () => {
+  vm.board.mockReset();
+  await selectPlacedFrame(true, false, true);
+  const canvas = container.querySelector("canvas")!;
+  act(() => { canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
+  expect(vm.board).not.toHaveBeenCalled();
+  expect(container.querySelector("[data-design-frame-handles]")).toBeNull();
 });

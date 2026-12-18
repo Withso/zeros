@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { link, lstat, open, readdir, rename, rm } from "node:fs/promises";
+import { link, mkdir, lstat, open, readdir, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
@@ -117,6 +117,36 @@ export class FileService {
       if (paths.size === 64) break;
     }
     return [...paths];
+  }
+
+  async reserveDesignFolder(name: string, live: () => boolean): Promise<boolean> {
+    if (basename(name) !== name || name.startsWith(".") || !live() || (await this.designConflicts()).length) return false;
+    const root = await this.checked.directory();
+    try {
+      await this.checked.assertExact(root, ".");
+      if (!live()) return false;
+      await mkdir(join(descriptorPath(root), name));
+      await root.sync();
+      return true;
+    } finally { await root.close(); }
+  }
+
+  async renameDesignFolder(name: string, destination: string, live: () => boolean): Promise<boolean> {
+    if ([name, destination].some(part => basename(part) !== part || part.startsWith(".")) ||
+        !live() || (await this.designConflicts()).length) return false;
+    const root = await this.checked.directory();
+    try {
+      const path = join(descriptorPath(root), name);
+      const next = join(descriptorPath(root), destination);
+      if (!(await lstat(path)).isDirectory()) return false;
+      if (await lstat(next).catch(error => { if (error.code !== "ENOENT") throw error; return null; })) return false;
+      await this.checked.assertExact(root, ".");
+      if (!live()) return false;
+      await rename(path, next);
+      await root.sync();
+      this.changed();
+      return true;
+    } finally { await root.close(); }
   }
 
   async changeDesignFrame(path: string, source: string, create: boolean, live: () => boolean): Promise<boolean> {

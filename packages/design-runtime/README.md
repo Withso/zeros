@@ -345,22 +345,41 @@ exchange registered frame paths and interactive Live Page commands. A
 board-only worker continues to provide manual static HTML previews. A
 shared canvas file cannot open a server. The user must choose Preview in VM.
 
-The initial document comes from the exact registered HTTP loopback address
-and explicit port on the VM. It has a four-second fetch timeout and 256 KiB
-limit. Credentials, redirects, privileged ports and the worker port are
-rejected. Live apps run in a separate sandboxed Chromium context. Its network
-is offline. The worker fulfills same-origin GET requests with a 12 MiB total
-resource budget and a 128-request limit. Worker credentials, server cookies,
-WebSockets, form submission, other origins and embedded documents are
-unavailable. Normal Design frame rendering still disables authored scripts.
+The worker fetches the initial HTML from the registered VM loopback server.
+Only HTTP on an explicit unprivileged port other than the worker port is
+accepted. The initial request has a four-second deadline and a 256 KiB
+limit. URL credentials and redirects are rejected. A separate sandboxed,
+offline Chromium context runs the application. The worker mediates requests
+to that one origin. The original interaction mode permits GET only, freezes
+between commands and keeps cookies, form submission and WebSockets disabled.
 
-One live app at a time can receive clicks, scrolling, text and navigation
-keys. The VM returns a bounded PNG and a new ticket for each interaction.
-The browser freezes between inputs and the session expires after 30 seconds
-of inactivity. Reload starts a new session. Hiding the surface releases
-the picture and requests closure. No video stream or polling is involved.
-Apps that need continuous updates, sign-in, cross-origin assets or API
-writes may not work in this mode.
+With `direct-design-app-v1`, the explicit preview action allows the app to
+**change data on its server**. Only open a trusted app. Closing the preview
+or undoing a canvas edit cannot reverse those changes. The app can use its
+own temporary browser cookies, Authorization and CSRF headers, same-origin
+forms, HTTP writes and up to four same-origin WebSockets. The desktop
+profile, worker credentials and grant headers are never forwarded. External
+identity providers, redirects, persistent login and WebSocket subprotocols
+are unsupported. Use a test account. A session admits up to 256 subsequent
+HTTP requests and shares a 12 MiB payload budget across them and the sockets.
+Each request body or socket message is limited to 512 KiB.
+
+Click, scroll, text entry and navigation keys rotate the input ticket.
+An active app can send changed pictures for three seconds after input.
+The worker then closes the sockets, stops the picture feed and suspends
+scripts. The app must handle reconnects. Pick and capture pause immediately
+after the operation. After 30 seconds without commands the context expires.
+Reload starts a fresh session. Hiding the surface requests closure.
+
+**Play** on a registered frame uses the same picture delivery mechanism
+in a separate offline context with authored JavaScript disabled. A single
+app or CSS playback can run on a worker at a time. The desktop requests
+one next picture at a time on the existing direct connection. A wait ends
+on a new image, cancellation, closure or six seconds without an update.
+Playback also stops on Escape, selection change or teardown. The worker
+drops duplicate pictures and spaces acknowledgements by 50 ms. These
+are bounds on work, not a guaranteed frame rate. No file reads, database
+transactions or new grants are required to deliver each picture.
 
 Pick a part inspects an element without clicking it. Ask agent stages the
 element details in the exact workspace's writable composer. Make frame

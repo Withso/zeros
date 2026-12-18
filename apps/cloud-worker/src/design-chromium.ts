@@ -1,3 +1,4 @@
+import { inspectDesignStyles } from "./design-inspection";
 import { randomUUID, createHash } from "node:crypto";
 import { DesignLiveFeed } from "./design-live-feed";
 import { LiveBrowser, type LiveRequest } from "./design-live";
@@ -25,7 +26,11 @@ export class ChromiumPreview implements PreviewHost {
 
   async next(owner: string, token: string, signal: AbortSignal) {
     const playing = this.playing;
-    if (playing?.owner !== owner || playing.token !== token) return this.live.next(owner, token, signal);
+    if (playing?.owner !== owner || playing.token !== token) {
+      const next = this.live.next(owner, token, signal);
+      if (this.live.watching(owner, token)) this.retireWhenIdle();
+      return next;
+    }
     clearTimeout(playing.expiry);
     playing.expiry = setTimeout(() => { void this.release(owner, token); }, 9000).unref();
     this.retireWhenIdle();
@@ -145,6 +150,21 @@ export class ChromiumPreview implements PreviewHost {
       if (image.byteLength * 4 <= DESIGN_LIMITS.pngChars * 3) return image;
       return await this.rasterize(browser, html, viewport, scale * 0.4, signal);
     });
+  }
+
+  async inspectStyles(source: string, viewport: { width: number; height: number }, signal: AbortSignal,
+    target: import("@zeros/protocol/cloud-design").DesignInspectionTarget) {
+    const { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } = await import("@zeros/design-runtime/source");
+    const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(source), `<style data-zeros-preview-reset>${DESIGN_SURFACE_STATIC_CSS}</style>`);
+    const scale = Math.min(1, 1280 / Math.max(viewport.width, viewport.height));
+    return this.withBrowser(signal, browser => this.withPage(browser, html, viewport, scale, signal, false, async page => {
+      const inspection = await inspectDesignStyles(page, target);
+      const bytes = await page.screenshot({ type: "png", animations: "disabled", timeout: 4000 });
+      const png = bytes.toString("base64");
+      if (png.length > DESIGN_LIMITS.pngChars || png.length + Buffer.byteLength(JSON.stringify(inspection)) > DESIGN_LIMITS.bytes - 1024)
+        throw new Error("Layer preview too large.");
+      return { inspection, png, revision: createHash("sha256").update(bytes).digest("hex") };
+    }));
   }
 
   async inspect(source: string, viewport: { width: number; height: number }, signal: AbortSignal, tools: boolean | 2 = false) {

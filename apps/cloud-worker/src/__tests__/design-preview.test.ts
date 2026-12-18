@@ -567,3 +567,47 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("plays authored CSS on one regi
   await play({ kind: "close", session: first.session });
   await expect(play({ kind: "next", session: first.session })).rejects.toThrow();
 });
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM)("holds a pseudo state on one measured node, reports its variable and never poisons the static picture", async () => {
+  previews = new DesignPreviews(new ChromiumPreview());
+  await writeFile(join(directory, "pages/main.html"), '<style>:root{--accent:#ff0000}button:hover{color:var(--accent)}</style><button data-oid="trigger">Hello</button><img src="data:,">');
+  const req = await renderRequest();
+  const inspect = async (state: string) => {
+    const parsed = DesignRequestSchema.parse({ ...req, params: { ...req.params, inspect: { nodeId: "trigger", state } } });
+    if (parsed.op !== "design.preview.render") throw Error();
+    return previews.run(files, parsed, live, signal);
+  };
+  const held = await inspect("hover");
+  if (!("inspection" in held) || !held.inspection) throw Error();
+  expect(held.inspection.properties).toContainEqual(expect.objectContaining({
+    property: "color", source: "button:hover", authored: "var(--accent)", value: "rgb(255, 0, 0)",
+  }));
+  expect(held.inspection.variables).toContainEqual({ name: "--accent", value: "#ff0000" });
+  expect(held.inspection.issues.length).toBeGreaterThan(0);
+  const normal = await inspect("normal");
+  if (!("png" in normal)) throw Error();
+  expect(normal.png).not.toBe(held.png);
+}, 20_000);
+
+it("uses exact checkout directories for registration and rename, without replacing existing paths", async () => {
+  const { designFiles } = await import("../design");
+  const { DesignBoardStore } = await import("@zeros/design-runtime/board");
+  const store = new DesignBoardStore(), host = designFiles({ files }, live);
+  const run = (action: import("@zeros/protocol/cloud-design").DesignLibraryAction) => {
+    const parsed = DesignRequestSchema.parse({ ...base, op: "design.library", params: { workspaceId, repository, action } });
+    if (parsed.op !== "design.library") throw Error();
+    return store.library(host, parsed.params.action, live);
+  };
+  const created = await run({ kind: "new", directory: "Project Design" });
+  expect(DesignReplySchema.safeParse({ type: "WORKSPACE_RESPONSE", requestId: base.id, result: created }).success).toBe(true);
+  expect((await run({ ...created, kind: "styles" })).styles?.css).toBe((await import("@zeros/design-runtime/document-seeds")).TOKENS_SEED);
+  await expect(run({ ...created, kind: "rename", name: "nested" })).rejects.toThrow();
+  const renamed = await run({ ...created, kind: "rename", name: "Updated" });
+  expect(await files.designDirectories()).toContain("Updated");
+  await symlink(join(root, "Updated"), join(root, "Alias"));
+  await expect(run({ ...renamed, directory: "Alias", kind: "unregister" })).rejects.toThrow();
+  await run({ ...renamed, kind: "unregister" });
+  expect(await files.designDirectories()).not.toContain("Updated");
+  expect(await readFile(join(root, "Updated/rules.md"), "utf8")).toContain("Design");
+  expect(await run({ kind: "register", directory: "Updated" })).toEqual(renamed);
+});

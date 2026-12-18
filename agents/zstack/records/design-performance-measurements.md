@@ -504,3 +504,22 @@ Saved markup alone cannot reveal a crop displaced by the app's body styles.
 Check a retired input ticket and verify that a writable chat on another
 workspace cannot receive a pick. Exercise a complete undo and redo cycle
 at the entry limit with small edits before testing byte eviction.
+
+## Distinguish an active app from an idle canvas
+
+For VM playback, verify both changing pixels and the end of delivery.
+Use a loopback fixture that sets an HttpOnly cookie, requires it on a
+mutation and a socket handshake, then changes visible text through the
+socket. Count requests at a second origin. Try the old input ticket after
+the next command and close with an image still pending. Repeat with a CSS
+frame containing a script sentinel to prove the two execution modes stay
+separate. Measure quiet time after the active window and record desktop
+and VM observations separately. A quiet bridge alone says nothing about
+a timer inside an app or the worker's resident memory.
+
+For an unchanged-frame render count, wait for the fixture's initial
+pictures, the batched change notification and the unselected document's
+retirement before resetting counters. A visible image can precede that
+notification. Counting the initial handoff as a refresh can add a canvas
+render even on the original Local renderer. Keep the refresh assertion
+unchanged and check selection and inspector stability separately.

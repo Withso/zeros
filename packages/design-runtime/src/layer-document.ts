@@ -66,15 +66,23 @@ interface Inspection {
   instances?: DesignFrameInstances;
 }
 
-function instanceOptions(instances: DesignFrameInstances | undefined, layer: DesignLayer) {
+function instanceDeclaration(instances: DesignFrameInstances | undefined, layer: DesignLayer) {
   const host = instances?.hosts[layer.id];
   const component = host && instances?.components[host.component];
-  if (!host || !component || component.exceeds || layer.tag !== "zd-" + host.component) return [];
+  if (!host || !component || component.exceeds || layer.tag !== "zd-" + host.component) return;
   const { declaration, problems } = readComponentDeclaration(component.elements.map(element => ({ ...element, offset: 0 })));
-  if (problems.some(problem => problem.severity === "error")) return [];
+  if (problems.some(problem => problem.severity === "error")) return;
+  return { declaration, host };
+}
+
+function instanceOptions(instances: DesignFrameInstances | undefined, layer: DesignLayer, advanced = false) {
+  const details = instanceDeclaration(instances, layer);
+  if (!details) return [];
+  const { declaration, host } = details;
   const inherited = componentInheritedValues(declaration, host.attributes["zd-variant"]);
-  return declaration.options.filter(option => option.kind !== "slot" && option.kind !== "easing").map(option => {
-    const fallback = String(inherited.get(option.name) ?? option.default);
+  return declaration.options.filter(option => option.kind !== "slot" && (advanced || option.kind !== "easing")).map(option => {
+    const raw = inherited.get(option.name) ?? option.default;
+    const fallback = typeof raw === "object" ? raw.curve + " " + raw.duration + "ms" : String(raw);
     const overridden = Object.hasOwn(host.attributes, option.name);
     return { option, name: option.name, fallback, overridden, value: overridden ? host.attributes[option.name]! : fallback };
   }).slice(0, 32);
@@ -104,9 +112,21 @@ function editLayerDocument(source: string, before: DesignLayers, nodeId: string,
   const operands = new Set([nodeId, ...patch.updates?.map(update => update.nodeId) ?? []]);
   if (before.layers.filter(item => operands.has(item.id)).length !== operands.size) throw new DesignSourceConflict();
   let next = healDesignHtmlIdentities(source, { native: true, only: operands }).source;
+  if (patch.name !== undefined) next = mutateDesignNodeAttributeSource(next, nodeId, "data-name", patch.name);
+  if (patch.variant !== undefined) {
+    const details = instanceDeclaration(instances, layer);
+    if (!details || (patch.variant && !details.declaration.variants.some(v => v.name === patch.variant))) throw new DesignSourceConflict();
+    next = mutateDesignNodeAttributeSource(next, nodeId, "zd-variant", patch.variant);
+  }
+  if (patch.slot !== undefined) {
+    const parent = before.layers.slice(0, before.layers.indexOf(layer)).reverse().find(l => l.depth < layer.depth);
+    const details = parent && instanceDeclaration(instances, parent);
+    if (!details || (patch.slot && !details.declaration.options.some(o => o.kind === "slot" && o.name === patch.slot))) throw new DesignSourceConflict();
+    next = mutateDesignNodeAttributeSource(next, nodeId, "slot", patch.slot);
+  }
   if (patch.text !== undefined) next = mutateDesignNodeTextSource(next, nodeId, patch.text);
   if (patch.options) {
-    const declared = instanceOptions(instances, layer);
+    const declared = instanceOptions(instances, layer, true);
     for (const [name, value] of Object.entries(patch.options)) {
       const field = declared.find(item => item.name === name);
       if (!field || (value !== null && !parseComponentOptionValue(field.option, value).ok)) throw new Error("Invalid component option.");
@@ -140,7 +160,7 @@ export class DesignLayerStore extends DesignSourceStore {
       if ((edit.patch.transfer || edit.patch.updates) && (!params.tools || !params.layout)) throw new Error("Canvas tools required.");
       if (!params.layout && (edit.patch.move || edit.patch.restore || edit.patch.options)) throw new Error("Layout required.");
     }
-    const declared = edit?.patch.options && inspect ? await inspect(true) : undefined;
+    const declared = edit && (edit.patch.options || edit.patch.variant !== undefined || edit.patch.slot !== undefined) && inspect ? await inspect(true) : undefined;
     let inverse: Inverse | undefined;
     let published = "";
     const result = await this.access<DesignLayers>(host, params, live, async (current, snapshot, file, canvas) => {
@@ -217,10 +237,26 @@ export class DesignLayerStore extends DesignSourceStore {
     const measured = await inspect(false).catch(() => undefined);
     if (!measured || measured.source !== published || !live()) return result;
     const boxes = new Map(measured.boxes.map(({ id, ...box }) => [id, box]));
-    const layers = result.layers.map(layer => {
-      const options = instanceOptions(measured.instances, layer).map(({ name, fallback, value, overridden }) =>
-        ({ name, fallback, value, overridden }));
-      return { ...layer, box: boxes.get(layer.id), ...(options.length ? { options } : {}) };
+    const ancestry: DesignLayer[] = [];
+    const slots = new Map<string, string[]>();
+    const elements = params.editing && measured.instances
+      ? designNodeElements(parse(published, { sourceCodeLocationInfo: true })).filter(e => e.sourceCodeLocation?.startTag) : [];
+    const layers = result.layers.map((layer, index) => {
+      ancestry.length = layer.depth;
+      const parent = ancestry.at(-1);
+      ancestry.push(layer);
+      const details = params.editing && instanceDeclaration(measured.instances, layer);
+      const variants = details?.declaration.variants.map(v => v.name);
+      if (details) slots.set(layer.id, details.declaration.options.filter(o => o.kind === "slot").map(o => o.name));
+      const available = parent && slots.get(parent.id);
+      const slot = elements[index]?.attrs.find(a => a.name === "slot")?.value;
+      const options = instanceOptions(measured.instances, layer, params.editing).map(({ name, fallback, value, overridden, option }) => {
+        const choices = params.editing && (option.kind === "choice" ? option.choices : option.kind === "boolean" ? ["true", "false"] : undefined);
+        return { name, fallback, value, overridden, ...(choices && { choices }) };
+      });
+      return { ...layer, box: boxes.get(layer.id), ...(options.length ? { options } : {}),
+        ...(variants?.length && { variants, variant: details?.host.attributes["zd-variant"] }),
+        ...(available?.length && { slots: available, slot }) };
     });
     const enriched = DesignLayersSchema.safeParse({ ...result, layers, ...(params.tools && measured.styleTable ? { styleTable: measured.styleTable } : {}) });
     return enriched.success && Buffer.byteLength(JSON.stringify(enriched.data)) <= DESIGN_LIMITS.bytes - 1024

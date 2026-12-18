@@ -1,3 +1,4 @@
+import { DesignSceneLibrary } from "./design-scene-library";
 import type { BoardHistory } from "./design-board-editor";
 import { useDocumentActive } from "../../state/use-document-active";
 import type { DesignPreviewHost } from "./design-workspace-client";
@@ -111,7 +112,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     // Conflict markers can invalidate registration. Keep a suspended editor
     // bound to the last confirmed directory until Git has resolved the files.
     if (next.conflicts && known) return { ...known, conflicts: next.conflicts };
-    if (!known || next.liveApp !== known.liveApp || next.interaction !== known.interaction || next.board !== known.board || next.sheets !== known.sheets) return next;
+    if (!known || next.editing !== known.editing || next.liveApp !== known.liveApp || next.interaction !== known.interaction || next.board !== known.board || next.sheets !== known.sheets) return next;
     // Keep the spatial index when only HTML or a shared dependency changed.
     // A capability change can add placements without changing the canvas hash.
     const directories = next.directories.map((entry, i) => {
@@ -148,6 +149,9 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     <>
       {repositories.length > 1 && <Picker label="Repository" items={repositories.map(id => ({ id, title: id }))}
         value={repository} onChange={onRepository} />}
+      {catalog.value?.editing && !conflicts && <DesignSceneLibrary key={JSON.stringify([name, directoryId])} client={client}
+        active={active && !catalog.error} target={directory && { directory: directory.directory, directoryId: directory.directoryId, revision: directory.revision }}
+        refresh={value => { select({ directory: value }); setRetry(v => v + 1); }} />}
       {directory && <DesignDirectoryPicker active={active} open={directoryMenu} setOpen={setDirectoryMenu}
         name={directory.directory} directories={directories.map(item => item.directory)}
         choose={name => { if (name !== directory.directory) select({ directory: name }); }} />}
@@ -164,7 +168,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     <>
     {pause}
     <div className={conflicts ? "hidden" : "contents"}>
-    <DesignPictureCanvas liveApp={catalog.value?.liveApp} history={history} visitPage={page => select({ directory: name, page })} interaction={catalog.value?.interaction} board={catalog.value?.board} active={active && !conflicts} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
+    <DesignPictureCanvas advanced={catalog.value?.editing} liveApp={catalog.value?.liveApp} history={history} visitPage={page => select({ directory: name, page })} interaction={catalog.value?.interaction} board={catalog.value?.board} active={active && !conflicts} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
       workspaceId={folder} client={client} pageMenu={pagePicker} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
       editable={catalog.value?.layers === true} confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
     </div>

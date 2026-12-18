@@ -6,7 +6,8 @@ import { InspectorSection } from "./design-inspector-kit";
 import { DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 import type { SceneFrame } from "./design-scene";
 
-export function DesignSceneInspector({ playback, workspaceId, page, selection, frame, layers, setLayers, details, code, setCode, children }: {
+export function DesignSceneInspector({ playback, workspaceId, page, selection, frame, layers, setLayers, details, code, setCode, inspection, children }: {
+  inspection?: React.ReactNode;
   playback?: { playing: boolean; toggle(file: string): void };
   children?: React.ReactNode;
   details?: DesignRuntimeNodeDetails;
@@ -46,6 +47,7 @@ export function DesignSceneInspector({ playback, workspaceId, page, selection, f
         {details && <TabsTrigger value="css">Code</TabsTrigger>}
       </DesignInspectorTabs>
       <TabsContent value={mode} className="mt-0 min-h-0 flex-1 overflow-auto data-[state=active]:flex data-[state=active]:flex-col">
+        {inspection}
         {children ?? <InspectorSection title={title}>
           {frame ? (
             <dl className="text-fg2 grid grid-cols-2 gap-2 text-xs">

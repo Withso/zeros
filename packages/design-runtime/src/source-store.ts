@@ -5,6 +5,8 @@ import { registeredFrameSource } from "./canvas-file";
 
 export interface DesignFileHost {
   read(path: string): Promise<string>;
+  reserve?(directory: string): Promise<boolean>;
+  rename?(directory: string, name: string): Promise<boolean>;
   create?(path: string, content: string): Promise<boolean>;
   remove?(path: string, expected: string): Promise<boolean>;
   replace(path: string, expected: string, content: string): Promise<boolean>;

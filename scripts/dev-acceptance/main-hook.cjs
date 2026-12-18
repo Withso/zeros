@@ -29,8 +29,27 @@ app.setAppLogsPath(path.join(profile, "logs"));
 app.setAsDefaultProtocolClient = () => false;
 app.removeAsDefaultProtocolClient = () => false;
 let authorization;
+let fixtureUntil = 0;
+let fixtureUrl;
+function fixtureLogin(url) {
+  const params = url.searchParams;
+  const callback = params.get("redirect_uri");
+  return url.origin === "https://github.com" && url.pathname === "/login/oauth/authorize" &&
+    !url.username && !url.password && !url.hash &&
+    [...params.keys()].length === new Set(params.keys()).size &&
+    [...params.keys()].every(key => ["client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "prompt"].includes(key)) &&
+    /^[a-zA-Z0-9_-]{6,100}$/.test(params.get("client_id") ?? "") &&
+    ["https://dev-api.zeros.build/v1/github/oauth/callback", `https://dev-api.zeros.build/p/${target}/v1/github/oauth/callback`].includes(callback) &&
+    /^[a-zA-Z0-9_.-]{32,2048}$/.test(params.get("state") ?? "") &&
+    /^[A-Za-z0-9_-]{43}$/.test(params.get("code_challenge") ?? "") &&
+    params.get("code_challenge_method") === "S256";
+}
 shell.openExternal = async raw => {
   const url = new URL(raw);
+  if (fixtureUntil > Date.now() && !fixtureUrl && fixtureLogin(url)) {
+    fixtureUrl = url.href;
+    return;
+  }
   if (url.origin !== "https://dev-app.zeros.build" || url.pathname !== `/p/${target}/auth/desktop` ||
       url.username || url.password || !/^zeros-dev\.[A-Za-z0-9_-]{43}$/.test(url.searchParams.get("state"))) {
     throw new Error("External navigation is disabled in the Dev acceptance run");
@@ -47,6 +66,18 @@ async function command({ action, value }) {
   switch (action) {
     case "identity": return { slug, profile: app.getPath("userData"), sessionData: app.getPath("sessionData"),
       port: process.env.ZEROS_VITE_PORT, engine: process.env.ZEROS_ENGINE_BASE_PORT };
+    case "arm-fixture-github":
+      if (!slug.endsWith("-a")) return false;
+      fixtureUrl = undefined;
+      fixtureUntil = Date.now() + 90000;
+      return true;
+    case "fixture-github": {
+      if (!fixtureUrl) return null;
+      const value = fixtureUntil > Date.now() ? fixtureUrl : null;
+      fixtureUntil = 0;
+      fixtureUrl = undefined;
+      return value;
+    }
     case "authorize": return authorization ?? null;
     case "callback": {
       if (!authorization) return false;

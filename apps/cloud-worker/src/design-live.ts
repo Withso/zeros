@@ -9,7 +9,7 @@ import { DesignSourceConflict } from "@zeros/design-runtime/source-store";
 const POLICY = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
   "font-src 'self' data:; connect-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-same-origin";
 
-type Session = { feed?: DesignLiveFeed; network: LiveNetwork; lifecycle: CDPSession; owner: string; token: string; page: Page; stop: AbortController };
+type Session = { watch?: boolean; feed?: DesignLiveFeed; network: LiveNetwork; lifecycle: CDPSession; owner: string; token: string; page: Page; stop: AbortController };
 type Size = { width: number; height: number };
 export type LiveRequest = {
   owner: string; url: string; viewport: Size; html?: string; cookies?: string[]; input: DesignLiveInput;
@@ -117,13 +117,29 @@ export class LiveBrowser {
   private rest?: NodeJS.Timeout;
   private pausing?: Promise<void>;
 
+  watching(owner: string, token: string) {
+    return this.active?.owner === owner && this.active.token === token && this.active.watch;
+  }
+
+  private extend(current: Session) {
+    clearTimeout(this.rest);
+    clearTimeout(this.idle);
+    // A lost viewer stops renewing the feed even if its close message never arrives.
+    this.rest = setTimeout(() => {
+      if (this.active === current) this.pausing = this.pause(current).catch(() => this.release(current.owner, current.token));
+    }, 8000).unref();
+    this.idle = setTimeout(() => { void this.release(current.owner, current.token); }, 30000).unref();
+  }
+
   next(owner: string, session: string, signal: AbortSignal) {
     const current = this.active;
     if (current?.owner !== owner || current.token !== session || !current.feed) return Promise.reject(new DesignSourceConflict());
+    if (current.watch) this.extend(current);
     return current.feed.next(signal);
   }
 
   private async pause(current: Session) {
+    current.watch = false;
     current.network.pause();
     await current.feed?.pause();
     await current.lifecycle.send("Emulation.setScriptExecutionDisabled", { value: true });
@@ -168,6 +184,10 @@ export class LiveBrowser {
       if (point && (point.x >= viewport.width || point.y >= viewport.height)) throw new DesignSourceConflict();
       let details: Partial<DesignPreviewImage> = {};
       switch (input.kind) {
+        case "watch":
+          if (!current.feed) throw new DesignSourceConflict();
+          current.watch = input.enabled;
+          break;
         case "click": await page.mouse.click(input.x, input.y); break;
         case "scroll":
           await page.mouse.move(input.x, input.y);
@@ -182,7 +202,7 @@ export class LiveBrowser {
       }
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       const bytes = await page.screenshot({ type: "png", animations: current.feed ? "allow" : "disabled", timeout: 4000 });
-      if (current.feed && input.kind !== "pick" && input.kind !== "capture") {
+      if (current.feed && input.kind !== "pick" && input.kind !== "capture" && !(input.kind === "watch" && !input.enabled)) {
         await current.feed.start();
         this.rest = setTimeout(() => {
           if (this.active === current) this.pausing = this.pause(current).catch(abort);
@@ -194,6 +214,7 @@ export class LiveBrowser {
       // against a newer document or a newly opened tab with the same URL.
       current.token = randomUUID();
       this.idle = setTimeout(abort, 30_000).unref();
+      if (current.watch) this.extend(current);
       return { ...details, png: bytes.toString("base64"), revision: createHash("sha256").update(bytes).digest("hex"), session: current.token };
     } catch (error) { abort(); throw error; }
     finally { signal.removeEventListener("abort", abort); }

@@ -1,0 +1,89 @@
+# Local and Cloud Design audit
+
+This review covers the current Local editor on macOS and the creator's writable
+Boat checkout with all Design capabilities enabled. Local Personal and
+organization workspaces use the same editor. An older worker may only offer
+preview. No Remote client is enabled by this work.
+
+**Shared** identifies an actual shared implementation. **Adapted** means the
+Cloud path implements a related operation with a different interaction, data
+source or limit. **Gap** means there is no corresponding control on that path.
+These labels describe code coverage. A Local browser test does not certify a
+Cloud gesture. For the source of truth, start in
+`apps/desktop/src/renderer/features/design-workspace/`. The file stems below
+omit `design-` and the extension.
+
+## Navigation, selection and tools
+
+| Local behavior | Cloud | Evidence and boundary |
+| --- | --- | --- |
+| Directory, page and frame pickers, search, reveal | Shared | `preview-workspace` and `picture-canvas` use the existing controls. The scene renders the selected page. |
+| Register, migrate, rename or delete directories, manage pages | Gap | Cloud supplies selection callbacks. No lifecycle commands in the board protocol. |
+| Toolbar and inspector visibility, tab shortcuts, focus return | Shared | `canvas-surface`, `inspector-tabs`, `picture-canvas`. Visibility follows the active owner. |
+| Camera zoom menu, wheel, pinch, anchored zoom, pan | Shared | `canvas-navigation`, `canvas-camera`, `canvas-math`. Pointer samples and camera transforms stay on desktop. |
+| Space, Hand, Select, +/- and actual size, fit page or selection | Shared | `scene-viewport` uses the shared camera shortcut resolver and actions. |
+| Double-click, hover, cursor, pointer capture and cancellation | Adapted | `scene-viewport` fits on double-click, highlights small frames and cancels interrupted drags. Enter, Shift+Enter, Escape up one level, Command-hover hierarchy dots and double-click descent through visible containers are missing. |
+| Click, Shift toggle, marquee, authored z order, selection outline | Adapted | `scene` and `scene-viewport` select up to 32 frame IDs. Marquee finds frames. Inside Edit frame use layer selection. |
+| Move, nudge, resize, rename, clone, delete or reorder existing top-level frames | Gap | The scene has selection and read-only geometry. Board creation and item updates do not implement frame transforms or frame clipboard actions. |
+| Multi-frame drag, align, distribute, snap guides and distance overlays | Gap | No group transform command for top-level frames or drag-to-nest between separate frames. Layer handles are separate. |
+| Frame, rectangle and text tools, F/R/T, presets, click and drag | Adapted | `picture-canvas`, `canvas-controls`, `canvas-editing`. New files on the page or nested markup inside Edit frame. |
+| New text draft, fixed-width text, commit and Escape | Shared | `inline-text-editor` supplies the overlay. The VM receives the checked insertion on completion. |
+| Edit existing text in place | Adapted | Existing editable text is changed in the layer field. Double-clicking the picture does not enter Local's content editor. |
+| Notes, Shift+N, Live Page cards, select, move, resize and remove | Shared | `canvas-items` and `picture-canvas` use checked board put/remove actions. Application interaction has a separate VM adapter. |
+| Canvas color and background controls | Gap | `canvas-background-editor` is wired to the Local inspector. |
+| Preview, export PNG, frame lint diagnostics | Gap | The Cloud renderer consumes PNGs. It does not expose the Local inspector's export, external preview or lint actions. |
+
+## Layers, gestures and inspector
+
+| Local behavior | Cloud | Evidence and boundary |
+| --- | --- | --- |
+| Layers tree, filtering, collapse, focus, keyboard selection | Adapted | `layer-editor` and `frame-picker` operate on the selected document. The worker bounds the table at 2,048 layers, depth 64. |
+| Name editing, row reordering, disclosure of generated descendants | Gap | A title in the VM layer table is display data. The Local structure panel and per-frame manual change count are absent. |
+| Hit testing, nested selection, outlines, Shift selection | Adapted | `scene-viewport`, `layer-layout`. Measured rectangles approximate transforms, occlusion, clipping and nonrectangular shapes. |
+| Single and multi-layer drag, arrows and Shift nudge | Adapted | `layer-editor`, `scene-viewport`. Supported offsets stage translate values, with a local outline during motion. |
+| Reparent on drop, reorder inside a parent, modifier bypass | Adapted | `canvas-editing` resolves measured destinations. Command or Control bypasses nesting. Direct drag across files is absent. |
+| Resize handles, position and size, interrupted pointer | Adapted | `picture-selection` uses shared handles and layout math on one measured layer. A lost pointer cancels the change. |
+| Inline padding, side or axis changes, gaps and Option interaction | Adapted | Shared `DesignSelectionMeasurements` and spacing actions. No guarantee of equivalent reflow or transformed handles during a drag. |
+| Rotate handle, multi-layer resize, snapping, parent constraint feedback | Gap | The VM overlay supplies a subset of the Local manipulation chrome. No on-canvas corner radius handles or per-corner Option drag. Numeric transform fields remain separate. |
+| Copy, cut, paste, duplicate, Backspace and Delete | Adapted | `selection-shortcuts`, `clipboard`, `layer-editor`. Same checkout, mounted page and matching revisions. Cut waits for paste. Cross-frame transfer uses source IDs. No Option-drag copy or provisional duplicate pixels. |
+| Style, Code, Layers tabs, title and type | Shared | `inspector-tabs`, `scene-inspector`, `layer-editor`. Code requires measured details. Geometry on an unedited frame is read-only. |
+| Numeric scrub, typed values, mixed selection, reset and keyboard edits | Adapted | Shared `InspectorStyleField` and `style-editor` stage supported declarations. Save or Command/Control+S publishes. Discard clears the draft. |
+| Size, min/max, position, direction, wrap, alignment, gap, padding, grid, child sizing and fit | Adapted | `style-editor` and auto-layout controls consume measured details and available parent data. Cloud refreshes layout after a save. |
+| Appearance, blend, opacity, independent corners, fills and strokes | Adapted | Shared style sections and color fields. Inline overrides do not carry the entire Local cascade and token context. |
+| Text, font, line height, letter spacing and alignment | Adapted | Shared typography editor on supported layers. Installed fonts and asset availability depend on the VM. |
+| Effects, shadows, transforms, transitions, easing, advanced CSS | Adapted | Shared sections and computed CSS editor for the measured subset. Fallback workers expose a reduced set of fields. |
+| Held hover, focus and pressed states, style origins, field marks, token links and detach | Gap | Local supplies state, origin and token providers. A VM base style table does not supply those providers. |
+| Variables, themes, Design system browser and source editing | Gap | No Cloud Design system panel or theme mutation actions. Normal source edits remain available in Files. |
+| Insert component, scalar options and reset | Adapted | `layer-editor` links a registered main into an ordinary frame. Inputs edit scalar overrides. Generated children are excluded. |
+| Edit main, create component brief, instance states, rich option and slot editing | Gap | The Local inspector and component variants store implement these actions. |
+
+## Rendering, persistence and collaboration
+
+| Local behavior | Cloud | Evidence and boundary |
+| --- | --- | --- |
+| CSS frame playback, Play, Stop and Escape | Adapted | Shared playback button, `scene-playback` and worker `design-chromium`. One sandboxed frame at a time. Panning out of view stops playback. The picture cannot receive native HTML control or hover interactions. Authored JavaScript stays off. |
+| Live Page clicks, scroll, typing, navigation, Pick, Ask, Make frame | Adapted | `canvas-live-page` and worker `design-live`. An explicit VM preview enables interaction. Capture serializes the supported subset of computed styles and markup. |
+| Authenticated app changes and real-time data | Adapted | Worker `design-live-network` and `design-live-feed`. Temporary same-origin login, writes and sockets. Three-second active window. See [runtime limits](README.md#live-pages-and-selection-attachments). |
+| Continuous background apps, external OAuth, browser profile and arbitrary web navigation | Gap | No shared desktop credentials or general browser access. Server mutations are outside canvas undo. |
+| Draft, save, reload, external change and conflict recovery | Adapted | `board-editor`, `layer-editor` and worker `design` check revisions. Interrupted writes are not retried automatically. Local uses its native save queue. |
+| Undo, redo, Edit menu, text focus, redo invalidation and cross-page history | Adapted | `board-editor` follows the owning page. Up to 100 entries with separate 4 MiB VM inverse budgets. Worker restart or a stale revision may shorten history. |
+| Pause for unmerged source and resume | Shared | `DesignCheckoutPause` also guards the Cloud editor. Resolve in the checkout. Local managed Git operation controls stay Local. |
+| Ask agent, attach visible selection, keep composer scoped to owner | Adapted | Existing composer slot and Cloud selection attachment on Send. A preview, pointer or selection change alone does not send a message. |
+| Cold opening, thumbnail priority, warm return, zoom, hidden surface retirement | Adapted | `scene-pictures` and `scene-cache` use bounded VM sheets and decoded pictures. Local keeps document residency and GPU paths. Compare visible paint and full overview separately. |
+| Hidden tabs, stale replies and previous owners | Adapted | `preview-workspace`, `scene-viewport`, `scene-playback` and the direct bridge guard owner changes. Old replies must never retarget a new document. |
+
+## Verification map
+
+Use the Local `scripts/ui-smoke-design-*.mjs` scenarios as the interaction
+reference. The renderer suites `cloud-design-preview.test.ts`,
+`design-cloud-canvas.test.ts` and `design-scene-cache.test.ts` cover the
+Cloud adapters and transport races. Use the cloud worker's
+`design-board.test.ts`, `design-layers.test.ts`, `design-session.test.ts`,
+`design-preview.test.ts` and `design-live.test.ts` for persisted effects and
+browser behavior. Chromium tests require `ZEROS_TEST_DESIGN_CHROMIUM`.
+A passing test of an adapter cannot establish pixel or timing equivalence.
+
+Before enabling this by default, exercise top-level frame operations and
+richer inspector workflows through shared controls, compare saved source and
+undo results, then rerun the same workload on both hosts. Preserve the
+existing Local renderer and owner boundaries throughout.

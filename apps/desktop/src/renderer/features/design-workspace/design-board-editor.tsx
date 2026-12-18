@@ -8,7 +8,7 @@ import { DesignToolbarButton } from "./design-inspector-kit";
 import type { DesignPreviewClient, PreviewRevision } from "./design-preview-client";
 import type { SceneView } from "./design-scene-viewport";
 
-type Creation = { frame: string; previous: string[]; camera?: SceneView["camera"] };
+type Creation = { frame: string; group?: string[]; previous: string[]; camera?: SceneView["camera"] };
 type Entry = {
   creation?: Creation;
   token: string;
@@ -69,7 +69,7 @@ export function useDesignBoard(client: DesignPreviewClient, target: PreviewRevis
       if (pending && waitingFor === target.revision && active && pending.camera === view.camera) {
         // Apply selection before attaching the new scene, so opening demand
         // includes the created frame and no stale frame can be revealed.
-        view.selection = pending.undo ? pending.creation.previous : [pending.creation.frame];
+        view.selection = pending.undo ? pending.creation.previous : pending.creation.group ?? [pending.creation.frame];
         if (pending.creation.camera) {
           if (pending.undo) view.camera = { ...pending.creation.camera };
           else view.fitCreated = pending.creation.frame;
@@ -136,13 +136,13 @@ export function useDesignBoard(client: DesignPreviewClient, target: PreviewRevis
       }
       const result = await client.board({ ...target, pageId: destinationPage, action }, signal);
       signal.throwIfAborted();
-      const creation = action.kind === "create" && result.frameId
-        ? { frame: result.frameId, previous: view.selection.slice(), camera: (action.preset || action.fragment) && camera ? { ...camera } : undefined }
+      const creation = (action.kind === "create" || action.kind === "frames") && result.frameId
+        ? { frame: result.frameId, group: result.frameIds, previous: view.selection.slice(), camera: action.kind === "create" && (action.preset || action.fragment) && camera ? { ...camera } : undefined }
         : step ? history[step].at(-1)?.creation : undefined;
       if (creation && destinationPage === pageId) pendingSelection.current = { creation, undo: step === "undo", camera };
       const item = action.kind === "put" ? { id: action.item.id, before: !action.create, after: true }
         : action.kind === "remove" ? { id: action.id, before: true, after: false } : previous?.item;
-      destination.current = { pageId: destinationPage, frame: creation && step === "redo" ? creation.frame : undefined,
+      destination.current = { pageId: result.pageId ?? destinationPage, frame: creation && step === "redo" ? creation.frame : undefined,
         item: item && (step === "undo" ? item.before : item.after) ? item.id : null };
       record({ token: result.restore, creation, item }, step);
       if (result.canvasRevision !== target.revision) setWaitingFor(result.canvasRevision);

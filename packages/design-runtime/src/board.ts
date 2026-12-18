@@ -1,3 +1,4 @@
+import { updateLibrary } from "./library";
 import { DESIGN_HISTORY_ENTRY_LIMIT } from "@zeros/protocol/design-runtime";
 import { designCaptureFrameSource } from "./frame-capture";
 import { designComponentRegistry } from "./component-registry";
@@ -15,8 +16,8 @@ import { DesignSourceConflict, type DesignFileHost } from "./source-store";
 
 type Change = { path: string; before: string | null; after: string | null };
 type Inverse = { owner: string; revision: string; changes: Change[]; bytes: number };
-type Page = { id: string; folder: string; frames: string[]; items?: DesignCanvasItem[] };
-type Canvas = { pages: Page[]; frames: Record<string, { source: string; component?: string }> };
+type Page = { title: string; id: string; folder: string; frames: string[]; items?: DesignCanvasItem[] };
+type Canvas = { pages: Page[]; frames: Record<string, { source: string; component?: string; z?: number; title: string }> };
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 const reverse = (changes: Change[]) => [...changes].reverse().map(({ path, before, after }) => ({ path, before: after, after: before }));
 
@@ -41,6 +42,10 @@ export class DesignBoardStore extends DesignLayerStore {
   private readonly inverses = new Map<string, Inverse>();
   private bytes = 0;
 
+  library(host: DesignFileHost, action: import("@zeros/protocol/cloud-design").DesignLibraryAction, live: () => boolean) {
+    return this.serialize(() => updateLibrary(host, action, live, publish));
+  }
+
   board(host: DesignFileHost, request: DesignBoardRequest, live: () => boolean): Promise<BoardResult> {
     return this.serialize(async () => {
       const { directory, directoryId, workspaceId, repository, pageId, revision, action } = request.params;
@@ -56,12 +61,14 @@ export class DesignBoardStore extends DesignLayerStore {
       const scene = previewScene(before);
       const doc: Canvas = JSON.parse(before);
       const page = doc.pages.find(p => p.id === pageId);
-      if (!page) throw new DesignSourceConflict();
+      if (!page && action.kind !== "restore") throw new DesignSourceConflict();
       const changes: Change[] = [];
       let frameId: string | undefined;
+      let frameIds: string[] | undefined;
+      let nextPage: string | undefined;
       let itemId: string | undefined;
       const frame = async (id: string, expected: string) => {
-        if (!page.frames.includes(id)) throw new DesignSourceConflict();
+        if (!page?.frames.includes(id)) throw new DesignSourceConflict();
         const file = registeredFrameSource(before, id);
         const result = await this.run(host, { type: "WORKSPACE_REQUEST", id: randomUUID(), op: "design.source.read",
           params: { workspaceId, repository, directory, directoryId, frameId: id } }, live);
@@ -72,7 +79,8 @@ export class DesignBoardStore extends DesignLayerStore {
         const inverse = this.inverses.get(action.token);
         if (inverse?.owner !== owner || inverse.revision !== revision) throw new DesignSourceConflict();
         changes.push(...inverse.changes);
-      } else if (action.kind === "move" || action.kind === "link") {
+      } else if (!page) throw new DesignSourceConflict();
+      else if (action.kind === "move" || action.kind === "link") {
         if (action.from === action.to || !page.frames.includes(action.from)) throw new DesignSourceConflict();
         const target = await frame(action.to, action.destinationRevision);
         const destination = directory + "/" + target.file;
@@ -99,7 +107,53 @@ export class DesignBoardStore extends DesignLayerStore {
             { path: directory + "/" + origin.file, before: origin.source, after: erase.source });
         }
       } else {
-        if (action.kind === "create") {
+        if (action.kind === "page") {
+          if (action.operation === "remove") {
+            if (page.frames.length || page.items?.length || doc.pages.length === 1) throw new DesignSourceConflict();
+            doc.pages.splice(doc.pages.indexOf(page), 1);
+            nextPage = doc.pages[0]!.id;
+          } else {
+            const title = action.title;
+            if (!title || doc.pages.some(other => other !== (action.operation === "rename" ? page : null) &&
+                other.title.toLowerCase() === title.toLowerCase())) throw new DesignSourceConflict();
+            if (action.operation === "add") {
+              nextPage = "page-" + randomUUID();
+              doc.pages.push({ id: nextPage, title, folder: nextPage, frames: [] });
+            } else page.title = title;
+          }
+        } else if (action.kind === "frames") {
+          const { changes: edits, operation } = action;
+          const members = new Set(page.frames);
+          if (edits.some(edit => !members.has(edit.id))) throw new DesignSourceConflict();
+          const ids = new Set(edits.map(edit => edit.id));
+          if (operation === "remove") {
+            if (edits.some(({ id }) => doc.frames[id]?.component)) throw new DesignSourceConflict();
+            page.frames = page.frames.filter(id => !ids.has(id));
+            for (const id of ids) delete doc.frames[id];
+          } else if (operation === "front" || operation === "back") {
+            const order = page.frames.map((id, i) => ({ id, z: doc.frames[id]!.z ?? i }));
+            const direction = operation === "front" ? 1 : -1;
+            order.sort((a, b) => direction * (Number(ids.has(a.id)) - Number(ids.has(b.id))) || a.z - b.z);
+            page.frames = order.map(({ id }, z) => { doc.frames[id]!.z = z; return id; });
+          } else {
+            for (const { id, ...patch } of edits) {
+              const original = doc.frames[id]!;
+              if (operation === "duplicate") {
+                if (original.component) throw new DesignSourceConflict();
+                const from = registeredFrameSource(before, id);
+                const content = await host.read(directory + "/" + from);
+                if (!live() || typeof content !== "string") throw new DesignSourceConflict();
+                const copyId = "frame-" + randomUUID();
+                const source = page.folder + "/" + copyId + ".html";
+                doc.frames[copyId] = { ...original, ...patch, source, z: page.frames.length };
+                page.frames.push(copyId);
+                changes.push({ path: directory + "/" + source, before: null, after: content });
+                (frameIds ??= []).push(copyId);
+              } else Object.assign(original, patch);
+            }
+            frameId = frameIds?.[0];
+          }
+        } else if (action.kind === "create") {
           frameId = "frame-" + randomUUID();
           const file = page.folder + "/" + frameId + ".html";
           const { x, y, width, height, tool } = action;
@@ -159,7 +213,7 @@ export class DesignBoardStore extends DesignLayerStore {
         this.bytes -= entry.bytes;
         this.inverses.delete(token);
       }
-      return { canvasRevision, restore, frameId, itemId };
+      return { canvasRevision, restore, frameId, itemId, ...(frameIds && { frameIds }), ...(nextPage && { pageId: nextPage }) };
     });
   }
 }

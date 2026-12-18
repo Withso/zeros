@@ -1,3 +1,14 @@
+import { designCreateComponentBrief } from "./design-agent-brief";
+import { deliverFilesToChat } from "../agent/composer-file-attachment-delivery";
+import { DesignSceneInspection } from "./design-scene-inspection";
+import { DesignPagePicker } from "./design-page-picker";
+import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
+import { resolveDesignCanvasDefaultBackground } from "./design-canvas-background";
+import { useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
+import { DesignResizeHandles } from "./design-workspace-overlays";
+import { DesignSceneControls } from "./design-scene-controls";
+import { sceneBounds } from "./design-scene-geometry";
+import { matchesDesignClipboardToken, writeDesignClipboardToken } from "./design-clipboard";
 import { useDesignScenePlayback } from "./design-scene-playback";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { dispatchFocusedDesignHistory, isNativeHistoryTarget, markDesignHistoryPortal, registerDesignHistoryCommand } from "./state/design-history-commands";
@@ -27,13 +38,14 @@ import { attachDesignScene, type SceneStatus, type SceneView } from "./design-sc
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 
 export function DesignPictureCanvas({
-  active, editable, history, visitPage, liveApp = false, interaction = false, board = false, opening, onReveal, workspaceId, client, directory, page, sheets, navigation, pageMenu,
+  active, editable, history, visitPage, advanced = false, liveApp = false, interaction = false, board = false, opening, onReveal, workspaceId, client, directory, page, sheets, navigation, pageMenu,
   confirmedRefresh, refreshing, catalogError, onRefresh,
 }: {
   active: boolean;
   editable: boolean;
   history: React.MutableRefObject<BoardHistory | undefined>;
   visitPage(page: string): void;
+  advanced?: boolean;
   board?: boolean;
   interaction?: boolean;
   liveApp?: boolean;
@@ -56,6 +68,13 @@ export function DesignPictureCanvas({
   const [layers, setLayers] = useState(false);
   const theme = useAppThemeRevision();
   const { directory: name, directoryId, revision } = directory;
+  const backgroundKey = JSON.stringify([workspaceId, client.identity, name, directoryId, page.id]);
+  const stored = useDesignWorkspaceUiStore(store => store.byWorkspace[backgroundKey]?.canvasBackground);
+  const [previewColor, setPreviewColor] = useState<string>();
+  const background = React.useMemo(() => stored ?? resolveDesignCanvasDefaultBackground(), [stored, theme]);
+  const clipboard = useRef<{ token: string; ids: string[]; revision: string }>();
+  const pages = React.useMemo(() => advanced ? directory.pages.map(item => ({ id: item.id, title: item.title, folder: "",
+    frameFiles: [], frameIds: item.frames.map(f => f.id), items: item.items })) : [], [advanced, directory.pages]);
   const scene = React.useMemo(() => new DesignScene(page.frames.map(frame => ({
     file: frame.id, title: frame.title, width: frame.width, height: frame.height, ...frame.placement!,
   }))), [page.frames]);
@@ -141,22 +160,35 @@ export function DesignPictureCanvas({
     actions.current?.revealFrames?.({ files: [file] });
     element.current?.focus();
   };
+  const componentFrame = status.selection.length === 1 && ask.askHostAvailable && chatId
+    ? page.frames.find(f => f.id === status.selection[0] && f.file && !f.component) : undefined;
   const count = status.selection.length;
   const selected = status.selection.at(-1);
   const frame = count === 1 && selected ? scene.byFile.get(selected) : undefined;
+  const members = React.useMemo(() => status.selection.flatMap(id => scene.byFile.get(id) ?? []), [scene, status.selection]);
+  const bounds = members.length ? sceneBounds(members) : undefined;
   const editor = useLayerEditor(workspaceId, client, active, frame && editable
     ? { directory: name, directoryId, revision, frameId: frame.file } : undefined, visible => {
       // Selecting a layer unmounts the focused search field. Route the next
       // clipboard command to this canvas without a second click.
       if (active && layers && !visible) element.current?.focus({ preventScroll: true });
       setLayers(visible);
-    }, onRefresh, board ? journal : undefined);
+    }, onRefresh, board ? journal : undefined, advanced ? {
+      main: tag => page.frames.find(f => f.component && tag === "zd-" + f.component)?.id,
+      visit: revealFrame,
+    } : undefined);
   useLayoutEffect(() => {
     state.current.lockSelection = editor.blocked || journal.busy || !!textEdit;
   }, [editor.blocked, journal.busy, textEdit]);
   useLayoutEffect(() => {
     const previous = state.current.editing;
+    state.current.advanced = advanced;
+    state.current.resizeLayers = advanced && editor.editingClient && editor.canvas?.moveGroup && !editor.blocked
+      ? editor.editingClient.onCommitStyles : undefined;
+    state.current.frames = advanced && enabled && !editor.editing && !itemId
+      ? action => { void journal.apply(action).catch(() => {}); } : undefined;
     state.current.editing = editor.canvas;
+    if (advanced && (state.current.layerHandles || state.current.handles)) driver.current?.requestPaint();
     journal.revalidate.current = editor.reload;
     journal.restoreLayer.current = editor.restoreLayer;
     state.current.world = world.current;
@@ -250,7 +282,10 @@ export function DesignPictureCanvas({
       onTogglePanel={togglePanel}
       navigation={{
         directory: { menu: navigationControl(navigation) },
-        page: navigationControl(pageMenu),
+        page: navigationControl(advanced
+          ? <DesignPagePicker workspaceId={workspaceId} directoryId={directoryId} pages={pages} frames={[]}
+              activePageId={page.id} active={enabled && !editor.blocked}
+              remote={{ visit: visitPage, apply: journal.apply }} /> : pageMenu),
         afterPage: navigationControl(
           <DesignFramePicker items={page.frames} value={selected ?? ""} label={label} onChange={revealFrame} />,
         ),
@@ -298,22 +333,55 @@ export function DesignPictureCanvas({
         )),
         inspector: (
           <DesignSceneInspector playback={playback} details={editor.details} code={editor.code} setCode={editor.setCode} workspaceId={workspaceId} page={page} selection={status.selection}
-            frame={frame} layers={layers} setLayers={value => { if (!editor.blocked) setLayers(value); }}>
-            {editor.inspector}
+            frame={frame} layers={layers} setLayers={value => { if (!editor.blocked) setLayers(value); }}
+            inspection={frame && advanced && !itemId && !editor.code && !playback?.playing && (!editor.editing || editor.details) &&
+              <DesignSceneInspection key={JSON.stringify([revision, frame.file, editor.details?.oid, confirmedRefresh])}
+                view={state.current} client={client} target={{ directory: name, directoryId, revision, frameId: frame.file }}
+                componentBrief={componentFrame?.file && chatId ? () => {
+                  const brief = designCreateComponentBrief({ directory: name, file: componentFrame.file!, title: frame.title,
+                    layer: editor.details && { id: editor.details.oid, name: editor.details.name } });
+                  deliverFilesToChat(chatId, { id: "design-component-" + crypto.randomUUID(),
+                    files: [new File([brief.text], "component-request.txt", { type: "text/plain" })] });
+                  if (!ask.askRequested) ask.toggleAsk();
+                } : undefined}
+                nodeId={editor.details?.oid} style={editor.editingClient || undefined} repaint={() => driver.current?.requestPaint()} />}>
+            {editor.inspector ?? ((advanced && !itemId && !editor.editing && (members.length ?
+              <DesignSceneControls key={JSON.stringify([revision, status.selection])} frames={members} disabled={!enabled}
+                client={client} target={{ directory: name, directoryId, revision }} apply={journal.apply} />
+              : <DesignCanvasBackgroundEditor value={background} disabled={!enabled} onPreview={setPreviewColor}
+                  onCancelPreview={() => setPreviewColor(undefined)} onCommit={value => {
+                    setPreviewColor(undefined);
+                    useDesignWorkspaceUiStore.getState().setCanvasBackground(backgroundKey, value);
+                  }} />)) || undefined)}
           </DesignSceneInspector>
         ),
       } : null}
     >
       <div data-design-scene="" aria-label={editable ? "Design canvas" : "Read-only Design canvas"} className="relative isolate min-h-0 min-w-0 flex-1 overflow-clip">
-        <canvas ref={element} onCopy={editor.copy} onCut={board ? event => editor.copy(event, true) : undefined} onPaste={editor.paste} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
-          style={{ backgroundColor: "var(--design-canvas-bg)" }} tabIndex={active ? 0 : -1}
+        <canvas ref={element} onCopy={event => {
+          if (!state.current.frames || !members.length) return editor.copy(event);
+          const token = crypto.randomUUID();
+          writeDesignClipboardToken(event.clipboardData, token);
+          clipboard.current = { token, ids: members.map(f => f.file), revision };
+          event.preventDefault();
+        }} onCut={board ? event => editor.copy(event, true) : undefined} onPaste={event => {
+          const clip = clipboard.current;
+          if (!state.current.frames || !clip || clip.revision !== revision || !matchesDesignClipboardToken(event.clipboardData, clip.token))
+            return editor.paste(event);
+          event.preventDefault();
+          state.current.frames({ kind: "frames", operation: "duplicate", changes: clip.ids.map(id => {
+            const source = scene.byFile.get(id)!;
+            return { id, x: source.x + 16, y: source.y + 16 };
+          }) });
+        }} data-design-canvas-viewport="" className="block size-full touch-none outline-none"
+          style={{ backgroundColor: advanced ? previewColor ?? background : "var(--design-canvas-bg)" }} tabIndex={active ? 0 : -1}
           aria-label={page.title + ", " + page.frames.length + " frames. Use the frame picker to navigate."} />
         {board && active && (
           <div ref={world} className="pointer-events-none absolute inset-0 origin-top-left">
             {textEdit && <DesignInlineTextEditor edit={{ ...textEdit, initialText: draft.current, status: journal.busy ? "committing" : "editing" }}
               details={null} onMounted={() => {}} onDraft={(_, value) => { draft.current = value; }}
               onEscape={finishText} onCommit={finishText} />}
-            <DesignVmLivePages liveApp={liveApp} read={liveReader} interactive={interaction} select={selectItem}>
+            <DesignVmLivePages watch={advanced && liveApp} liveApp={liveApp} read={liveReader} interactive={interaction} select={selectItem}>
             <DesignCanvasItemsLayer ref={items} workspaceId={workspaceId} pageId={page.id} folder={null}
               items={page.items ?? []} world={world} active={active} editable={enabled && !editor.blocked}
               view={state.current.camera ?? { zoom: 1, panX: 0, panY: 0 }} viewport={state.current.viewportSize ?? { width: 0, height: 0 }}
@@ -339,16 +407,28 @@ export function DesignPictureCanvas({
             {editor.inlineText}
           </div>
         )}
+        {advanced && enabled && bounds && !editor.editing && !itemId && status.tool === "select" &&
+          <div ref={node => { state.current.handles = node; }} data-design-frame-handles=""
+            className="pointer-events-none absolute left-0 top-0 origin-top-left" style={{ width: bounds.width, height: bounds.height }}>
+            <DesignResizeHandles label={frame?.title ?? "Selection"} screenSize={{ width: bounds.width * status.zoom, height: bounds.height * status.zoom }}
+              onPointerDown={(event, handle) => { event.stopPropagation(); state.current.resize?.(event.nativeEvent, handle); }} />
+          </div>}
+        {advanced && editor.canvas?.moveGroup && editor.editingClient && !editor.blocked && status.tool === "select" &&
+          <div ref={node => { state.current.layerHandles = node; }} className="pointer-events-none absolute left-0 top-0 origin-top-left">
+            <DesignResizeHandles label="Selected layers" onPointerDown={(event, handle) => {
+              event.stopPropagation(); state.current.resize?.(event.nativeEvent, handle);
+            }} />
+          </div>}
         {editor.measured && editor.editingClient && frame && (
           <div ref={node => { state.current.measurements = node; }} data-design-layout-owner={editor.measured.details.oid}
             className="pointer-events-none absolute left-0 top-0 origin-top-left"
             style={{ width: editor.measured.details.rect.width, height: editor.measured.details.rect.height }}>
-            <DesignPictureSelection workspaceId={workspaceId} frame={frame.file} selection={editor.measured}
+            <DesignPictureSelection advanced={advanced} workspaceId={workspaceId} frame={frame.file} selection={editor.measured}
               zoom={status.zoom} commit={editor.editingClient.onCommitStyles} />
           </div>
         )}
         {opening && active && status.busy && !catalogError && !status.failed && (
-          <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ backgroundColor: "var(--design-canvas-bg)" }}>
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ backgroundColor: advanced ? previewColor ?? background : "var(--design-canvas-bg)" }}>
             <DesignOpeningFrame />
           </div>
         )}

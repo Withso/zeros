@@ -1,3 +1,5 @@
+import type { DesignLibraryAction } from "@zeros/protocol/cloud-design";
+import type { DesignInspectionTarget } from "@zeros/protocol/cloud-design";
 import type { DesignPlayback, BoardAction, BoardResult, DesignLiveInput } from "@zeros/protocol/cloud-design";
 import { DesignReplySchema, DesignRequestSchema, type DesignLayerPatch, type DesignLayers, type DesignSource, type DesignResult, type DesignPreviewCatalog, type DesignPreviewImage, type DesignPreviewSize, type DesignSheetTarget } from "@zeros/protocol/cloud-design";
 import type { CloudReadDialReply } from "../../../../shared/cloud-reads";
@@ -20,10 +22,10 @@ export interface LayerEdit {
 }
 type BoardTarget = Omit<LayerTarget, "frameId"> & { pageId: string; action: BoardAction };
 type LiveTarget = Omit<LayerTarget, "frameId"> & { pageId: string; itemId: string; url: string; input?: DesignLiveInput };
-type PreviewOperation = { op: "design.preview.live"; params: LiveTarget } | { op: "design.canvas.apply"; params: BoardTarget } | { op: "design.layers.read"; params: LayerTarget } |
+type PreviewOperation = { op: "design.library"; params: { repository: string; action: DesignLibraryAction } } | { op: "design.preview.live"; params: LiveTarget } | { op: "design.canvas.apply"; params: BoardTarget } | { op: "design.layers.read"; params: LayerTarget } |
   { op: "design.layers.apply"; params: LayerTarget & LayerEdit } | { op: "design.preview.catalog"; params: { repository: string } } |
   { op: "design.preview.sheet"; params: Omit<DesignSheetTarget, "workspaceId"> } |
-  { op: "design.preview.render"; params: SourceTarget & { revision: string; playback?: DesignPlayback; maxDimension?: DesignPreviewSize; knownRevision?: string } };
+  { op: "design.preview.render"; params: SourceTarget & { revision: string; inspect?: DesignInspectionTarget; playback?: DesignPlayback; maxDimension?: DesignPreviewSize; knownRevision?: string } };
 
 function identity(folder: string, repository: string, preview = false) {
   const target = parseCloudWorkspaceKey(folder);
@@ -63,6 +65,18 @@ export async function directDesignLive(folder: string, params: LiveTarget, signa
   const result = await directDesign(folder, { op: "design.preview.live", params }, signal);
   if ((params.input?.kind === "close" || params.input?.kind === "next") && "unchanged" in result) return;
   if (!("png" in result)) throw new Error("Mismatched Design response.");
+  return result;
+}
+
+export async function directDesignLibrary(folder: string, repository: string, action: DesignLibraryAction, signal: AbortSignal) {
+  const result = await directDesign(folder, { op: "design.library", params: { repository, action } }, signal);
+  if (!("directoryId" in result)) throw new Error("Mismatched Design directory.");
+  return result;
+}
+
+export async function directDesignInspection(folder: string, params: LayerTarget & { inspect: DesignInspectionTarget }, signal: AbortSignal) {
+  const result = await directDesign(folder, { op: "design.preview.render", params }, signal);
+  if (!("png" in result) || !result.inspection) throw new Error("Mismatched inspection response.");
   return result;
 }
 

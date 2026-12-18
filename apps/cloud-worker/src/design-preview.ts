@@ -21,6 +21,8 @@ import type { FileService } from "./workspace/files";
 export type SheetItem = DesignBatchCaptureRequest["items"][number];
 export interface PreviewHost {
   warm?(): void;
+  inspectStyles?(html: string, viewport: { width: number; height: number }, signal: AbortSignal,
+    target: import("@zeros/protocol/cloud-design").DesignInspectionTarget): Promise<DesignPreviewImage>;
   interact?(request: LiveRequest, signal: AbortSignal): Promise<DesignPreviewImage>;
   play?(owner: string, source: string, viewport: { width: number; height: number }, signal: AbortSignal): Promise<DesignPreviewImage>;
   next?(owner: string, token: string, signal: AbortSignal): Promise<DesignPreviewImage | undefined>;
@@ -382,6 +384,7 @@ export class DesignPreviews {
         if (interaction) result.interaction = true;
         if (interaction && this.host.next && request.params.liveApp) result.liveApp = true;
         if (request.params.board) result.board = true;
+        if (request.params.board && request.params.editing) result.editing = true;
         if (request.params.sheets && this.host.captureSheet) result.sheets = true;
         if (request.params.canvas && request.params.layers) result.layers = true;
         check();
@@ -426,6 +429,12 @@ export class DesignPreviews {
         check();
         if (bytes.length * 4 > DESIGN_LIMITS.pngChars * 3) throw new Error("Page preview too large.");
         return { png: bytes.toString("base64"), revision: digest(html!) };
+      }
+      if (request.op === "design.preview.render" && request.params.inspect) {
+        if (!this.host.inspectStyles) throw new DesignSourceConflict();
+        const frame = await prepareFrames(files, identity.canvas, request.params, check, this.cells).prepare(request.params.frameId);
+        check();
+        return this.host.inspectStyles(frame.sanitized, frame.viewport, deadline, request.params.inspect);
       }
       if (request.op === "design.preview.render" && request.params.playback?.kind === "start") {
         if (!this.host.play || !liveOwner) throw new DesignSourceConflict();

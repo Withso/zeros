@@ -1,4 +1,4 @@
-import { DESIGN_APP_FEATURE, DESIGN_INTERACTION_FEATURE, DESIGN_BOARD_FEATURE, DESIGN_STRUCTURE_FEATURE, DESIGN_COMPACT_TOOLS_FEATURE, DESIGN_TOOLS_FEATURE, DESIGN_LAYOUT_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DesignRequestSchema } from "@zeros/protocol/cloud-design";
+import { DESIGN_EDIT_FEATURE, DESIGN_APP_FEATURE, DESIGN_INTERACTION_FEATURE, DESIGN_BOARD_FEATURE, DESIGN_STRUCTURE_FEATURE, DESIGN_COMPACT_TOOLS_FEATURE, DESIGN_TOOLS_FEATURE, DESIGN_LAYOUT_FEATURE, DESIGN_LAYER_FEATURE, DESIGN_SHEET_FEATURE, DESIGN_CANVAS_FEATURE, DESIGN_BRIDGE_PATH, DESIGN_BRIDGE_PROTOCOL, DESIGN_LIMITS, DIRECT_DESIGN_FEATURE, DESIGN_PREVIEW_FEATURE, DesignRequestSchema } from "@zeros/protocol/cloud-design";
 import { randomUUID } from "node:crypto";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_GITHUB_PR_OPERATION, DIRECT_READ_REFUSED_CODE, isDirectGithubFrame, isDirectReadFrame,
   READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
@@ -72,6 +72,7 @@ interface Link {
   layout?: boolean;
   board?: boolean;
   interaction?: boolean;
+  editing?: boolean;
   liveApp?: boolean;
   tools?: boolean | 2 | 3;
   connecting?: Promise<CloudReadDialReply>;
@@ -160,24 +161,29 @@ export class DirectReads {
       if ((!link.preview || !link.canvas || !link.layers) && (String(frame.op).startsWith("design.layers.") || "layers" in params))
         return relay("invalid");
       if ((frame.op === "design.canvas.apply" || frame.op === "design.preview.live" || "board" in params) && !link.board) return relay("invalid");
+      if (frame.op === "design.library" && (!link.editing || !link.board)) return relay("invalid");
+      const operation = (params.action as { kind?: string } | undefined)?.kind;
+      if (!link.editing && ("editing" in params || "inspect" in params || operation === "frames" || operation === "page")) return relay("invalid");
       const command = params.input as { kind?: string; app?: boolean } | undefined;
+      if (command?.kind === "watch" && (!link.editing || !link.liveApp)) return relay("invalid");
       if (!link.liveApp && (command?.kind === "next" || command?.app || "playback" in params || "liveApp" in params)) return relay("invalid");
       if (!link.interaction && ("interaction" in params || "input" in params ||
           (frame.op === "design.canvas.apply" && (params.action as { fragment?: string })?.fragment !== undefined))) return relay("invalid");
       if (("tools" in params && !link.tools) || (typeof params.tools === "number" && params.tools !== link.tools)) return relay("invalid");
       if (frame.op === "design.layers.read" || frame.op === "design.layers.apply") {
         const patch = params.patch as Record<string, unknown> | undefined;
+        if (!link.editing && patch && ("name" in patch || "variant" in patch || "slot" in patch)) return relay("invalid");
         if (patch?.structure && (link.tools !== 3 || !link.layout)) return relay("invalid");
         if ((!link.tools || !link.layout) && (params.tools || patch?.updates || patch?.transfer)) return relay("invalid");
         if (link.layout) return this.send(link, socket, id,
-          { ...frame, params: { ...params, layout: true, ...(link.tools ? { tools: link.tools } : {}) } }, input.keep);
+          { ...frame, params: { ...params, layout: true, ...(link.editing ? { editing: true } : {}), ...(link.tools ? { tools: link.tools } : {}) } }, input.keep);
         if (params.layout || patch?.restore || patch?.move || patch?.options) return relay("invalid");
       }
       if (!link.sheets && (frame.op === "design.preview.sheet" || "sheets" in params || params.maxDimension === 32))
         return relay("invalid");
       if (!link.canvas && ("canvas" in params || "maxDimension" in params)) return relay("invalid");
       if (frame.op === "design.preview.catalog" && link.canvas)
-        return this.send(link, socket, id, { ...frame, params: { ...params, canvas: true, ...(link.board ? { board: true, ...(link.interaction ? { interaction: true, ...(link.liveApp ? { liveApp: true } : {}) } : {}) } : {}), ...(link.tools ? { tools: true } : {}), ...(link.sheets ? { sheets: true } : {}), ...(link.layers ? { layers: true } : {}) } }, input.keep);
+        return this.send(link, socket, id, { ...frame, params: { ...params, canvas: true, ...(link.board ? { board: true, ...(link.editing ? { editing: true } : {}), ...(link.interaction ? { interaction: true, ...(link.liveApp ? { liveApp: true } : {}) } : {}) } : {}), ...(link.tools ? { tools: true } : {}), ...(link.sheets ? { sheets: true } : {}), ...(link.layers ? { layers: true } : {}) } }, input.keep);
     }
     return this.send(link, socket, id, frame, input.keep);
   }
@@ -313,7 +319,7 @@ export class DirectReads {
           if (binary || link.instanceId) return;
           const ready = readyFrame(String(data), this.deps.design);
           if (this.deps.design && !ready) { resolve({ reason: "protocol" }); return; }
-          if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; link.canvas = ready.canvas; link.sheets = ready.sheets; link.layers = ready.layers; link.layout = ready.layout; link.tools = ready.tools; link.board = ready.board; link.interaction = ready.interaction; link.liveApp = ready.liveApp; resolve({ instanceId: ready.instanceId }); }
+          if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; link.canvas = ready.canvas; link.sheets = ready.sheets; link.layers = ready.layers; link.layout = ready.layout; link.tools = ready.tools; link.board = ready.board; link.interaction = ready.interaction; link.editing = ready.editing; link.liveApp = ready.liveApp; resolve({ instanceId: ready.instanceId }); }
         });
         opened.on("error", () => resolve({ reason: "dial_failed" }));
         opened.on("close", code => resolve({ reason: code === 4003 ? "protocol" : "dial_failed" }));
@@ -359,7 +365,7 @@ export class DirectReads {
     if (frame.type === "ENGINE_READY") {
       if (this.deps.design) { this.end(link, undefined); return; }
       const ready = readyFrame(raw);
-      if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; link.canvas = ready.canvas; link.sheets = ready.sheets; link.layers = ready.layers; link.layout = ready.layout; link.tools = ready.tools; link.board = ready.board; link.interaction = ready.interaction; link.liveApp = ready.liveApp; }
+      if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; link.preview = ready.preview; link.canvas = ready.canvas; link.sheets = ready.sheets; link.layers = ready.layers; link.layout = ready.layout; link.tools = ready.tools; link.board = ready.board; link.interaction = ready.interaction; link.editing = ready.editing; link.liveApp = ready.liveApp; }
       return;
     }
     if (frame.type === "CONNECTION_REJECTED") {
@@ -567,13 +573,14 @@ function grantRefusal(error: unknown): { code: string; status?: number } {
   return { code, ...(status !== undefined ? { status } : {}) };
 }
 
-function readyFrame(raw: string, design = false): { instanceId: string; github: boolean; preview: boolean; canvas: boolean; sheets: boolean; layers: boolean; layout: boolean; board: boolean; interaction: boolean; liveApp: boolean; tools: boolean | 2 | 3 } | undefined {
+function readyFrame(raw: string, design = false): { instanceId: string; github: boolean; preview: boolean; canvas: boolean; sheets: boolean; layers: boolean; layout: boolean; board: boolean; interaction: boolean; editing: boolean; liveApp: boolean; tools: boolean | 2 | 3 } | undefined {
   try {
     const frame = JSON.parse(raw) as { type?: unknown; instanceId?: unknown; capabilities?: unknown };
     if (frame?.type !== "ENGINE_READY" || typeof frame.instanceId !== "string" || !frame.instanceId) return undefined;
     if (design && (!Array.isArray(frame.capabilities) || !frame.capabilities.includes(DIRECT_DESIGN_FEATURE))) return undefined;
     const features = Array.isArray(frame.capabilities) ? frame.capabilities : [];
     return { instanceId: frame.instanceId, canvas: features.includes(DESIGN_CANVAS_FEATURE),
+      editing: features.includes(DESIGN_EDIT_FEATURE),
       liveApp: features.includes(DESIGN_APP_FEATURE),
       interaction: features.includes(DESIGN_INTERACTION_FEATURE),
       board: features.includes(DESIGN_BOARD_FEATURE), tools: features.includes(DESIGN_STRUCTURE_FEATURE) ? 3 : features.includes(DESIGN_COMPACT_TOOLS_FEATURE) ? 2 : features.includes(DESIGN_TOOLS_FEATURE), layout: features.includes(DESIGN_LAYOUT_FEATURE), layers: features.includes(DESIGN_LAYER_FEATURE), sheets: features.includes(DESIGN_SHEET_FEATURE), preview: features.includes(DESIGN_PREVIEW_FEATURE),

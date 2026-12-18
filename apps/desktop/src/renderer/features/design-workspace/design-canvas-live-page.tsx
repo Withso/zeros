@@ -1,6 +1,6 @@
 import type { DesignLiveInput, DesignPreviewImage } from "@zeros/protocol/cloud-design";
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { MousePointerClick, RotateCw, Sparkles, SquarePlus, Unplug } from "lucide-react";
+import { Play, Pause, MousePointerClick, RotateCw, Sparkles, SquarePlus, Unplug } from "lucide-react";
 import type { DesignCanvasLiveItem } from "@zeros/protocol/design-canvas-items";
 
 import { describeBrowserLoadFailure, type IframeLoadFailure } from "../browser/browser-load-failure";
@@ -135,7 +135,7 @@ function DesignLivePageLabel({ item, status, selected = false, reserve = 0 }: {
 }
 
 /** Screen-size controls above the page's right edge, for a selected page. */
-function DesignLivePageChrome({ width, children }: { width: number; children: React.ReactNode }) {
+function DesignLivePageChrome({ width, children, extra = 0 }: { width: number; children: React.ReactNode; extra?: number }) {
   return (
     <div
       data-design-controls=""
@@ -143,7 +143,7 @@ function DesignLivePageChrome({ width, children }: { width: number; children: Re
       className="absolute bottom-full flex origin-bottom-left items-center gap-0.5"
       style={{
         // Right-aligned over the page, but never over "● Live".
-        left: `max(calc(${LIVE_LABEL_MIN}px * var(--design-canvas-inverse-zoom)), calc(${width}px - ${LIVE_CHROME_WIDTH - 4}px * var(--design-canvas-inverse-zoom)))`,
+        left: `max(calc(${LIVE_LABEL_MIN}px * var(--design-canvas-inverse-zoom)), calc(${width}px - ${LIVE_CHROME_WIDTH + extra - 4}px * var(--design-canvas-inverse-zoom)))`,
         transform: `translateY(${designCanvasScreenPixels(-2)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
       }}
       onPointerDown={(event) => event.stopPropagation()}
@@ -186,6 +186,7 @@ type LiveRead = (item: DesignCanvasLiveItem, signal: AbortSignal, input?: Design
 const DesignLiveReader = React.createContext<{
   interactive: boolean;
   liveApp: boolean;
+  watch: boolean;
   read: LiveRead;
   current?: string;
   claim: (id: string) => void;
@@ -193,10 +194,10 @@ const DesignLiveReader = React.createContext<{
 
 // Only the last explicitly loaded VM page retains a decoded picture. Local
 // pages continue to own their webviews and navigation state independently.
-export function DesignVmLivePages({ read, children, interactive, select, liveApp }: React.PropsWithChildren<{ liveApp: boolean; read: LiveRead; interactive: boolean; select(id: string): void }>) {
+export function DesignVmLivePages({ read, children, interactive, select, liveApp, watch = false }: React.PropsWithChildren<{ watch?: boolean; liveApp: boolean; read: LiveRead; interactive: boolean; select(id: string): void }>) {
   const [current, setCurrent] = useState<string>();
   const claim = useCallback((id: string) => { setCurrent(id); if (interactive) select(id); }, [interactive, select]);
-  const value = React.useMemo(() => ({ read, current, claim, interactive, liveApp }), [read, current, interactive, claim, liveApp]);
+  const value = React.useMemo(() => ({ read, current, claim, interactive, liveApp, watch }), [read, current, interactive, claim, liveApp, watch]);
   return <DesignLiveReader.Provider value={value}>{children}</DesignLiveReader.Provider>;
 }
 
@@ -204,7 +205,8 @@ type Command = DesignLiveInput extends infer T ? T extends { session: string } ?
 type Point = { x: number; y: number };
 
 function VmLivePage({ item, active, selected, editable, onEditAddress, onMakeFrame, askAgent }: DesignCanvasLivePageProps) {
-  const { read, current, claim, interactive, liveApp } = React.useContext(DesignLiveReader)!;
+  const [watching, setWatching] = useState(false);
+  const { read, current, claim, interactive, liveApp, watch } = React.useContext(DesignLiveReader)!;
   const [png, setPng] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -226,17 +228,19 @@ function VmLivePage({ item, active, selected, editable, onEditAddress, onMakeFra
   }, [read, item]);
   useEffect(() => {
     setBusy(false);
+    setWatching(false);
     setPicking(false);
     setPicked(undefined);
     setPng(undefined);
     return release;
   }, [release]);
   useEffect(() => {
-    if (retained) return;
+    if (retained && (!watching || selected)) return;
+    setWatching(false);
     release();
     setBusy(false);
     setPng(undefined);
-  }, [release, retained]);
+  }, [release, retained, watching, selected]);
   useEffect(() => {
     if (!selected || !retained) { setPicking(false); setPicked(undefined); }
   }, [selected, retained]);
@@ -254,7 +258,10 @@ function VmLivePage({ item, active, selected, editable, onEditAddress, onMakeFra
     } catch {
       // A lost picture must not replay an app input or clear the last image.
     } finally {
-      if (stream.current === controller) stream.current = undefined;
+      if (stream.current === controller) {
+        stream.current = undefined;
+        if (!controller.signal.aborted) setWatching(false);
+      }
     }
   };
 
@@ -286,6 +293,8 @@ function VmLivePage({ item, active, selected, editable, onEditAddress, onMakeFra
         controller.signal.throwIfAborted();
         if (!result) throw new Error("Missing page preview.");
         token.current = result.session;
+        if (next.kind === "watch") setWatching(next.enabled);
+        if (next.kind === "open" || next.kind === "pick" || next.kind === "capture") setWatching(false);
         setPng(result.png);
         setPicked(next.kind === "pick" && result.pick ? { rect: result.pick, point: { x: next.x, y: next.y } } : undefined);
         if (next.kind === "capture" && result.fragment && result.pick) {
@@ -298,6 +307,7 @@ function VmLivePage({ item, active, selected, editable, onEditAddress, onMakeFra
     } catch {
       if (!controller.signal.aborted) {
         token.current = undefined;
+        setWatching(false);
         queue.current = [];
         setPicked(undefined);
         setFailed(true);
@@ -326,8 +336,8 @@ function VmLivePage({ item, active, selected, editable, onEditAddress, onMakeFra
   return (
     <>
       <DesignLivePageLabel item={item} status={failed ? "down" : png ? "running" : "waiting"} selected={selected}
-        reserve={controls ? LIVE_CHROME_WIDTH : 0} />
-      {controls && <LiveControls item={item} picking={picking} picked={!!picked} active={active && !busy}
+        reserve={controls ? LIVE_CHROME_WIDTH + (watch ? 28 : 0) : 0} />
+      {controls && <LiveControls watch={watch ? { watching, toggle: () => void send({ kind: "watch", enabled: !watching }) } : undefined} item={item} picking={picking} picked={!!picked} active={active && !busy}
         blocked={failed} reload={load} setDesignMode={value => { setPicking(value); setPicked(undefined); }}
         makeDisabled={makeDisabled} makeFrame={makeFrame} />}
       <div data-design-live-body="" className="zd-canvas-live-body">
@@ -515,12 +525,19 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
   );
 }
 
-function LiveControls({ item, active, picking, picked, setDesignMode, blocked, reload, makeDisabled, makeFrame }: {
+function LiveControls({ item, active, watch, picking, picked, setDesignMode, blocked, reload, makeDisabled, makeFrame }: {
+  watch?: { watching: boolean; toggle(): void };
   item: DesignCanvasLiveItem; active: boolean; picking: boolean; picked: boolean; setDesignMode(value: boolean): void;
   blocked: boolean; reload(): void; makeDisabled: boolean; makeFrame(): void;
 }) {
   return (
-    <DesignLivePageChrome width={item.width}>
+    <DesignLivePageChrome width={item.width} extra={watch ? 28 : 0}>
+      {watch && <Tooltip label={watch.watching ? "Pause live updates" : "Keep live while selected"} side="top">
+        <IconButton label={watch.watching ? "Pause live updates" : "Keep live while selected"} size="compact"
+          disabled={!active || blocked || picking || picked} onClick={watch.toggle}>
+          {watch.watching ? <Pause /> : <Play />}
+        </IconButton>
+      </Tooltip>}
       <Tooltip label={picking ? "Stop picking" : "Pick a part"} side="top">
         <IconButton
           label="Pick a part"
