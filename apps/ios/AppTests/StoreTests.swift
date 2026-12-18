@@ -263,6 +263,72 @@ struct StoreTests {
         #expect(scope.key.organizationID == store.organizations.first?.id)
     }
 
+    /// Only a refusal that says the organization isn't there asks whether access ended; an outage doesn't.
+    @Test func onlyANotFoundListAsksWhetherAccessEnded() async throws {
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        let workspaces = try #require(store.scope?.workspaces)
+        let asked = Calls()
+        workspaces.accessRefused = { asked.count += 1 }
+        await workspaces.load()
+        #expect(asked.count == 0 && workspaces.page?.value != nil)
+        await transport.refuseList(of: store.scope?.key.organizationID)
+        await workspaces.load(next: false, filter: workspaces.archivedFilter)
+        #expect(asked.count == 1)
+        #expect(WorkspaceStore.refusesOrganization(CloudRefusal(status: 403, code: "forbidden")))
+        #expect(!WorkspaceStore.refusesOrganization(CloudReadFailure.transient))
+        #expect(!WorkspaceStore.refusesOrganization(CloudRefusal(status: 409, code: "team_ownership_required")))
+    }
+
+    /// Losing the organization on screen doesn't sign you out: once the account no longer names it, its stores end,
+    /// its saved chats and queues go, and the next organization waits to be picked. One it still names stays.
+    @Test func endedAccessClearsTheOrganizationAndWaitsForAnotherPick() async throws {
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let cache = GRDBChatCache.inMemory()
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        let scope = try #require(store.scope)
+        let lost = scope.key
+        #expect(store.organizations.first?.name == "Example organization" && lost.organizationID == store.organizations.first?.id)
+        let other = try #require(store.organizations.first { $0.name == "Empty organization" })
+        let lostChat = ChatCacheKey(workspace: lost.workspace("44444444-4444-4444-8444-444444444444"), chatID: "chat-1")
+        let keptChat = ChatCacheKey(workspace: OrganizationKey(account: lost.account, organizationID: other.id)
+            .workspace("99999999-9999-4999-8999-999999999999"), chatID: "chat-1")
+        try await cache.save(queued("00000000-0000-4000-8000-000000000001"), for: lostChat)
+        try await cache.save(queued("00000000-0000-4000-8000-000000000002"), for: keptChat)
+
+        // Still a member: a refused read alone changes nothing.
+        await store.accessMayHaveEnded(lost)
+        #expect(store.scope === scope && store.removed == nil)
+
+        await transport.endAccess(to: lost.organizationID)
+        let reads = await transport.identityReads
+        await store.accessMayHaveEnded(lost)
+        #expect(await transport.identityReads == reads + 1)
+        #expect(store.scope == nil && store.removed == "Example organization")
+        #expect(!store.organizations.contains { $0.id == lost.organizationID })
+        #expect(try await cache.chatsWithSends(lost.account) == [keptChat])
+        // Opening again doesn't pick the next organization for you.
+        await store.open()
+        #expect(store.scope == nil && store.removed != nil)
+
+        store.select(other.id)
+        #expect(store.scope?.key.organizationID == other.id && store.removed == nil)
+    }
+
+    private func queued(_ id: String) throws -> ChatSendQueue {
+        let request = CloudPromptRequest(chatId: "chat-1", userMessageId: id, agentId: .claude,
+                                         prompt: [.text(text: "hello", annotations: nil)], startedAt: 1_790_000_000_000)
+        var queue = ChatSendQueue()
+        queue.enqueue(QueuedSend(try CloudPendingSend(request), id: id, text: "hello", createdAt: Date(timeIntervalSince1970: 1)))
+        return queue
+    }
+
     @Test func latePageCannotRestoreWorkspaceAfterAccountRoundTrip() async throws {
         let gate = Gate()
         let fixture = FixtureTransport()
@@ -823,6 +889,8 @@ struct StoreTests {
     }
 }
 
+@MainActor private final class Calls { var count = 0 }
+
 private actor ListTransport: ShellTransport {
     var historyReads: [CloudHistoryRequest] = []
     private var historyRefused = false
@@ -848,17 +916,36 @@ private actor ListTransport: ShellTransport {
 
     private var withoutOrganizations = false
     func hideOrganizations(_ hidden: Bool) { withoutOrganizations = hidden }
+    /// The account's access to this organization ended: the account leaves it out and its list answers 404.
+    private var ended: String?
+    func endAccess(to organizationID: String?) { ended = organizationID }
+    /// The organization's list answers 404 while the account still names it.
+    private var refused: String?
+    func refuseList(of organizationID: String?) { refused = organizationID }
+    var identityReads = 0
 
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse {
+        identityReads += 1
         let me = try await FixtureTransport().identity(for: account)
-        guard withoutOrganizations else { return me }
+        guard withoutOrganizations || ended != nil else { return me }
         var fields = try JSONDecoder().decode([String: CloudJSONValue].self, from: JSONEncoder().encode(me))
-        fields["organizations"] = .array([])
+        if withoutOrganizations { fields["organizations"] = .array([]) }
+        else if case .array(let all) = fields["organizations"] {
+            fields["organizations"] = .array(all.filter { organizationID($0) != ended })
+        }
         return try JSONDecoder().decode(CloudMeResponse.self, from: JSONEncoder().encode(fields))
+    }
+
+    private func organizationID(_ value: CloudJSONValue) -> String? {
+        if case .object(let fields) = value, case .string(let id) = fields["id"] { return id }
+        return nil
     }
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
         queries.append(query)
+        if owner.organizationID == ended || owner.organizationID == refused {
+            throw CloudRefusal(status: 404, code: "not_found")
+        }
         return try await list(owner, query)
     }
 

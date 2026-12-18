@@ -8,6 +8,10 @@ struct BoundRefresh: Codable, Sendable {
     let sub: String
     let sid: String
     var refresh: String
+    /// How this device signed in and when, for the Account screen. A refresh keeps both; a sign-in saved before
+    /// they were kept has neither.
+    var method: String? = nil
+    var since: Date? = nil
 }
 
 struct PendingRevoke: Codable, Sendable {

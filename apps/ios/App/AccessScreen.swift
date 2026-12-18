@@ -168,3 +168,83 @@ struct AccessFooter: View {
         }
     }
 }
+
+/// A signed-in launch, as on the Access board's Opening the app: the icon for a moment, then Home. No words.
+struct OpeningScreen: View {
+    var body: some View {
+        VStack(spacing: 28) {
+            AppMarkTile()
+            ProgressView()
+                .tint(ZerosColor.secondary)
+                .accessibilityLabel("Opening")
+        }
+        .padding(.bottom, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ZerosColor.canvas)
+    }
+}
+
+/// A screen that replaces the app while you're still signed in, with the account avatar in the corner as on the
+/// Access board. It opens Settings, as the avatar on Home does.
+struct AccessAccountFrame<Content: View>: View {
+    let session: SessionStore
+    @ViewBuilder let content: () -> Content
+    @State private var settingsOpen = false
+    @ScaledMetric(relativeTo: .subheadline) private var avatarSide = 32.0
+
+    var body: some View {
+        NavigationStack {
+            content()
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { settingsOpen = true } label: {
+                            // The violet letter avatar, drawn as on Home: an image scales with the text size.
+                            Image(systemName: WorkspaceHome.avatarSymbol(name))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(Color("violet-text"), Color("violet-bg"))
+                                .font(.system(size: avatarSide))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Account")
+                        .accessibilityIdentifier("access-account")
+                    }
+                }
+                .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
+        }
+    }
+
+    private var name: String {
+        guard let user = session.identity.value?.user else { return "" }
+        return user.displayName ?? user.email
+    }
+}
+
+/// Access to the organization on screen ended, as on the Access board: its saved data is gone from this iPhone, and
+/// you switch to another organization or sign out. With no organization left, Check again reads the account.
+struct AccessRemovedScreen: View {
+    let session: SessionStore
+    let name: String
+    @State private var switching = false
+
+    var body: some View {
+        AccessScreen(mark: .badge("lucide-lock"), title: title, line: "Ask an owner if this is a mistake.") {
+            if session.organizations.isEmpty {
+                AccessButton(title: "Check again") { Task { await session.checkAgain() } }
+                    .disabled(session.identity.loading)
+            } else {
+                AccessButton(title: "Switch organization", identifier: "switch-organization") { switching = true }
+                    .confirmationDialog("Switch organization", isPresented: $switching, titleVisibility: .visible) {
+                        ForEach(session.organizations, id: \.id) { organization in
+                            Button { session.select(organization.id) } label: { Text(verbatim: organization.name) }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    }
+            }
+            if let native = session.native { AccessSignOut(account: native) }
+        }
+    }
+
+    private var title: String {
+        name.isEmpty ? String(localized: "No access to this organization") : String(localized: "No access to \(name)")
+    }
+}

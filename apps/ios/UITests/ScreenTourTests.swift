@@ -546,5 +546,19 @@ final class ScreenTourTests: XCTestCase {
         upgrade.buttons["continue"].tap()
         _ = upgrade.staticTexts["Update required"].waitForExistence(timeout: 5)
         shoot(upgrade, "access-04-update-required")
+        upgrade.terminate()
+
+        let ended = XCUIApplication()
+        ended.launchArguments = ["-scripted-sign-in", "-scripted-ended-elsewhere"]
+        ended.launch()
+        ended.buttons["continue"].tap()
+        if ended.buttons["Sign out other sessions"].waitForExistence(timeout: 10) { ended.buttons["Sign out other sessions"].tap() }
+        _ = ended.buttons["sign-in-again"].waitForExistence(timeout: 10)
+        shoot(ended, "access-05-signed-out")
+        ended.terminate()
+
+        let removed = launch(["-fixture-access-removed"])
+        _ = removed.buttons["switch-organization"].waitForExistence(timeout: 20)
+        shoot(removed, "access-06-access-removed")
     }
 }

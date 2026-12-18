@@ -948,6 +948,27 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.buttons["Create PR"].exists)
     }
 
+    /// Losing the organization on screen doesn't sign you out: the Access board's "No access to" screen replaces the
+    /// app, and Switch organization opens another one.
+    @MainActor
+    func testAccessRemovedOffersAnotherOrganization() throws {
+        let app = fixtureApp()
+        app.launchArguments += ["-fixture-access-removed"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["No access to Example organization"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Ask an owner if this is a mistake."].exists)
+        XCTAssertFalse(app.buttons["list-all"].exists)
+        try auditNamingIssues(app)
+        app.buttons["switch-organization"].tap()
+        let empty = app.buttons["Empty organization"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Example organization"].exists)
+        empty.tap()
+        let organization = app.descendants(matching: .any)["Organization"]
+        XCTAssertTrue(eventually(timeout: 10) { organization.exists && organization.value as? String == "Empty organization" })
+        XCTAssertFalse(app.staticTexts["No access to Example organization"].exists)
+    }
+
     @MainActor
     func testFixtureNavigationReturnsToInvokingWorkspace() throws {
         let app = fixtureApp()

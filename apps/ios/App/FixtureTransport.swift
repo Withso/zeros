@@ -12,8 +12,18 @@ actor FixtureTransport: ShellTransport {
 
     func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse {
         guard account == Self.account else { throw ShellError.mismatchedOwner }
-        return try decode("FixtureIdentity")
+        identityReads += 1
+        guard Self.accessRemoved, identityReads > 1, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
+              var me = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              let organizations = me["organizations"] as? [[String: Any]] else { return try decode("FixtureIdentity") }
+        me["organizations"] = organizations.filter { $0["id"] as? String != organizationID }
+        return try decode(me)
     }
+
+    /// `-fixture-access-removed`: the example organization's access ends as the app opens it. Its list answers 404
+    /// as the server's does, and every read of the account after the first leaves it out.
+    static let accessRemoved = ProcessInfo.processInfo.arguments.contains("-fixture-access-removed")
+    private var identityReads = 0
 
     private let personalID = "55555555-5555-4555-8555-555555555555"
     static let teamLinkID = "77777777-7777-4777-8777-777777777777"
@@ -151,6 +161,7 @@ actor FixtureTransport: ShellTransport {
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
         guard owner.organizationID == query.organizationId else { throw ShellError.mismatchedOwner }
+        if Self.accessRemoved && owner.organizationID == organizationID { throw CloudRefusal(status: 404, code: "not_found") }
         let list = try rows(owner)
         if owner.organizationID == personalID { return try decode(["workspaces": list]) }
         let matches = list.filter { row in

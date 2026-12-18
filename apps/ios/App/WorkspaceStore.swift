@@ -65,6 +65,8 @@ final class WorkspaceStore {
     var archivedFilter: ListFilter { ListFilter(archived: .only, mine: filter.mine) }
     /// The View menu's choices. `change` saves them for the account.
     private(set) var view = WorkspaceView()
+    /// The organization's list was refused as if it didn't exist, as the server answers once your access ends.
+    @ObservationIgnored var accessRefused: (@MainActor () -> Void)?
     private let views: ViewPreferences?
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
@@ -165,7 +167,12 @@ final class WorkspaceStore {
             defer { if self.pages[filter] === resource { self.appending.remove(filter) } }
             self.order += 1
             let order = self.order
-            let reply = try await self.transport.workspaces(self.owner, query: query)
+            let reply: CloudWorkspaceListResponse
+            do { reply = try await self.transport.workspaces(self.owner, query: query) }
+            catch {
+                if self.valid, Self.refusesOrganization(error) { self.accessRefused?() }
+                throw error
+            }
             guard self.valid, !Task.isCancelled else { throw CancellationError() }
             guard reply.workspaces.allSatisfy({ $0.organizationId == self.owner.organizationID }) else {
                 throw ShellError.mismatchedOwner
@@ -193,6 +200,12 @@ final class WorkspaceStore {
             return WorkspacePage(ids: ids, nextCursor: self.isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor,
                                  confirmedAt: self.now())
         }
+    }
+
+    /// A 403 or 404 for the organization's own list: the server no longer shows it to you, or never did.
+    nonisolated static func refusesOrganization(_ error: any Error) -> Bool {
+        let status = (error as? AuthHTTPError)?.status ?? (error as? CloudRefusal)?.status
+        return status == 403 || status == 404
     }
 
     func backgrounded() { if backgroundSince == nil { backgroundSince = now() } }

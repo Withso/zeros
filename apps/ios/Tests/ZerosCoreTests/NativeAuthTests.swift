@@ -100,6 +100,8 @@ private actor Script {
             rotation = UUID().uuidString
             json = ["access_token": lastAccess, "refresh_token": rotation,
                     "user": ["id": sub, "email": "fixture@example.invalid", "email_verified": true]]
+            // As the provider does: the sign-in's reply names its method, a refresh's leaves it out.
+            if body?["grant_type"] == "authorization_code" { json?["authentication_method"] = "GoogleOAuth" }
         case "/v1/me":
             if upgrade { status = 426; json = nil; break }
             if disabledClient {
@@ -281,6 +283,24 @@ struct NativeAuthTests {
         _ = try await session.complete(bound)
         await #expect(throws: AuthFailure.callback) { _ = try await session.complete(bound) }
         #expect(await h.script.grants == 1)
+    }
+
+    /// The Account screen says how and when this iPhone signed in: a refresh and a relaunch keep both.
+    @Test func signInMethodAndDateSurviveRefreshAndRelaunch() async throws {
+        let h = Harness(), clock = LoginClock()
+        let signedIn = clock.now()
+        let session = h.actor(now: { clock.now() })
+        #expect(await session.signIn() == nil)
+        try await h.login(session)
+        #expect(await session.signIn() == AuthSignIn(method: "GoogleOAuth", since: signedIn))
+        clock.advance(600)
+        _ = try await session.afterUnauthorized(session.access())
+        #expect(await h.script.grants == 2)
+        let relaunched = h.actor(now: { clock.now() })
+        #expect(try await relaunched.restore() != nil)
+        #expect(await relaunched.signIn() == AuthSignIn(method: "GoogleOAuth", since: signedIn))
+        _ = try await relaunched.signOut(.current)
+        #expect(await relaunched.signIn() == nil)
     }
 
     @Test func interruptedImmediatelyAfterRotationRelaunchesWithReplacement() async throws {

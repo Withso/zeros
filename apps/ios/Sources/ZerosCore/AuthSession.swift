@@ -5,6 +5,13 @@ public struct AuthAccess: Sendable, Equatable {
     public let bearer: String
 }
 
+/// What the Account screen says about this device's sign-in: the provider's method name and the date. Either is nil
+/// for a sign-in saved before the app kept it.
+public struct AuthSignIn: Sendable, Equatable {
+    public let method: String?
+    public let since: Date?
+}
+
 public actor AuthSession {
     private struct Access {
         let value: String
@@ -60,6 +67,12 @@ public actor AuthSession {
 
     public func cancel() { attempt = nil }
 
+    /// How and when this device signed in, while it is signed in.
+    public func signIn() -> AuthSignIn? {
+        guard current != nil, let bound = try? vault.read()?.active else { return nil }
+        return AuthSignIn(method: bound.method, since: bound.since)
+    }
+
     public func complete(_ callback: URL) async throws -> CloudMeResponse {
         guard let attempt else { throw AuthFailure.callback }
         self.attempt = nil
@@ -77,7 +90,8 @@ public actor AuthSession {
             let me = try await wire.me(reply, expected: nil)
             let owner = ChatCacheKey.Account(environment: wire.config.environment, accountID: me.user.id)
             try await cache.activate(owner)
-            let bound = BoundRefresh(account: owner, sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token)
+            let bound = BoundRefresh(account: owner, sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token,
+                                     method: reply.authentication_method, since: now())
             try saveActive(bound)
             publish(reply, hints, me)
             return me

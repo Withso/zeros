@@ -42,17 +42,24 @@ private struct SessionRoot: View {
         Group {
             if let account = session.native, case .upgradeRequired(let version) = account.phase {
                 UpgradeRequiredView(account: account, minimum: version)
+            } else if let account = session.native, account.phase == .restoring {
+                // The saved sign-in is being checked: the icon for a moment, then Home or Welcome.
+                OpeningScreen().task { await account.restore() }
             } else if let account = session.native, account.phase != .signedIn {
                 SignInScreen(account: account)
             } else if let scope = session.scope {
                 WorkspaceShell(session: session, link: $link, scope: scope)
                     .id(scope.generation)
+            } else if let name = session.removed {
+                AccessAccountFrame(session: session) { AccessRemovedScreen(session: session, name: name) }
             } else if session.identity.value != nil && session.organizations.isEmpty {
-                AccessScreen(mark: .badge("lucide-building-2"), title: String(localized: "No organization yet"),
-                             line: "Create one in Zeros on your Mac.") {
-                    AccessButton(title: "Check again") { Task { await session.checkAgain() } }
-                        .disabled(session.identity.loading)
-                    if let native = session.native { AccessSignOut(account: native) }
+                AccessAccountFrame(session: session) {
+                    AccessScreen(mark: .badge("lucide-building-2"), title: String(localized: "No organization yet"),
+                                 line: "Create one in Zeros on your Mac.") {
+                        AccessButton(title: "Check again") { Task { await session.checkAgain() } }
+                            .disabled(session.identity.loading)
+                        if let native = session.native { AccessSignOut(account: native) }
+                    }
                 }
             } else if session.identity.failed {
                 AccessScreen(mark: .badge("lucide-circle-alert"), title: String(localized: "Couldn’t load account")) {
@@ -63,7 +70,8 @@ private struct SessionRoot: View {
                 // Signed in, but nothing has started reading the account yet.
                 NativeAccountView(account: account)
             } else {
-                ProgressView("Loading account")
+                // Signed in, and the account's organizations are on their way.
+                OpeningScreen()
             }
         }
         .onOpenURL { link = WorkspaceLink(url: $0, scheme: Bundle.main.bundleIdentifier) }

@@ -136,6 +136,10 @@ final class SessionStore {
     private(set) var identity = Resource<CloudMeResponse>()
     private(set) var scope: OrganizationStores?
     var organizations: [CloudOrganizationSummary] { identity.value?.organizations ?? [] }
+    /// The organization whose access ended while it was open, named on the Access board's "No access to" screen
+    /// until you switch to another organization.
+    private(set) var removed: String?
+    @ObservationIgnored private var checkingAccess = false
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any AppCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
@@ -156,7 +160,25 @@ final class SessionStore {
     func checkAgain() async {
         // The answer on screen stays while the new one is read, and stays if that read fails.
         guard scope == nil, identity.value != nil else { return }
+        removed = nil
         await open(fresh: true)
+    }
+
+    /// A read of the organization on screen was refused as if it didn't exist. The account is read again: when the
+    /// server no longer names the organization, its saved data goes and the Access removed screen replaces the app.
+    /// Losing one organization doesn't sign you out.
+    func accessMayHaveEnded(_ key: OrganizationKey) async {
+        guard let scope, scope.key == key, account == key.account, !checkingAccess else { return }
+        checkingAccess = true
+        defer { checkingAccess = false }
+        let name = organizations.first { $0.id == key.organizationID }?.name
+        await open(fresh: true)
+        guard self.scope === scope, account == key.account, identity.value != nil, !identity.failed,
+              !organizations.contains(where: { $0.id == key.organizationID }) else { return }
+        scope.invalidate()
+        self.scope = nil
+        removed = name ?? ""
+        try? await cache.purgeOrganizations(of: key.account, keeping: Set(organizations.map(\.id)))
     }
 
     /// `fresh` reads the server even when sign-in already gave the app this account's organizations.
@@ -192,7 +214,8 @@ final class SessionStore {
             return result
         }
         if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
-        guard identity === request, scope == nil, let id = organizations.first?.id else { return }
+        // After an organization's access ended, the next one waits for you to pick it.
+        guard identity === request, scope == nil, removed == nil, let id = organizations.first?.id else { return }
         // The server's complete membership list: chats and queued messages of an organization it no longer names go
         // before any of this account's queues can resume.
         try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
@@ -203,6 +226,7 @@ final class SessionStore {
     private func resetScope() {
         scope?.invalidate()
         scope = nil
+        removed = nil
         identity.invalidate()
         identity = Resource()
         account = nil
@@ -219,9 +243,14 @@ final class SessionStore {
         }
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
         scope?.invalidate()
-        scope = OrganizationStores(key: OrganizationKey(account: account, organizationID: id),
-                                   generation: uuid(), transport: transport, cache: cache, isPersonal: organization.isPersonal, now: now,
-                                   views: views)
+        removed = nil
+        let key = OrganizationKey(account: account, organizationID: id)
+        let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
+                                      isPersonal: organization.isPersonal, now: now, views: views)
+        next.workspaces.accessRefused = { [weak self] in
+            Task { await self?.accessMayHaveEnded(key) }
+        }
+        scope = next
     }
 }
 
