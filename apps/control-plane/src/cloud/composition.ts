@@ -98,6 +98,7 @@ import { CloudApiCredentials } from "./api/credentials.js";
 import { CloudWorkspaceApiTokens } from "./api/workspace-tokens.js";
 import { CloudApiService } from "./api/service.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
+import { CloudDeviceMachines } from "./local-commands/machines.js";
 import { CloudLocalCommandSignals } from "./local-commands/signals.js";
 import { PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { CloudTeamSharing } from "./team-sharing/store.js";
@@ -729,6 +730,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(presenceLease && v2.deviceHeldHeartbeat ? { heldHeartbeat: true } : {}), ...(deployDrain ? { drain: deployDrain } : {}) },
     workspaceSync,
     ...(config.previewWorkOS ? { cliMirrors: true } : {}),
+    // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
+    ...(config.previewWorkOS && v2.devicePairing ? { deviceMachines: new CloudDeviceMachines(pool) } : {}),
     workspaceGithubReadTokens,
     agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
   };
