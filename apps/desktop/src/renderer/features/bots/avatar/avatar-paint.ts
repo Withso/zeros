@@ -35,7 +35,10 @@ type Surface = OffscreenCanvas | HTMLCanvasElement;
 export type Ctx = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
 type Rgb = [number, number, number];
 
-export type AvatarPose = "idle" | "working" | "sleeping" | "failed";
+/** Saved Bots use idle, working, sleeping and failed; the New Bot gallery also shows thinking and done. */
+export type AvatarPose = "idle" | "working" | "thinking" | "sleeping" | "done" | "failed";
+/** A state's mark beside the head, drawn only for New Bot gallery portraits. */
+export type PoseMark = "dots" | "spark" | "sweat" | "z";
 
 /** Everything a portrait depends on: the saved appearance plus the theme. */
 export interface AvatarLook {
@@ -700,7 +703,7 @@ export interface PoseFrame {
   gy: number;
   blink: number;
   lid: number;
-  eye: "open" | "closed" | "sad";
+  eye: "open" | "closed" | "sad" | "happy";
   open: number;
   glow: number;
   scan: number | null;
@@ -708,9 +711,12 @@ export interface PoseFrame {
   spin: number;
   bl: number;
   bs: number;
+  fx: PoseMark | null;
+  /** The mark's progress through its loop, 0 to 1. */
+  fxT: number;
 }
 
-const PERIOD: Record<AvatarPose, number> = { idle: 8, working: 2.4, sleeping: 6, failed: 4.8 };
+const PERIOD: Record<AvatarPose, number> = { idle: 8, working: 2.4, thinking: 4, sleeping: 6, done: 3.2, failed: 4.8 };
 const easeIo = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 const bump = (t: number, a: number, b: number) => (t > a && t < b ? Math.sin(((t - a) / (b - a)) * Math.PI) : 0);
@@ -737,7 +743,7 @@ function hop(t: number, a: number, d: number, hgt: number): { y: number; sx: num
 
 export function poseAt(state: AvatarPose, t: number, type: AvatarType): PoseFrame {
   const P = PERIOD[state], u = ((t % P) + P) % P;
-  const p: PoseFrame = { y: 0, sx: 1, sy: 1, roll: 0, yaw: 0, pitch: 0, gx: 0, gy: 0, blink: 0, lid: 0, eye: "open", open: 1, glow: 1, scan: null, brow: 0, spin: 0, bl: 0.36, bs: 1 };
+  const p: PoseFrame = { y: 0, sx: 1, sy: 1, roll: 0, yaw: 0, pitch: 0, gx: 0, gy: 0, blink: 0, lid: 0, eye: "open", open: 1, glow: 1, scan: null, brow: 0, spin: 0, bl: 0.36, bs: 1, fx: null, fxT: u / P };
   const br = Math.sin((u / P) * TAU * (state === "idle" ? 2 : 1));
   const w1 = Math.sin((u / P) * TAU), w2 = Math.sin((u / P) * TAU * 2);
   if (state === "idle") {
@@ -769,6 +775,33 @@ export function poseAt(state: AvatarPose, t: number, type: AvatarType): PoseFram
     p.scan = u / P;
     p.bl = 0.28;
     p.bs = 0.96;
+  } else if (state === "thinking") {
+    // Ponders up-left, then up-right.
+    const pc = Math.cos((u / P) * TAU), hold = Math.sign(pc) * Math.pow(Math.abs(pc), 0.45);
+    p.gx = 0.55 * hold + 0.05;
+    p.gy = -0.62;
+    p.yaw = 0.16 * hold;
+    p.roll = 0.045 * hold;
+    p.pitch = -0.08;
+    p.sy = 1 + 0.01 * br;
+    p.blink = blinkAt(u, 2.9, 0.3);
+    p.lid = 0.12;
+    p.fx = "dots";
+    p.bl = 0.34 + 0.04 * w1;
+  } else if (state === "done") {
+    // A happy hop, a look round and a wiggle after landing.
+    const j = hop(u, 0.1, 0.8, 8);
+    p.y = j.y;
+    p.sx = j.sx;
+    p.sy = j.sy * (1 + 0.01 * br);
+    p.yaw = Math.sin(clamp((u - 0.2) / 0.9, 0, 1) * TAU) * 0.32;
+    p.eye = u > 0.25 && u < 2.4 ? "happy" : "open";
+    p.blink = blinkAt(u, 2.8, 0.18);
+    p.roll = u > 0.9 ? 0.06 * Math.sin((u - 0.9) * TAU * 2.4) * Math.exp(-(u - 0.9) * 2.2) * (1 - smooth(2.5, 3.1, u)) : 0;
+    p.fx = "spark";
+    const f = Math.max(0, Math.sin(clamp(u / 1.6, 0, 1) * Math.PI));
+    p.bl = 0.38 + 0.22 * f;
+    p.bs = 1 + 0.14 * f;
   } else if (state === "sleeping") {
     const b = 0.5 - 0.5 * Math.cos((u / P) * TAU);
     p.eye = "closed";
@@ -780,6 +813,7 @@ export function poseAt(state: AvatarPose, t: number, type: AvatarType): PoseFram
     p.glow = 0.25 + 0.1 * Math.sin((u / P) * TAU);
     p.bl = 0.46 + 0.05 * w1;
     p.bs = 1.06 + 0.03 * w1;
+    p.fx = "z";
   } else {
     const sh = u > 0.4 && u < 1.2 ? Math.sin(((u - 0.4) / 0.8) * TAU * 2) * (1 - (u - 0.4) / 0.8) : 0;
     p.yaw = sh * 0.3;
@@ -799,6 +833,7 @@ export function poseAt(state: AvatarPose, t: number, type: AvatarType): PoseFram
     p.pitch += 0.06 * sigh;
     p.bl = 0.18;
     p.bs = 0.92;
+    p.fx = "sweat";
   }
   return flavor(p, FAMILIES[type].face.mot, state, u, P);
 }
@@ -838,8 +873,8 @@ function flavor(p: PoseFrame, mot: FamilyMotion, state: AvatarPose, u: number, P
     p.sx = 1 + (p.sx - 1) * 0.5;
     p.sy = 1 + (p.sy - 1) * 0.5;
   } else if (mot === "press") {
-    if (state === "working") {
-      const x = ((u / P) * 4) % 1, d = x < 0.12 ? easeIo(x / 0.12) : x < 0.2 ? 1 : x < 0.45 ? 1 - easeOut((x - 0.2) / 0.25) : 0;
+    if (state === "working" || state === "done") {
+      const x = ((u / P) * (state === "working" ? 4 : 2)) % 1, d = x < 0.12 ? easeIo(x / 0.12) : x < 0.2 ? 1 : x < 0.45 ? 1 - easeOut((x - 0.2) / 0.25) : 0;
       p.y = d * 2.6;
       p.sy = 1 - 0.1 * d;
       p.sx = 1 + 0.04 * d;
@@ -907,15 +942,20 @@ function drawBeads(ctx: Ctx, look: AvatarLook, F: Family, p: PoseFrame, ppu: num
     ctx.translate(X, Y);
     if (face.slant) ctx.rotate(side * face.slant);
     const close = clamp(p.blink, 0, 1);
-    if (p.eye === "closed" || close > 0.92) {
-      // Sleepy lash arc, drawn by width so tall eyes stay thin.
+    if (p.eye === "closed" || p.eye === "happy" || close > 0.92) {
+      // Sleepy lash arc, drawn by width so tall eyes stay thin; happy eyes arch the other way.
       ctx.strokeStyle = darkBody ? rgbs([238, 234, 244], 0.9) : rgbs(ink, 0.92);
       ctx.lineWidth = Math.max(1, RX * 0.34);
       ctx.lineCap = "round";
       ctx.beginPath();
-      const w = RX * 1.2, y0 = RY * 0.22;
-      ctx.moveTo(-w, y0);
-      ctx.quadraticCurveTo(0, y0 + RX * 0.95, w, y0);
+      if (p.eye === "happy") {
+        ctx.moveTo(-RX * 1.05, RY * 0.25);
+        ctx.quadraticCurveTo(0, -RY * 1.05, RX * 1.05, RY * 0.25);
+      } else {
+        const w = RX * 1.2, y0 = RY * 0.22;
+        ctx.moveTo(-w, y0);
+        ctx.quadraticCurveTo(0, y0 + RX * 0.95, w, y0);
+      }
       ctx.stroke();
       ctx.restore();
       continue;
@@ -1038,7 +1078,7 @@ function ledPattern(ctx: Ctx): CanvasPattern | null {
 
 function drawDisplay(ctx: Ctx, look: AvatarLook, F: Family, p: PoseFrame, ppu: number, U: ToScreen, tiny: boolean, t: number): void {
   const D = F.disp!, n = D.eyes, eyeSize = EYE_SIZE.mech;
-  const col: Rgb = p.eye === "sad" ? [255, 110, 100] : hex(look.glowColor);
+  const col: Rgb = p.eye === "sad" ? [255, 110, 100] : p.eye === "happy" ? [140, 255, 190] : hex(look.glowColor);
   const [X, Y] = U(D.x, D.y), W = D.w * ppu, H = D.h * ppu;
   ctx.save();
   ctx.beginPath();
@@ -1056,7 +1096,16 @@ function drawDisplay(ctx: Ctx, look: AvatarLook, F: Family, p: PoseFrame, ppu: n
     const sq = p.eye === "closed" ? 0.12 : 1 - close * 0.88 - p.lid * 0.3;
     const fill = rgbs(col.map((v) => lerp(v, 255, 0.55)), 0.25 + 0.75 * glow);
     ctx.fillStyle = fill;
-    if (p.eye === "sad") {
+    if (p.eye === "happy") {
+      ctx.lineWidth = ew * 0.28;
+      ctx.strokeStyle = fill;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-ew * 0.4, eh * 0.12);
+      ctx.lineTo(0, -eh * 0.25);
+      ctx.lineTo(ew * 0.4, eh * 0.12);
+      ctx.stroke();
+    } else if (p.eye === "sad") {
       ctx.lineWidth = ew * 0.24;
       ctx.strokeStyle = fill;
       ctx.lineCap = "round";
@@ -1693,6 +1742,198 @@ export interface PaintOptions {
   t: number;
   /** Keep the body's front-facing render while the face still turns. */
   steadyBody?: boolean;
+  /** Draw the pose's mark (thought, sparkle, sweat, sleep) beside the head: New Bot gallery only. */
+  effects?: boolean;
+}
+
+/* ── State marks, ported from the Avatar Studio ── */
+
+function markShade(ctx: Ctx, path: Path2D, x: number, y: number, r: number, c: Rgb, shadow = true): void {
+  ctx.save();
+  if (shadow) {
+    ctx.shadowColor = rgbs(BLACK, 0.28);
+    ctx.shadowBlur = r * 0.6;
+    ctx.shadowOffsetY = r * 0.18;
+  }
+  const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.45, r * 0.1, x, y, r * 1.15);
+  g.addColorStop(0, rgbs(c.map((v) => lerp(v, 255, 0.45))));
+  g.addColorStop(0.55, rgbs(c));
+  g.addColorStop(1, rgbs(c.map((v) => v * 0.68)));
+  ctx.fillStyle = g;
+  ctx.fill(path);
+  ctx.restore();
+}
+function markCircle(x: number, y: number, r: number): Path2D {
+  const P = new Path2D();
+  P.arc(x, y, r, 0, TAU);
+  return P;
+}
+/** A puffy star: rounded tips and soft valleys. */
+function markStar(x: number, y: number, r: number, rot: number): Path2D {
+  const P = new Path2D(), pt = (i: number, rr: number): Point => {
+    const a = rot - Math.PI / 2 + (i / 10) * TAU;
+    return [x + Math.cos(a) * rr, y + Math.sin(a) * rr];
+  };
+  for (let i = 0; i < 10; i += 2) {
+    const [ax, ay] = pt(i - 1, r * 0.56), [tx, ty] = pt(i, r * 1.08), [bx, by] = pt(i + 1, r * 0.56);
+    if (!i) P.moveTo(ax, ay);
+    P.quadraticCurveTo(tx, ty, bx, by);
+  }
+  P.closePath();
+  return P;
+}
+function markLed(ctx: Ctx, x: number, y: number, r: number, col: Rgb, a: number): void {
+  ctx.save();
+  ctx.shadowColor = rgbs(col, 0.9 * a);
+  ctx.shadowBlur = r * 2.4;
+  ctx.fillStyle = rgbs(col.map((v) => lerp(v, 255, 0.35)), 0.25 + 0.75 * a);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+function markPill(ctx: Ctx, x: number, y: number, w: number, h: number): void {
+  const P = new Path2D();
+  P.roundRect(x - w / 2, y - h / 2, w, h, h / 2);
+  markShade(ctx, P, x, y, Math.max(w, h) * 0.5, [52, 55, 64]);
+}
+
+function drawMarks(ctx: Ctx, look: AvatarLook, p: PoseFrame, S: number, u: number, baseY: number, small: boolean): void {
+  const t = p.fxT, mech = look.kind === "mech", lift = p.y * u * 0.6;
+  // Top right of the head; badges grow around this anchor so they read at gallery sizes.
+  const x0 = S / 2 + 28 * u, y0 = baseY - 35 * u + lift, grow = small ? 1.9 : 1.55;
+  const badge = (fn: () => void) => {
+    ctx.save();
+    ctx.translate(x0, y0);
+    ctx.scale(grow, grow);
+    ctx.translate(-x0, -y0);
+    fn();
+    ctx.restore();
+  };
+  ctx.save();
+  if (p.fx === "dots") badge(() => {
+    if (mech) {
+      const y = y0 + 4 * u;
+      markPill(ctx, x0 - 2 * u, y, 18 * u, 6.4 * u);
+      for (let i = 0; i < 3; i++) markLed(ctx, x0 - 7 * u + i * 5 * u, y, 1.35 * u, [159, 232, 255], clamp(Math.sin((t * 3 - i * 0.22) * Math.PI), 0, 1));
+      return;
+    }
+    const c: Rgb = [240, 242, 250];
+    for (let i = 0; i < 2; i++) {
+      const a = clamp(t * 4 - i * 0.3, 0, 1);
+      if (a <= 0) continue;
+      const r = (1.1 + i * 0.7) * u * easeOut(a), x = x0 - 8 * u + i * 3.6 * u, y = y0 + 8 * u - i * 3.4 * u;
+      markShade(ctx, markCircle(x, y, r), x, y, r, c);
+    }
+    const a = easeOut(clamp(t * 4 - 0.7, 0, 1));
+    if (a <= 0) return;
+    const cx = x0 + 3 * u, cy = y0 - 2 * u + Math.sin(t * TAU) * 0.8 * u, P = new Path2D();
+    for (const [dx, dy, r] of [[-3.4, 0.9, 2.9], [-0.6, -1.2, 3.5], [2.8, -0.4, 3.1], [3.9, 1.4, 2.4], [0.2, 1.6, 3]] as const) {
+      const X = cx + dx * u * a, Y = cy + dy * u * a, R = r * u * a;
+      P.moveTo(X + R, Y);
+      P.arc(X, Y, R, 0, TAU);
+    }
+    markShade(ctx, P, cx, cy, 5.5 * u * a, c);
+    for (let i = 0; i < 3; i++) {
+      const k = clamp(Math.sin((t * 2.2 - i * 0.18) * TAU) * 0.5 + 0.5, 0, 1);
+      ctx.fillStyle = rgbs([120, 126, 150], 0.35 + 0.5 * k);
+      ctx.beginPath();
+      ctx.arc(cx - 2.4 * u * a + i * 2.4 * u * a, cy + 0.3 * u - k * 0.5 * u, 0.62 * u * a, 0, TAU);
+      ctx.fill();
+    }
+  });
+  if (p.fx === "spark") {
+    if (mech) badge(() => {
+      const k = clamp(t * 3.4, 0, 1), sc = k < 0.6 ? easeOut(k / 0.6) * 1.12 : 1.12 - 0.12 * easeIo((k - 0.6) / 0.4), r = 4.6 * u * sc;
+      ctx.globalAlpha = 1 - smooth(0.8, 1, t);
+      markShade(ctx, markCircle(x0, y0 + 2 * u, r), x0, y0 + 2 * u, r, [46, 52, 60]);
+      ctx.shadowColor = "rgba(120,255,170,.9)";
+      ctx.shadowBlur = r;
+      ctx.strokeStyle = "rgb(150,255,190)";
+      ctx.lineWidth = r * 0.26;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(x0 - r * 0.4, y0 + 2 * u);
+      ctx.lineTo(x0 - r * 0.08, y0 + 2 * u + r * 0.32);
+      ctx.lineTo(x0 + r * 0.45, y0 + 2 * u - r * 0.3);
+      ctx.stroke();
+    });
+    else {
+      // A gold star stays beside the head, with a brief burst of small ones as it lands.
+      for (let i = 0; i < 3; i++) {
+        const k = clamp(t * 3.2 - i * 0.16, 0, 1), a = Math.sin(k * Math.PI);
+        if (a <= 0.02) continue;
+        const ang = -1.3 + i * 0.95, r = (12 + k * 10) * u, x = S / 2 + Math.cos(ang) * (30 * u + r * 0.5), y = baseY - 30 * u + Math.sin(ang) * r + lift;
+        const rr = (2.6 + (i === 1 ? 1 : 0)) * u * a;
+        markShade(ctx, markStar(x, y, rr, k * 0.8 - 0.4), x, y, rr, [255, 210, 94]);
+      }
+      badge(() => {
+        const k = clamp(t * 4, 0, 1), pop = k < 0.6 ? easeOut(k / 0.6) * 1.15 : 1.15 - 0.15 * easeIo((k - 0.6) / 0.4);
+        const r = 5.2 * u * pop * (1 + 0.05 * Math.sin(t * TAU * 3)), rot = Math.sin(t * TAU) * 0.18;
+        markShade(ctx, markStar(x0, y0, r, rot), x0, y0, r, [255, 204, 80]);
+      });
+    }
+  }
+  if (p.fx === "sweat") {
+    if (mech) for (let i = 0; i < 3; i++) {
+      const k = (t * 1.5 + i / 3) % 1, r = (2.8 + k * 5.5) * u, x = x0 - 6 * u + k * 5 * u + Math.sin(k * 6 + i) * u, y = y0 + 2 * u - k * 14 * u;
+      ctx.globalAlpha = Math.sin(k * Math.PI) * 0.55;
+      markShade(ctx, markCircle(x, y, r), x, y, r, [196, 200, 210], false);
+      ctx.globalAlpha = 1;
+    }
+    else {
+      const k = (t * 1.2) % 1, x = S * 0.5 + 26 * u, y = baseY - 24 * u + k * 9 * u + lift, r = 4.4 * u * (small ? 1.35 : 1), P = new Path2D();
+      P.moveTo(x, y - r * 1.5);
+      P.quadraticCurveTo(x + r * 1.1, y + r * 0.1, x, y + r * 0.9);
+      P.quadraticCurveTo(x - r * 1.1, y + r * 0.1, x, y - r * 1.5);
+      ctx.globalAlpha = Math.sin(k * Math.PI) * 0.95;
+      markShade(ctx, P, x, y, r, [196, 232, 255]);
+      ctx.strokeStyle = rgbs(WHITE, 0.75);
+      ctx.lineWidth = Math.max(0.6, r * 0.14);
+      ctx.stroke(P);
+      ctx.globalAlpha = 1;
+    }
+  }
+  if (p.fx === "z") {
+    if (mech) badge(() => {
+      const x = x0, y = y0 + 4 * u, k = (t * 2) % 1;
+      markPill(ctx, x, y, 13 * u, 8 * u);
+      for (let i = 0; i < 3; i++) {
+        const on = k < 0.55 && i <= 2 - Math.floor((k / 0.55) * 3), h = (1.6 + i * 1.3) * u;
+        ctx.fillStyle = on ? "rgba(170,236,255,.95)" : "rgba(170,236,255,.16)";
+        ctx.fillRect(x - 4 * u + i * 3 * u, y + 2.4 * u - h, 1.8 * u, h);
+      }
+    });
+    else {
+      // Zs rise from the top of the head, clear of the body so they read on any colour.
+      const ex = S / 2 + 18 * u, ey = baseY - 26 * u + lift, g0 = small ? 1.4 : 1;
+      for (let i = 0; i < 3; i++) {
+        const k = (t + i / 3) % 1, a = Math.sin(k * Math.PI);
+        if (a < 0.03) continue;
+        const sz = (3.6 + k * 4.4) * u * g0, x = ex + k * 14 * u + Math.sin(k * 5 + i) * 1.2 * u, y = ey - k * 22 * u, P = new Path2D();
+        P.moveTo(x - sz * 0.5, y - sz * 0.5);
+        P.lineTo(x + sz * 0.5, y - sz * 0.5);
+        P.lineTo(x - sz * 0.5, y + sz * 0.5);
+        P.lineTo(x + sz * 0.5, y + sz * 0.5);
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.lineWidth = sz * 0.34;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.shadowColor = rgbs(BLACK, 0.22);
+        ctx.shadowBlur = sz * 0.4;
+        ctx.shadowOffsetY = sz * 0.12;
+        const g = ctx.createLinearGradient(x - sz, y - sz, x + sz, y + sz);
+        g.addColorStop(0, "rgb(238,240,255)");
+        g.addColorStop(1, "rgb(176,182,226)");
+        ctx.strokeStyle = g;
+        ctx.stroke(P);
+        ctx.restore();
+      }
+    }
+  }
+  ctx.restore();
 }
 
 /** Paint one frame of `look` at `size` CSS pixels into a cleared context. */
@@ -1763,6 +2004,7 @@ export function paintAvatar(ctx: Ctx, size: number, look: AvatarLook, opts: Pain
     ctx.restore();
   }
   ctx.restore();
+  if (opts.effects && p.fx && !tiny) drawMarks(ctx, look, p, S, ppu, baseY, size <= 64);
 }
 
 /** Still portraits use one fixed moment of their pose. */
