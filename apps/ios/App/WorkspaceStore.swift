@@ -103,12 +103,17 @@ final class WorkspaceStore {
         if let saved = views?.current {
             apply(saved)
         } else if let views {
-            viewRead = Task { [weak self] in
-                let saved = await views.read()
-                // A change made since the read ended is already in the account's copy.
-                guard let self, self.valid else { return }
-                self.apply(views.current ?? saved)
-            }
+            readView(views)
+        }
+    }
+
+    /// Reads the account's saved View menu and shows it, with the changes made meanwhile on it.
+    private func readView(_ views: ViewPreferences) {
+        viewRead = Task { [weak self] in
+            let saved = await views.read()
+            // A change made since the read ended is already in the account's copy.
+            guard let self, self.valid else { return }
+            self.apply(views.current ?? saved)
         }
     }
 
@@ -119,11 +124,12 @@ final class WorkspaceStore {
         var next = view
         edit(&next)
         // Until the saved copy is read the screen shows the defaults, so an edit that matches them can still change
-        // the saved copy: it goes to the account either way.
+        // the saved copy: it goes to the account either way, and the screen shows the copy with it once it's read.
         let reading = views != nil && views?.current == nil
         guard next != view || reading else { return }
         apply(next)
         views?.change(edit)
+        if reading, let views { readView(views) }
     }
 
     private func apply(_ next: WorkspaceView) {
@@ -490,25 +496,31 @@ nonisolated enum AgentOptionsRead: Sendable, Equatable {
         }
         reading = task
         let saved = await task.value
-        // Unreadable for now: the defaults stand in, and the next store reads again.
+        // Unreadable for now: the next store or change reads again.
         if saved == nil, reading == task { reading = nil }
         // A change saved while the copy was read wins.
         if current == nil, let saved { current = saved }
+        guard let base = current else {
+            // Nothing to put the changes on: they wait for a read that works, so the defaults never replace the
+            // saved copy, and show on the defaults meanwhile.
+            var shown = WorkspaceView()
+            for edit in early { edit(&shown) }
+            return shown
+        }
         if !early.isEmpty {
-            var next = current ?? saved ?? WorkspaceView()
+            var next = base
             for edit in early { edit(&next) }
             early = []
             save(next)
         }
-        return current ?? saved ?? WorkspaceView()
+        return current ?? base
     }
 
     /// One View menu change, on the saved copy once it is read.
     func change(_ edit: @escaping (inout WorkspaceView) -> Void) {
         guard var next = current else {
+            // The store that made it reads the copy, again if it couldn't be read before.
             early.append(edit)
-            // A copy that couldn't be read is read again, so the change is saved once it is.
-            if reading == nil { Task { _ = await read() } }
             return
         }
         edit(&next)

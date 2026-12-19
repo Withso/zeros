@@ -482,7 +482,7 @@ struct StoreTests {
     }
 
     /// A saved View menu that couldn't be read is read again as soon as the menu changes, so the change lands on the
-    /// choices saved earlier instead of waiting for another list to read the copy.
+    /// choices saved earlier and Home shows them, instead of waiting for another list to read the copy.
     @Test func aChangeAfterAnUnreadableViewMenuReadsTheSavedCopyAgain() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "organization")
         var earlier = WorkspaceView()
@@ -495,16 +495,41 @@ struct StoreTests {
         #expect(store.view == WorkspaceView())
         store.change { $0.compact = true }
         #expect(store.view.compact)
-        var saved: WorkspaceView?
-        for _ in 0..<500 {
-            saved = WorkspaceView.decoded(await journal.saved)
-            if saved != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await store.viewRestored()
+        await views.settled()
         var expected = earlier
         expected.compact = true
-        #expect(saved == expected)
+        #expect(store.view == expected)
         #expect(views.current == expected)
+        #expect(WorkspaceView.decoded(await journal.saved) == expected)
+        #expect(await journal.reads == 2)
+    }
+
+    /// A change made while the saved View menu is read never puts the defaults over the saved copy when that read
+    /// fails: the change shows on the defaults and waits for a read that works.
+    @Test func aFailedViewMenuReadNeverSavesTheDefaultsOverTheCopy() async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "organization")
+        var earlier = WorkspaceView()
+        earlier.grouping = .status
+        let journal = UnreadableOnce(WorkspaceView.preferenceName, try JSONEncoder().encode(earlier))
+        let views = ViewPreferences(journal: journal, account: owner.account)
+        let store = WorkspaceStore(owner: owner, transport: FixtureTransport(), now: { .now }, views: views)
+        store.change { $0.compact = true }
+        await store.viewRestored()
+        await views.settled()
+        var shown = WorkspaceView()
+        shown.compact = true
+        #expect(store.view == shown)
+        #expect(await journal.saved == nil)
+        // The next change reads the copy again, and both changes land on it.
+        store.change { $0.showArchived = true }
+        await store.viewRestored()
+        await views.settled()
+        var expected = earlier
+        expected.compact = true
+        expected.showArchived = true
+        #expect(store.view == expected)
+        #expect(WorkspaceView.decoded(await journal.saved) == expected)
         #expect(await journal.reads == 2)
     }
 
