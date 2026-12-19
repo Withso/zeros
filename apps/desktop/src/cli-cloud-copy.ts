@@ -209,7 +209,7 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
           const message = files.length === 1 ? "Cloud file synchronized." : "Cloud files synchronized.";
           if (once) { out(message); return 0; }
           if (!announced) {
-            out(message + " Watching for changes until login expiry or Ctrl+C.");
+            out(message + " Watching for changes until Ctrl+C or a disconnection.");
             announced = true;
           }
           if (deps.wait) await deps.wait(30_000);

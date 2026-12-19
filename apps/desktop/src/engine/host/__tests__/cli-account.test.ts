@@ -537,6 +537,62 @@ it("mirrors only matching Cloud text files and stops on another writer or change
   expect(lines.join(" ")).not.toContain("private file content");
 }, process.platform === "win32" ? 240_000 : 60_000);
 
+it("keeps a continuous Cloud file copy signed in past the first access token", async () => {
+  const { deps, run, account, session, setTime, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const org = randomUUID(), a = randomUUID(), b = randomUUID();
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockResolvedValue({ status: "active", session: renewed } as never);
+  let source = "first", destination = "first";
+  const tokens: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    tokens.push(new Headers(init.headers).get("authorization")!);
+    if (url.endsWith("/me")) return Response.json({ user: { id: account } });
+    const item = url.includes(a) ? a : b;
+    if (url.endsWith(item)) return Response.json({ workspace: { id: item, creatorUserId: account, organizationId: org,
+      state: "running", archivedAt: null, repository: "org/repository" } });
+    return Response.json({ url: "wss://dev-api.zeros.build/p/" + preview + "/v2/cloud/workspaces/" + item + "/bridge",
+      protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(1_000_000).toISOString() });
+  });
+  const openEditor = vi.fn((url: string) => {
+    const events = new EventEmitter();
+    const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
+    reply({ type: "ENGINE_READY", protocolVersion: 1 });
+    return Object.assign(events, {
+      terminate: () => events.emit("close"),
+      send: (text: string) => {
+        const frame = JSON.parse(text);
+        if (frame.type === "CONNECTED") return;
+        if (frame.op === "file.write") {
+          destination = frame.params.mirrorText;
+          return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result: { kind: "success", path: frame.params.path, bytes: destination.length } });
+        }
+        const content = url.includes(a) ? source : destination;
+        reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id,
+          result: { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) } });
+      },
+    });
+  });
+  const stop = new AbortController();
+  let cycles = 0;
+  const code = await runCloudCli(["connect", "--cloud", a, "--preview", preview, "--to-cloud", b, "--file", "src/test.txt"], {
+    ...deps, openEditor, signal: stop.signal,
+    wait: async () => {
+      if (++cycles === 2) return stop.abort();
+      source = "second";
+      setTime(400000);
+    },
+  });
+  expect(code).toBe(0);
+  expect(destination).toBe("second");
+  expect(openEditor).toHaveBeenCalledTimes(2);
+  expect(deps.client.refresh).toHaveBeenCalledOnce();
+  expect(tokens.at(-1)).toBe("Bearer " + renewed.accessToken);
+  expect(lines).toContain("Cloud file synchronized. Watching for changes until Ctrl+C or a disconnection.");
+});
+
 it.each(["resume", "copied", "metadata", "unregistered"])("validates a saved mirror before connecting (%s)", async scenario => {
   const { cpSync, renameSync, writeFileSync } = await import("node:fs");
   const { args, deps, folder, runCloudCli, dial, text } = await mirrorFixture();
