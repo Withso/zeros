@@ -130,11 +130,15 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
+/** PowerShell's own startup cache, which Windows PowerShell writes under the home it is given whenever the host runs it. */
+const POWERSHELL_CACHE = path.join("AppData", "Local", "Microsoft", "Windows", "PowerShell");
+
 function snapshot(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
   const walk = (current: string) => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
+      if (onWindows && path.relative(dir, full) === POWERSHELL_CACHE) continue;
       if (entry.isDirectory()) walk(full);
       else out[path.relative(dir, full)] = fs.readFileSync(full, "utf8");
     }
