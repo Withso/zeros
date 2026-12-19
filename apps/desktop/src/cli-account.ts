@@ -52,6 +52,7 @@ export type VerifiedCliAccount = {
   mirrorRecord(key: string): { exists(): boolean; read(): unknown; write(record: unknown): void; release(): void };
   expiresAt: number;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown }>;
+  relay(action: "reserve" | "ticket" | "remove", body: unknown): Promise<{ status: number; data: unknown }>;
 };
 
 export async function runCliAccount(args: readonly string[], deps: CliAccountDependencies = {},
@@ -222,6 +223,18 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
             // Only success payloads are JSON contracts. Preserve proxy and
             // authorization status even when the error body is HTML or empty.
             if (reply.status !== 200) {
+              await reply.body?.cancel().catch(() => {});
+              return { status: reply.status, data: null };
+            }
+            return { status: reply.status, data: await json(reply) };
+          },
+          async relay(action, body) {
+            if (!["reserve", "ticket", "remove"].includes(action) || now() >= expiresAt - 10_000) throw new Error("Unavailable");
+            const reply = await request(base + "/v1/remote-hosts/relay/" + action, {
+              method: "POST", body: JSON.stringify(body),
+              headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
+            });
+            if (reply.status !== 200 || reply.redirected) {
               await reply.body?.cancel().catch(() => {});
               return { status: reply.status, data: null };
             }

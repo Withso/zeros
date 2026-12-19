@@ -151,7 +151,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       const hostKey = paired.host.hostKey;
       consent = await grantCloudText({
         accountId: randomUUID(), expiresAt: Date.now() + 300_000, base: "https://example.invalid",
-        editor: async () => { throw Error(); }, mirrorRecord: () => { throw Error(); }, post: async () => { throw Error(); },
+        editor: async () => { throw Error(); }, mirrorRecord: () => { throw Error(); }, post: async () => { throw Error(); }, relay: async () => { throw Error(); },
         agentRequest: async (action, value) => {
           if (action === "approve") return { id: grantId, consentId, expiresAt: Date.now() + 90_000 };
           if (action === "revoke") return { ok: true };

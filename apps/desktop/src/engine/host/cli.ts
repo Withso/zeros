@@ -374,7 +374,7 @@ async function terminalPrompt(question: string): Promise<string> {
 }
 
 /** Crockford base32 as people type it: case-insensitive, with the usual look-alikes folded. */
-function normalizeCode(typed: string): string {
+export function normalizeCode(typed: string): string {
   return typed.trim().toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
 }
 

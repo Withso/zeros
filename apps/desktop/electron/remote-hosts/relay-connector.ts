@@ -1,4 +1,4 @@
-// Source-only development connector. No Electron startup path imports it.
+// Development connector for the internal host and tests. No Electron startup path imports it.
 // The host engine owns the device and Noise keys. This process knows only
 // the room signing key, connector token and opaque routing metadata.
 import { relayEndpoint, relayHeaders, type TestRelayTarget } from "./relay-target";

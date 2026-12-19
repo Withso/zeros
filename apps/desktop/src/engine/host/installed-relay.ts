@@ -35,6 +35,7 @@ const command = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("publish") }),
   request.extend({ action: z.literal("invite") }),
   request.extend({ action: z.literal("review") }),
+  request.extend({ action: z.literal("refuse"), invitationId: encoded(16) }),
   request.extend({ action: z.literal("approve-repository"), repositoryId: repo, root: folder }),
   request.extend({ action: z.literal("retire-repository"), repositoryId: repo }),
   request.extend({ action: z.literal("revoke"), controllerId: uuid }),
@@ -133,6 +134,7 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
       case "publish": await ingress.publish(); break;
       case "invite": return { invitation: await ingress.authority.invite(await ingress.publish()) };
       case "review": return { offer: ingress.authority.review() };
+      case "refuse": ingress.authority.cancel(message.invitationId); break;
       case "approve-repository": admin.approveRepository(message.repositoryId, message.root); break;
       case "retire-repository": return { retired: admin.retireRepository(message.repositoryId) };
       case "revoke": return { revoked: !!admin.revokeController(message.controllerId) };

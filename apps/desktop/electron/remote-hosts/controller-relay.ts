@@ -1,5 +1,5 @@
 // Source harness only. The ordinary controller does not import this network path.
-import { relayEndpoint } from "./relay-target";
+import { relayEndpoint, relayTarget } from "./relay-target";
 import { introduce, answerChallenge, transcriptIdentity } from "@zeros/protocol/relay/admission";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import { requestRelay, verifyRelayOffer, verifyReply } from "@zeros/protocol/relay/replies";
@@ -132,7 +132,7 @@ export class DevControllerRelay implements ControllerRelay {
   }
 
   async admit({ host, signer, mayAct, signal }: Admission) {
-    const { enabled, port, staging, store, sealing } = this.options;
+    const { enabled, store, sealing } = this.options;
     const current = () => !signal.aborted && mayAct();
     const route = host.carriers.relay;
     if (enabled !== true || !route || !current()) return failed();
@@ -151,7 +151,7 @@ export class DevControllerRelay implements ControllerRelay {
         if (pass.exp <= Date.now()) return failed({ kind: "relay-notice", code: "pass-expired" });
         check(!refreshed || pass.scope === "session");
         const { roomId, certificate } = record.carriers.relay!;
-        const opts = { enabled, port, staging, roomId, certificate, pin: host, pass, mayAct: current, signal };
+        const opts = { enabled, ...relayTarget(this.options), roomId, certificate, pin: host, pass, mayAct: current, signal };
         const reader = new SessionReader(host);
         let link: RelayConnection;
         try {
