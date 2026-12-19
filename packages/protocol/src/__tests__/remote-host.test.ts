@@ -305,12 +305,12 @@ describe('remote operation registry', () => {
   it('offers exactly the expected operations, each with its one capability', () => {
     const expected: Record<RemoteCapability, string[]> = {
       read: [
-        'workspace.get', 'workspace.list', 'chats.list', 'chats.titleSeeds', 'chats.summariesForFolder',
+        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'chats.list', 'chats.titleSeeds', 'chats.summariesForFolder',
         'messages.window', 'messages.windowOlder', 'messages.search', 'git.status', 'git.changeCounts',
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
         'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList',
       ],
-      edit: ['git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean'],
+      edit: ['checkout.write', 'checkout.create', 'checkout.rename', 'checkout.delete', 'checkout.upload', 'git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean'],
       'create-workspace': ['workspace.create', 'workspace.createFromBranch', 'workspace.prepareCreate'],
       'commit-local': [
         'git.commit', 'git.createBranch', 'git.checkoutBranch', 'git.deleteBranch', 'git.renameBranch', 'git.stashSave',
@@ -321,12 +321,13 @@ describe('remote operation registry', () => {
       'run-agent': [
         'AGENT_PROMPT', 'AGENT_CANCEL', 'AGENT_STEER', 'AGENT_NEW_SESSION', 'AGENT_LOAD_SESSION', 'AGENT_CLOSE_SESSION',
         'AGENT_SET_MODE', 'AGENT_SET_MODEL', 'AGENT_COMPACT', 'AGENT_STOP_BACKGROUND_TASK', 'AGENT_BACKGROUND_TASK_OUTPUT', 'chats.upsert', 'chats.createChild',
+        'agents.list',
       ],
       terminal: ['PTY_CREATE', 'PTY_WRITE', 'PTY_RESIZE', 'PTY_KILL', 'PTY_LIST'],
     };
     const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
     expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
-    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(70);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(78);
     for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
     for (const name of [
       'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',

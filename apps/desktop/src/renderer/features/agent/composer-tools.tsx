@@ -9,7 +9,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
-import { RefreshCw, Settings, Wrench } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { CustomizeIcon } from "../../shared/ui/customize-icon";
 import { ComposerToolGroups, countedMcpServers } from "./composer-tool-groups";
 import { NativeBrowserAvailability } from "./native-browser-availability";
 import {
@@ -23,12 +24,14 @@ import { cloudMcpCache, cloudMcpKey, readCloudMcp } from "../agent-extensions/mc
 import { getTeamStoreState } from "../team/team-store";
 import { cloudOrganizationFor } from "../team/cloud-owner";
 import { desktopOrganizationChoices } from "../team/personal-organization";
-import { mcpOwnerNames, mcpRowUrls } from "./composer-tool-owners";
+import { mcpCustomizeOrder, mcpOwnerNames, mcpRowLogos, mcpRowUrls } from "./composer-tool-owners";
+import { mcpCustomLogos, mcpOrganizationLogoPlace } from "../agent-extensions/customize/mcp-custom-logos";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Tooltip,
 } from "../../shared/ui/primitives";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { workspaceOp } from "../../platform/bridge/workspace-bridge";
@@ -155,7 +158,31 @@ function ToolsPopover({
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
     return mcpRowUrls(entries, cloudList.data);
   }, [read.data, cloudList.data]);
-  // The trigger counts the servers this chat gets once a read has listed them.
+  // Chosen logos (Cust-MCP-Add-flows #2): a cloud chat's rows by their own
+  // server, other names by the organization's list, which is remembered for
+  // the Ask card too.
+  const serverLogos = useMemo(() => {
+    if (!cloudList.data || !read.data) return undefined;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return mcpRowLogos(entries, cloudList.data);
+  }, [read.data, cloudList.data]);
+  const logoPlaces = useMemo(() => cloudOrganizationId ? [mcpOrganizationLogoPlace(cloudOrganizationId)] : undefined, [cloudOrganizationId]);
+  useEffect(() => {
+    if (!cloudOrganizationId || !cloudList.data) return;
+    mcpCustomLogos.remember(mcpOrganizationLogoPlace(cloudOrganizationId),
+      cloudList.data.map((extension) => ({ name: typeof extension.config.name === "string" ? extension.config.name : "", logo: extension.logo })));
+  }, [cloudOrganizationId, cloudList.data]);
+  // A cloud chat lists its servers in Customize's order (Cust-MCP-Chat #3).
+  const customizeOrder = useMemo(() => {
+    if (!cloudList.data || !read.data) return undefined;
+    const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
+    return mcpCustomizeOrder(entries, cloudList.data);
+  }, [read.data, cloudList.data]);
+  // The open list refreshes itself; Refresh is offered only where there is
+  // something to retry: a failed start or read, or nothing reported yet.
+  const retryable = !!preparationError || !!read.error
+    || (!!read.data && sessionToolGroups(read.data).every((group) => group.entries.length === 0));
+  // The trigger's name counts the servers this chat gets once a read has listed them.
   const serverCount = useMemo(() => {
     if (!read.data) return null;
     const entries = sessionToolGroups(read.data).find((group) => group.kind === "mcp")?.entries ?? [];
@@ -221,7 +248,7 @@ function ToolsPopover({
           setAuthState({
             key,
             toolId,
-            error: "Could not open authentication. Refresh and try again.",
+            error: "Could not open authentication. Try Sign in again.",
           });
       } finally {
         if (authFlight.current === key) authFlight.current = null;
@@ -239,27 +266,21 @@ function ToolsPopover({
         if (nextOpen && enabled) onPrepare?.();
       }}
     >
-      {/* "Tools 5" (Cust-MCP-Chat #3): the count shows once a read listed the servers. */}
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          data-composer-tools-trigger=""
-          ref={trigger}
-          onPointerEnter={warm}
-          onFocus={warm}
-          className="text-fg2"
-        >
-          <Wrench aria-hidden="true" />
-          Tools
-          {serverCount ? (
-            <span className="text-fg3 tabular-nums" data-composer-tools-count="">
-              {serverCount}
-              <span className="sr-only">{serverCount === 1 ? " MCP server" : " MCP servers"}</span>
-            </span>
-          ) : null}
-        </Button>
-      </PopoverTrigger>
+      <Tooltip label="Tools" disabled={visible}>
+        <PopoverTrigger asChild>
+          <IconButton
+            type="button"
+            size="standard"
+            label={serverCount ? `Tools, ${serverCount} ${serverCount === 1 ? "MCP server" : "MCP servers"}` : "Tools"}
+            data-composer-tools-trigger=""
+            ref={trigger}
+            onPointerEnter={warm}
+            onFocus={warm}
+          >
+            <CustomizeIcon />
+          </IconButton>
+        </PopoverTrigger>
+      </Tooltip>
       <PopoverContent
         side="top"
         align="end"
@@ -290,6 +311,7 @@ function ToolsPopover({
           <h2 id={titleId} className="text-fg3 text-xs leading-4.5">
             MCP servers in this chat
           </h2>
+          {retryable ? (
           <IconButton
             type="button"
             size="standard"
@@ -309,6 +331,7 @@ function ToolsPopover({
           >
             <RefreshCw className="size-3.5" />
           </IconButton>
+          ) : null}
         </div>
         {cloudWorkspace && (
           <div className="mb-3">
@@ -349,7 +372,10 @@ function ToolsPopover({
             authFailed={authState?.key === key && authState.error ? (authState.toolId ?? null) : null}
             onAuthenticate={authenticate}
             displayNames={displayNames}
+            customizeOrder={customizeOrder}
             serverUrls={serverUrls}
+            serverLogos={serverLogos}
+            logoPlaces={logoPlaces}
           />
         )}
         {(read.error || authError) && (
@@ -372,7 +398,7 @@ function ToolsPopover({
               onManageMcp();
             }}
           >
-            <Settings aria-hidden="true" />
+            <CustomizeIcon />
             Manage in Customize
           </Button>
           </div>

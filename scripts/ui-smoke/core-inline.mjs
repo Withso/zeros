@@ -393,6 +393,12 @@ export async function runModelMenuSmoke({
     (await footer.getByRole("button", { name: "Edit", exact: true }).count()) === 1 &&
       ((await footer.textContent()) ?? "").replace(/\s+/g, "").startsWith("Edit"),
   );
+  check(
+    "models sit in an inner card; Edit stays outside it",
+    (await page.locator("[data-model-picker-panel] [cmdk-input]").count()) === 1 &&
+      (await page.locator("[data-model-picker-panel] [data-model-picker-footer]").count()) === 0 &&
+      (await page.locator("[data-model-picker-panel]").evaluate((el) => getComputedStyle(el).borderTopWidth)) === "1px",
+  );
   const effortTrigger = page.locator("[data-model-effort-trigger]");
   const searchBox = await searchInput.boundingBox();
   const effortBox = await effortTrigger.boundingBox();

@@ -162,7 +162,7 @@ Then, on the host Mac:
 3. Grant `read create-workspace run-agent edit`.
 4. Answer `yes`.
 
-Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices. The review prints this right after the capability list, and the driver's `paired` line carries it as `readScope`.
+Read access includes all existing and future remote workspaces, tracked files, Git history, conversations and diffs in this repository, including those created by other paired devices. The review prints this right after the capability list, and the driver's `paired` line carries it as `readScope`.
 
 The controller prints `paired` with the host id. `zr hosts --profile "$P/controller"` lists it.
 
@@ -188,7 +188,6 @@ Wait for the event of kind `done`, then:
 {"id":6,"op":"read","operation":"messages.window","destination":{"workspace":"<workspaceId>"},"params":{"chatId":"<chatId>"}}
 {"id":7,"op":"disconnect"}
 {"id":8,"op":"reconnect"}
-{"op":"quit"}
 ```
 
 - A question takes `"text":"…"` in place of `"decision"`. An `AGENT_CANCEL` operation stops a turn.
@@ -198,7 +197,62 @@ Wait for the event of kind `done`, then:
 
 The fixture provider edits `README.md` in the workspace's own worktree on the host, never in `$P/repo`.
 
-After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
+To review the tracked checkout, use these commands in the connected session before quitting.
+
+```json
+{"op":"read","operation":"checkout.list","destination":{"workspace":"<workspaceId>"}}
+{"op":"read","operation":"checkout.read","destination":{"workspace":"<workspaceId>"},"params":{"path":"README.md"}}
+{"op":"operate","operation":"checkout.write","destination":{"workspace":"<workspaceId>"},"params":{"path":"README.md","expectedDigest":"<digest from checkout.read>","text":"Reviewed text\n"}}
+{"op":"operate","operation":"git.stage","destination":{"workspace":"<workspaceId>"},"params":{"paths":["README.md"]}}
+{"op":"read","operation":"git.status","destination":{"workspace":"<workspaceId>"}}
+```
+
+Text reads and writes require a single tracked UTF-8 file of at most 96 KiB. A stale digest refuses the save. For binary files, use `encoding: "base64"` and supply `base64` instead of `text` on create or write. The limit is 2 MiB before encoding. Binary reads default to 512 KiB for compatibility. Set `maxBytes` on a binary read to request a different limit. The host refuses a larger file without returning a partial copy.
+
+```json
+{"op":"read","operation":"checkout.read","destination":{"workspace":"<workspaceId>"},"params":{"path":"logo.png","encoding":"base64","maxBytes":2097152}}
+```
+
+Files up to 100 MiB move in chunks of at most 2 MiB. Add `offset` to a binary read. The reply carries that chunk, the file's `size` and the whole file's `digest`. Read on from the next offset while the digest stays the same. Check the assembled bytes against it. An upload sends `checkout.upload` chunks under one `uploadId`. Each chunk repeats the file's `path`, `size` and `digest`, and adds `expectedDigest` to replace a tracked file. The host stages chunks in the host profile and replies `receiving` with the bytes received. It places the file once the last byte arrives and the digest matches, then replies `written`. A chunk may repeat bytes already received but not skip any. After a lost reply, send the chunk again from the last confirmed offset. `restart` means the host no longer holds that upload, for example after a day without chunks. Start again under a new id. In the app, `uploadFile` and `downloadFile` in `checkout-transfer.ts` do these steps. They keep a checkpoint to continue on a new connection and stay under the Relay's rate limit, which ends a connection that sends too fast.
+
+```json
+{"op":"operate","operation":"checkout.upload","destination":{"workspace":"<workspaceId>"},"params":{"uploadId":"<new lowercase uuid>","path":"assets/video.mp4","size":5242880,"digest":"<sha256 of the whole file>","offset":0,"encoding":"base64","base64":"<first chunk>"}}
+{"op":"read","operation":"checkout.read","destination":{"workspace":"<workspaceId>"},"params":{"path":"assets/video.mp4","encoding":"base64","offset":2097152,"maxBytes":2097152}}
+```
+
+Stage and unstage take explicit paths and require Edit. Status covers tracked files. A local commit requires the separate `commit-local` grant, a configured host repository author and the reviewed status. Copy `git.status`’s `indexFingerprint` into the commit request’s `expectedIndexFingerprint`. The host stays offline.
+
+For optional history checks, take the full commit id from `git.log`. Only commits reachable from the workspace HEAD qualify. Blame returns commit ids and line numbers. Remote branches are locally stored tracking refs. No fetch occurs.
+
+```jsonl
+{"op":"read","operation":"git.log","destination":{"workspace":"<workspaceId>"},"params":{"limit":1}}
+{"op":"read","operation":"git.show","destination":{"workspace":"<workspaceId>"},"params":{"sha":"<sha>","path":"README.md"}}
+{"op":"read","operation":"git.blame","destination":{"workspace":"<workspaceId>"},"params":{"sha":"<sha>","path":"README.md","start":1,"limit":10}}
+{"op":"read","operation":"git.changeCounts","destination":{"workspace":"<workspaceId>"}}
+{"op":"read","operation":"git.changeLineCounts","destination":{"workspace":"<workspaceId>"}}
+{"op":"read","operation":"git.listAllBranches","destination":{"workspace":"<workspaceId>"}}
+```
+
+With `commit-local` on a disposable repository, `git.createBranch` and `git.tagCreate` each take `{"name":"<new-name>","expectedHead":"<full-current-sha>"}`. They create a new local reference only when HEAD still matches. They leave the workspace on its existing branch.
+
+With publishing enabled, `git.merge` brings in the branch `git.fetch` last fetched. It needs Edit as well as `commit-local`, and no uncommitted changes to tracked files, files added with `checkout.create` included, otherwise it replies `dirty`. Untracked files stay where they are unless the merge would overwrite them or sit in a folder it replaces with a file, ignored ones such as `.env` included: then it changes nothing and replies `dirty`, or with `"includeUntracked":true` replies `untracked` with up to 200 of those paths. Mode `ff-only` only fast-forwards and replies `diverged` otherwise. Mode `merge` also joins diverged histories with a merge commit. When both sides changed the same lines it stops, replies `conflicted` with the unmerged paths, and leaves HEAD unchanged. While it is stopped:
+
+- `git.status` with `"includeOperation":true` names the operation and its target.
+- `git.show` with `stage` 1, 2 or 3 reads the common ancestor, this branch's side or the incoming side of a conflicted text file.
+- `checkout.read`, `checkout.write` and `checkout.delete` work on conflicted files. `git.stage` records a resolution: the file as it is, or its deletion.
+- `git.continue` commits the merge from exactly the reviewed index. It takes the target and `indexFingerprint` from the latest status, and replies `conflicted` while any path is still unmerged.
+- `git.abort` takes the same values and returns to the state before the merge. It also ends a cherry-pick or revert an agent left stopped.
+
+A commit cannot conclude a merge and unstaging cannot drop a conflict. A fast-forward needs no Git author. A merge commit, from `git.merge` or `git.continue`, needs `user.name` and `user.email` in the host repository's Git config: without them the host changes nothing and fails with `git-identity-missing`.
+
+```jsonl
+{"op":"operate","operation":"git.merge","destination":{"workspace":"<workspaceId>"},"params":{"mode":"merge","expectedHead":"<sha>","expectedTarget":"<sha from git.fetch>","includeUntracked":true}}
+{"op":"read","operation":"git.status","destination":{"workspace":"<workspaceId>"},"params":{"includeOperation":true}}
+{"op":"read","operation":"git.show","destination":{"workspace":"<workspaceId>"},"params":{"stage":3,"path":"README.md"}}
+{"op":"operate","operation":"git.continue","destination":{"workspace":"<workspaceId>"},"params":{"kind":"merge","expectedTarget":"<target>","expectedIndexFingerprint":"<indexFingerprint>"}}
+```
+
+To close this session, send `{"op":"quit"}`. After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
 
 To prove refusal without Edit:
 

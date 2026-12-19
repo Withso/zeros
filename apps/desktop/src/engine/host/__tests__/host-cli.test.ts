@@ -7,10 +7,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
-import { callHostAdmin, HostAdminChannel, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
-import { HOST_CLI_EXIT, parseHostArgs, runHostCli } from "../cli";
+import type { HostAdmin } from "../admin";
+import { callHostAdmin, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
+import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
 import { HostControllers } from "../controllers";
-import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, readHostIdentity } from "../host-db";
+import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, latestHostSchemaVersion, readHostIdentity } from "../host-db";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
@@ -360,6 +361,65 @@ describe("zeros host administers only the profile it names", () => {
   });
 });
 
+describe("workspace commands on the admin channel", () => {
+  it("answers a removal however long it takes, and finishes it before the channel stops", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    let finish!: () => void;
+    const removing = new Promise<void>(resolve => (finish = resolve));
+    const remove = vi.fn(async () => {
+      await removing;
+      return { state: "removed" as const, branchRemoved: false };
+    });
+    const admin = { workspaces: { list: () => [], retire: () => false, remove } } as unknown as HostAdmin;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin, status: () => ({}) as HostStatus });
+    await channel.start();
+    const workspaceId = randomUUID();
+    expect(await callHostAdmin(layout.root, { op: "workspaces.retire", workspaceId, generation: 1 })).toEqual({ ok: true, retired: false });
+    const answered = callHostAdmin(layout.root, { op: "workspaces.remove", workspaceId, generation: 1, deleteBranch: false, discardChanges: true });
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(workspaceId, 1, { deleteBranch: false, discardChanges: true }));
+    const { socketPath, tokenFile } = hostAdminPaths(layout.runtimeDir);
+    const stopping = channel.stop();
+    // The listener is closed, and the channel is still there while the removal runs.
+    await vi.waitFor(() => new Promise<void>((resolve, reject) => {
+      const probe = net.createConnection(socketPath);
+      probe.once("connect", () => { probe.destroy(); reject(new Error("still listening")); });
+      probe.once("error", () => resolve());
+    }));
+    expect(fs.existsSync(tokenFile)).toBe(true);
+    finish();
+    await stopping;
+    expect(fs.existsSync(tokenFile)).toBe(false);
+    await expect(answered).rejects.toThrow();
+  });
+
+  it("closes a connection whose answer cannot be sent, and keeps answering others", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const admin = { workspaces: { list: () => [{ unsendable: 1n }], retire: () => true, remove: vi.fn() } } as unknown as HostAdmin;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin, status: () => ({}) as HostStatus });
+    await channel.start();
+    try {
+      await expect(callHostAdmin(layout.root, { op: "workspaces.list" })).rejects.toThrow(HostAdminChannelError);
+      expect(await callHostAdmin(layout.root, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 })).toEqual({ ok: true, retired: true });
+    } finally { await channel.stop(); }
+  });
+
+  it("refuses workspace commands on a host whose engine cannot remove checkouts", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, status: () => ({}) as HostStatus });
+    await channel.start();
+    try {
+      for (const op of [{ op: "workspaces.list" }, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 }] as const)
+        expect(await callHostAdmin(layout.root, op)).toEqual({ ok: false, reason: "not-available" });
+    } finally { await channel.stop(); }
+  });
+});
+
 describe("zeros host start cleanup and status", () => {
   it("drains controllers and releases the profile even when closing the admin channel fails", async () => {
     const profile = tempProfile();
@@ -532,7 +592,7 @@ describe("host controllers across the schema 5 rebuild", () => {
     await second.end();
     const after = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
     try {
-      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(10);
+      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(latestHostSchemaVersion());
       expect(after.prepare("SELECT grant_epoch, revoked_at IS NOT NULL AS revoked FROM host_controllers WHERE controller_id = ?").get(revokedId))
         .toEqual({ grant_epoch: 3, revoked: 1 });
       // Fixture admission never needed a device key, so none was created.
@@ -587,6 +647,50 @@ describe("zeros host pairing review and repositories", () => {
     throw new Error("The pairing was never confirmed.");
   }
 
+  it("connects only a pending device after interactive review, then lists and disconnects that device", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const host = await startHost(profile);
+    const lines: string[] = [];
+    const answers = ["read", "yes"];
+    const prompt = vi.fn(async () => answers.shift() ?? "");
+    const run = (...args: string[]) => runDeviceCli([...args, "--profile", profile], {
+      prompt, io: { out: s => lines.push(s), err: s => lines.push(s) },
+    });
+    expect(await run("connect", "sensitive-input")).toBe(HOST_CLI_EXIT.usage);
+    expect(lines.join("")).not.toContain("sensitive-input");
+    expect(await run("connect", "123456")).toBe(HOST_CLI_EXIT.failed);
+    const pairing = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    expect(await run("connect", pairing.code, "--yes")).toBe(HOST_CLI_EXIT.usage);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(await run("connect", pairing.code)).toBe(0);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(lines.join("")).not.toContain(pairing.code);
+    const verdict = await pairing.verdict();
+    if (!verdict.ok || verdict.verdict.kind !== "approved") throw new Error("Missing approval");
+    const id = verdict.verdict.controllerId;
+    expect(await run("connect", pairing.code)).toBe(HOST_CLI_EXIT.failed);
+    expect(await run("devices", "--json")).toBe(0);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ grants: expect.arrayContaining([expect.objectContaining({ controllerId: id })]) });
+    expect(await run("disconnect", id)).toBe(0);
+    expect(await run("devices", "--json")).toBe(0);
+    expect(lines.at(-1)).not.toContain(id);
+    await pairing.client.close();
+  });
+
+  it("stops only the serving host via its own authenticated admin channel", async () => {
+    const profile = tempProfile();
+    expect((await cli("stop", "--profile", profile)).code).toBe(HOST_CLI_EXIT.notRunning);
+    expect(fs.existsSync(profile)).toBe(false);
+    provision(profile);
+    const host = await startHost(profile);
+    expect((await cli("stop", "--profile", profile)).code).toBe(0);
+    await vi.waitFor(() => expect(host.out.join(" ")).toContain("Zeros host stopped."));
+    expect(fs.existsSync(hostProfileLayout(profile).lockFile)).toBe(false);
+    expect(await host.end()).toBe(0);
+  });
+
   it("approves only after the owner types the controller's code and picks capabilities from nothing", async () => {
     process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
     const { profile } = provisioned();
@@ -603,7 +707,7 @@ describe("zeros host pairing review and repositories", () => {
     // What Read covers is said right after the capability list, before any repository's capabilities are chosen.
     const listed = approved.seen.findIndex(line => line.startsWith("Capabilities: "));
     expect(approved.seen[listed + 1]).toBe(
-      "Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.",
+      "Read access includes all existing and future remote workspaces, tracked files, Git history, conversations and diffs in this repository, including those created by other paired devices.",
     );
     expect(approved.seen[listed + 2]).toMatch(/^Capabilities for web /);
     expect(await pairing.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved", grant: { repositories: { web: ["read", "run-agent"] } } } });

@@ -145,6 +145,7 @@ import {
   scopeNativeMcpSurface,
 } from "./native-mcp";
 import { mcpWorkingDirectory } from "../../mcp-working-directory";
+import { configuredMcpServerUrl } from "../../mcp-registration";
 import { CodexAppServerTranslator } from "./app-server-translator";
 import { CodexThreadNotifications } from "./thread-notifications";
 import { listCodexSessions } from "./history";
@@ -3998,6 +3999,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const canonical = mapCodexQuestionToCanonical(
       session.zerosSessionId,
       request,
+      session.boot.mcpServers ?? this.ctx.mcpServers,
     );
     const translator = session.notifications.forThread(
       typeof request.params.threadId === "string" ? request.params.threadId : session.threadId,
@@ -4678,6 +4680,8 @@ function mimeToExt(mime: string | undefined): string {
 export function mapCodexQuestionToCanonical(
   sessionId: string,
   request: CodexUserInputRequest,
+  /** This chat's registered servers: the asking server's site comes from here. */
+  mcpServers?: readonly McpServerRegistration[],
 ): QuestionRequest {
   if (request.method === "mcpServer/elicitation/request") {
     const params = request.params as McpElicitationRequestLike;
@@ -4692,6 +4696,12 @@ export function mapCodexQuestionToCanonical(
       request: params,
       expiresAt:
         request.expiresAt ?? Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
+      // Look the name up among the servers Codex was given, under the
+      // names it gave them (codexMcpServers), as Codex reports them.
+      serverUrl: configuredMcpServerUrl(
+        mcpServers ? codexMcpServers(mcpServers).servers : undefined,
+        typeof params.serverName === "string" ? params.serverName : undefined,
+      ),
     });
   }
   return mapUserInputToQuestion(

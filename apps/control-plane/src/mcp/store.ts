@@ -7,9 +7,10 @@ import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-creden
 import { McpToolPermissionsSchema, McpUuidSchema, type McpToolPermissions, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
+import { isMcpLogo } from "./logo.js";
 import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpExcludedIn, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, noMcpChoices, type McpChoices, type McpOmission } from "./choices.js";
-import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
+import { McpConfigSchema, McpCreateUsedInSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
   assertMcpCommandRunsInCloud, materializeMcp, memberToolPermissionsFrom, mcpBothRunNames, mcpOffByCopy, mcpOrganizationNameSuffix, MCP_ORGANIZATION_NAME_SUFFIX, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
@@ -29,6 +30,8 @@ export interface McpRow {
   turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null; default_account_id?: string | null; required?: boolean;
   /** Resolve only: the caller's own stricter tool rules for an organization server (U9). */
   member_tool_rules?: unknown;
+  /** List and present only: the logo chosen for it (organization_mcp_logos, migration 0329). */
+  logo?: string | null;
 }
 /** A person as the drawer names them: `you`, or their display name (null
  * when they have none or deleted their account). Never an email. */
@@ -64,6 +67,10 @@ export interface McpExtension {
    * rules, null when they have none. Its presence tells a client this
    * control plane keeps them. Clients in the field ignore it. */
   memberToolPermissions?: McpToolPermissions | null;
+  /** The logo chosen for it (Cust-MCP-Add-flows #2), a small PNG data URL, in
+   * place of the one the desktop finds; null when none was. Its presence
+   * tells a client this control plane keeps logos. Clients in the field ignore it. */
+  logo: string | null;
 }
 /** Every runtime server carries `tool_permissions`, and by default its
  * `disabled_tools` also lists Ask, so a worker that reads only that list
@@ -96,6 +103,12 @@ export interface McpResolution {
   /** D21: what to show for each server delivered under a generated name, by
    * ID: its configured name and its organization's, "Linear · Acme". */
   labels: Map<string, string>;
+  /** The delivered servers the caller owns (Myself), by ID. */
+  mine: Set<string>;
+  /** The delivered servers whose tool rules the caller may change, by ID: those
+   * they own, and the organization's while they are an admin or owner. A chat's
+   * Ask card offers Always allow only for these (allowTool enforces it again). */
+  editable: Set<string>;
 }
 /** Organization servers that both run delivers under a generated name, with
  * the name they are configured with and their organization's suffix (D21).
@@ -127,6 +140,22 @@ const McpAccountLabelSchema = z.string().trim().min(1).max(128)
 const McpAccountInputSchema = z.object({ label: McpAccountLabelSchema.optional() }).strict();
 const McpAccountPatchSchema = z.object({ label: McpAccountLabelSchema.nullable().optional(), isDefault: z.literal(true).optional() }).strict()
   .refine(value => value.label !== undefined || value.isDefault !== undefined);
+const invalidMcpUsedIn = () => new HttpError(422, "invalid_mcp_used_in", "Invalid Used in");
+type McpCreateExclusion = { repository: string; repositoryId?: string | undefined };
+/** Share's Used in, once per repository; undefined when the write has none.
+ * Only a server for every repository has one. */
+function createExclusions(raw: unknown, repository: string | null): McpCreateExclusion[] | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = McpCreateUsedInSchema.safeParse(raw);
+  if (!parsed.success || repository !== null) throw invalidMcpUsedIn();
+  const byName = new Map<string, McpCreateExclusion>();
+  for (const entry of parsed.data.excluded) {
+    const seen = byName.get(entry.repository);
+    if (seen && seen.repositoryId !== entry.repositoryId) throw invalidMcpUsedIn();
+    byName.set(entry.repository, entry);
+  }
+  return [...byName.values()];
+}
 export const mcpNotFound = () => new HttpError(404, "not_found", "MCP configuration not found");
 export const mcpConflict = () => new HttpError(409, "revision_conflict", "MCP configuration changed. Reload it before saving.");
 export function uuid(value: string): string {
@@ -144,6 +173,8 @@ const lastCheckSql = (user: string) => `(SELECT jsonb_build_object('status',c.st
   FROM organization_mcp_checks c WHERE c.extension_id=e.id AND c.revision=e.revision
     AND (c.user_id=${user} OR (e.owner_user_id IS NULL AND coalesce(e.config->>'auth','none')<>'oauth'))
   ORDER BY c.user_id=${user} DESC,c.checked_at DESC LIMIT 1) AS last_check`;
+/** Selects the server's chosen logo beside `e.*`. */
+const LOGO = `(SELECT l.logo FROM organization_mcp_logos l WHERE l.extension_id=e.id) AS logo`;
 const lastCheckOf = (row: McpRow): McpLastCheck | null => row.last_check ? {
   status: row.last_check.status,
   ...(row.last_check.status === "connected" && row.last_check.tool_count !== null ? { toolCount: row.last_check.tool_count } : {}),
@@ -170,6 +201,7 @@ const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts
     createdBy: authorOf(row) ? { you: authorOf(row) === userId, name: row.created_by_name ?? null } : null,
     lastCheck: lastCheckOf(row),
     ...(row.owner_user_id === null ? { memberToolPermissions: memberRules.get(row.id) ?? null } : {}),
+    logo: row.logo ?? null,
   };
 };
 export type McpSignInReason = "expired" | "client" | "redirect";
@@ -221,6 +253,14 @@ export function startRemovedMcpPurge(pool: pg.Pool, intervalMs = MCP_REMOVED_PUR
   return () => clearInterval(timer);
 }
 /** A stored member rule set (U9), or undefined when there is none or it no longer parses. */
+/** A tool's mode under one set of rules: its own rule, then its group's
+ * default (the stricter of the two when the group is unknown), then Allow. */
+function mcpToolModeOf(permissions: McpToolPermissions, tool: string, readOnly: boolean | undefined): "off" | "ask" | "allow" {
+  if (permissions.tools && Object.hasOwn(permissions.tools, tool)) return permissions.tools[tool]!;
+  const read = permissions.defaults?.read_only ?? "allow", changes = permissions.defaults?.changes ?? "allow";
+  const rank = { allow: 0, ask: 1, off: 2 } as const;
+  return readOnly === undefined ? rank[read] >= rank[changes] ? read : changes : readOnly ? read : changes;
+}
 const memberRulesOf = (value: unknown): McpToolPermissions | undefined => {
   const parsed = McpToolPermissionsSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
@@ -377,7 +417,7 @@ export class McpStore {
       const result = await tx.query<McpRow>(`SELECT e.*, EXISTS(SELECT 1 FROM organization_mcp_oauth g
         WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.binding=e.oauth_binding AND ${connected}) AS connected,
         EXISTS(SELECT 1 FROM organization_mcp_oauth g WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.account_id IS NULL) AS legacy_grant,
-        ${AUTHOR_NAME}, ${lastCheckSql("$2")}, ${MCP_SIGN_IN_REASON} AS sign_in_reason
+        ${AUTHOR_NAME}, ${lastCheckSql("$2")}, ${MCP_SIGN_IN_REASON} AS sign_in_reason, ${LOGO}
         FROM organization_extensions e WHERE e.org_id=$1 AND (e.owner_user_id IS NULL OR e.owner_user_id=$2)
         ORDER BY e.created_at,e.id LIMIT 129`, [organizationId, userId]);
       if (result.rows.length > 128) throw new HttpError(409, "mcp_limit", "Too many MCP configurations");
@@ -396,6 +436,7 @@ export class McpStore {
     if (!parsed.success && parsed.error.issues.some(issue => issue.message === TOO_MANY_MCP_TOOLS)) throw tooManyMcpTools();
     if (!parsed.success) throw new HttpError(422, "invalid_mcp_config", "Invalid MCP configuration");
     const input = parsed.data;
+    const excluded = createExclusions(input.usedIn, input.repository);
     await this.requireMember(organizationId, userId);
     // The settings chooser is explicit. Cloud provider I/O finishes before
     // the mutation transaction; native runtime admission below stays separate.
@@ -404,6 +445,7 @@ export class McpStore {
       if (!this.cloudRepositoryAdmission) throw new HttpError(503, "cloud_github_unavailable", "Cloud GitHub is unavailable.");
       cloudAdmission = await this.cloudRepositoryAdmission(organizationId, userId, input.repository);
     }
+    const excludedAdmissions = excluded?.length && githubPlacement === "cloud" ? await this.admitCloudRepositories(organizationId, userId, excluded) : undefined;
     try {
       return await withSystemTx(this.pool, async tx => {
         // Mutations alone serialize the per-owner bound and name uniqueness.
@@ -419,6 +461,8 @@ export class McpStore {
         if (input.owner === "organization" && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
         const existing = (await tx.query<McpRow>("SELECT * FROM organization_extensions WHERE id=$1 FOR UPDATE", [id])).rows[0];
         if (existing && (existing.org_id !== organizationId || (existing.owner_user_id !== null && existing.owner_user_id !== userId))) throw mcpNotFound();
+        // Share's Used in comes with a create only: an edit changes it through used-in.
+        if (existing && excluded) throw invalidMcpUsedIn();
         // An id that another owner's removed server still holds stays theirs
         // until it is restored or purged, so removing a copy here can't erase their Undo.
         if (!existing && (await tx.query(`SELECT 1 FROM organization_mcp_removed WHERE id=$1
@@ -454,6 +498,8 @@ export class McpStore {
             config=excluded.config,secret_names=excluded.secret_names,secret_envelope=excluded.secret_envelope,oauth_binding=excluded.oauth_binding,updated_at=clock_timestamp()
           RETURNING *`, [id, organizationId, ownerUserId, input.repository, revision, next.config, names, envelope, binding, repositoryId, userId]);
         const row = result.rows[0]!;
+        // In the same transaction as the server, so it is never live in a repository it leaves out.
+        if (excluded?.length) await this.insertCreateExclusions(tx, row, userId, excluded, excludedAdmissions);
         if (existing && (existing.oauth_binding !== binding || existing.owner_user_id !== ownerUserId ||
           existing.repository_id !== repositoryId || (!repositoryId && existing.repository !== input.repository))) {
           await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1", [id]);
@@ -469,6 +515,40 @@ export class McpStore {
       if (error && typeof error === "object" && "code" in error && error.code === "23505")
         throw new HttpError(409, "mcp_name_conflict", "That owner and project already have an MCP server with this name");
       throw error;
+    }
+  }
+  /** Share's Used in (D45) on a Cloud GitHub placement: each repository
+   * admitted as `put` admits one, before the mutation transaction. */
+  private async admitCloudRepositories(organizationId: string, userId: string, excluded: readonly McpCreateExclusion[]) {
+    if (!this.cloudRepositoryAdmission) throw new HttpError(503, "cloud_github_unavailable", "Cloud GitHub is unavailable.");
+    const admit = this.cloudRepositoryAdmission, admissions = new Map<string, Awaited<ReturnType<CloudMcpRepositoryAdmission>>>();
+    for (let start = 0; start < excluded.length; start += 16)
+      for (const [repository, admission] of await Promise.all(excluded.slice(start, start + 16)
+        .map(async entry => [entry.repository, await admit(organizationId, userId, entry.repository)] as const))) admissions.set(repository, admission);
+    return admissions;
+  }
+  /** Records Share's exclusions by each repository's admitted GitHub ID. The
+   * ID the caller's list showed must still be that repository's: a repository
+   * renamed or replaced since then is refused rather than another one left out. */
+  private async insertCreateExclusions(tx: Tx, row: McpRow, userId: string, excluded: readonly McpCreateExclusion[],
+    cloud: ReadonlyMap<string, Awaited<ReturnType<CloudMcpRepositoryAdmission>>> | undefined): Promise<void> {
+    const catalog = cloud ? null : new Map(((await this.repositories(row.org_id, userId, tx)) ?? [])
+      .map(entry => typeof entry === "string" ? { repository: entry } : entry).map(entry => [entry.repository.toLowerCase(), entry]));
+    for (const entry of excluded) {
+      let repositoryId: string | null;
+      if (cloud) {
+        const admission = cloud.get(entry.repository)!;
+        await admission.assertCurrent(tx);
+        repositoryId = McpRepositoryIdSchema.parse(admission.repositoryId);
+      } else {
+        const admitted = catalog!.get(entry.repository);
+        if (!admitted) throw new HttpError(404, "repository_not_found", "Select a repository available to this organization");
+        repositoryId = admitted.repositoryId ? McpRepositoryIdSchema.parse(admitted.repositoryId) : null;
+      }
+      if (entry.repositoryId && repositoryId && entry.repositoryId !== repositoryId)
+        throw new HttpError(409, "mcp_repository_changed", "A repository changed. Choose where this server is used again.");
+      await tx.query(`INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,$2,$3)
+        ON CONFLICT DO NOTHING`, [row.id, entry.repository, repositoryId]);
     }
   }
   /** Adds an account of the caller's on an OAuth server; it needs sign-in.
@@ -624,6 +704,62 @@ export class McpStore {
       // An older one-per-person workspace gets its rules in its configuration (D87).
       if (changed.rowCount) await reloadCreatorWorkspaces(tx, row.org_id, userId);
       return { memberToolPermissions: rules };
+    });
+  }
+  /** Always allow, from a chat's Ask card (Cust-MCP-Chat #1): sets one tool of
+   * the server to Allow in its own tool rules, as the drawer's per-tool Allow
+   * does through `put`. Only whoever may change those rules: the owner of a
+   * Myself server, an admin or owner for an organization server; a member's
+   * own rules can only be stricter. A tool that is Off stays Off, so a stale
+   * card can't turn one on. `readOnly`, the tool's group as the chat listed it,
+   * only picks the default for a tool without its own rule (unknown: the
+   * stricter). A tool already allowed writes nothing; otherwise the server is
+   * written at its next revision. Running cloud turns that use it keep going
+   * (0331): this write vouches, for this row at this revision only, that it
+   * re-seals the same secrets, and the fence then checks that nothing else
+   * changed and that each rule only moved from Ask to Allow. They keep the
+   * stricter rule they started with until their next turn. */
+  async allowTool(organizationId: string, userId: string, id: string, raw: unknown): Promise<{ revision: number; toolPermissions: McpToolPermissions }> {
+    const parsed = z.object({ tool: z.string().min(1).max(256).refine(tool => tool !== "__proto__"), readOnly: z.boolean().optional() }).strict().safeParse(raw);
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    const { tool, readOnly } = parsed.data;
+    organizationId = uuid(organizationId); userId = uuid(userId);
+    return withSystemTx(this.pool, async tx => {
+      const role = await this.mutation(tx, organizationId, userId), row = await this.read(tx, organizationId, userId, id, true);
+      if (row.owner_user_id === null ? !roleAtLeast(role, "admin") : row.owner_user_id !== userId)
+        throw new HttpError(403, "forbidden", "Only an admin can change this server's tool rules");
+      const config = McpConfigSchema.parse(row.config), permissions = toolPermissionsOf(config);
+      const mode = mcpToolModeOf(permissions, tool, readOnly);
+      if (mode === "allow") return { revision: row.revision, toolPermissions: permissions };
+      if (mode === "off") throw new HttpError(409, "mcp_tool_off", "This tool is off. Turn it on in Customize.");
+      const next = reconcileToolPermissions({ ...config, tool_permissions: { ...permissions, tools: { ...permissions.tools, [tool]: "allow" } } }, config);
+      const revision = row.revision + 1;
+      // The same secrets, sealed to the next revision as `put` seals them; sign-ins keep their binding.
+      const envelope = sealMcpMaterial(this.secrets(row), { organizationId, ownerUserId: row.owner_user_id, id: row.id, revision, purpose: "config" }, this.keys);
+      await tx.query("SELECT set_config('app.mcp_tool_rules_loosened',$1,true)", [`${row.id}:${revision}`]);
+      await tx.query(`UPDATE organization_extensions SET revision=$2,config=$3,secret_envelope=$4,
+          repository_identity_revision=CASE WHEN repository_identity_revision=revision THEN $2 ELSE repository_identity_revision END,
+          updated_at=clock_timestamp() WHERE id=$1`, [row.id, revision, next, envelope]);
+      return { revision, toolPermissions: toolPermissionsOf(next) };
+    });
+  }
+  /** The logo the server shows (Cust-MCP-Add-flows #2), or null to show the
+   * one the desktop finds again (Reset). Whoever can edit the server sets it:
+   * its owner, or an admin for a shared server. Only a small PNG is kept
+   * (isMcpLogo); the server row is never written, so running turns go on. */
+  async setLogo(organizationId: string, userId: string, id: string, raw: unknown): Promise<{ logo: string | null }> {
+    const parsed = z.object({ logo: z.string().nullable() }).strict().safeParse(raw);
+    if (!parsed.success || (parsed.data.logo !== null && !isMcpLogo(parsed.data.logo)))
+      throw new HttpError(422, "invalid_mcp_logo", "Use a PNG logo up to 256 pixels square");
+    const { logo } = parsed.data;
+    return withSystemTx(this.pool, async tx => {
+      const role = await this.mutation(tx, organizationId, userId), row = await this.read(tx, organizationId, userId, id);
+      if (row.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
+      if (logo === null) await tx.query("DELETE FROM organization_mcp_logos WHERE extension_id=$1", [row.id]);
+      else await tx.query(`INSERT INTO organization_mcp_logos(extension_id,org_id,logo,updated_by) VALUES($1,$2,$3,$4)
+        ON CONFLICT (extension_id) DO UPDATE SET logo=excluded.logo,updated_by=excluded.updated_by,updated_at=clock_timestamp()`,
+      [row.id, row.org_id, logo, uuid(userId)]);
+      return { logo };
     });
   }
   /** D81: an organization admin requires a shared server ("Members can turn
@@ -906,10 +1042,11 @@ export class McpStore {
   /** A saved row as the caller sees it, with their sign-in, accounts and choices. */
   private async present(tx: Tx, row: McpRow, userId: string, role: OrganizationRole): Promise<McpExtension> {
     const id = row.id;
-    const extra = (await tx.query<Pick<McpRow, "created_by_name" | "last_check">>(`SELECT ${AUTHOR_NAME}, ${lastCheckSql("$2")}
+    const extra = (await tx.query<Pick<McpRow, "created_by_name" | "last_check" | "logo">>(`SELECT ${AUTHOR_NAME}, ${lastCheckSql("$2")}, ${LOGO}
       FROM organization_extensions e WHERE e.id=$1`, [id, userId])).rows[0];
     row.created_by_name = extra?.created_by_name ?? null;
     row.last_check = extra?.last_check ?? null;
+    row.logo = extra?.logo ?? null;
     row.connected = (await tx.query<{ connected: boolean }>(`SELECT EXISTS(SELECT 1 FROM organization_mcp_oauth g
       WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.binding=$3 AND ${connected}) AS connected`, [id, userId, row.oauth_binding])).rows[0]!.connected;
     row.sign_in_reason = (await tx.query<{ sign_in_reason: McpSignInReason | null }>(`SELECT ${MCP_SIGN_IN_REASON} AS sign_in_reason
@@ -951,7 +1088,7 @@ export class McpStore {
     // Name-only legacy definitions remain available to Local, but cannot prove
     // cloud provenance; saving them with verified access records their identity.
     const read = async (tx: Tx) => {
-      await this.member(tx, organizationId, userId);
+      const role = await this.member(tx, organizationId, userId);
       const admitted = admittedWorkspace ?? await this.requireRepository(organizationId, userId, repository, tx);
       const repositoryId = admitted.repositoryId ? McpRepositoryIdSchema.parse(admitted.repositoryId) : null;
       if (admittedWorkspace && !repositoryId)
@@ -979,7 +1116,7 @@ export class McpStore {
       const bothRun = this.bothRun && delivery.bothRun === true;
       const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
         : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
-      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [], labels: new Map() };
+      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [], labels: new Map(), mine: new Set(), editable: new Set() };
       // D21: the organization's copy is named by its owner.
       const organizationName = bothRun ? (await tx.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1",
         [organizationId])).rows[0]?.name : undefined;
@@ -994,6 +1131,8 @@ export class McpStore {
         if (reason && !delivery.startedWith?.has(row.id)) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
         result.servers.push(this.runtime(row, delivery));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");
+        if (row.owner_user_id) result.mine.add(row.id);
+        if (row.owner_user_id ? row.owner_user_id === userId : roleAtLeast(role, "admin")) result.editable.add(row.id);
         // D86: a turn records its Default too, so making another account the
         // Default applies from the next turn, like a repository's own choice.
         const account = row.chosen_account_id ?? row.default_account_id;

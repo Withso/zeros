@@ -1,6 +1,7 @@
 // Host-only state (operation receipts, workspace bindings) lives in its own
 // database so the desktop's zeros.db schema and migration chain never change.
 
+import type { Room } from "@zeros/protocol/relay/credentials";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { DatabaseCloseUncertainError, MigrationBackupRequiredError, UnsupportedDatabaseSchemaError } from "../db/database";
@@ -532,7 +533,110 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'A relay pass cannot change generations'); END;
     `,
   },
+  {
+    version: 11,
+    name: "relay certificate generations",
+    sql: `
+      CREATE TABLE host_relay_generations (
+        environment TEXT NOT NULL CHECK (environment IN ('dev', 'staging')),
+        room_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 4294967295),
+        issued_at INTEGER NOT NULL CHECK (issued_at >= 0),
+        PRIMARY KEY (environment, room_id)
+      ) STRICT, WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 12,
+    name: "protected host device and invitation keys",
+    sql: `
+      CREATE TABLE host_sealed_keys (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        sealed BLOB NOT NULL CHECK(length(sealed) = 108)
+      ) STRICT;
+      CREATE TRIGGER host_sealed_keys_once BEFORE INSERT ON host_sealed_keys
+        WHEN EXISTS (SELECT 1 FROM host_sealed_keys)
+        BEGIN SELECT RAISE(ABORT, 'host keys already exist'); END;
+      CREATE TRIGGER host_sealed_keys_fixed BEFORE UPDATE ON host_sealed_keys
+        BEGIN SELECT RAISE(ABORT, 'host keys are fixed'); END;
+      CREATE TRIGGER host_sealed_keys_kept BEFORE DELETE ON host_sealed_keys
+        BEGIN SELECT RAISE(ABORT, 'host keys are retained'); END;
+    `,
+  },
+  {
+    version: 13,
+    name: "retired remote workspace bindings",
+    sql: `
+      CREATE TABLE remote_workspace_retirements (
+        workspace_id TEXT PRIMARY KEY REFERENCES remote_workspace_bindings(workspace_id),
+        retired_at INTEGER NOT NULL
+      ) STRICT, WITHOUT ROWID;
+      CREATE VIEW active_remote_workspace_bindings AS
+        SELECT b.* FROM remote_workspace_bindings b WHERE NOT EXISTS
+          (SELECT 1 FROM remote_workspace_retirements r WHERE r.workspace_id = b.workspace_id);
+      CREATE TRIGGER retirement_once BEFORE INSERT ON remote_workspace_retirements
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_retirements WHERE workspace_id = NEW.workspace_id)
+          OR NOT EXISTS (SELECT 1 FROM remote_workspace_bindings WHERE workspace_id = NEW.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Only an active workspace can be retired'); END;
+      CREATE TRIGGER retirement_fixed BEFORE UPDATE ON remote_workspace_retirements
+        BEGIN SELECT RAISE(ABORT, 'Retirement is permanent'); END;
+      CREATE TRIGGER retirement_kept BEFORE DELETE ON remote_workspace_retirements
+        BEGIN SELECT RAISE(ABORT, 'Retirement is permanent'); END;
+      CREATE TRIGGER retired_binding_fixed BEFORE UPDATE ON remote_workspace_bindings
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_retirements WHERE workspace_id = OLD.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Retired bindings are fixed'); END;
+      CREATE TRIGGER retired_binding_kept BEFORE DELETE ON remote_workspace_bindings
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_retirements WHERE workspace_id = OLD.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Retired bindings are retained'); END;
+    `,
+  },
+  {
+    version: 14,
+    name: "removed retired workspace checkouts",
+    // The intent is recorded before any file changes, so an interrupted removal
+    // finishes with the options it started with and never runs under new ones.
+    sql: `
+      CREATE TABLE remote_workspace_removals (
+        workspace_id TEXT PRIMARY KEY REFERENCES remote_workspace_retirements(workspace_id),
+        state TEXT NOT NULL CHECK (state IN ('removing', 'removed')),
+        branch TEXT NOT NULL CHECK (branch IN ('keep', 'delete')),
+        discard INTEGER NOT NULL CHECK (discard IN (0, 1)),
+        branch_removed INTEGER CHECK (branch_removed IN (0, 1)),
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        CHECK ((state = 'removing') = (finished_at IS NULL)),
+        CHECK (state = 'removed' OR branch_removed IS NULL),
+        CHECK (branch = 'delete' OR branch_removed IS NOT 1)
+      ) STRICT, WITHOUT ROWID;
+      CREATE TRIGGER removal_requires_retirement BEFORE INSERT ON remote_workspace_removals
+        WHEN NEW.state <> 'removing'
+          OR NOT EXISTS (SELECT 1 FROM remote_workspace_retirements WHERE workspace_id = NEW.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Only a retired workspace can be removed'); END;
+      CREATE TRIGGER removal_finishes_once BEFORE UPDATE ON remote_workspace_removals
+        WHEN OLD.state <> 'removing' OR NEW.state <> 'removed' OR NEW.workspace_id <> OLD.workspace_id
+          OR NEW.branch <> OLD.branch OR NEW.discard <> OLD.discard OR NEW.started_at <> OLD.started_at
+        BEGIN SELECT RAISE(ABORT, 'A removal only finishes once'); END;
+      CREATE TRIGGER removal_kept BEFORE DELETE ON remote_workspace_removals
+        BEGIN SELECT RAISE(ABORT, 'Removals are retained'); END;
+    `,
+  },
 ]);
+
+/** Commit before signing. A crash after allocation skips a number, never
+ * reusing a generation for a different key after a process restart. */
+export function reserveRelayGeneration(db: Database.Database, room: Room, now: number): number {
+  if (db.inTransaction) throw new Error("relay-generation-not-durable");
+  const row = db.prepare(`
+    INSERT INTO host_relay_generations (environment, room_id, generation, issued_at)
+    VALUES (?, ?, 1, ?)
+    ON CONFLICT (environment, room_id) DO UPDATE SET
+      generation = generation + 1, issued_at = excluded.issued_at
+    WHERE issued_at <= excluded.issued_at AND generation < 4294967295
+    RETURNING generation
+  `).get(room.environment, room.roomId, now) as { generation: number } | undefined;
+  if (!row) throw new Error("relay-generation-unavailable");
+  return row.generation;
+}
 
 /** The host's migrations, in order. A shipped migration never changes: a
  * database that already applied it would never see the change. */

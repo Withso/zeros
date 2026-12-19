@@ -299,6 +299,11 @@ export class ZerosOAuthProvider implements OAuthClientProvider {
     }
     const stored = this.deps.vault.getClient(this.vaultKey);
     if (stored) {
+      // Zeros' published identity: the SDK saves only the metadata URL as the
+      // client id, with no redirect_uris. That URL names the exact callback,
+      // so it is current only while it equals today's; a moved port changes it.
+      const metadataUrl = this.clientMetadataUrl;
+      if (metadataUrl && stored.client_id === metadataUrl) return stored;
       // A DCR client is bound to the redirect URI registered with the
       // authorization server. Reusing it after a channel's callback port moves
       // makes the next sign-in fail with redirect_uri mismatch. Invalidate only

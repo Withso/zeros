@@ -259,7 +259,7 @@ describe("organization engine sync observation", () => {
     await visibility(false);
     expect(state.me).toHaveBeenCalledTimes(2);
     expect(settingsWrites()).toEqual([
-      { teamId: "org-a", doc: { owner: "org-a", revision: "current" } },
+      { teamId: "org-a", doc: { owner: "org-a", revision: "current" }, mcpOrganizationId: "org-a" },
     ]);
   });
 
@@ -276,7 +276,7 @@ describe("organization engine sync observation", () => {
     await flush();
     expect(state.me).toHaveBeenCalledTimes(2);
     expect(settingsWrites()).toEqual([
-      { teamId: "org-a", doc: { owner: "org-a", revision: "current" } },
+      { teamId: "org-a", doc: { owner: "org-a", revision: "current" }, mcpOrganizationId: "org-a" },
     ]);
   });
 
@@ -337,7 +337,7 @@ describe("organization engine sync observation", () => {
     retiredSettings.resolve({ doc: { revision: "retired-A" } });
     await flush();
     expect(settingsWrites()).toEqual([
-      { teamId: "org-a", doc: { owner: "org-a", revision: "current" } },
+      { teamId: "org-a", doc: { owner: "org-a", revision: "current" }, mcpOrganizationId: "org-a" },
     ]);
     const confirmed = writes();
     heldClear.resolve();
@@ -436,7 +436,7 @@ describe("organization engine sync observation", () => {
     await flush();
     expect(state.settings).toHaveBeenCalledExactlyOnceWith("default-org");
     expect(settingsWrites()).toEqual([
-      { teamId: "default-org", doc: { owner: "default-org", revision: "current" } },
+      { teamId: "default-org", doc: { owner: "default-org", revision: "current" }, mcpOrganizationId: null },
     ]);
     select("local-personal");
     await flush();

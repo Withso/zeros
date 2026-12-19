@@ -177,6 +177,7 @@ import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 import { CHANNELS, isChannel, type Channel } from "../src/engine/runtime";
 import { migrateElectronIdentity } from "./migrate-identity";
 import { installFileMediaProtocol, registerFileMediaProtocolPrivileges } from "./file-media-protocol";
+import { guardArtifactFrames, installArtifactProtocol, registerArtifactProtocolPrivileges } from "./artifact-protocol";
 import {
   installDesignProtocol,
   registerDesignProtocolPrivileges,
@@ -241,6 +242,7 @@ let designCaptureService: DesignCaptureService | null = null;
 // itself is installed after ready, before the first renderer window loads.
 registerDesignProtocolPrivileges();
 registerFileMediaProtocolPrivileges();
+registerArtifactProtocolPrivileges();
 registerDesignCaptureSheetPrivileges();
 
 // Release channel baked at electron:compile time by apps/desktop/electron/tsup.config.ts's
@@ -944,6 +946,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     frameAsks.popup(details);
     return { action: "deny" };
   });
+  guardArtifactFrames(win.webContents);
   win.webContents.on("will-navigate", (event, url) => {
     // Allow only the app's own document (dev server / packaged file://).
     if (isAppDocumentUrl(url)) return;
@@ -964,7 +967,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
       "media-src 'self' blob: data: zeros-media: https://github.com/user-attachments/assets/ https://github-production-user-asset-6210df.s3.amazonaws.com",
       "connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*",
       "worker-src 'self' blob:",
-      "frame-src 'self' https: http: data: blob: about: zeros-design:",
+      "frame-src 'self' https: http: data: blob: about: zeros-design: zeros-artifact:",
       "child-src 'self' https: http: blob:",
       "object-src 'none'",
       "base-uri 'none'",
@@ -1228,6 +1231,7 @@ app.whenReady().then(async () => {
   app.once("will-quit", () => { notifyUser.dispose(); directTerminals.dispose(); directReads.dispose(); void workspaceSync.dispose(); void localCommands.dispose(); });
   installDesignProtocol();
   installFileMediaProtocol();
+  installArtifactProtocol();
 
   const trustedBrowserWindow = (event: IpcMainInvokeEvent): BrowserWindow => {
     const current = getMainWindow();

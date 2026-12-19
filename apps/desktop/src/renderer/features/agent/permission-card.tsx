@@ -217,18 +217,44 @@ export function describePermission(
 const MAX_ARGUMENT_LINES = 8;
 const MAX_ARGUMENT_CHARS = 200;
 
-/** One `name: value` line per argument of an Ask call, as the frame shows
- * them: at most eight lines of at most 200 characters, then a count. */
+const SHORT_ARGUMENT_CHARS = 24;
+/** A value short enough to share a line: a number, true/false, null, or one word. */
+const shortArgument = (value: unknown): value is string | number | boolean | null =>
+  value === null || typeof value === "number" || typeof value === "boolean"
+  || (typeof value === "string" && value.length > 0 && value.length <= SHORT_ARGUMENT_CHARS && !/\s/.test(value));
+
+/** An Ask call's arguments as the frame shows them (Cust-MCP-Chat #1): text,
+ * lists and objects each on a line as `name: value`; short values side by
+ * side, `team: ZER · priority: 2`. At most eight lines of at most 200
+ * characters, then a count of the arguments left. */
 export function mcpArgumentLines(args: unknown): string[] {
   if (!args || typeof args !== "object" || Array.isArray(args)) return [];
   const entries = Object.entries(args as Record<string, unknown>);
-  const lines = entries.slice(0, MAX_ARGUMENT_LINES).map(([name, value]) => {
-    let text: string;
-    try { text = JSON.stringify(value) ?? String(value); } catch { text = String(value); }
-    const line = `${name}: ${text}`;
-    return line.length > MAX_ARGUMENT_CHARS ? `${line.slice(0, MAX_ARGUMENT_CHARS - 1)}…` : line;
-  });
-  if (entries.length > MAX_ARGUMENT_LINES) lines.push(`… ${entries.length - MAX_ARGUMENT_LINES} more`);
+  const clip = (line: string) => line.length > MAX_ARGUMENT_CHARS ? `${line.slice(0, MAX_ARGUMENT_CHARS - 1)}…` : line;
+  const lines: string[] = [];
+  let group: string[] = [];
+  let shown = 0;
+  const flush = () => { if (group.length) { lines.push(clip(group.join(" · "))); group = []; } };
+  for (const [name, value] of entries) {
+    const short = shortArgument(value);
+    let text = `${name}: ${String(value)}`;
+    if (!short) {
+      try { text = `${name}: ${JSON.stringify(value) ?? String(value)}`; } catch { /* keep String(value) */ }
+    }
+    // A short value joins the open line while the whole line still fits.
+    if (short && group.length && [...group, text].join(" · ").length <= MAX_ARGUMENT_CHARS) {
+      group.push(text);
+      shown++;
+      continue;
+    }
+    flush();
+    if (lines.length >= MAX_ARGUMENT_LINES) break;
+    if (short) group.push(text);
+    else lines.push(clip(text));
+    shown++;
+  }
+  flush();
+  if (entries.length > shown) lines.push(`… ${entries.length - shown} more`);
   return lines;
 }
 
@@ -398,7 +424,7 @@ export const PermissionCard = memo(function PermissionCard({
     // A tool set to Ask (Cust-MCP-Chat #1): the server's logo, the action,
     // one meta line, the call's arguments, then Deny … Always allow / Allow
     // once. The keys stay: ↵ allows once, ⌘↵ always allows, ⌫ denies.
-    const { server, tool, readOnly, origin } = request.mcpTool;
+    const { server, tool, readOnly, origin, account } = request.mcpTool;
     return (
       <div
         ref={rootRef}
@@ -413,7 +439,7 @@ export const PermissionCard = memo(function PermissionCard({
           <div className="min-w-0 flex-1">
             <div className="text-fg1 text-xs leading-4.5 font-medium">{title}</div>
             <div data-permission-meta="" className="text-fg3 truncate text-xs leading-4.5">
-              {`${tool} · ${readOnly ? "read-only" : "can make changes"}`}
+              {`${tool} · ${readOnly ? "read-only" : "can make changes"}${account ? ` · as ${account}` : ""}`}
             </div>
           </div>
         </div>

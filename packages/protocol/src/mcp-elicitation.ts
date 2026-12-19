@@ -110,6 +110,28 @@ interface BuildMcpQuestionOptions {
   toolCallId: string;
   request: McpElicitationRequestLike;
   expiresAt?: number;
+  /** The asking server's configured address (Customize), looked up by the
+   * host. Never a value from the request: a server could name any site. */
+  serverUrl?: string;
+}
+
+const MAX_HOST_CHARS = 253;
+const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** The public site a server's address names, as the chat shows it: "figma.com"
+ * for https://mcp.figma.com/mcp. Only plain public DNS names over http(s)
+ * qualify; loopback, IP literals, single-label, Punycode and addresses with
+ * credentials give nothing, and the caller shows the server's name instead. */
+export function mcpServerHost(value: unknown): string | undefined {
+  const url = safeWebUrlObject(value);
+  if (!url || url.username || url.password) return undefined;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host.length > MAX_HOST_CHARS || IPV4_HOST.test(host) || host.startsWith("[")) return undefined;
+  const labels = host.split(".");
+  if (labels.length < 2 || !labels.every((label) => HOST_LABEL.test(label) && !label.startsWith("xn--"))) return undefined;
+  if (labels.at(-1) === "localhost" || labels.at(-1) === "local" || labels.at(-1) === "internal") return undefined;
+  return labels.length >= 3 && (labels[0] === "mcp" || labels[0] === "www") ? labels.slice(1).join(".") : host;
 }
 
 /** Translate the standard MCP form/URL elicitation shapes onto the one shared
@@ -127,6 +149,7 @@ export function buildMcpElicitationQuestion(
   // (Cust-MCP-Chat #4); URL and unsupported requests keep the question card.
   const server = boundedRequesterName(request);
   const message = boundedNonEmpty(request.message, MAX_MCP_COPY_CHARS);
+  const host = mcpServerHost(options.serverUrl);
   const form = questions.length > 0 && questions.every((question) => question.mcpField);
   return {
     sessionId: options.sessionId as never,
@@ -141,7 +164,7 @@ export function buildMcpElicitationQuestion(
       : {}),
     questions,
     ...(form
-      ? { mcpForm: { ...(server ? { server } : {}), ...(message ? { message } : {}) } }
+      ? { mcpForm: { ...(server ? { server } : {}), ...(host ? { host } : {}), ...(message ? { message } : {}) } }
       : {}),
   };
 }

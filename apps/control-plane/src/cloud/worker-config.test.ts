@@ -1,4 +1,6 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { CloudV2ControlFrameSchema } from "./contract.js";
+import { CloudV2ControlFrameSchema as protocolConfig } from "../../../../packages/protocol/src/cloud-v2-relay.js";
 import { expect, it } from "vitest";
 import { loadConfig } from "../config.js";
 import { workosTestEnv } from "../test-workos-env.js";
@@ -289,6 +291,15 @@ it("uses only a dedicated public canary key on Alpha and never accepts the worke
   for (const channel of ["production"]) expect(() => loadConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: channel, CLOUD_V2_RUNTIME_CANARY_CONFIG: policy(canary) })).toThrow("Alpha-only");
   expect(() => loadConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: "development", CLOUD_V2_RUNTIME_CANARY_CONFIG: policy(canary) })).toThrow("Alpha-only");
 });
+it("requires Cloud projects for Bot identity outside hosted previews", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key, CLOUD_V2_READY_COPIES_ENABLED: "true" };
+  expect(loadConfig(base).cloudV2?.botsEnabled).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "true" }).cloudV2?.botsEnabled).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "true", CLOUD_V2_READY_COPIES_ENABLED: "false" }).cloudV2?.botsEnabled).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_BOTS_ENABLED: "maybe" })).toThrow("CLOUD_V2_BOTS_ENABLED");
+});
+
 it("reads the release's previous runtime pin only when it is a distinct published digest", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
@@ -319,6 +330,15 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
     CLOUD_V2_REALTIME_URL: "wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab" };
   expect(loadConfig(preview).cloudV2).toMatchObject({ boat: { preview: { id: preview.ZEROS_PREVIEW_ID, proof: preview.ZEROS_PREVIEW_BOAT_PROOF } },
     readyCopies: false, sharedBaseOverride: { kind: "off" } });
+  expect(loadConfig(preview).cloudV2).toMatchObject({ botsEnabled: false, promptOutbox: false });
+  const botsPreview = { ...preview, CLOUD_V2_BOTS_ENABLED: "true" };
+  expect(loadConfig(botsPreview).cloudV2).toMatchObject({ botsEnabled: true, promptOutbox: false, readyCopies: false, sharedBaseOverride: { kind: "off" } });
+  expect(loadConfig({ ...botsPreview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2).toMatchObject({ botsEnabled: true, promptOutbox: true });
+  expect(() => loadConfig({ ...botsPreview, CLOUD_V2_READY_COPIES_ENABLED: "true" })).toThrow("preview Boat");
+  expect(() => loadConfig({ ...botsPreview, CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" })).toThrow("preview Boat");
+  expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2?.promptOutbox).toBe(true);
+  expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "false" }).cloudV2?.promptOutbox).toBe(false);
+  expect(() => loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "unexpected" })).toThrow("CLOUD_V2_PROMPT_OUTBOX_ENABLED");
   expect(loadConfig({ ...preview, CLOUD_V2_ENABLED: "false", ZEROS_PREVIEW_BOAT_PROOF: undefined }).cloudV2).toBeNull();
   for (const extra of [{ BOAT_API_KEY: "direct-provider-key" }, { BOAT_BILLING_ORG: "team_fixture" }, { ZEROS_PREVIEW_BOAT_PROOF: "" },
     { CLOUD_V2_READY_COPIES_ENABLED: "true" }, { CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" },
@@ -401,4 +421,18 @@ it("keeps the one-read history tail off until a deployment enables it, and refus
   expect(loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: " TRUE " }).cloudV2?.historyTailRange).toBe(true);
   expect(loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: "false" }).cloudV2?.historyTailRange).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: "1" })).toThrow("Invalid environment: CLOUD_V2_HISTORY_TAIL_RANGE");
+});
+
+it("only permits an empty repository list on an explicitly projectless Bot home", () => {
+  const parent = { chatId: randomUUID(), fast: true, projectless: true };
+  const workspace = { id: randomUUID(), organizationId: randomUUID(), checkoutPath: "/home/user/bot",
+    repository: "bot", branch: "bot", baseBranch: "bot", repositories: [] };
+  const frame = { t: "config", loginRevision: "0", agents: {}, workspace, botParent: parent };
+  for (const schema of [CloudV2ControlFrameSchema, protocolConfig]) {
+    expect(schema.safeParse(frame).success).toBe(true);
+    for (const change of [{ botParent: undefined }, { botParent: { chatId: parent.chatId, fast: true } },
+      { workspace: { ...workspace, repositories: undefined } }, { workspace: { ...workspace, repository: "org/repo" } },
+      { workspace: { ...workspace, setup: "echo setup" } }])
+      expect(schema.safeParse({ ...frame, ...change }).success).toBe(false);
+  }
 });

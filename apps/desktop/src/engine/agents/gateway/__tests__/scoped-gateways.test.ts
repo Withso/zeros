@@ -11,7 +11,7 @@ vi.mock("../server", () => ({
     getStatuses = mocks.getStatuses;
   },
 }));
-import { ScopedMcpGateways } from "../scoped-gateways";
+import { ScopedMcpGateways, sameGatewayBackends } from "../scoped-gateways";
 
 const backend: GatewayBackend = { name: "one", url: "https://example.test/mcp", auth: "oauth", source: "user" };
 describe("project MCP gateway lifetime", () => {
@@ -19,6 +19,17 @@ describe("project MCP gateway lifetime", () => {
     mocks.start.mockReset().mockResolvedValue(undefined);
     mocks.reload.mockReset().mockResolvedValue(undefined);
     mocks.stop.mockReset().mockResolvedValue(undefined);
+  });
+  it("reloads for a new account name, so an Ask card names the current account", () => {
+    expect(sameGatewayBackends([backend], [{ ...backend, account: "ada@acme.example" }])).toBe(false);
+    expect(sameGatewayBackends([{ ...backend, account: "ada@acme.example" }], [{ ...backend, account: "ada@acme.example" }])).toBe(true);
+    expect(sameGatewayBackends([backend], [{ ...backend, url: "https://example.test/other" }])).toBe(false);
+  });
+  it("reloads only when Always allow is offered or withdrawn, not for each resolve's new callback", () => {
+    const allow = () => ({ ...backend, alwaysAllow: async () => {} });
+    expect(sameGatewayBackends([allow()], [allow()])).toBe(true);
+    expect(sameGatewayBackends([backend], [allow()])).toBe(false);
+    expect(sameGatewayBackends([allow()], [backend])).toBe(false);
   });
   it("shares the admitted initialization without extra startup work", async () => {
     const gateways = new ScopedMcpGateways(() => new OAuthVault(), () => undefined);

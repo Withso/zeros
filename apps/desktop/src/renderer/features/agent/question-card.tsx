@@ -232,6 +232,8 @@ export function mcpFieldAnswer(question: QuestionSpec, value: McpFieldValue): Qu
 function McpFormCard({ request, onRespond }: QuestionCardProps) {
   const questions = request.questions;
   const server = request.mcpForm?.server ?? questions[0]?.header;
+  // The server's site, from its configured address (Cust-MCP-Chat #4).
+  const host = request.mcpForm?.host;
   const title = request.mcpForm?.message ?? `${server ?? "An MCP server"} needs some information`;
   const [values, setValues] = useState<Record<string, McpFieldValue>>(() =>
     Object.fromEntries(questions.map((question) => [question.id, {
@@ -308,14 +310,14 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
         <div data-question-header="" className="flex shrink-0 items-start gap-2.5 px-3.5 pt-3">
           {server ? (
             <span className="mt-px flex shrink-0">
-              <McpChatLogo name={server} />
+              <McpChatLogo name={server} url={host ? `https://${host}/` : undefined} />
             </span>
           ) : null}
           <div className="min-w-0 flex-1">
             <div className="text-fg1 text-xs leading-4.5 font-medium select-text">{title}</div>
             {server ? (
               <div data-question-mcp-source="" className="text-fg3 truncate text-xs leading-4.5">
-                Asked during this turn · {server}
+                Asked during this turn · {host ?? server}
               </div>
             ) : null}
           </div>
@@ -354,7 +356,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
                       rows={1}
                       value={value.text}
                       spellCheck={false}
-                      className="min-h-7 max-h-32 max-w-80"
+                      className="min-h-7 max-h-32 max-w-80 font-mono"
                       onCompositionStart={ime.onCompositionStart}
                       onCompositionEnd={ime.onCompositionEnd}
                       onKeyUp={(event) => ime.onKeyUp(event.nativeEvent)}

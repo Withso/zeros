@@ -1,3 +1,4 @@
+import { botParentRole, BOT_TOOLS, PROJECT_TOOLS, requireBotGrant } from "../bot-parent";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -128,6 +129,7 @@ export class ClaudeDriver implements Driver {
 
   async open(input: DriverOpen): Promise<{ nativeSessionId: string; provisional?: boolean }> {
     if (this.input || this.disposed) throw new Error("Claude driver has already been opened.");
+    if (input.botParent) requireBotGrant(input);
     if (input.proxy || !!input.oauthToken === !!input.apiKey) throw new Error("Provide one Claude OAuth token or API key.");
     if (input.nativeSessionId && !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(input.nativeSessionId)) throw new Error("Invalid Claude session id.");
     // Claude reads a resumed session only at the first turn; one it does not have would fail that turn.
@@ -148,6 +150,8 @@ export class ClaudeDriver implements Driver {
    * directory from this same value: application variables can never set HOME or
    * CLAUDE_CONFIG_DIR (reserved names), and a context's own Git identity sets only GIT_*. */
   private childEnvironment(session: DriverOpen): NodeJS.ProcessEnv {
+    if (session.botParent) return { ...agentEnvironment(session.oauthToken ? { agent: "claude", oauthToken: session.oauthToken }
+      : { agent: "claude", apiKey: session.apiKey! }, { HOME: session.cwd, PATH: "/usr/bin:/bin" }), CLAUDE_CODE_SIMPLE: "1" };
     return agentEnvironment(session.oauthToken ? { agent: "claude", oauthToken: session.oauthToken } : { agent: "claude", apiKey: session.apiKey! },
       this.options.environment, session.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, session.gitEnvironment) : this.options.gitEnvironment,
       session.application?.variables, session.zerosEnvironment);
@@ -275,6 +279,7 @@ export class ClaudeDriver implements Driver {
 
   async setMode(modeId: string): Promise<void> {
     this.ready();
+    if (this.input?.botParent && modeId !== "plan") throw new Error("Invalid parent mode.");
     if (modeId !== "plan" && modeId !== "bypass") throw new Error("Invalid Claude mode.");
     const process = this.process, revision = ++this.modeRevision;
     if (this.active && process) {
@@ -458,6 +463,17 @@ export class ClaudeDriver implements Driver {
       },
       pathToClaudeCodeExecutable: this.options.executable ?? pinnedExecutable(),
     };
+    if (session.botParent) {
+      requireBotGrant({ ...session, modeId: this.modeId });
+      const allowedTools = (session.botParent === "projectless" ? PROJECT_TOOLS : BOT_TOOLS).map(name => "mcp__zeros_workspace__" + name);
+      options.systemPrompt = botParentRole(session.botParent);
+      options.tools = [];
+      options.settingSources = [];
+      options.strictMcpConfig = true;
+      options.allowedTools = allowedTools;
+      options.canUseTool = async (name, input) => allowedTools.includes(name)
+        ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "Outside the Bot role." };
+    }
     process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map(),
       ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) };
     this.mapper!.beginProcess(); this.process = process;

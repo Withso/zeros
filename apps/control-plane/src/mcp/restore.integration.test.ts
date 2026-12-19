@@ -248,7 +248,7 @@ d("removing and restoring a Zeros MCP server", () => {
     // brought back by restore, or be listed here as safe to lose.
     const kept = ["organization_mcp_accounts", "organization_mcp_oauth", "organization_mcp_account_grants", "organization_mcp_account_repositories",
       "organization_mcp_member_off", "organization_mcp_member_tool_rules", "organization_mcp_repository_exclusions", "organization_mcp_required",
-      "organization_mcp_repository_inclusions", "organization_mcp_new_repositories_off"];
+      "organization_mcp_repository_inclusions", "organization_mcp_new_repositories_off", "organization_mcp_logos"];
     const dropped = [
       "organization_mcp_oauth_attempts", // a sign-in under way; it expires within minutes anyway
       "organization_mcp_checks", // a check is of one revision; restore brings the server back at the next one

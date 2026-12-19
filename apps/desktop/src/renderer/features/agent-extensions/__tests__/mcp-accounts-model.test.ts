@@ -22,6 +22,25 @@ describe("MCP account rows", () => {
     expect(row!.detail).toBe("ada@example.test · used in 0kit, zeros");
     expect(row!.repositories).toEqual(["acme/0kit", "acme/zeros"]);
   });
+  it("names the repositories that fall to the Default, those the server is used in that no other account chose (Cust-MCP-Drawer #1)", () => {
+    const accounts = [account("a", { label: "Acme", identity: "ada@acme.example", isDefault: true }), account("b", { label: "Personal", identity: "ada@example.test" })];
+    const usedIn = [{ value: "acme/zeros", label: "acme/zeros" }, { value: "acme/okit", label: "acme/okit" }, { value: "Acme/Todo", label: "acme/todo" }];
+    const rows = mcpAccountRows(accounts, [{ repository: "acme/todo", accountId: "b" }], undefined, { usedIn });
+    expect(rows.map((row) => row.detail)).toEqual(["ada@acme.example · used in zeros, okit", "ada@example.test · used in todo"]);
+    // A repository the Default itself was chosen for is named once.
+    expect(mcpAccountRows(accounts, [{ repository: "acme/zeros", accountId: "a" }], undefined, { usedIn: usedIn.slice(0, 2) })[0]!.detail)
+      .toBe("ada@acme.example · used in zeros, okit");
+    // Without Used in, only the repositories chosen for it.
+    expect(mcpAccountRows(accounts, [])[0]!.detail).toBe("ada@acme.example");
+    // A long list ends with how many more.
+    const many = ["a", "b", "c", "d", "e"].map((name) => ({ value: `acme/${name}`, label: `acme/${name}` }));
+    expect(mcpAccountRows(accounts, [], undefined, { usedIn: many })[0]!.detail).toBe("ada@acme.example · used in a, b and 3 more");
+  });
+  it("names no repositories on the only account, since that only repeats Used in (Cust-MCP-Roles #1, RunsIn #1)", () => {
+    const usedIn = [{ value: "acme/app", label: "acme/app" }, { value: "acme/site", label: "acme/site" }];
+    const only = [account("a", { identity: "ada@acme.example", isDefault: true })];
+    expect(mcpAccountRows(only, [], undefined, { usedIn })[0]!.detail).toBeNull();
+  });
 });
 
 describe("Use for repositories…", () => {

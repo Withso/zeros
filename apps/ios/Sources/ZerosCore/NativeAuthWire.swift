@@ -81,6 +81,9 @@ struct AuthorizationAttempt {
 public enum AuthFailure: Error, Equatable {
     case upgradeRequired(String?)
     case callback, providerDenied, missingCallback, clientDisabled, timeout, unavailable, invalidGrant, binding, signedOut, busy, storage
+    /// The provider answered a refresh and turned it down for a reason other than a used refresh token. Unlike
+    /// `unavailable`, it is an answer, so it never counts as being offline.
+    case refused
 
     var isUpgrade: Bool {
         if case .upgradeRequired = self { return true }
@@ -93,6 +96,8 @@ struct TokenReply: Decodable {
     let access_token: String
     let refresh_token: String
     let user: User
+    /// How the person signed in ("GoogleOAuth", "Password"…). A refresh may leave it out.
+    let authentication_method: String?
 
     struct Hints: Decodable {
         let sub: String
@@ -341,8 +346,13 @@ struct NativeAuthWire: Sendable {
             } catch {
                 try Task.checkCancellation()
                 let http = error as? AuthHTTPError
-                guard attempt < limit, http?.isTransient ?? (error is URLError),
-                      (error as? URLError)?.code != .cancelled else { throw AuthFailure.unavailable }
+                // A reply that wasn't HTTP at all is as unknown as no reply.
+                let transient = http?.isTransient ?? (error is URLError || error as? AuthFailure == .unavailable)
+                guard attempt < limit, transient, (error as? URLError)?.code != .cancelled else {
+                    // Only a provider out of reach, or one answering for now, leaves the sign-in unknown. Any other
+                    // answer turned the refresh down.
+                    throw transient || error is URLError ? AuthFailure.unavailable : AuthFailure.refused
+                }
                 let delay = http?.retryAfter ?? Double(attempt)
                 // Do not truncate a long Retry-After and retry earlier than the provider allows.
                 guard delay <= 600 else { throw AuthFailure.unavailable }

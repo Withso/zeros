@@ -123,3 +123,21 @@ describe("agent cost (B3)", () => {
     expect(parsed).toEqual({ t: "history", messages: { chatId: "chat", rows: [row] } });
   });
 });
+
+it("accepts only a strict top-level parent binding and leaves ordinary configurations alone", () => {
+  const chatId = "33333333-3333-4333-8333-333333333333";
+  const config = { t: "config", loginRevision: "0", agents: {}, workspace: { id: chatId, organizationId: chatId,
+    checkoutPath: "/repo", repository: "example/repo", branch: "topic", baseBranch: "main" } };
+  const botParent = { chatId, fast: false };
+  expect(CloudV2ControlFrameSchema.parse(config)).toEqual(config);
+  expect(CloudV2ControlFrameSchema.parse({ ...config, botParent })).toEqual({ ...config, botParent });
+  const home = { ...config, botParent: { ...botParent, projectless: true }, workspace: {
+    ...config.workspace, repository: "bot", checkoutPath: "/home/user/bot", branch: "bot", baseBranch: "bot", repositories: [],
+  } };
+  expect(CloudV2ControlFrameSchema.parse(home)).toEqual(home);
+  for (const invalid of [{ ...home, botParent }, { ...home, botParent: undefined }, { ...home, workspace: config.workspace },
+    { ...home, workspace: { ...home.workspace, setup: "echo no" } }])
+    expect(CloudV2ControlFrameSchema.safeParse(invalid).success).toBe(false);
+  for (const invalid of [{ chatId }, { chatId: "chat", fast: false }, { ...botParent, fast: 1 }, { ...botParent, owner: chatId }])
+    expect(CloudV2ControlFrameSchema.safeParse({ ...config, botParent: invalid }).success).toBe(false);
+});

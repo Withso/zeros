@@ -442,3 +442,61 @@ it("keeps the two Mac signers separate from each other and from the operator", a
     ),
   ).toThrow();
 });
+
+it("serves a preview's issuer keys on the ordinary entry only within a run window", async () => {
+  const { randomBytes } = await import("node:crypto");
+  const { ed25519 } = await import("@noble/curves/ed25519.js");
+  const { encode, registrationMessage } = await import("../src/ticket");
+  const { relayIssuer } = await import("../../control-plane/src/remote-hosts/relay-issuer");
+  const { accountBundle, accountConfig } = await import("./staging-worker");
+  const { accountReady, checkTarget } = await import("./staging-deploy");
+  const service = relayIssuer(randomBytes(32), "staging");
+  const run = { plan: "free" as const, issuer: service.publicKeys, until: Date.now() + 120_000 };
+  const settings = accountConfig(run, true);
+  expect(settings.vars).toEqual({
+    ENVIRONMENT: "staging", ENABLED: "1", RUN_UNTIL: String(run.until),
+    TICKET_PUBLIC_KEY: service.publicKeys.ticket, ISSUER_KEY: service.publicKeys.request,
+  });
+  expect(settings).not.toHaveProperty("limits");
+  for (const issuer of [{ ...service.publicKeys, request: service.publicKeys.ticket }, { ...service.publicKeys, request: "x" }])
+    expect(() => accountConfig({ ...run, issuer }, true)).toThrow("independent issuer keys required");
+  const bindings = (enabled: boolean) => Object.entries(accountConfig(run, enabled).vars)
+    .map(([name, text]) => ({ name, type: "plain_text", text }));
+  expect(() => checkTarget({ bindings: bindings(true) })).toThrow("worker occupied");
+  expect(() => checkTarget({ bindings: bindings(false) })).not.toThrow();
+
+  const worker = await accountBundle(run);
+  onTestFinished(worker.dispose);
+  const code = readFileSync(join(worker.dir, settings.main), "utf8");
+  const serve = async (vars: Record<string, string>) => {
+    const runtime = localRuntime(worker.dir, code, vars);
+    onTestFinished(() => runtime.dispose());
+    return (await runtime.ready).origin;
+  };
+  const origin = await serve(settings.vars);
+  await accountReady(origin);
+  const post = (at: string, path: string, signed: { body: string; proof: string }) => fetch(at + path, {
+    method: "POST", body: signed.body, headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": signed.proof } });
+  const owner = service.owner("account");
+  const attempt = async (at: string) => {
+    const pair = ed25519.keygen(), roomId = encode(randomBytes(16)), roomKey = encode(pair.publicKey);
+    const reply = await (await post(at, "/issuer/reserve", service.request("reserve", owner, roomId, roomKey))).json() as {
+      status: string; reservation: Parameters<typeof service.ticket>[1] & { slot: string } };
+    expect(reply.status).toBe("issued");
+    const ticket = service.ticket(owner, reply.reservation);
+    const registered = await fetch(at + "/register", { method: "POST", headers: { Authorization: "Bearer " + ticket,
+      "X-Zeros-Room-Proof": encode(ed25519.sign(registrationMessage(ticket), pair.secretKey)) } });
+    await registered.body?.cancel();
+    return { status: registered.status, removal: service.request("remove", owner, roomId, reply.reservation.slot) };
+  };
+  const room = await attempt(origin);
+  expect(room.status).toBe(201);
+  expect((await post(origin, "/issuer/remove", room.removal)).status).toBe(204);
+
+  // A staging room cannot outlive the 15-minute window, whatever the deployment says.
+  const later = await attempt(await serve({ ...settings.vars, RUN_UNTIL: String(Date.now() + 20 * 60_000) }));
+  expect(later.status).toBe(503);
+  const disabled = await fetch(await serve(accountConfig(run, false).vars) + "/issuer/reserve", {
+    method: "POST", body: "{}", headers: { "Content-Type": "application/json" } });
+  expect(disabled.status).toBe(503);
+}, 120_000);

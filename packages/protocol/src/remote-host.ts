@@ -337,6 +337,8 @@ export function authorizeRemoteResume(
 export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Object.freeze(Object.assign(
   Object.create(null) as Record<string, RemoteCapability>,
   {
+    'checkout.list': 'read', 'checkout.read': 'read', 'checkout.write': 'edit',
+    'checkout.create': 'edit', 'checkout.rename': 'edit', 'checkout.delete': 'edit', 'checkout.upload': 'edit',
     'workspace.get': 'read', 'workspace.list': 'read',
     'chats.list': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
@@ -364,6 +366,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     AGENT_SET_MODE: 'run-agent', AGENT_SET_MODEL: 'run-agent', AGENT_COMPACT: 'run-agent',
     AGENT_STOP_BACKGROUND_TASK: 'run-agent', AGENT_BACKGROUND_TASK_OUTPUT: 'run-agent',
     'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent',
+    // Host-level, like workspace.list: it names no repository, so it needs Run agent in at least one.
+    'agents.list': 'run-agent',
 
     PTY_CREATE: 'terminal', PTY_WRITE: 'terminal', PTY_RESIZE: 'terminal', PTY_KILL: 'terminal', PTY_LIST: 'terminal',
   } satisfies Record<string, RemoteCapability>,

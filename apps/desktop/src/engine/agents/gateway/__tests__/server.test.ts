@@ -57,7 +57,7 @@ interface FakeBackend {
 
 /** A minimal real MCP backend over Streamable-HTTP (mirrors the gateway's own
  *  agent-facing server) that records the Authorization header it received. */
-async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, unknown> = { type: "object" }, icons?: { src: string }[]): Promise<FakeBackend> {
+async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, unknown> = { type: "object" }, icons?: { src: string }[], port = 0): Promise<FakeBackend> {
   const authHeaders: (string | undefined)[] = [];
   const requestUrls: string[] = [];
   const sessions = new Map<string, StreamableHTTPServerTransport>();
@@ -90,13 +90,13 @@ async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, 
       await transport.handleRequest(req, res);
     })();
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
+  const bound = (server.address() as AddressInfo).port;
   return {
-    url: `http://127.0.0.1:${port}/mcp`,
+    url: `http://127.0.0.1:${bound}/mcp`,
     authHeaders,
     requestUrls,
-    close: () => new Promise<void>((r) => server.close(() => r())),
+    close: () => new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections(); }),
   };
 }
 
@@ -305,6 +305,33 @@ describe("McpGateway (networking)", () => {
     const agent = await connectAgentClient(gw);
     cleanups.push(() => agent.close());
     expect((await agent.listTools()).tools.map((t) => t.name)).toEqual(["local__t"]);
+  });
+
+  it("opens a new session when an HTTP backend restarted, and the same chat's call works", async () => {
+    let backend = await makeFakeBackend(["whoami"]);
+    const port = Number(new URL(backend.url).port);
+    cleanups.push(() => backend.close());
+    const vault = new OAuthVault();
+    vault.setHeader(canonicalResourceUri(backend.url), { name: "Authorization", value: "x" });
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([{ name: "fixture", url: backend.url, auth: "header", headerName: "Authorization", source: "user" }]);
+    const agent = await connectAgentClient(gw);
+    cleanups.push(() => agent.close());
+    expect(await agent.callTool({ name: "fixture__whoami", arguments: {} })).toMatchObject({ content: [{ text: "called whoami" }] });
+
+    // The server restarts on the same port and forgets every session.
+    await backend.close();
+    backend = await makeFakeBackend(["whoami"], undefined, undefined, port);
+    expect(await agent.callTool({ name: "fixture__whoami", arguments: {} })).toMatchObject({ content: [{ text: "called whoami" }] });
+    expect(gw.getStatuses().find((s) => s.name === "fixture")?.state).toBe("connected");
+    expect((await agent.listTools()).tools.map((t) => t.name)).toEqual(["fixture__whoami"]);
+
+    // While it is down the call fails, and once it's back the next one works.
+    await backend.close();
+    await expect(agent.callTool({ name: "fixture__whoami", arguments: {} })).rejects.toThrow();
+    backend = await makeFakeBackend(["whoami"], undefined, undefined, port);
+    expect(await agent.callTool({ name: "fixture__whoami", arguments: {} })).toMatchObject({ content: [{ text: "called whoami" }] });
   });
 
   it("isolates a failing backend — the healthy one still serves", async () => {

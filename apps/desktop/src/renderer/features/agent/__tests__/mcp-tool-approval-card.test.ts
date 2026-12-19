@@ -10,7 +10,8 @@ import { describePermission, mcpArgumentLines, PermissionCard } from "../permiss
 import { permissionPolicyOption } from "../policies";
 import { mcpToolApprovalRequest } from "../../../../engine/agents/gateway/tool-approvals";
 
-const request = (canAlwaysAllow: boolean, readOnly = false) => mcpToolApprovalRequest({
+const request = (canAlwaysAllow: boolean, readOnly = false, account?: string) => mcpToolApprovalRequest({
+  ...(account ? { account } : {}),
   caller: { agentId: "claude", executionId: "exec-1" },
   server: "Linear",
   tool: "create_issue",
@@ -31,8 +32,8 @@ describe("MCP Ask approval card", () => {
     expect(html).not.toContain("data-permission-context-item");
     expect(html).toMatch(/data-mcp-(logo|letter-tile)/);
     expect(html).toContain("data-permission-arguments");
-    expect(html).toContain("title: &quot;Sidebar filters lose state on reload&quot;");
-    expect(html).toContain("priority: 2");
+    // A long text on its own line, quoted; short values together on one (Cust-MCP-Chat #1).
+    expect(html).toContain("title: &quot;Sidebar filters lose state on reload&quot;\nteam: ZER · priority: 2<");
     // Footer: Deny on the left, then Always allow and Allow once.
     expect(html.indexOf(">Deny<")).toBeLessThan(html.indexOf(">Always allow<"));
     expect(html.indexOf(">Always allow<")).toBeLessThan(html.indexOf(">Allow once<"));
@@ -43,6 +44,14 @@ describe("MCP Ask approval card", () => {
     const old = { ...request(true), title: "Linear wants to use Create issue", mcpTool: { server: "Linear", tool: "Create issue", readOnly: false, origin: "https://mcp.linear.app" } };
     const html = renderToStaticMarkup(createElement(PermissionCard, { request: old, onRespond: () => {} }));
     expect(html).toContain(">Linear wants to use Create issue<");
+  });
+
+  it("names the account the call runs as in the meta line (Cust-MCP-Chat #1)", () => {
+    const html = renderToStaticMarkup(createElement(PermissionCard, { request: request(true, false, "ada@acme.example"), onRespond: () => {} }));
+    expect(html).toContain(">Create issue · can make changes · as ada@acme.example<");
+    // Bounded, and left out when the engine names none.
+    expect(request(true, false, "a".repeat(400)).mcpTool?.account).toHaveLength(128);
+    expect(request(true).mcpTool).not.toHaveProperty("account");
   });
 
   it("offers only Allow once and Deny when Always allow can't be saved", () => {
@@ -65,6 +74,26 @@ describe("MCP Ask approval card", () => {
   it("is never answered by a saved chat policy, whatever the chat allowed before", () => {
     const rules = [{ id: "p", chatId: "c", toolKind: "other", toolTitle: "Create issue", decision: "allow" as const, createdAt: 0 }];
     expect(permissionPolicyOption(rules, request(true))).toBeNull();
+  });
+
+  it("groups short values on one line and keeps text, lists and objects on their own", () => {
+    expect(mcpArgumentLines({ team: "ZER", priority: 2, done: false, note: "two words", labels: ["a"], id: "x".repeat(40) })).toEqual([
+      "team: ZER · priority: 2 · done: false",
+      'note: "two words"',
+      'labels: ["a"]',
+      `id: "${"x".repeat(40)}"`,
+    ]);
+  });
+
+  it("starts a new line before a group would be clipped, and counts what it leaves out", () => {
+    const args = { ...Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`k${index + 1}`, "y".repeat(24)])), permanent: true };
+    const lines = mcpArgumentLines(args);
+    expect(lines.every((line) => line.length <= 200 && !line.endsWith("…"))).toBe(true);
+    expect(lines.join(" · ")).toContain("permanent: true");
+    const many = mcpArgumentLines(Object.fromEntries(Array.from({ length: 80 }, (_, index) => [`key${index}`, "z".repeat(24)])));
+    expect(many.length).toBe(9);
+    const kept = many.slice(0, 8).join(" · ").split(" · ").length;
+    expect(many.at(-1)).toBe(`… ${80 - kept} more`);
   });
 
   it("keeps long or many arguments short", () => {

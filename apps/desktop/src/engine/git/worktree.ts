@@ -2094,8 +2094,10 @@ async function createWorkspaceInner(
       // Persist the same sticky identity mode-entry uses until the user commits
       // the marker (at which point repository evidence becomes authoritative).
       await rememberRecognizedDesignDirectories(workspacePath, [designDir]);
-    } else {
-      // Code-mode creates resolve the same identity when the base branch
+    } else if (!automationOff || !input.hostOperation) {
+      // The headless host never admits Desktop Design or a code agent with
+      // workspace tools. Do not load personal Design settings there. Desktop
+      // code-mode creates resolve the same identity when the base branch
       // already carries a design folder. Provider admission—not a shared ACL—
       // applies the territorial boundary to each Zeros code agent.
       await fenceWorkspaceDesignDirectoryIfPresent({
@@ -3083,6 +3085,8 @@ async function managedCheckoutIdentityMatches(ws: Workspace): Promise<boolean> {
  * folder. A failed Git read throws; `false` means ownership was disproved. */
 export async function workspaceOwnsManagedCheckout(
   workspaceId: string,
+  // After a switch, Git must prove the new branch before we can publish it to SQLite.
+  switchedTo?: string,
 ): Promise<boolean> {
   const ws = getWorkspace(workspaceId);
   if (
@@ -3095,7 +3099,7 @@ export async function workspaceOwnsManagedCheckout(
   // Abort the service-side process reaper before it can kill terminals/agents
   // owned by a more-specific nested project.
   assertNoRegisteredNestedOwner(ws);
-  return managedCheckoutIdentityMatches(ws);
+  return managedCheckoutIdentityMatches(switchedTo === undefined ? ws : { ...ws, branch: switchedTo });
 }
 
 /** Prove that a managed-looking path is still this row's registered checkout.
@@ -3849,6 +3853,8 @@ async function removeMissingWorkspaceRegistration(
  *  while app state may store the shorter `/var` form. Normalize only for path
  *  equality checks; keep the original stored path for user-visible results. */
 function normalizePathForCompare(p: string): string {
+  // Git for Windows reports worktree registrations with forward slashes.
+  if (process.platform === "win32") return p.replaceAll("/", path.sep);
   return p.replace(/^\/private(\/(?:var|tmp|etc)\/)/, "$1");
 }
 

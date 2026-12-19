@@ -15,6 +15,7 @@ import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
 import { openHostProfile, type OpenHostProfile } from "./start";
+import { HostWorkspaceAdmin } from "./workspace-removal";
 
 /**
  * The services a host profile runs, chosen explicitly rather than inherited
@@ -49,6 +50,7 @@ export interface HostServeProfile {
 
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
+  port?: HostEnginePort;
   adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits">;
   transport: { start(): Promise<void>; stop(): Promise<void> };
 }
@@ -109,6 +111,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
     if (transportStarted && services) await services.transport.stop();
+    await services?.port?.stopTurns?.();
     // A controlled edit runs on after the request that raised it: it settles
     // (and is recorded) before its Git, databases or profile are released.
     if (services) await services.adapter.drainEdits();
@@ -241,7 +244,8 @@ export function composeHostServices(
   options: {
     hostId: string;
     profileId: string;
-    createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void) => HostEnginePort;
+    createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
+      signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
     now?: () => number;
     deviceAdmission?: HostDeviceAdmissionOptions;
     diagnostic?: (entry: HostDiagnostic) => void;
@@ -260,7 +264,7 @@ export function composeHostServices(
   const ledger = new HostReceiptLedger(db, profile.bootId);
   const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
-    repositories, event => sink.adapter?.onAgentEvent(event),
+    repositories, event => sink.adapter?.onAgentEvent(event), signer,
   );
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
@@ -287,9 +291,13 @@ export function composeHostServices(
       },
     } : {}),
   });
+  const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
+    bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
+    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
+  }) : null;
   return {
     adapter, transport, controllers, repositories, port, pairings,
-    admin: createHostAdmin({ controllers, repositories, pairings }),
+    admin: createHostAdmin({ controllers, repositories, pairings, workspaces }),
   };
 }
 
@@ -302,7 +310,10 @@ export type ServedHostProfile = OpenHostProfile & { identity: HostIdentity };
  * serves; ids passed here only seed that first record and must match it after.
  */
 export function hostServeSteps(options: {
+  expectRoot?: { dev: bigint; ino: bigint };
   root: string; hostId?: string; profileId?: string;
+  createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
+      signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
   /** The host's own log of why operations failed (never sent to controllers). */
@@ -310,7 +321,7 @@ export function hostServeSteps(options: {
 }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
     openProfile: () => {
-      const profile = openHostProfile({ root: options.root });
+      const profile = openHostProfile({ root: options.root }, { expectRoot: options.expectRoot });
       let identity: HostIdentity;
       try {
         identity = ensureHostIdentity(profile.hostDb, { hostId: options.hostId, profileId: options.profileId });
@@ -332,6 +343,7 @@ export function hostServeSteps(options: {
     }),
     composeServices: profile => composeHostServices(profile, {
       ...profile.identity,
+      createPort: options.createPort,
       deviceAdmission: options.deviceAdmission
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),

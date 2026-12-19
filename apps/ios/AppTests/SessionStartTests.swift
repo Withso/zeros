@@ -30,6 +30,9 @@ struct SessionStartTests {
     @Test func thePlaceUsesTheWorkspacesNamesForAgentAndModel() throws {
         let chat = try fields(["agentId": "claude", "agentName": "Claude Code", "model": "claude-opus-5-5"])
         #expect(SessionStartText.place(chat, options: try options()) == "In the cloud · Claude · Claude Opus 5.5")
+        // A larger context window is the same model.
+        let wide = try fields(["agentId": "claude", "model": "claude-opus-5-5[1m]"])
+        #expect(SessionStartText.place(wide, options: try options()) == "In the cloud · Claude · Claude Opus 5.5")
     }
 
     @Test func withoutTheWorkspacesListThePlaceUsesWhatTheChatSaved() throws {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cloudRequestTarget } from "../../../platform/bridge/cloud-runtime-wire";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
+import { pngLogo } from "./mcp-custom-logo-fixture";
 
 const fixture = vi.hoisted(() => ({
   pending: new Map<string, (rows: unknown[]) => void>(),
@@ -42,7 +43,7 @@ vi.mock("../mcp-cloud-api", async () => {
 });
 
 const {
-  canSwitchLocalUsedIn, canSwitchUsedIn, cloudCheckChanged, cloudRows, foundRows, inheritedRows, localRows, localUsedInRepositories, localViewRoots, localWriteParams,
+  canSwitchLocalUsedIn, canSwitchUsedIn, checkedRow, cloudCheckChanged, cloudRows, foundRows, inheritedRows, localRows, localUsedInRepositories, localViewRoots, localWriteParams,
   markLocalUsedHere, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn, useCloudMcpSource, useLocalUsedIn,
 } = await import("../customize/mcp-view-sources");
 
@@ -63,6 +64,15 @@ describe("row builders", () => {
     ]);
     // Offline locks editing even where the control plane allows it.
     expect(cloudRows([extension("a", "user", "mine")], { editable: false })[0]!.canEdit).toBe(false);
+  });
+
+  it("carry the logo chosen for a server, in every place it lives (Cust-MCP-Add-flows #2)", () => {
+    const logo = pngLogo();
+    const cloud = cloudRows([extension("a", "user", "mine", { logo }), extension("b", "organization", "shared", { logo: null }), extension("c", "user", "old")], { editable: true });
+    expect(cloud.map((row) => row.customLogo)).toEqual([logo, undefined, undefined]);
+    const servers = [{ name: "Docs", transport: "http", url: "https://docs.example/mcp" }, { name: "fs", command: "npx" }];
+    const local = localRows({ servers, gateway: undefined, view: "local", storage: "local", canEdit: true, logos: { docs: logo, fs: "https://fs.example/logo.png" } });
+    expect(local.map((row) => row.customLogo)).toEqual([logo, undefined]);
   });
 
   it("join a local layer with the exact gateway status and pause managed servers when it can't start", () => {
@@ -172,6 +182,38 @@ describe("row builders", () => {
     expect(rows[0]!.status.hint).toBe("12 tools available.");
   });
 
+  it("show a This computer server's last check from zeros.db after a restart, and the gateway's state for sign-in servers", () => {
+    const checkedAt = "2026-12-17T05:00:00Z";
+    const rows = localRows({
+      servers: [
+        { name: "FLORA", transport: "http", url: "https://agents.flora.ai/mcp" },
+        { name: "docs", transport: "http", url: "https://docs.example/mcp" },
+        { name: "down", transport: "http", url: "https://down.example/mcp" },
+        { name: "linear", transport: "http", url: "https://linear.example/mcp", auth: "oauth" },
+        { name: "never", transport: "http", url: "https://never.example/mcp" },
+        { name: "off", transport: "http", url: "https://off.example/mcp", enabled: false },
+      ],
+      gateway: { running: true, error: null, servers: [{ name: "linear", url: "https://linear.example/mcp", state: "connected", toolCount: 4 }] },
+      view: "local", storage: "local", canEdit: true,
+      lastCheck: {
+        flora: { status: "needs-auth", checkedAt },
+        docs: { status: "connected", toolCount: 3, checkedAt },
+        down: { status: "failed", failedStage: "transport", checkedAt },
+        // A sign-in server reads its account from the gateway, not an older check.
+        linear: { status: "needs-auth", checkedAt },
+        off: { status: "needs-auth", checkedAt },
+      },
+    });
+    expect(rows.map((row) => [row.status.label, row.status.action, row.toolCount, row.needsAttention])).toEqual([
+      ["Sign-in required", "connect", undefined, true],
+      ["Connected", "check", 3, false],
+      ["Connection failed", "check", undefined, true],
+      ["Connected", "check", 4, false],
+      ["Needs connection", "check", undefined, false],
+      ["Disabled", undefined, undefined, false],
+    ]);
+  });
+
   it("join how a server runs on this computer to the cloud's last check, by id (U1, Cust-MCP-Signin #3)", () => {
     const checkedAt = "2026-12-01T09:00:00.000Z";
     const keyed = { config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "header", header_name: "Authorization" } };
@@ -200,6 +242,22 @@ describe("row builders", () => {
     // A problem only this computer has gives the drawer its reason.
     expect(rows[1]!.detail).toBe("fetch failed");
     expect(rows[0]!.detail).toBeUndefined();
+  });
+
+  it("keep this computer's state beside a fresh check the drawer ran, as the row reads it (U1)", () => {
+    const keyed = { config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "header", header_name: "Authorization" } };
+    const thisComputer = new Map([["a", { organizationId: "org", id: "a", state: "error" as const, toolCount: 0, detail: "fetch failed" }],
+      ["b", { organizationId: "org", id: "b", state: "connected" as const, toolCount: 3 }]]);
+    const [a, b] = cloudRows([extension("a", "user", "notion", keyed), extension("b", "user", "notion", keyed)], { editable: true, thisComputer });
+    // The cloud's fresh check works, this computer doesn't: the drawer reads both, as the row does.
+    const works = checkedRow(a!, { status: "connected", stages: [], toolCount: 3 });
+    expect([works.status.label, works.tone, works.toolCount, works.needsAttention]).toEqual(["Connected", "error", 3, true]);
+    // The cloud refuses the key and this computer works: the drawer says so too.
+    const refused = checkedRow(b!, { status: "needs-auth", stages: [] });
+    expect([refused.tone, refused.needsAttention]).toEqual(["error", true]);
+    // Without this computer's state the check alone sets it, as before.
+    const [c] = cloudRows([extension("c", "user", "notion", keyed)], { editable: true });
+    expect(checkedRow(c!, { status: "connected", stages: [], toolCount: 3 }).tone).toBe("success");
   });
 
   it("tell when a fresh check differs from the listed one", () => {

@@ -225,6 +225,9 @@ const RENAMED_MIGRATION_ALIASES: Readonly<Record<string, readonly string[]>> = {
   "0304_cloud_v2_execution_due_hints.sql": [
     "0302_cloud_v2_execution_due_hints.sql",
   ],
+  "0333_cloud_v2_session_records.sql": [
+    "0331_cloud_v2_session_records.sql",
+  ],
 };
 
 const NO_MIGRATION_ALIASES: readonly string[] = Object.freeze([]);
@@ -753,6 +756,12 @@ async function prepareMigrationLedger(
     assertKnownLedger(migrations, applied.keys());
 
     for (const migration of migrations) {
+      if (migration.file === "0333_cloud_v2_session_records.sql") {
+        const alias = recordedAlias(migration, applied);
+        if (alias && applied.get(alias) !== migration.checksum) {
+          throw new MigrationDiagnosticError(`Migration ${alias} checksum mismatch.`);
+        }
+      }
       if (!applied.has(migration.file)) continue;
       const recorded = applied.get(migration.file);
       if (recorded === null) {
@@ -789,6 +798,15 @@ function recordedAlias(
   );
 }
 
+async function recordsPhase(client: pg.PoolClient, migration: Migration): Promise<boolean> {
+  if (migration.phase === "legacy") return false;
+  const supported = await client.query<{ phase_supported: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.schema_migrations'::regclass AND attname = 'phase' AND NOT attisdropped) AS phase_supported",
+  );
+  if (typeof supported.rows[0]?.phase_supported !== "boolean") throw new MigrationDiagnosticError("Could not inspect migration phase ledger support.");
+  return supported.rows[0].phase_supported;
+}
+
 async function recordRenamedMigration(
   client: pg.PoolClient,
   migration: Migration,
@@ -796,13 +814,14 @@ async function recordRenamedMigration(
 ): Promise<void> {
   await client.query("BEGIN");
   try {
+    const recordPhase = await recordsPhase(client, migration);
     await client.query(
-      `INSERT INTO schema_migrations (name, applied_at, checksum)
-       SELECT $1, applied_at, $2
+      `INSERT INTO schema_migrations (name, applied_at, checksum${recordPhase ? ", phase" : ""})
+       SELECT $1, applied_at, $2${recordPhase ? ", $4" : ""}
        FROM schema_migrations
        WHERE name = $3
        ON CONFLICT (name) DO NOTHING`,
-      [migration.file, migration.checksum, legacyFile],
+      [migration.file, migration.checksum, legacyFile, ...(recordPhase ? [migration.phase] : [])],
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -906,14 +925,7 @@ async function applyMigration(
   await client.query("BEGIN");
   try {
     await client.query(migration.sql);
-    let recordPhase = false;
-    if (migration.phase !== "legacy") {
-      const supported = await client.query<{ phase_supported: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.schema_migrations'::regclass AND attname = 'phase' AND NOT attisdropped) AS phase_supported",
-      );
-      if (typeof supported.rows[0]?.phase_supported !== "boolean") throw new MigrationDiagnosticError("Could not inspect migration phase ledger support.");
-      recordPhase = supported.rows[0].phase_supported;
-    }
+    const recordPhase = await recordsPhase(client, migration);
     await client.query(
       !recordPhase
         ? "INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)"

@@ -109,13 +109,17 @@ async function workerCapabilities() {
 }
 
 try {
-  const bundled = await build({ absWorkingDir: root, entryPoints: { ...WORKER_ENTRY_POINTS },
+  const { zeros, ...worker } = WORKER_ENTRY_POINTS;
+  const options = { absWorkingDir: root,
     outdir: staging, outExtension: { ".js": ".mjs" }, bundle: true, platform: "node", target: "node24", format: "esm", external,
     banner: { js: 'import { createRequire as createRuntimeRequire } from "node:module"; const require = createRuntimeRequire(import.meta.url);' },
     legalComments: "linked", sourcemap: false, logLevel: "warning", plugins: [designEnginePlugin], metafile: true,
-  });
+  };
+  const bundles = [await build({ ...options, entryPoints: worker }),
+    // Keep the schema runtime out of the ordinary CLI and the per-request Git helpers.
+    await build({ ...options, entryPoints: { zeros }, splitting: true, chunkNames: "zeros-[hash]" })];
   // The worker never ships the Local engine runtime: only its Design engine, with this VM's host services.
-  const crossed = designEngineViolations(Object.keys(bundled.metafile.inputs).map(input => resolve(root, input)));
+  const crossed = designEngineViolations(bundles.flatMap(bundled => Object.keys(bundled.metafile.inputs)).map(input => resolve(root, input)));
   if (crossed.length) throw new Error(`The worker bundle reaches the desktop engine outside Design: ${crossed.slice(0, 5).join(", ")}`);
   for (const name of external) {
     const path = await manifestFor(name, request), manifest = JSON.parse(await readFile(path, "utf8"));

@@ -146,7 +146,9 @@ function placeFade(
   setFadeVisible(fade, visible);
 }
 
-/** Arrows are buttons, so a hidden one must also leave the hit test. */
+/** Arrows are buttons, so a hidden one must also leave the hit test. A shown
+ *  one inherits rather than forcing `visible`, which would show it through a
+ *  hidden retained workspace layer (the deck's `invisible`). */
 function placeArrow(
   arrow: HTMLDivElement | null,
   visible: boolean,
@@ -155,7 +157,7 @@ function placeArrow(
   if (!arrow) return;
   const transform = `translate3d(${left}px, 0, 0)`;
   if (arrow.style.transform !== transform) arrow.style.transform = transform;
-  const visibility = visible ? "visible" : "hidden";
+  const visibility = visible ? "inherit" : "hidden";
   if (arrow.style.visibility !== visibility) arrow.style.visibility = visibility;
 }
 

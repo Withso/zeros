@@ -287,6 +287,8 @@ export interface AgentGatewayOptions {
   sessionToolFactory?: import("./session-tools").AgentSessionToolFactory;
   /** See AgentAdapterContext.personAnswersPermissions. */
   personAnswersPermissions?: boolean;
+  /** Set only by a remote host running sessions for a controller; absent for Local. */
+  hostPolicy?: import("./host-policy").AgentHostPolicy;
 }
 
 // ── AgentAdapter — the per-CLI contract ──────────────────

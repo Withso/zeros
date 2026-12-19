@@ -7,6 +7,15 @@ final class ChatStore {
     let key: ChatCacheKey
     private var markdown = TranscriptMarkdownCache()
     private(set) var requestedOlder = false
+    /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".
+    private(set) var readAt: Date?
+    /// Where you left the chat in this launch: the id at the top of the screen, or nil when you left it at its end.
+    /// Opening it again starts there.
+    var place: String? {
+        didSet { if place != oldValue { keepsPlace(place) } }
+    }
+    /// Keeps the place past this store, which the registry may let go after other chats are opened.
+    @ObservationIgnored var keepsPlace: @MainActor (String?) -> Void = { _ in }
     let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
@@ -32,6 +41,7 @@ final class ChatStore {
     private let transport: any ShellTransport
     private let lookup: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
+    private let now: () -> Date
 
     /// `findSummary` rereads the workspace's sessions, for a session started here that the server has just created.
     init(key: ChatCacheKey, cache: any AppCache, transport: any ShellTransport,
@@ -43,6 +53,7 @@ final class ChatStore {
         self.transport = transport
         lookup = metadata
         self.findSummary = findSummary ?? { _ in }
+        self.now = now
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
         sender.accepted = { [weak self] in
@@ -97,6 +108,9 @@ final class ChatStore {
             }
             let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
                 .read(base, count: summary.historyCache?.messageCount, older: older)
+            // Only this read reaching the newest messages brings the chat up to date: a read already on its way that
+            // this one joined says so itself, and an earlier page says nothing about what is new.
+            if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
             return await self.markdown.prepare(next)
@@ -159,6 +173,11 @@ final class ChatStore {
     }
 }
 
+@MainActor @Observable
+private final class NetworkPathState {
+    var online = true
+}
+
 @MainActor
 final class ChatRegistry {
     private struct WeakStore {
@@ -175,8 +194,17 @@ final class ChatRegistry {
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
-    /// Whether the phone has a usable network path.
-    private(set) var online = true
+    /// Where you left each chat in this launch, kept past its store: a chat opened again after many others still
+    /// starts where you left it.
+    private var places: [ChatCacheKey: String] = [:]
+    /// Whether the account stream proves a workspace's live states now; nothing without one.
+    var provesLive: @MainActor (String) -> Bool = { _ in false }
+    /// Whether the phone has a usable network path. Observed, so Home's offline notice and its spoken line follow the
+    /// path even while no chat is open.
+    var online: Bool { path.online }
+    private let path = NetworkPathState()
+    /// The offline toast was spoken since the path went down.
+    private var offlineSpoken = false
     private var valid = true
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
@@ -196,14 +224,26 @@ final class ChatRegistry {
         guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace else { return nil }
         entries = entries.filter { $0.value.store != nil }
         // Open windows may still own a store beyond the strong retention limit.
-        let store = entries[key]?.store ?? ChatStore(key: key, cache: cache, transport: transport, metadata: metadata,
-                                                        findSummary: findSummary, now: now)
+        let store = entries[key]?.store ?? made(key)
         if store.sender.live != live[key] { store.sender.live = live[key] }
         if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
         recent.append(store)
         if recent.count > capacity { recent.removeFirst() }
         entries[key] = WeakStore(store: store)
+        return store
+    }
+
+    private func made(_ key: ChatCacheKey) -> ChatStore {
+        let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
+                              now: now)
+        store.place = places[key]
+        // A store whose access ended, or one this registry no longer holds, keeps nothing.
+        store.keepsPlace = { [weak self, weak store] place in
+            guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
+            self.places[key] = place
+        }
+        store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
         return store
     }
 
@@ -246,12 +286,21 @@ final class ChatRegistry {
     }
 
     func connectivity(online: Bool) {
-        self.online = online
+        if path.online != online { path.online = online }
+        if online { offlineSpoken = false }
         for entry in entries.values {
             guard let sender = entry.store?.sender else { continue }
             sender.pathOnline = online
             if online { Task { await sender.connectivityReturned() } }
         }
+    }
+
+    /// Whether to speak the offline toast now: once each time the phone goes offline, not again on each list or on
+    /// Back.
+    func claimOfflineAnnouncement() -> Bool {
+        guard !online, !offlineSpoken else { return false }
+        offlineSpoken = true
+        return true
     }
 
     /// Ids match in any letter case: the account stream names workspaces in lowercase.
@@ -264,6 +313,7 @@ final class ChatRegistry {
         entries = entries.filter { !matches($0.key) }
         recent.removeAll { matches($0.key) }
         live = live.filter { !matches($0.key) }
+        places = places.filter { !matches($0.key) }
     }
 
     func invalidate() {
@@ -272,5 +322,6 @@ final class ChatRegistry {
         entries.removeAll()
         recent.removeAll()
         live.removeAll()
+        places.removeAll()
     }
 }

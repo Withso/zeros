@@ -13,7 +13,7 @@ extension CloudWorkspaceDocument {
     }
 }
 
-nonisolated enum WorkspaceDetail: Sendable {
+nonisolated enum WorkspaceDetail: Sendable, Codable {
     case available(CloudWorkspaceDocument)
     case unavailableInThisVersion
 }

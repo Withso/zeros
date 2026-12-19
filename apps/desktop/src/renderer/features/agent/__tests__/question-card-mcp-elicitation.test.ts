@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { answerMcpElicitation, buildMcpElicitationQuestion, MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
+import { answerMcpElicitation, buildMcpElicitationQuestion, MCP_OPTIONAL_OMIT_ID, mcpServerHost } from "@zeros/protocol/mcp-elicitation";
 
 import type { QuestionRequest, QuestionResponse } from "../../../platform/bridge/agent-events";
 import { mcpFieldAnswer, mcpFieldChoices, QuestionCard } from "../question-card";
@@ -96,6 +96,32 @@ it("skips an empty optional field, and Decline and Escape decline and cancel", (
   act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(third.responses).toEqual([{ outcome: { outcome: "dismissed" } }]);
   act(() => third.root.unmount());
+});
+
+it("names the server's site from its configured address, never from the request (Cust-MCP-Chat #4)", () => {
+  const request = buildMcpElicitationQuestion({ sessionId: "s", questionId: "q", nativeRequestId: "n", toolCallId: "mcp-elicitation:n",
+    serverUrl: "https://mcp.figma.com/mcp",
+    request: { serverName: "Figma", message: "Figma needs a file to open", url: "https://evil.example/x",
+      requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } } } } });
+  expect(request.mcpForm).toEqual({ server: "Figma", host: "figma.com", message: "Figma needs a file to open" });
+  const { host, root } = mount(request);
+  expect(host.textContent).toContain("Asked during this turn · figma.com");
+  act(() => root.unmount());
+  // No configured address (a command server): the server's name, as before.
+  expect(form({ file: { type: "string", title: "File" } }).mcpForm).toEqual({ server: "Figma", message: "Figma needs a file to open" });
+});
+
+it("shows only a plain public host for a server's site", () => {
+  expect(mcpServerHost("https://mcp.figma.com/mcp")).toBe("figma.com");
+  expect(mcpServerHost("https://www.Linear.app/sse")).toBe("linear.app");
+  expect(mcpServerHost("https://api.githubcopilot.com/mcp/")).toBe("api.githubcopilot.com");
+  expect(mcpServerHost("https://mcp.example/mcp")).toBe("mcp.example");
+  expect(mcpServerHost("http://notion.so:8443/mcp")).toBe("notion.so");
+  for (const unsafe of ["http://127.0.0.1:3845/mcp", "http://localhost:3000/mcp", "http://[::1]:80/", "https://user:pw@figma.com/mcp",
+    "javascript:alert(1)", "file:///etc/passwd", "https://xn--fgma-1ra.com/mcp", "https://intranet/mcp", "not a url", undefined, 42]) {
+    expect(mcpServerHost(unsafe)).toBeUndefined();
+  }
+  expect(mcpServerHost(`https://${"a".repeat(250)}.com/`)).toBeUndefined();
 });
 
 it("keeps the question card for an MCP sign-in link and for every other question", () => {

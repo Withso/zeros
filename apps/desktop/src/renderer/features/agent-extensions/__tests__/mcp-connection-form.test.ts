@@ -6,6 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { connectionDraftFrom, McpConnectionForm } from "../customize/mcp-connection-form";
 import { secureDraftFromServer } from "../mcp-server-model";
+import type { ConnectionDraft } from "../customize/mcp-connection-form";
+import { pngLogo } from "./mcp-custom-logo-fixture";
+
+const files = vi.hoisted(() => ({ result: "" as string | Error }));
+vi.mock("../customize/mcp-logo-file", async (original) => ({
+  ...await original<object>(),
+  mcpLogoFromFile: async () => { if (files.result instanceof Error) throw files.result; return files.result; },
+}));
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => ({ ...await original<object>(), toast: { ...toasts, success: vi.fn() } }));
 
 let host: HTMLDivElement;
 let root: Root;
@@ -64,5 +74,62 @@ describe("the connection form", () => {
     await act(async () => root.render(createElement(McpConnectionForm, { value: command("uvx mcp-postgres", { DATABASE_URL: "postgres://x" }), onChange: () => {} })));
     expect(host.textContent).toContain("Stored securely.");
     expect(host.textContent).not.toContain("Keychain");
+  });
+
+  const acme = () => connectionDraftFrom({ ...secureDraftFromServer({ name: "acme-tools", transport: "http", url: "https://mcp.acme.dev/mcp" }), transport: "http" });
+  const button = (text: string) => [...host.querySelectorAll("button")].find((candidate) => candidate.textContent === text);
+  const pickFile = async () => {
+    const input = host.querySelector<HTMLInputElement>("input[type='file']")!;
+    expect(input.accept).toBe("image/png,image/jpeg,image/webp,image/gif");
+    Object.defineProperty(input, "files", { value: [new File(["x"], "logo.png", { type: "image/png" })], configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+  };
+
+  it("says You can change it. under the logo line, and a picked logo replaces the found one (Cust-MCP-Add-flows #2)", async () => {
+    const onChange = vi.fn<(next: ConnectionDraft) => void>();
+    await act(async () => root.render(createElement(McpConnectionForm, { value: acme(), onChange })));
+    expect(host.textContent).toContain("Logo from mcp.acme.dev. You can change it.");
+    files.result = pngLogo();
+    await pickFile();
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ logo: pngLogo() }));
+    await act(async () => root.render(createElement(McpConnectionForm, { value: { ...acme(), logo: pngLogo() }, onChange })));
+    expect(host.querySelector("[data-slot='input-group'] img")?.getAttribute("src")).toBe(pngLogo());
+    expect(host.textContent).toContain("Your own logo.");
+    expect(host.textContent).not.toContain("Logo from");
+    await act(async () => button("Reset")!.click());
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ logo: null }));
+  });
+
+  it("keeps the logo through other edits of the form", async () => {
+    const onChange = vi.fn<(next: ConnectionDraft) => void>();
+    await act(async () => root.render(createElement(McpConnectionForm, { value: { ...acme(), logo: pngLogo() }, onChange })));
+    const url = host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(url, "https://mcp.acme.dev/v2");
+      url.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ logo: pngLogo() }));
+  });
+
+  it("says why a picked file can't be a logo, and changes nothing", async () => {
+    const onChange = vi.fn();
+    await act(async () => root.render(createElement(McpConnectionForm, { value: acme(), onChange })));
+    files.result = new Error("SVG logos aren’t supported. Use a PNG, JPEG, WebP or GIF image.");
+    await pickFile();
+    expect(toasts.error).toHaveBeenCalledWith("SVG logos aren’t supported. Use a PNG, JPEG, WebP or GIF image.");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("offers the change when editing, with the saved logo, and none where the logo can't change", async () => {
+    await act(async () => root.render(createElement(McpConnectionForm, { value: acme(), onChange: () => {}, legacyTransport: "http", savedLogo: pngLogo() })));
+    expect(host.textContent).toContain("Your own logo.");
+    expect(host.querySelector("[data-slot='input-group'] img")?.getAttribute("src")).toBe(pngLogo());
+    await act(async () => root.render(createElement(McpConnectionForm, { value: { ...acme(), logo: null }, onChange: () => {}, legacyTransport: "http", savedLogo: pngLogo() })));
+    expect(button("Change logo")).toBeDefined();
+    await act(async () => root.render(createElement(McpConnectionForm, { value: acme(), onChange: () => {}, logoChangeable: false })));
+    expect(host.textContent).toContain("Logo from mcp.acme.dev.");
+    expect(host.textContent).not.toContain("You can change it.");
+    expect(host.querySelector("input[type='file']")).toBeNull();
   });
 });

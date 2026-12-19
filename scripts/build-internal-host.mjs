@@ -1,0 +1,130 @@
+import { build } from "esbuild";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+
+const require = createRequire(import.meta.url);
+if (process.versions.node.split(".")[0] !== "24" || process.argv.length !== 3) {
+  throw Error("Use Node 24 and pass a new output directory.");
+}
+const out = resolve(process.argv[2]);
+const SQLite = require("better-sqlite3");
+new SQLite(":memory:").close();
+const binding = Object.keys(require.cache).find(file => file.endsWith(".node") && file.includes("better-sqlite3"));
+if (!binding) throw Error("Missing native SQLite library");
+const native = readFileSync(binding);
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const assets = { "sqlite.node": native };
+if (process.platform === "win32") {
+  const dir = mkdtempSync(join(tmpdir(), "zeros-helper-"));
+  try {
+    const helper = join(dir, "terminal.exe");
+    execFileSync(join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), [
+      "/nologo", "/platform:x64", "/target:exe", "/out:" + helper, resolve("apps", "desktop", "src", "engine", "host", "windows-terminal.cs"),
+    ], { timeout: 30000 });
+    assets["terminal.exe"] = readFileSync(helper);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} else {
+  require("node-pty");
+  const pty = Object.keys(require.cache).find(file => file.endsWith("pty.node") && file.includes("node-pty"));
+  if (!pty) throw Error("Missing native PTY library");
+  assets["pty.node"] = readFileSync(pty);
+  if (process.platform === "darwin") assets["spawn-helper"] = readFileSync(join(dirname(pty), "spawn-helper"));
+}
+const codex = process.env.ZEROS_INTERNAL_CODEX === "1";
+if (codex) {
+  if (process.platform !== "darwin" && process.platform !== "linux") throw Error("Unsupported command platform");
+  const sdk = createRequire(require.resolve("@openai/codex/package.json"));
+  const pkg = dirname(sdk.resolve(`@openai/codex-${process.platform}-${process.arch}/package.json`));
+  const triple = (process.arch === "arm64" ? "aarch64" : "x86_64") +
+    (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-musl");
+  assets.codex = readFileSync(join(pkg, "vendor", triple, "bin", "codex"));
+}
+const claude = process.env.ZEROS_INTERNAL_CLAUDE === "1";
+if (claude) {
+  if (process.platform === "win32") throw Error("Agent commands require an isolated shell.");
+  const sdk = createRequire(require.resolve("@anthropic-ai/claude-agent-sdk"));
+  assets.claude = readFileSync(sdk.resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`));
+  const result = await build({
+    entryPoints: ["apps/desktop/src/engine/host/dev-claude.ts"],
+    platform: "node", format: "cjs", target: "node24", bundle: true, write: false, minify: true,
+    define: { "import.meta.url": "entryUrl" },
+    banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
+  });
+  assets["claude.cjs"] = result.outputFiles[0].contents;
+}
+const cursor = process.env.ZEROS_INTERNAL_CURSOR === "1";
+if (cursor) {
+  // The SDK uses relative requires for numbered chunks. Stage only its
+  // runtime files so esbuild's require glob cannot include declarations.
+  const source = require.resolve("@cursor/sdk");
+  const runtime = mkdtempSync(join(tmpdir(), "cursor-build-"));
+  try {
+    for (const name of readdirSync(dirname(source))) {
+      if (/^[0-9]+\.js$/.test(name)) writeFileSync(join(runtime, name), readFileSync(join(dirname(source), name)), { flag: "wx" });
+    }
+    const result = await build({
+      stdin: { contents: readFileSync(source, "utf8"), resolveDir: runtime },
+      nodePaths: [resolve("node_modules")], platform: "node", format: "cjs", target: "node24",
+      bundle: true, write: false, minify: true, external: ["bun:sqlite"],
+    });
+    assets["cursor.cjs"] = result.outputFiles[0].contents;
+  } finally { rmSync(runtime, { recursive: true, force: true }); }
+}
+const built = await build({
+  entryPoints: ["apps/desktop/src/internal-host-entry.ts"], platform: "node", target: "node24", bundle: true,
+  write: false, format: "cjs", minify: true, metafile: true,
+  external: ["bun:sqlite", "@cursor/sdk"],
+  define: { "import.meta.url": "entryUrl", __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
+  banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
+  plugins: [{
+    name: "packaged-sqlite",
+    setup(b) {
+      if (process.platform !== "win32") {
+        // The default PTY loader also searches the parent of the install directory.
+        b.onLoad({ filter: /node-pty[\\/]lib[\\/]utils\.js$/ }, () => ({ contents: `
+          exports.assign = Object.assign;
+          exports.loadNativeModule = name => {
+            if (name !== "pty") throw Error("Unsupported terminal backend");
+            return {dir: __dirname, module: require(require("node:path").join(__dirname, "pty.node"))};
+          };
+        ` }));
+      }
+      b.onLoad({ filter: /better-sqlite3[\\/]lib[\\/]binding\.js$/ }, () => ({ contents: `
+        const file = require("node:path").join(__dirname, "sqlite.node");
+        exports.getBinding = () => require(file);
+      ` }));
+    },
+  }],
+});
+const inputs = Object.keys(built.metafile.inputs);
+if (inputs.some(file => /\/__tests__\/|\/remote-hosts\/driver\//.test(file))) throw Error("Unexpected test module");
+const app = built.outputFiles[0].contents;
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+assets["host.cjs"] = app;
+const message = JSON.stringify(["zeros.internal.host.v1", process.platform, process.arch, ...Object.values(assets).map(sha)]);
+const signature = sign(null, Buffer.from(message), privateKey).toString("base64");
+const launcher = `#!/usr/bin/env node
+const {join} = require("node:path");
+const {createHash, verify, createPublicKey} = require("node:crypto");
+const {lstatSync, readFileSync} = require("node:fs");
+function digest(name) {
+  const file = join(__dirname, name);
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > (name === "claude" || name === "codex" ? 512 : 128) * 1024 * 1024) throw Error("Invalid host file");
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+const key = createPublicKey({format:"der",type:"spki",key: Buffer.from("${publicKey.export({ format: "der", type: "spki" }).toString("base64")}","base64")});
+const manifest = JSON.stringify(["zeros.internal.host.v1",process.platform,process.arch,...${JSON.stringify(Object.keys(assets))}.map(digest)]);
+if (process.versions.node.split(".")[0] !== "24" || !verify(null, Buffer.from(manifest), key, Buffer.from("${signature}", "base64")))
+  throw Error("Incompatible platform or damaged host");
+require("./host.cjs");
+`;
+mkdirSync(out, { mode: 0o700 });
+for (const [name, bytes] of Object.entries({ ...assets, "zeros.cjs": launcher })) {
+  writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || name === "codex" || name === "claude" || name === "spawn-helper" ? 0o700 : 0o600 });
+}
+console.log("Internal host launcher SHA-256", sha(launcher));

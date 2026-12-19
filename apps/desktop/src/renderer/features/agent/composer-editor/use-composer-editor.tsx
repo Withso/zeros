@@ -117,8 +117,9 @@ import type {
 
 // 40px editor + 4px wrapper gap + 36px toolbar + 24px card padding + 2px
 // border = the shared 106px resting composer. Longer drafts still grow to the
-// scroll cap below. Keep the entire empty area editable and clickable.
-const EDITOR_MIN_HEIGHT_CLASS = "min-h-[40px]";
+// scroll cap below. Keep the entire empty area editable and clickable. A
+// height dragged on the card's resize edge holds the editor at that height.
+const EDITOR_MIN_HEIGHT_CLASS = "min-h-[var(--composer-editor-min-height,40px)]";
 const COMPOSER_FALLBACK_MIN_HEIGHT = 44;
 
 // The cap and its overflow must live on the same element, the .composer-pm

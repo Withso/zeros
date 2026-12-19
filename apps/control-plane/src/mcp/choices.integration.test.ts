@@ -309,6 +309,75 @@ d("organization MCP member choices", () => {
     });
   });
 
+  describe("Used in on Share (D45)", () => {
+    const create = (id: string, usedIn: unknown, extra: object = {}) =>
+      store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: tools, usedIn, ...extra });
+    const exclusions = async () => (await pool.query("SELECT extension_id,repository,repository_id::text FROM organization_mcp_repository_exclusions ORDER BY repository")).rows;
+    const servers = async () => (await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM organization_extensions")).rows[0]!.n;
+
+    it("creates a shared server already left out of the repositories it names, by their GitHub IDs", async () => {
+      const id = randomUUID();
+      const extension = await create(id, { excluded: [{ repository: "Org/A", repositoryId: "42" }, { repository: "org/a", repositoryId: "42" }] });
+      expect(extension.usedIn).toEqual({ excluded: ["org/a"], included: [], newRepositories: true });
+      expect(await exclusions()).toEqual([{ extension_id: id, repository: "org/a", repository_id: "42" }]);
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect(await ids(member, "org/b")).toEqual([id]);
+      // A later rename keeps it left out: the row is the repository's, not its name's.
+      catalog = [{ repository: "org/renamed", repositoryId: "42" }, { repository: "org/a", repositoryId: "99" }];
+      expect(await ids(member, "org/renamed", { repositoryId: "42" })).toEqual([]);
+      expect(await ids(member, "org/a", { repositoryId: "99" })).toEqual([id]);
+    });
+
+    it("creates nothing when a named repository is now a different one, or is no longer available", async () => {
+      catalog = [{ repository: "org/a", repositoryId: "99" }, { repository: "org/b", repositoryId: "43" }];
+      await expect(create(randomUUID(), { excluded: [{ repository: "org/b", repositoryId: "43" }, { repository: "org/a", repositoryId: "42" }] }))
+        .rejects.toMatchObject({ status: 409, code: "mcp_repository_changed" });
+      await expect(create(randomUUID(), { excluded: [{ repository: "org/gone", repositoryId: "44" }] }))
+        .rejects.toMatchObject({ status: 404, code: "repository_not_found" });
+      expect(await servers()).toBe(0);
+      expect(await exclusions()).toEqual([]);
+    });
+
+    it("takes Used in only when it creates a server for every repository, and only from those who may change it", async () => {
+      const id = await shared();
+      await expect(store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: tools,
+        usedIn: { excluded: [{ repository: "org/a" }] } })).rejects.toMatchObject({ status: 422, code: "invalid_mcp_used_in" });
+      await expect(store.put(org, admin, randomUUID(), { kind: "mcp", owner: "organization", repository: "org/b", expectedRevision: null,
+        config: { ...tools, name: "scoped" }, usedIn: { excluded: [{ repository: "org/a" }] } })).rejects.toMatchObject({ status: 422, code: "invalid_mcp_used_in" });
+      await expect(create(randomUUID(), { excluded: [{ repository: "not a repository" }] })).rejects.toMatchObject({ status: 422, code: "invalid_mcp_used_in" });
+      await expect(store.put(org, member, randomUUID(), { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: tools,
+        usedIn: { excluded: [{ repository: "org/a" }] } })).rejects.toMatchObject({ status: 403 });
+      // A personal server takes it too; a repository the list knew no ID for goes by its admitted one.
+      const mine = randomUUID();
+      await store.put(org, member, mine, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: { ...tools, name: "mine" },
+        usedIn: { excluded: [{ repository: "org/a" }] } });
+      expect(await ids(member, "org/a")).toEqual([id]);
+      expect(await exclusions()).toEqual([{ extension_id: mine, repository: "org/a", repository_id: "42" }]);
+    });
+
+    it("admits each repository through the caller's Cloud GitHub, and refuses one that changed", async () => {
+      const admitted = vi.fn(async (_org: string, _user: string, repository: string) => ({ repositoryId: repository === "org/a" ? "42" : "43", assertCurrent: async () => {} }));
+      store = new McpStore(pool, keys, async () => [], admitted);
+      const id = randomUUID();
+      await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: tools,
+        usedIn: { excluded: [{ repository: "org/a", repositoryId: "42" }] } }, "cloud");
+      expect(admitted).toHaveBeenCalledWith(org, admin, "org/a");
+      expect(await exclusions()).toEqual([{ extension_id: id, repository: "org/a", repository_id: "42" }]);
+      await expect(store.put(org, admin, randomUUID(), { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: { ...tools, name: "other" },
+        usedIn: { excluded: [{ repository: "org/b", repositoryId: "42" }] } }, "cloud")).rejects.toMatchObject({ status: 409, code: "mcp_repository_changed" });
+      expect(await servers()).toBe(1);
+    });
+
+    it("shares over HTTP with Used in in the same request", async () => {
+      const request = routes(admin), id = randomUUID();
+      const response = await request("PUT", `/${id}`, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: tools,
+        usedIn: { excluded: [{ repository: "org/b", repositoryId: "43" }] } });
+      expect(response.status).toBe(200);
+      expect((await response.json()).extension).toMatchObject({ id, usedIn: { excluded: ["org/b"] } });
+      expect(await ids(member, "org/b")).toEqual([]);
+    });
+  });
+
   describe("account per repository (D21, D22)", () => {
     /** The admin's Default account, signed in, and a second account of theirs.
      * Until the grant key moves to account_id a member has one sign-in per

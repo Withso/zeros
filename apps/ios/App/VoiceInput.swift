@@ -28,12 +28,34 @@ import SwiftUI
     }
 
     var active: Bool { phase != .idle }
+
+    /// Set when the screen went away while the tick was finishing: the tick then keeps its words in the draft
+    /// instead of sending them.
+    private(set) var leftWhileFinishing = false
+
+    /// The screen is going away. Call it as the screen goes, before anything is awaited, so a finish the tick already
+    /// began sees it before it can resume. Words still being heard are finished and come back from the task; a start
+    /// is called off; a finish the tick already began is left to it (finishing twice would cancel and lose the words)
+    /// and keeps its words in the draft.
+    func leave() -> Task<String, Never>? {
+        switch phase {
+        case .listening:
+            guard let engine = beginFinishing() else { return nil }
+            return Task { await self.endFinishing(engine) }
+        case .starting: cancel()
+        case .finishing: leftWhileFinishing = true
+        case .idle: break
+        }
+        return nil
+    }
+
     var text: String { VoiceText.join(settled, volatile) }
 
     func start() async {
         guard phase == .idle else { return }
         session += 1
         let current = session
+        leftWhileFinishing = false
         problem = nil
         settled = ""
         volatile = ""
@@ -60,11 +82,20 @@ import SwiftUI
 
     /// Ends listening once the last guess has settled, and returns every word heard.
     func finish() async -> String {
+        guard let engine = beginFinishing() else { return "" }
+        return await endFinishing(engine)
+    }
+
+    private func beginFinishing() -> (any VoiceEngine)? {
         guard phase == .listening, let engine else {
             cancel()
-            return ""
+            return nil
         }
         phase = .finishing
+        return engine
+    }
+
+    private func endFinishing(_ engine: any VoiceEngine) async -> String {
         await engine.finish()
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         reset()

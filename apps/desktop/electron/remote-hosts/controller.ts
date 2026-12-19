@@ -1,3 +1,5 @@
+import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
+import { base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -32,6 +34,7 @@ import {
   type RemoteIntroduction,
   type RemotePinnedHost,
 } from "@zeros/protocol/remote-pairing";
+import { RemoteAgentsListResultSchema } from "@zeros/protocol/remote-agents";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -343,6 +346,8 @@ export type RemoteHostSnapshot = z.infer<typeof SnapshotResultSchema>;
 
 /** The results of the operations this controller sends, as the host's adapter returns them. */
 const OPERATION_RESULTS = {
+  ...checkoutWriteResults,
+  ...terminalResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
@@ -353,6 +358,8 @@ const isOperationName = (name: string): name is RemoteOperationName => Object.ha
 
 /** The results of the reads this controller sends. */
 const READ_RESULTS = {
+  ...checkoutReadResults,
+  PTY_LIST: terminalView,
   "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
   "workspace.get": WorkspaceRowSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
@@ -363,6 +370,7 @@ const READ_RESULTS = {
     truncated: z.boolean(),
   }).strict(),
   "messages.window": z.object(transcriptWindow).strict(),
+  "agents.list": RemoteAgentsListResultSchema,
 } as const;
 const isReadName = (name: string): name is keyof typeof READ_RESULTS => Object.hasOwn(READ_RESULTS, name);
 
@@ -627,6 +635,8 @@ export class RemoteHostController {
   pendingRelayPairings() {
     return this.deps.store.pending().filter(p => p.carrier === "relay").map(p => ({
       alias: p.pairingAlias, hostId: p.hostId, name: p.label, expiresAt: p.expiresAt,
+      startedAt: p.startedAt, carrier: "relay" as const, sshKeyFingerprint: null,
+      hostKeyFingerprint: deviceKeyFingerprint(p.hostKey),
     }));
   }
 
@@ -1456,9 +1466,14 @@ export function remoteLocalRefusal(input: {
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return "repository-not-granted";
   if (!allowed.includes(capability)) return "capability-not-granted";
-  if (capability === "run-agent" && !allowed.includes("read")) return "capability-not-granted";
+  if (CHECKOUT_SWITCHES.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
+  if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
+  if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
 }
+
+/** Operations that rewrite the checkout as well as history, so the host also requires Edit. */
+const CHECKOUT_SWITCHES = new Set(["git.checkoutBranch", "git.merge", "git.continue", "git.abort"]);
 
 /** The params fit what the host admits for this operation or read (the host's own schemas). */
 function paramsAdmitted(operation: string, params: unknown): boolean {
@@ -1475,6 +1490,92 @@ function paramsAdmitted(operation: string, params: unknown): boolean {
 function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown): boolean {
   const asked = params as { chatId?: unknown; chat?: { chatId?: unknown } };
   switch (operation) {
+    case "PTY_LIST":
+    case "PTY_RESIZE":
+    case "PTY_WRITE":
+    case "PTY_KILL": {
+      const id = (params as { terminalId?: string } | undefined)?.terminalId;
+      return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
+    }
+    case "git.merge": {
+      const report = result as { state: string; sha: string; paths?: string[]; truncated?: boolean };
+      const input = params as { mode: string; expectedHead: string; expectedTarget: string; includeUntracked?: true };
+      // A merge may fast-forward, find nothing to merge, or record a new commit.
+      if (report.state === "merged") return input.mode === "merge" || report.sha === input.expectedTarget;
+      if (report.state === "untracked") {
+        if (!input.includeUntracked || (!report.paths!.length && !report.truncated)) return false;
+      } else if (report.state !== "dirty" && (report.state === "diverged") !== (input.mode === "ff-only")) return false;
+      return report.sha === input.expectedHead;
+    }
+    case "git.abort":
+      return (result as { kind: string }).kind === (params as { kind: string }).kind;
+    case "git.status":
+      return Object.hasOwn(result as object, "operation") === ((params as { includeOperation?: boolean }).includeOperation === true);
+    case "git.push":
+    case "git.fetch": {
+      const report = result as { branch: string; project: string; state: string; sha: string | null };
+      const input = params as { expectedHead: string; project: string };
+      if (destination?.kind !== "workspace" || report.branch !== "zeros/" + destination.workspaceId) return false;
+      return operation === "git.fetch" || (input.project === report.project &&
+        (report.state !== "published" || report.sha === input.expectedHead));
+    }
+    case "git.checkoutBranch": {
+      const ref = result as { name: string; sha: string };
+      const input = params as { name: string; expectedTarget: string };
+      return ref.name === input.name && ref.sha === input.expectedTarget;
+    }
+    case "git.createBranch":
+    case "git.tagCreate": {
+      const ref = result as { name: string; sha: string };
+      const input = params as { name: string; expectedHead: string };
+      return ref.name === input.name && ref.sha === input.expectedHead;
+    }
+    case "git.show":
+    case "git.blame": {
+      const input = params as { sha?: string; stage?: number; path: string; start?: number; limit?: number };
+      const file = result as { sha?: string; stage?: number; path: string; text: string; digest: string; lines: { line: number }[] };
+      if (file.path !== input.path || file.sha !== input.sha || file.stage !== input.stage) return false;
+      if (operation === "git.show") return sha256(file.text) === file.digest;
+      return file.lines.length <= (input.limit ?? 200) && file.lines.every((item, i) => item.line === i + (input.start ?? 1));
+    }
+    case "checkout.delete":
+    case "checkout.rename": {
+      const file = result as { path: string; digest: string };
+      const wanted = params as { path: string; to?: string; expectedDigest: string };
+      return file.path === (wanted.to ?? wanted.path) && file.digest === wanted.expectedDigest;
+    }
+    case "checkout.upload": {
+      const report = result as { uploadId: string; state: string; path?: string; digest?: string; received?: number };
+      const input = params as { uploadId: string; path: string; size: number; digest: string; offset: number; base64: string };
+      const end = input.offset + base64Bytes(input.base64);
+      if (report.uploadId !== input.uploadId) return false;
+      if (report.state === "receiving") return report.received! >= end && report.received! < input.size;
+      // Only the chunk that reaches the last byte completes an upload.
+      return report.state === "restart" || (report.path === input.path && report.digest === input.digest && end === input.size);
+    }
+    case "checkout.read":
+    case "checkout.create":
+    case "checkout.write": {
+      const file = result as { path: string; digest: string; text?: string; encoding?: string; base64?: string; offset?: number; size?: number };
+      const wanted = params as { path: string; text?: string; encoding?: string; base64?: string; maxBytes?: number; offset?: number };
+      if (file.path !== wanted.path || (operation === "checkout.read" && file.encoding !== wanted.encoding)) return false;
+      if (operation === "checkout.read" && (wanted.offset !== undefined || file.offset !== undefined)) {
+        // One chunk of a larger file: its digest is the whole file's, which the transfer checks once every chunk arrived.
+        const { offset, size, base64 } = file;
+        if (offset === undefined || offset !== wanted.offset || size === undefined || size < offset || base64 === undefined) return false;
+        return base64Bytes(base64) === Math.min(wanted.maxBytes ?? DEFAULT_BINARY_READ_BYTES, size - offset);
+      }
+      const content = operation === "checkout.read" ? file : wanted;
+      if (content.encoding === "base64" && content.base64 !== undefined) {
+        const data = Buffer.from(content.base64, "base64");
+        if (operation === "checkout.read" && data.length > (wanted.maxBytes ?? DEFAULT_BINARY_READ_BYTES)) return false;
+        return file.digest === createHash("sha256").update(data).digest("hex");
+      }
+      return typeof content.text === "string" && file.digest === sha256(content.text);
+    }
+    case "git.stage":
+    case "git.unstage":
+      return isDeepStrictEqual((result as { paths: string[] }).paths, (params as { paths: string[] }).paths);
     case "workspace.get":
       return destination?.kind === "workspace" && (result as { workspaceId: string }).workspaceId === destination.workspaceId;
     case "messages.window":
@@ -1941,8 +2042,10 @@ export class RemoteHostSession {
   }
 
   /**
-   * Reads from the host. `workspace.list` takes no destination: it lists what
-   * the grant shows. Every other read names a workspace it may read.
+   * Reads from the host. `workspace.list` and `agents.list` take no
+   * destination: one lists what the grant shows, the other the agents the
+   * host can run, for Run agent in any granted repository. Every other read
+   * names a workspace it may read.
    */
   async read(operation: string, destination?: RemoteDestination, params: Record<string, unknown> = {}): Promise<RemoteCallResult> {
     const blocked = this.refusal();
@@ -1951,11 +2054,13 @@ export class RemoteHostSession {
     if (target === null) return refuse("invalid-request");
     const asked = frozenJson(params);
     let refused: RemoteCallResult | null;
-    if (operation === "workspace.list") {
+    if (operation === "workspace.list" || operation === "agents.list") {
       refused = target !== undefined ? refuse("invalid-request")
-        : this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock() ? refuse("expired") : null;
+        : this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock() ? refuse("expired")
+        : operation === "agents.list" && !Object.values(this.grant.repositories).some(allowed => allowed.includes("run-agent"))
+          ? refuse("capability-not-granted") : null;
     } else {
-      refused = this.authorizeLocally(operation, target, "read");
+      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : "read");
     }
     if (refused) return refused;
     if (!isReadName(operation)) return refuse("not-available");

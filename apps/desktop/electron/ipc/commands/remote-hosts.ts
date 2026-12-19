@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { applicationController } from "../../remote-hosts/application-controller";
+import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { RemoteDestinationSchema } from "@zeros/protocol/remote-host";
 import type { CommandHandler } from "../router";
@@ -75,7 +77,7 @@ let identity: () => RemoteHostsIdentity | null = signedInIdentity;
 /** The system's SSH steps: `ssh-keyscan` and the owner's `.pub` file. Only the signed-in service gets them, never a fixture. */
 const systemSsh = { scanSshHost: systemSshHostScanner(), readSshIdentity };
 
-service = new RemoteHostsService({ controller: () => null, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, ...systemSsh });
+service = new RemoteHostsService({ controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, ...systemSsh });
 
 let authWired = false;
 /**
@@ -285,7 +287,7 @@ const sshUser = z.string().min(1).max(64).regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)
 const publicKeyFile = z.string().min(5).max(1024).refine(value => value.startsWith("/") && value.endsWith(".pub") && !/[\0\n\r]/.test(value));
 const SshPinArgs = z.object({ algorithm: z.enum(SSH_PIN_ALGORITHMS), key: z.string().max(256) }).strict()
   .refine(pin => sshHostKeyValid(pin.algorithm, pin.key));
-const PairArgs = z.object({
+const SshPairArgs = z.object({
   ssh: z.object({ user: sshUser, host: sshHost, port: sshPort, identityFile: publicKeyFile }).strict(),
   sshPin: SshPinArgs,
   // Printable text only: it is shown on the host's pairing review.
@@ -294,6 +296,16 @@ const PairArgs = z.object({
 const PairingArgs = z.object({ pairingId: uuid }).strict();
 const PairingAnswerArgs = z.object({ pairingId: uuid, go: z.boolean() }).strict();
 const pairingAlias = z.string().regex(/^zeros-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+const PairArgs = z.union([
+  SshPairArgs,
+  z.strictObject({
+    carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
+    invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
+    label: z.string().trim().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
+    pendingAlias: pairingAlias.optional(),
+  }),
+  z.strictObject({ carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName, resume: pairingAlias }),
+]);
 const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
 const AbandonArgs = z.object({ alias: pairingAlias }).strict();
 const ScanArgs = z.object({ host: sshHost, port: sshPort }).strict();

@@ -3,7 +3,7 @@
 // a send that may have run stays visible, an unsuccessful admission closes
 // its run, and pairing lifecycles never cross.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ import {
   RemoteHostController, type CarrierConnection, type ConnectOptions, type OpenCarrier, type RemoteCallResult, type RemoteHostEventView,
   type RemoteHostSession,
 } from "../controller";
+import { CheckoutRefused } from "../../../shared/remote-checkout-contract";
 import { PairedHostStoreError } from "../paired-hosts";
 import {
   hostReceipt, pairWithHarness, socketCarrier, SSH, SSH_PIN, testController, type CarrierScript, type DropGate, type TestController,
@@ -221,6 +222,35 @@ describe("host payloads are checked whole", () => {
     rewrite = type => (type === "read" ? { ok: true, result: { workspaces: [{ workspaceId: randomUUID(), injected: true }] } } : null);
     expect(await session.read("workspace.list")).toEqual({ ok: false, reason: "invalid-response" });
     expect(await session.ended).toMatchObject({ state: "unreachable" });
+  });
+
+  it("lists the host's agents for Run agent, with no destination, and refuses a row naming host detail", async () => {
+    const h = await deviceHarness();
+    const list = { checkedAt: 1, agents: [{ provider: "claude", installed: { version: "2.1.341", supported: true },
+      runtime: { source: "installed", version: "2.1.341", supported: true }, signIn: "signed-in", allowed: true, unavailable: [] }] };
+    let answer: unknown = list;
+    const listAgents = vi.fn(async () => answer);
+    Object.assign(h.port, { listAgents });
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: ["read", "run-agent"] });
+    let session = await connected(c);
+    expect(await session.read("agents.list", undefined, { refresh: true })).toEqual({ ok: true, result: list });
+    expect(listAgents).toHaveBeenCalledWith({ refresh: true });
+    expect(await session.read("agents.list", workspaceDestination(uuid(9)))).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await session.read("agents.list", undefined, { refresh: "yes" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(listAgents).toHaveBeenCalledTimes(1);
+    answer = { ...list, agents: [{ ...list.agents[0], executable: "/usr/local/bin/claude" }] };
+    // The host's own contract check refuses it before it is sent.
+    expect(await session.read("agents.list")).toMatchObject({ ok: false });
+
+    const other = await deviceHarness({ hostId: uuid(77) });
+    const d = await testController(socketCarrier(() => other.socketPath));
+    await pairWithHarness(other, d, { web: ["read"] });
+    const outcome = await d.controller.connect(uuid(77));
+    if (!outcome.ok) throw new Error("connect failed");
+    sessions.push(session = outcome.session);
+    // Refused before anything is sent: no repository grants Run agent.
+    expect(await session.read("agents.list")).toEqual({ ok: false, reason: "capability-not-granted" });
   });
 
   it("ends the session on an event outside the host's shape, and delivers none of it", async () => {
@@ -737,6 +767,158 @@ describe("what a session learns and delivers", () => {
     const workspaceId = (created.result as { workspaceId: string }).workspaceId;
     expect(await session.read("git.diff", workspaceDestination(workspaceId))).toEqual({ ok: true, result: diff });
     expect(session.closed).toBe(false);
+  });
+
+  it.each([undefined, 16])("rejects a valid binary reply beyond the requested limit %s", async maxBytes => {
+    const h = await deviceHarness();
+    const bytes = Buffer.alloc((maxBytes ?? 512 * 1024) + 1);
+    const result = { path: "logo.png", encoding: "base64", base64: bytes.toString("base64"),
+      digest: createHash("sha256").update(bytes).digest("hex") };
+    let readId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => { if (frame.type === "read") readId = frame.id; },
+      inbound: frame => frame.type === "result" && frame.id === readId ? [{ ...frame, result: { ok: true, result } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const params = { path: result.path, encoding: result.encoding, ...(maxBytes === undefined ? {} : { maxBytes }) };
+    expect(await session.read("checkout.read", dest, params)).toEqual({ ok: false, reason: "invalid-response" });
+    expect(session.closed).toBe(true);
+  });
+
+  it.each([
+    ["is accepted", {}, true],
+    ["names another offset", { offset: 4 }, false],
+    ["is shorter than the rest of the file", { base64: Buffer.alloc(3).toString("base64") }, false],
+    ["is longer than asked", { base64: Buffer.alloc(5).toString("base64"), size: 12 }, false],
+    ["has no size", { size: undefined }, false],
+  ])("a ranged chunk that %s", async (_, change, accepted) => {
+    const h = await deviceHarness();
+    const result = { path: "logo.png", encoding: "base64", base64: Buffer.alloc(4).toString("base64"), digest: "a".repeat(64),
+      offset: 0, size: 10, ...change };
+    let readId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => { if (frame.type === "read") readId = frame.id; },
+      inbound: frame => frame.type === "result" && frame.id === readId ? [{ ...frame, result: { ok: true, result } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const read = await session.read("checkout.read", dest, { path: "logo.png", encoding: "base64", offset: 0, maxBytes: 4 });
+    expect(read).toEqual(accepted ? { ok: true, result: JSON.parse(JSON.stringify(result)) } : { ok: false, reason: "invalid-response" });
+    expect(session.closed).toBe(!accepted);
+  });
+
+  it.each([
+    ["another upload", { uploadId: randomUUID(), state: "receiving", received: 4 }, false],
+    ["fewer bytes than the chunk ends at", { state: "receiving", received: 3 }, false],
+    ["a file written before its last byte", { state: "written", path: "big.bin", digest: "b".repeat(64) }, false],
+    ["the bytes received", { state: "receiving", received: 4 }, true],
+    ["a restart", { state: "restart" }, true],
+  ])("an upload reply naming %s", async (_, reply, accepted) => {
+    const h = await deviceHarness();
+    const uploadId = randomUUID();
+    let operateId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => {
+        if (frame.type === "operate" && (frame.request as { operation: string }).operation === "checkout.upload") operateId = frame.id;
+      },
+      inbound: frame => frame.type === "result" && frame.id === operateId
+        ? [{ ...frame, result: { ok: true, result: { uploadId, ...reply } } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: [...FULL, "edit"] });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const params = { uploadId, path: "big.bin", size: 10, digest: "b".repeat(64), offset: 0, encoding: "base64",
+      base64: Buffer.alloc(4).toString("base64") };
+    const sent = await session.operate("checkout.upload", dest, params);
+    expect(sent.ok).toBe(accepted);
+    expect(session.closed).toBe(!accepted);
+  });
+
+  const head = "1".repeat(40), target = "2".repeat(40), merge = "3".repeat(40), index = "4".repeat(64);
+  const stopped = { state: "conflicted", sha: head, conflicts: ["shared.txt"], truncated: false };
+  const untracked = { state: "untracked", sha: head, paths: [".env"], truncated: false };
+  it.each([
+    ["git.merge", { mode: "merge", includeUntracked: true }, untracked, true],
+    ["git.merge", { mode: "ff-only", includeUntracked: true }, { ...untracked, paths: [], truncated: true }, true],
+    ["git.merge", { mode: "ff-only", includeUntracked: true }, { state: "dirty", sha: head }, true],
+    ["git.merge", { mode: "merge" }, untracked, false],
+    ["git.merge", { mode: "merge", includeUntracked: true }, { ...untracked, sha: target }, false],
+    ["git.merge", { mode: "merge", includeUntracked: true }, { ...untracked, paths: [] }, false],
+    ["git.merge", { mode: "merge" }, { state: "merged", sha: merge }, true],
+    ["git.merge", { mode: "ff-only" }, { state: "merged", sha: merge }, false],
+    ["git.merge", { mode: "merge" }, stopped, true],
+    ["git.merge", { mode: "merge" }, { ...stopped, sha: target }, false],
+    ["git.merge", { mode: "ff-only" }, stopped, false],
+    ["git.merge", { mode: "merge" }, { state: "diverged", sha: head }, false],
+    ["git.merge", { mode: "ff-only" }, { state: "diverged", sha: head }, true],
+    ["git.continue", {}, { state: "merged", sha: merge }, true],
+    ["git.continue", {}, stopped, true],
+    ["git.abort", { kind: "merge" }, { state: "aborted", kind: "merge", sha: head }, true],
+    ["git.abort", { kind: "merge" }, { state: "aborted", kind: "revert", sha: head }, false],
+  ] as const)("a %s reply to %j: %j", async (operation, change, reply, accepted) => {
+    const h = await deviceHarness();
+    let operateId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => {
+        if (frame.type === "operate" && (frame.request as { operation: string }).operation === operation) operateId = frame.id;
+      },
+      inbound: frame => frame.type === "result" && frame.id === operateId ? [{ ...frame, result: { ok: true, result: reply } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "commit-local"] });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const base: Record<string, unknown> = operation === "git.merge" ? { expectedHead: head, expectedTarget: target }
+      : { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index };
+    const params = { ...base, ...change };
+    expect((await session.operate(operation, dest, params)).ok).toBe(accepted);
+    expect(session.closed).toBe(!accepted);
+  });
+
+  it("settles a merge the host refused for a missing Git identity, with its reason", async () => {
+    const h = await deviceHarness();
+    Object.assign(h.port, { changeCheckout: async () => { throw new CheckoutRefused("git-identity-missing"); } });
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "commit-local"] });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const refused = await session.operate("git.continue", dest, { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index });
+    expect(refused).toMatchObject({
+      ok: false, reason: "failed", error: { code: "git-identity-missing", message: expect.stringMatching(/user\.name and user\.email/) },
+    });
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(session.closed).toBe(false);
+  });
+
+  const status = { indexFingerprint: index, files: [{ path: "shared.txt", index: "U", worktree: "U" }], truncated: false };
+  const side = { path: "shared.txt", text: "ours\n", digest: createHash("sha256").update("ours\n").digest("hex") };
+  it.each([
+    ["git.status", { includeOperation: true }, { ...status, operation: { kind: "merge", target } }, true],
+    ["git.status", { includeOperation: true }, status, false],
+    ["git.status", {}, { ...status, operation: null }, false],
+    ["git.show", { stage: 2, path: "shared.txt" }, { ...side, stage: 2 }, true],
+    ["git.show", { stage: 2, path: "shared.txt" }, { ...side, stage: 3 }, false],
+    ["git.show", { stage: 2, path: "shared.txt" }, { ...side, sha: head }, false],
+  ] as const)("a %s reply to %j: %j", async (operation, params, reply, accepted) => {
+    const h = await deviceHarness();
+    let readId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => { if (frame.type === "read") readId = frame.id; },
+      inbound: frame => frame.type === "result" && frame.id === readId ? [{ ...frame, result: { ok: true, result: reply } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    expect((await session.read(operation, dest, params)).ok).toBe(accepted);
+    expect(session.closed).toBe(!accepted);
   });
 
   it("tells a caller that joins a live connection that its options were not registered", async () => {

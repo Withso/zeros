@@ -48,8 +48,13 @@ export type CloudV2WorkspaceState =
   | "creating" | "running" | "stopping" | "stopped" | "starting" | "deleting" | "deleted" | "failed";
 
 export type CloudV2InstalledRepository = { repository: string; defaultBranch: string | null };
+export type BotParent = { id: string; chatId: string; agent: "claude" | "cursor"; fast: boolean; projectless?: true };
+// An empty scope must never fall back to a repository image, even if its build pin changed while waiting.
+const CLEAN_BOT_BASE = `b.base_only AND b.source_policy_version=2 AND b.recipe->'repositories'='[]'::jsonb
+  AND b.source_targets='[]'::jsonb AND b.snapshot_deleted_at IS NULL AND b.cleanup_requested_at IS NULL`;
 type CreateWorkspace = {
-  devFixture?: true;
+  botParent?: BotParent;
+  devFixture?: true | { peerOf: string };
   id: string; organizationId: string; creatorUserId: string; name: string; repository: string; branch: string;
   baseBranch: string; computerBuildId: string | null;
   sourceRepositoryId?: string;
@@ -139,6 +144,7 @@ export const cloudV2ClaimableWorkspaces = (states: SqlFragment, excludeIds: SqlF
 export type CloudV2AppGrant = { userId: string; accessEpoch: string; wake: boolean; sessionId: string | null; execution?: ExecutionConnectAuthority };
 
 export type CloudV2Workspace = {
+  botParent?: BotParent;
   id: string;
   organizationId: string;
   creatorUserId: string | null;
@@ -300,6 +306,7 @@ function restoreCreate(value: CloudV2RestoreCreate | null): CloudV2RestoreCreate
 }
 
 export type CloudV2WorkspaceRow = {
+  bot_parent?: BotParent | null;
   id: string; org_id: string; creator_user_id: string | null; name: string; number: number | null; title: string | null;
   repository: string; branch: string; base_branch: string;
   state: CloudV2WorkspaceState; boat_sandbox_id: string | null; computer_build_id: string | null;
@@ -335,7 +342,7 @@ const WORKSPACE_COLUMNS_SQL = sql`id, org_id, creator_user_id, name, number, tit
   lost_work_restored, lost_work_since, keep_set_at, archive_reason, stopped_at, machine_stopped_at, machine_data_expired_at,
   archive_wake_done_at, checkpoint_object, retention_started_at, backup_probe, backup_probe_generation, stop_generation,
   checkpoint_stop_generation, changed_since_stop_generation, machine_gone_at, waiting_for_base_at, stop_archive_failed_generation, checkpoint_partial,
-  submodules_unrestored, checkpoint_saved_at, checkpoint_confirmed_at, running_at, source_existing`;
+  submodules_unrestored, checkpoint_saved_at, checkpoint_confirmed_at, running_at, source_existing, bot_parent`;
 const COLUMNS = WORKSPACE_COLUMNS_SQL.text;
 export const CLOUD_V2_WORKSPACE_COLUMNS = COLUMNS.split(",").map(value => value.trim());
 
@@ -440,6 +447,7 @@ function checkpointFence(scope: CloudV2CheckpointScope): string {
 
 function workspace(row: Row): CloudV2Workspace {
   return {
+    ...(row.bot_parent ? { botParent: row.bot_parent } : {}),
     id: row.id,
     organizationId: row.org_id,
     creatorUserId: row.creator_user_id,
@@ -503,7 +511,7 @@ const DAY_MS = 24 * 60 * 60_000;
  * changed since, or this stop's retries are exhausted, or 12 days after the archive. Over alias w.
  * It reads the raw probe, not a suspect archive's marker (stop_archive_failed_generation): a backup forks that same
  * archive, so it could not add what the archive lacks, and a clean probe already found nothing off GitHub. */
-const FINAL_BACKUP_PENDING_SQL = sql`(w.archived_at IS NOT NULL AND w.archived_at > clock_timestamp() - interval '12 days'
+const FINAL_BACKUP_PENDING_SQL = sql`((w.bot_parent @> '{"projectless":true}') IS NOT TRUE AND w.archived_at IS NOT NULL AND w.archived_at > clock_timestamp() - interval '12 days'
   AND w.checkpoint_stop_generation IS DISTINCT FROM w.stop_generation
   AND NOT (w.backup_probe = 'clean' AND w.backup_probe_generation = w.stop_generation
     AND w.changed_since_stop_generation IS DISTINCT FROM w.stop_generation)
@@ -516,6 +524,7 @@ export const cloudV2CheckpointRetryDue = (input: { firstDelayMs: SqlFragment; wi
            (checkpoint_retry_fork IS NOT NULL AND state NOT IN ('deleting','deleted')
              AND coalesce(checkpoint_retry_at, '-infinity') <= clock_timestamp())
            OR (state = 'stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending
+             AND (w.bot_parent @> '{"projectless":true}') IS NOT TRUE
              AND checkpoint_stop_generation IS DISTINCT FROM stop_generation
              -- Retention S3: an archive's final backup counts its 12 days from the archive, and goes first.
              AND (coalesce(stopped_at, updated_at) > clock_timestamp() - make_interval(secs => ${input.windowMs}::double precision / 1000)
@@ -742,7 +751,7 @@ export async function cloudV2OwnedWorkspace(tx: Tx, id: string, userId: string):
 async function ownedRow(tx: Tx, id: string, userId: string, lock = false): Promise<Row & { access_epoch: string; login_revision: string }> {
   const { rows } = await tx.query<Row & { access_epoch: string; login_revision: string }>(
     `SELECT ${COLUMNS}, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
-     WHERE w.id = $1 AND w.creator_user_id = $2 AND w.state <> 'deleted'
+     WHERE w.id = $1 AND w.bot_parent IS NULL AND w.creator_user_id = $2 AND w.state <> 'deleted'
        AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text}
      ${lock ? "FOR UPDATE OF w" : ""}`,
     [id, userId],
@@ -752,7 +761,7 @@ async function ownedRow(tx: Tx, id: string, userId: string, lock = false): Promi
   // of a Personal organization whose Pro ended (only with the switch on).
   const reason = (await tx.query<{ held: boolean; pro_required: boolean }>(
     `SELECT ${CLOUD_V2_CREATOR_ON_HOLD} AS held, ${CLOUD_V2_PERSONAL_PRO_ENDED} AS pro_required
-     FROM cloud_v2_workspaces w WHERE w.id = $1 AND w.creator_user_id = $2 AND w.state <> 'deleted'`,
+     FROM cloud_v2_workspaces w WHERE w.id = $1 AND w.bot_parent IS NULL AND w.creator_user_id = $2 AND w.state <> 'deleted'`,
     [id, userId],
   )).rows[0];
   if (reason?.held) throw organizationMemberOnHold();
@@ -830,7 +839,8 @@ export class CloudV2Store {
     this.chatEdits = new CloudV2ChatEdits(pool);
   }
 
-  async createWorkspace(input: CreateWorkspace): Promise<CloudV2Workspace> {
+  async createWorkspace(input: CreateWorkspace, transaction?: Tx): Promise<CloudV2Workspace> {
+    if (transaction) return this.insertWorkspace(transaction, input);
     return withSystemTx(this.pool, tx => this.insertWorkspace(tx, input));
   }
 
@@ -879,6 +889,7 @@ export class CloudV2Store {
     for (const source of scope ?? [{ repository: workspace.repository, repositoryId: sourceRepositoryId }])
       await tx.query("INSERT INTO cloud_v2_github_sources(workspace_id,source_repository,repository_id) VALUES($1,lower($2),$3)",
         [workspace.id, source.repository, source.repositoryId]);
+    if (workspace.botParent) return;
     if (variables && Object.keys(variables).length) {
       if (!this.environmentKeys) throw new HttpError(503, "cloud_environment_unavailable", "Cloud environment encryption is unavailable.");
       await pinCloudEnvironment(tx, workspace, sourceRepositoryId, { variables, keys: this.environmentKeys });
@@ -886,6 +897,18 @@ export class CloudV2Store {
   }
 
   private async insertWorkspace(tx: Tx, input: CreateWorkspace, createKey?: string): Promise<CloudV2Workspace> {
+    let parent = input.botParent;
+    if (parent && input.projectId === undefined) {
+      if (input.repositories?.length !== 0 || !input.computerBuildId || input.repository !== "bot" ||
+          input.branch !== "bot" || input.baseBranch !== "bot" || input.checkoutFolder || input.folder ||
+          input.sourceRepositoryId !== undefined || input.readableRepositoryIds || input.submodules || input.pendingSource ||
+          input.sourceExisting || input.executionRuntime || input.runtimeCanary || input.devFixture || input.env ||
+          input.workspaceTokenCreate || input.createdBySessionId || input.initialPrompt || createKey)
+        throw new HttpError(409, "bot_binding_changed", "Invalid Bot workspace binding.");
+      parent = { ...parent, projectless: true };
+    } else if (parent?.projectless || input.repositories?.length === 0) {
+      throw new HttpError(409, "invalid_request", "Invalid workspace source.");
+    }
     const pending = input.pendingSource === true;
     if (pending && (!input.computerBuildId || input.sourceRepositoryId !== undefined || input.runtimeCanary || input.executionRuntime || Object.keys(input.env ?? {}).length))
       throw new Error("A pending create needs a Computer build and no verified source");
@@ -894,9 +917,21 @@ export class CloudV2Store {
     if (input.devFixture) {
       await tx.query("/* lock_purpose='cloud-v2-fixture-create' */ SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         [`cloud-v2-fixture:${input.repository}:${input.branch}`]);
-      const existing = await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE org_id=$1 AND repository=$2 AND branch=$3 LIMIT 1",
-        [input.organizationId, input.repository, input.branch]);
-      if (existing.rowCount) throw new HttpError(409, "idempotency_conflict", "This Dev fixture run already has a workspace.");
+      // The broker assigns one branch per run. Count even deleted rows so retries cannot allocate replacement VMs.
+      const peerOf = input.devFixture === true ? null : input.devFixture.peerOf;
+      const existing = await tx.query<{ matches: boolean }>(`
+        SELECT w.id IS NOT DISTINCT FROM $4 AND w.creator_user_id=$5 AND w.archived_at IS NULL
+          AND w.computer_build_id IS NULL AND w.state IN ('creating','starting','running','stopped') AND EXISTS (
+            SELECT 1 FROM cloud_v2_github_sources s WHERE s.workspace_id=w.id
+              AND s.source_repository=w.repository AND s.repository_id=$6
+          ) AS matches
+        FROM cloud_v2_workspaces w WHERE w.org_id=$1 AND w.repository=$2 AND w.branch=$3
+        LIMIT 2 FOR SHARE OF w`,
+        [input.organizationId, input.repository, input.branch, peerOf, input.creatorUserId, input.sourceRepositoryId]);
+      if (!peerOf && existing.rowCount)
+        throw new HttpError(409, "idempotency_conflict", "This Dev fixture run already has a workspace.");
+      if (peerOf && (!createKey || existing.rowCount !== 1 || !existing.rows[0]?.matches))
+        throw new HttpError(409, "idempotency_conflict", "This Dev fixture run cannot create another workspace.");
     }
     // A Personal organization runs cloud on the creator path only: shared
     // execution is refused there, so the deployment's default never applies.
@@ -913,7 +948,16 @@ export class CloudV2Store {
         { retryAfterSeconds: budget.retry_after });
     }
     let privateOwner: string | null = null, projectId: string | null = null;
-    if (input.projectId) {
+    if (parent?.projectless) {
+      const build = await tx.query(`SELECT b.id FROM cloud_v2_computer_builds b
+        WHERE b.id=$1 AND b.org_id=$2 AND ${CLEAN_BOT_BASE}
+          AND (b.state IN ('queued','building') OR (b.state='succeeded' AND EXISTS (
+            SELECT 1 FROM cloud_v2_computers c WHERE c.org_id=b.org_id AND c.active_build_id=b.id AND c.snapshot_name=b.snapshot_id)))
+        FOR SHARE OF b`, [input.computerBuildId, input.organizationId]);
+      if (!build.rowCount) throw new HttpError(409, "cloud_computer_changed", "The Cloud Computer changed. Create the workspace again.");
+      privateOwner = input.creatorUserId;
+      scope = [];
+    } else if (input.projectId) {
       // Checked under the create's own transaction: a project the creator may use
       // (the organization's, or their own while personal projects are allowed),
       // holding exactly these repositories in this order, and a live base that holds no repository's source.
@@ -938,24 +982,24 @@ export class CloudV2Store {
       scope = requested.map(entry => ({ repository: entry.repository.toLowerCase(), repositoryId: entry.repositoryId }));
       projectId = input.projectId;
       // Private for good: sharing the project later never shares this workspace.
-      if (project.level === "personal") privateOwner = input.creatorUserId;
+      if (project.level === "personal" || input.botParent) privateOwner = input.creatorUserId;
     } else if (input.computerBuildId)
       ({ sourceRepositoryId, scope } = await this.computerScope(tx, input.organizationId, input.computerBuildId, input.repository,
         input.sourceRepositoryId, input.readableRepositoryIds));
     if (Object.keys(input.env ?? {}).length && sourceRepositoryId === undefined)
       throw new HttpError(409, "cloud_source_review_required", "A workspace environment requires a verified repository identity.");
     const row = (await tx.query<Row>(
-      `INSERT INTO cloud_v2_workspaces (id, org_id, creator_user_id, name, repository, branch, base_branch, state, computer_build_id, source_repositories, source_pending, api_access, created_by_session_id, execution_initiator_user_id, execution_intent_id, execution_mode, private_owner_user_id, project_id, checkout_path, folder, base_commit, waiting_for_base_at, source_existing)
+      `INSERT INTO cloud_v2_workspaces (id, org_id, creator_user_id, name, repository, branch, base_branch, state, computer_build_id, source_repositories, source_pending, api_access, created_by_session_id, execution_initiator_user_id, execution_intent_id, execution_mode, private_owner_user_id, project_id, checkout_path, folder, base_commit, waiting_for_base_at, source_existing, bot_parent)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'creating', $8, $9::text[], $10,
-         coalesce((SELECT workspace_api_access FROM cloud_api_access_settings WHERE org_id=$2 AND user_id=$3),true), $11, $3, gen_random_uuid(), $12, $13, $14,
-         $15, $16, $17, CASE WHEN $14::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM cloud_v2_computer_builds b WHERE b.id=$8 AND b.state IN ('queued','building','failed','cancelled'))
-           THEN clock_timestamp() END, $18) RETURNING ${COLUMNS}`,
+         $19::jsonb IS NULL AND coalesce((SELECT workspace_api_access FROM cloud_api_access_settings WHERE org_id=$2 AND user_id=$3),true), $11, $3, gen_random_uuid(), $12, $13, $14,
+         $15, $16, $17, CASE WHEN ($14::uuid IS NOT NULL OR $19::jsonb IS NOT NULL) AND EXISTS (SELECT 1 FROM cloud_v2_computer_builds b WHERE b.id=$8 AND b.state IN ('queued','building','failed','cancelled'))
+           THEN clock_timestamp() END, $18, $19) RETURNING ${COLUMNS}`,
       [input.id, input.organizationId, input.creatorUserId, input.name, input.repository, input.branch,
         input.baseBranch, input.computerBuildId,
         pending ? null : (scope ?? [{ repository: input.repository }]).map(source => source.repository.toLowerCase()), pending, input.createdBySessionId ?? null,
         executionRuntime ? "active" : "legacy", privateOwner, projectId,
         projectId ? input.checkoutFolder ?? null : null, projectId && (input.repositories?.length ?? 0) > 1 ? input.folder ?? null : null,
-        projectId ? input.repositories?.[0]?.baseCommit ?? null : null, input.sourceExisting === true],
+        projectId ? input.repositories?.[0]?.baseCommit ?? null : null, input.sourceExisting === true, parent ?? null],
     )).rows[0]!;
     if (!pending && sourceRepositoryId !== undefined) await this.bindSources(tx, workspace(row), sourceRepositoryId, scope, input.env);
     // The trigger made the first repository's row from the workspace's; it gets
@@ -968,7 +1012,7 @@ export class CloudV2Store {
     }
     if (projectId && input.submodules?.length) await insertWorkspaceSubmodules(tx, row.id, input.submodules);
     // Creator path: each later repository's environment files are pinned like the first's. Shared execution has none for them yet.
-    if (projectId && !executionRuntime && (input.repositories?.length ?? 0) > 1)
+    if (projectId && !input.botParent && !executionRuntime && (input.repositories?.length ?? 0) > 1)
       await pinCloudRepositoryEnvironments(tx, workspace(row), input.repositories!.slice(1).map(entry => entry.repositoryId));
     if (input.runtimeCanary) await consumeRuntimeCanary(tx, workspace(row), input.runtimeCanary, sourceRepositoryId, createKey);
     let promptAdmission;
@@ -1055,7 +1099,7 @@ export class CloudV2Store {
       sql`SELECT (w.execution_mode='active' AND (w.private_owner_user_id IS NULL OR w.private_owner_user_id=${user})) AS active,
           w.creator_user_id=${user} AS creator,
           (w.creator_user_id=${user} AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL}) AS owned
-        FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(id.toLowerCase())}`);
+        FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(id.toLowerCase())} AND w.bot_parent IS NULL`);
     return { active: rows[0]?.active === true, creator: rows[0]?.creator === true, owned: rows[0]?.owned === true };
   }
 
@@ -1063,7 +1107,7 @@ export class CloudV2Store {
     const { rows } = await withSystemStatement<Row & { access_epoch: string; login_revision: string }>(this.pool,
       sql`SELECT ${WORKSPACE_COLUMNS_SQL}, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
         WHERE w.id=${SqlFragment.uuid(id.toLowerCase())} AND w.creator_user_id=${SqlFragment.uuid(userId.toLowerCase())}
-          AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL}`);
+          AND w.bot_parent IS NULL AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL}`);
     const row = rows[0] ?? await withSystemTx(this.pool, tx => ownedRow(tx, id, userId));
     return { workspace: workspace(row), proof: { accessEpoch: row.access_epoch, loginRevision: row.login_revision } };
   }
@@ -1071,7 +1115,7 @@ export class CloudV2Store {
   async list(organizationId: string, userId: string): Promise<CloudV2Workspace[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
       `SELECT ${COLUMNS} FROM cloud_v2_workspaces w
-       WHERE w.org_id = $1 AND w.creator_user_id = $2 AND w.state <> 'deleted'
+       WHERE w.org_id = $1 AND w.bot_parent IS NULL AND w.creator_user_id = $2 AND w.state <> 'deleted'
          AND EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id = w.org_id AND m.user_id = $2)
        ORDER BY w.created_at DESC, w.id LIMIT 200`,
       [organizationId, userId],
@@ -1081,7 +1125,7 @@ export class CloudV2Store {
 
   async listApiWorkspaces(organizationId: string, userId: string, page: ApiWorkspaceList): Promise<CloudV2Workspace[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
-      `SELECT ${COLUMNS} FROM cloud_v2_workspaces w WHERE w.org_id=$1 AND w.creator_user_id=$2
+      `SELECT ${COLUMNS} FROM cloud_v2_workspaces w WHERE w.org_id=$1 AND w.bot_parent IS NULL AND w.creator_user_id=$2
         AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text} AND ($3::boolean OR w.archived_at IS NULL)
         AND ($4::text IS NULL OR w.state=$4) AND ($5::text IS NULL OR lower(w.repository)=lower($5))
         AND ($6::text IS NULL OR strpos(lower(normalize(w.name || ' ' || coalesce(w.title,''))),lower($6))>0)
@@ -1146,9 +1190,9 @@ export class CloudV2Store {
   /** The only shared management entry point. Its caller proves the viewer's
    * source scope and admin role again after the workspace lock; no actor is
    * substituted for the Creator and no start/restart action is accepted. */
-  async manage(id: string, action: "stop" | "archive" | "delete" | "rename", authorize: (tx: Tx) => Promise<void>, title?: string):
+  async manage(id: string, action: "stop" | "archive" | "delete" | "rename", authorize: (tx: Tx) => Promise<void>, title?: string, inside?: Tx):
     Promise<{ workspace: CloudV2Workspace; moved: boolean }> {
-    return withSystemTx(this.pool,async tx => {
+    const apply = async (tx: Tx) => {
       const row = (await tx.query<Row>(`SELECT ${COLUMNS} FROM cloud_v2_workspaces w
         WHERE w.id=$1 AND w.state<>'deleted' FOR UPDATE OF w`,[id])).rows[0];
       if (!row) throw notFound();
@@ -1171,7 +1215,8 @@ export class CloudV2Store {
         attempts=0,next_attempt_at=NULL,updated_at=clock_timestamp() WHERE id=$1 RETURNING ${COLUMNS}`,[id])).rows[0]!;
       await authorize(tx);
       return { workspace: workspace(updated),moved: row.state !== "deleting" };
-    });
+    };
+    return inside ? apply(inside) : withSystemTx(this.pool, apply);
   }
 
   /** Starts a failed workspace that can still run (failure-retry.ts) as an ordinary start would: straight to starting,
@@ -1184,6 +1229,14 @@ export class CloudV2Store {
     if (options.user && execution && await execution.active(id, undefined, userId))
       return this.requestExecutionLifecycle(id, userId, "start", undefined, options.user, false, options.ownership ?? true, { recover: true });
     return this.requestLifecycle(id, userId, "start", { recover: true });
+  }
+
+  async recoverBotParentIn(tx: Tx, id: string, owner: string, botId: string, chat: string) {
+    const row = (await tx.query<Row>(`SELECT ${COLUMNS} FROM cloud_v2_workspaces w
+      WHERE id=$1 AND creator_user_id=$2 AND private_owner_user_id=$2 AND execution_mode<>'active'
+        AND bot_parent->>'id'=$3 AND bot_parent->>'chatId'=$4 FOR UPDATE`, [id, owner, botId, chat])).rows[0];
+    if (!row) throw notFound();
+    await this.lifecycleIntent(tx, id, row, "start", undefined, undefined, { recover: true, cause: "user" });
   }
 
   private async lifecycleIntent(tx: Tx, id: string, current: Row, action: "start" | "stop" | "archive" | "restart", initiator?: string,
@@ -1907,7 +1960,7 @@ export class CloudV2Store {
       // Serialize issuance with workspace revocation and recheck the HTTP
       // authority. A concurrent session sign-out is also checked at consumption.
       const allowed = await tx.query(`SELECT id FROM cloud_v2_workspaces w
-        WHERE id = $1 AND execution_mode<>'active' AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}
+        WHERE id = $1 AND bot_parent IS NULL AND execution_mode<>'active' AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}
           AND ($2::text = 'proxy' OR creator_user_id = $3) FOR UPDATE`,
         [input.workspaceId, input.kind, input.userId]);
       if (!allowed.rowCount) throw notFound();
@@ -2768,7 +2821,8 @@ export class CloudV2Store {
       `SELECT w.org_id, w.computer_build_id, w.repository, w.source_repositories, b.snapshot_id, b.source_policy_version, b.recipe
        FROM cloud_v2_workspaces w LEFT JOIN cloud_v2_computer_builds b ON b.id=w.computer_build_id AND b.org_id=w.org_id
          AND b.state='succeeded' AND b.source_policy_version IN (2,3) AND b.snapshot_deleted_at IS NULL AND b.cleanup_requested_at IS NULL
-       WHERE w.id=$1`, [workspaceId]));
+       WHERE w.id=$1 AND ((w.bot_parent @> '{"projectless":true}') IS NOT TRUE OR
+         (w.project_id IS NULL AND w.source_repositories='{}'::text[] AND ${CLEAN_BOT_BASE}))`, [workspaceId]));
     const row = rows[0];
     if (!row) return null;
     if (!row.computer_build_id) {

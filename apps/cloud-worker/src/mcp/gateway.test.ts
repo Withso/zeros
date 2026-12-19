@@ -515,14 +515,16 @@ describe("worker MCP gateway connection outcomes", () => {
 });
 
 describe("worker MCP gateway sign-in that expires in a chat (D36)", () => {
-  async function expiring(signInWaitMs = 60_000) {
+  /** `renewed`: what the stored sign-in reads once the person signs in again. "no-refresh-token": a forced renewal of
+   * that sign-in fails, as the control plane's does when the provider gave no refresh token. */
+  async function expiring(signInWaitMs = 60_000, options: { toolCallTimeoutMs?: number; renewed?: "no-refresh-token" } = {}) {
     const remote = await upstream(), id = randomUUID(), executionId = randomUUID(), onFailure = vi.fn();
-    let signedIn = true;
+    let state: "first" | "expired" | "renewed" = "first";
     const authorization = vi.fn(async (_id: string, force?: boolean) => {
-      if (!signedIn) throw Object.assign(new Error("PRIVATE"), { code: "mcp_auth_required" });
-      return { headers: { Authorization: force ? "Bearer fixture-second" : "Bearer fixture-first" }, expiresAt: Date.now() + 300_000 };
+      if (state === "expired" || (state === "renewed" && force && options.renewed === "no-refresh-token")) throw Object.assign(new Error("PRIVATE"), { code: "mcp_auth_required" });
+      return { headers: { Authorization: state === "renewed" ? "Bearer fixture-second" : "Bearer fixture-first" }, expiresAt: Date.now() + 300_000 };
     });
-    const gateway = new McpGateway({ workspaceRoot: process.cwd(), authorization, onFailure, signInWaitMs, signInPollMs: 10 });
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), authorization, onFailure, signInWaitMs, signInPollMs: 10, toolCallTimeoutMs: options.toolCallTimeoutMs });
     cleanups.push(() => gateway.dispose());
     await gateway.configure([{ id, name: "Linear", transport: "http", url: remote.url, auth: "oauth" }]);
     const [entry] = Object.values(await gateway.providers(executionId)), client = new Client({ name: "native", version: "1" });
@@ -530,8 +532,8 @@ describe("worker MCP gateway sign-in that expires in a chat (D36)", () => {
     await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
     await client.listTools();
     // The sign-in expires: the server refuses the token and Zeros can't renew it.
-    remote.require("Bearer fixture-second"); signedIn = false;
-    return { gateway, client, onFailure, id, executionId, signIn: () => { signedIn = true; } };
+    remote.require("Bearer fixture-second"); state = "expired";
+    return { gateway, client, onFailure, id, executionId, remote, signIn: () => { state = "renewed"; } };
   }
 
   it("holds the agent's call, tells the chat it waits, and runs the call once the person signs in again", async () => {
@@ -544,6 +546,34 @@ describe("worker MCP gateway sign-in that expires in a chat (D36)", () => {
     f.signIn();
     expect((await call).content).toEqual([{ type: "text", text: "allowed" }]);
     expect(f.onFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits longer than one call may run: its timeout starts once it is sent", async () => {
+    const f = await expiring(60_000, { toolCallTimeoutMs: 100 });
+    const call = f.client.callTool({ name: "allowed" }, undefined, { timeout: 5_000 });
+    await vi.waitFor(() => expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait"));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    f.signIn();
+    expect((await call).content).toEqual([{ type: "text", text: "allowed" }]);
+  });
+
+  it("takes a renewed sign-in that has no refresh token as it is", async () => {
+    const f = await expiring(60_000, { renewed: "no-refresh-token" });
+    const call = f.client.callTool({ name: "allowed" }, undefined, { timeout: 5_000 });
+    await vi.waitFor(() => expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait"));
+    f.signIn();
+    expect((await call).content).toEqual([{ type: "text", text: "allowed" }]);
+  });
+
+  it("never sends the call once the agent stopped waiting for it", async () => {
+    const f = await expiring();
+    const stop = new AbortController();
+    const call = f.client.callTool({ name: "allowed" }, undefined, { signal: stop.signal }).then(() => true, () => false);
+    await vi.waitFor(() => expect(f.onFailure).toHaveBeenCalledWith(f.executionId, { source: "mcp", serverId: f.id, reason: "sign-in-required" }, "sign-in-wait"));
+    stop.abort(); expect(await call).toBe(false);
+    await vi.waitFor(() => expect(f.gateway.runtimeBusy).toBe(false));
+    f.signIn(); await new Promise(resolve => setTimeout(resolve, 100));
+    expect(f.remote.requests).not.toContain("Bearer fixture-second");
   });
 
   it("gives up after the wait, so the turn goes on without the server", async () => {
@@ -609,6 +639,18 @@ describe("worker MCP gateway tool permissions (B16)", () => {
     expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
     expect(remote.calls).toEqual(["read", "write"]);
     await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
+  });
+
+  it("names the server's account on the approval it asks for (mcp-tool-account-v1)", async () => {
+    const remote = await annotated(), id = randomUUID(), executionId = randomUUID();
+    const approve = vi.fn<NonNullable<ConstructorParameters<typeof McpGateway>[0]["approve"]>>(async () => "allow");
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "annotated", transport: "http", url: remote.url, account: "ada@acme.example",
+      tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+    const client = await connect(gateway, executionId);
+    expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
+    expect(approve).toHaveBeenCalledWith(executionId, { serverId: id, server: "annotated", tool: "write", readOnly: false, arguments: { path: "a" },
+      url: remote.url, account: "ada@acme.example" }, expect.any(AbortSignal));
   });
 
   it("refuses an Ask tool when no chat can answer", async () => {

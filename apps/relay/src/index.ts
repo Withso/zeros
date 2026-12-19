@@ -1,4 +1,5 @@
-import { Directory, routeRequest } from "./access";
+import { Directory, directory, routeRequest } from "./access";
+import { issuerMounted, issuerRequest } from "./issuer-route";
 import { Room } from "./room";
 export { Room, Directory };
 import type { ReservationResult } from "./issuer";
@@ -6,6 +7,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   authenticate,
   encode,
+  issuerRequestLife,
   ticketLife,
   validId,
   validKey,
@@ -21,6 +23,8 @@ export interface Bindings {
   ROOMS: DurableObjectNamespace<Room>;
   ENVIRONMENT: Environment;
   TICKET_PUBLIC_KEY: string;
+  /** The private issuer's request key. Without it the issuer routes do not exist. */
+  ISSUER_KEY?: string;
   ENABLED: string;
   RUN_UNTIL?: string;
 }
@@ -39,6 +43,7 @@ export class OwnerRooms extends DurableObject<Bindings> {
         state TEXT NOT NULL CHECK(state IN ('reserved','binding','active','deleting'))
       );
       CREATE TABLE IF NOT EXISTS issues(at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS requests(nonce TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `);
   }
 
@@ -55,20 +60,29 @@ export class OwnerRooms extends DurableObject<Bindings> {
       .toArray()[0];
   }
 
-  // Only the authenticated issuer calls this RPC. There is no public route to
-  // reserve a slot, mint a ticket or supply an account identifier.
-  reserve(owner: string, roomId: string, roomKey: string): ReservationResult {
+  // Only the authenticated issuer reaches this RPC, through a binding or a
+  // request signed with its key. No route takes an account identifier.
+  reserve(owner: string, roomId: string, roomKey: string, nonce?: string): ReservationResult {
     if (
       !this.owns(owner) ||
       !validId(roomId, 16) ||
       roomKey === this.env.TICKET_PUBLIC_KEY ||
-      !validKey(roomKey)
+      roomKey === this.env.ISSUER_KEY ||
+      !validKey(roomKey) ||
+      (nonce !== undefined && !validId(nonce, 16))
     )
       return { status: "invalid" };
     const now = Date.now();
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync<ReservationResult>(() => {
       sql.exec("DELETE FROM issues WHERE at<=?", now - HOUR);
+      if (nonce !== undefined) {
+        // A replayed signed request would replace the slot the issuer is signing.
+        sql.exec("DELETE FROM requests WHERE at<=?", now - 4 * issuerRequestLife);
+        if (sql.exec("SELECT nonce FROM requests WHERE nonce=?", nonce).toArray().length)
+          return { status: "invalid" };
+        sql.exec("INSERT INTO requests VALUES (?,?)", nonce, now);
+      }
       sql.exec(
         "DELETE FROM slots WHERE state='reserved' AND issuedAt<=?",
         now - ticketLife,
@@ -125,6 +139,10 @@ export class OwnerRooms extends DurableObject<Bindings> {
       const sql = this.ctx.storage.sql;
       sql.exec("UPDATE slots SET state='binding' WHERE slot=?", r.slot);
       const result = await this.env.ROOMS.getByName(r.roomId).bindRoom(r);
+      if (result === "unpublished") {
+        sql.exec("UPDATE slots SET state='reserved' WHERE slot=? AND state='binding'", r.slot);
+        return "paused";
+      }
       if (result === "conflict") {
         sql.exec("DELETE FROM slots WHERE slot=?", r.slot);
         return "conflict";
@@ -172,6 +190,19 @@ export default {
         return new Response(null, { status: 503 });
       }
     }
+    if (
+      !search &&
+      request.method === "POST" &&
+      (pathname === "/issuer/reserve" || pathname === "/issuer/remove") &&
+      issuerMounted(env)
+    ) {
+      if (env.ENABLED !== "1") return new Response(null, { status: 503 });
+      try {
+        return await issuerRequest(request, env, pathname === "/issuer/reserve" ? "reserve" : "remove");
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
     if (pathname !== "/register" || search || request.method !== "POST")
       return new Response(null, { status: 404 });
     if (env.ENABLED !== "1") return new Response(null, { status: 503 });
@@ -183,8 +214,13 @@ export default {
     );
     if (!r) return new Response(null, { status: 401 });
     try {
+      // Verify the ticket first. Even a previously issued ticket must
+      // respect the current operator and budget holds before allocating.
+      const policy = await directory(env).policy();
+      if (policy.enabled !== true || policy.budgetAvailable !== true)
+        return new Response(null, { status: 503 });
       const result = await env.OWNERS.getByName(r.owner).activate(r);
-      const status = { invalid: 401, active: 204, conflict: 409, created: 201 }[
+      const status = { invalid: 401, active: 204, conflict: 409, created: 201, paused: 503 }[
         result
       ];
       return new Response(null, { status });

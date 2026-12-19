@@ -66,6 +66,8 @@ let listsSettled = false;
 let pendingOpenId: string | null = null;
 const scopeListeners = new Set<() => void>();
 let pendingNewTab = false;
+/** The next page the app shows follows a boot or an organization switch. */
+let syncNextDestination = false;
 let workbenchCollapsed = false;
 let conversationRatio: number | null = null;
 
@@ -93,8 +95,16 @@ function liveLayout(): ShellTabLayout {
   return { sidebarCollapsed: sidebarCollapsed(), workbenchCollapsed, conversationRatio };
 }
 
-/** The workspace tab most recently on screen, for the rail's Workspaces. */
+/** The workspace tab most recently on screen, and what it showed, for the
+ * rail's Workspaces. A tab can move on to Customize or Settings since. */
 let lastWorkspaceTabId: string | null = null;
+let lastWorkspaceDestination: ShellTabDestination | null = null;
+/** The tab whose page the workspace store captured as Settings' return
+ * origin. Showing a tab that already sits on Settings captures the previous
+ * tab's page instead, so that tab is not the owner. */
+let settingsReturnTabId: string | null = null;
+let observedPage: WorkspaceState["activePage"] | null = null;
+let showingTabId: string | null = null;
 
 function holdsWorkspaces(tab: ShellTab): boolean {
   const kind = tab.destination.kind;
@@ -102,10 +112,15 @@ function holdsWorkspaces(tab: ShellTab): boolean {
 }
 
 function publish(next: ShellTabsState): void {
+  // Noted even when nothing changed: a restored tab that already shows the
+  // page on screen is still the workspace the rail's Workspaces returns to.
+  const shown = activeShellTab(next);
+  if (shown && holdsWorkspaces(shown)) {
+    lastWorkspaceTabId = shown.id;
+    lastWorkspaceDestination = shown.destination;
+  }
   if (next === state) return;
   state = next;
-  const shown = activeShellTab(state);
-  if (shown && holdsWorkspaces(shown)) lastWorkspaceTabId = shown.id;
   save();
   for (const listener of [...listeners]) listener();
 }
@@ -125,6 +140,15 @@ function applyLayout(tab: ShellTab | null): void {
 function followOrganization(): void {
   const next = getActiveTeamId() ?? "personal";
   if (next === organizationKey) return;
+  // The switch's own restore follows at once; if it changes nothing the
+  // store never reports it, so the sync ends with this task either way and
+  // the next ordinary navigation replaces the tab on screen.
+  syncNextDestination = true;
+  setTimeout(() => {
+    syncNextDestination = false;
+  }, 0);
+  lastWorkspaceTabId = null;
+  lastWorkspaceDestination = null;
   organizationKey = next;
   state = load(next);
   pendingOpenId = null;
@@ -145,15 +169,22 @@ function shownDestination(store: WorkspaceState): ShellTabDestination | null {
 
 function observe(store: WorkspaceState): void {
   followOrganization();
+  const enteringSettings = store.activePage === "settings" && observedPage !== "settings";
+  observedPage = store.activePage;
   const shown = shownDestination(store);
   if (!shown) return;
+  const sync = syncNextDestination;
+  syncNextDestination = false;
   const previous = state;
   const newTab = pendingNewTab;
   pendingNewTab = false;
   pendingOpenId = null;
-  publish(followShellDestination(state, shown, { newTab, layout: liveLayout(), makeId }));
-  // Focusing an already open tab (or returning from Settings) brings back its
-  // layout; a replaced or brand-new tab keeps the one on screen.
+  // Everything opens in the tab on screen. Only a boot or an organization
+  // switch brings a tab that already shows the page forward.
+  publish(followShellDestination(state, shown, { newTab, focusOpen: sync, layout: liveLayout(), makeId }));
+  if (enteringSettings) {
+    settingsReturnTabId = store.settingsReturn && showingTabId === null ? state.activeId : null;
+  }
   if (state.activeId !== previous.activeId && previous.tabs.some((tab) => tab.id === state.activeId)) {
     applyLayout(activeShellTab(state));
   }
@@ -165,6 +196,7 @@ let stopObserving: (() => void) | null = null;
  * imports an action (archive) subscribes to nothing. */
 function startObserving(): void {
   if (stopObserving) return;
+  syncNextDestination = true;
   observe(useWorkspaceStore.getState());
   const stops = [
     useWorkspaceStore.subscribe((next, prev) => {
@@ -187,7 +219,7 @@ function startObserving(): void {
       publish(recordShellTabLayout(state, { conversationRatio: ratio }));
     }),
   ];
-  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber, goBack, openWorkspace });
+  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber, goBack, openWorkspace, leaveSettings });
   stopObserving = () => {
     registerShellTabsActions(null);
     for (const stop of stops) stop();
@@ -271,7 +303,13 @@ export function showShellTab(id: string): void {
   if (!tab) return;
   publish({ ...state, activeId: id });
   applyLayout(tab);
-  const result = open(tab.destination);
+  showingTabId = id;
+  let result: OpenResult;
+  try {
+    result = open(tab.destination);
+  } finally {
+    showingTabId = null;
+  }
   pendingOpenId = result === "waiting" ? id : null;
   if (result === "missing") closeShellTabById(id);
 }
@@ -313,39 +351,39 @@ function goBack(): boolean {
   return stepSidebarHistory(-1, scope, navigator);
 }
 
-/** Is this workspace open in a tab other than the one on screen? */
-export function shellTabForFolder(folder: string): ShellTab | null {
-  const root = workspaceRootOf(folder) ?? folder;
-  return state.tabs.find((tab) => tab.destination.kind === "workspace" && tab.destination.folder === root) ?? null;
-}
-
-/** ⌘-click or "Open in new tab"; a workspace already open goes to its tab. */
+/** ⌘-click or "Open in new tab": always a new tab, even for a workspace
+ * another tab shows (17 Dec). */
 export function openWorkspaceInNewShellTab(folder: string): void {
-  const existing = shellTabForFolder(folder);
-  if (existing) {
-    if (existing.id !== state.activeId) showShellTab(existing.id);
-    return;
-  }
   if (!navigator || !scope) return;
   const route = resolveSidebarDestination({ kind: "workspace", folder }, scope);
   if (!route) return;
   pendingNewTab = true;
   openSidebarHistoryRoute(route, navigator);
-  pendingNewTab = false;
+  // The workspace was already on screen: the store published nothing.
+  if (pendingNewTab) {
+    pendingNewTab = false;
+    const root = workspaceRootOf(folder) ?? folder;
+    publish(followShellDestination(state, { kind: "workspace", folder: root }, { newTab: true, layout: liveLayout(), makeId }));
+  }
 }
 
 /** The rail's Workspaces from a page without the sidebar: back to the
- * workspace tab last on screen, else the last one in the strip, else a new
- * tab on Create. */
+ * workspace tab last on screen. If that tab has moved on (to Customize or
+ * Settings), its workspace opens in the tab on screen; else the last
+ * workspace tab in the strip, else Create in this tab. */
 export function showLastWorkspaceTab(): void {
-  const tab = state.tabs.find((candidate) => candidate.id === lastWorkspaceTabId && holdsWorkspaces(candidate))
-    ?? [...state.tabs].reverse().find(holdsWorkspaces)
-    ?? null;
-  if (!tab) {
-    openNewShellTab();
+  const last = state.tabs.find((candidate) => candidate.id === lastWorkspaceTabId && holdsWorkspaces(candidate));
+  if (last) {
+    if (last.id !== state.activeId) showShellTab(last.id);
     return;
   }
-  if (tab.id !== state.activeId) showShellTab(tab.id);
+  if (lastWorkspaceDestination && open(lastWorkspaceDestination) === "opened") return;
+  const tab = [...state.tabs].reverse().find(holdsWorkspaces);
+  if (tab) {
+    if (tab.id !== state.activeId) showShellTab(tab.id);
+    return;
+  }
+  navigator?.dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
 }
 
 function showTabNumber(digit: number): boolean {
@@ -383,6 +421,14 @@ function closeTabsForWorkspace(folder: string): (() => void) | null {
   return () => publish(restoreShellTabs(state, result.removed));
 }
 
+function leaveSettings(): boolean {
+  const tab = activeShellTab(state);
+  if (!navigator || tab?.destination.kind !== "settings" || tab.id === settingsReturnTabId) return false;
+  if (tab.beforeSettings && open(tab.beforeSettings) === "opened") return true;
+  navigator.dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+  return true;
+}
+
 function openWorkspace(workspace: WorkspaceNavigationTarget): boolean {
   if (!navigator) return false;
   navigator.openWorkspace(workspace);
@@ -411,6 +457,11 @@ export function shellTabShows(tab: ShellTab, destination: ShellTabDestination): 
 /** Test-only: start over for another organization or a fresh window. */
 export function resetShellTabsForTests(): void {
   lastWorkspaceTabId = null;
+  lastWorkspaceDestination = null;
+  settingsReturnTabId = null;
+  observedPage = null;
+  showingTabId = null;
+  syncNextDestination = false;
   stopObserving?.();
   organizationKey = getActiveTeamId() ?? "personal";
   state = load(organizationKey);

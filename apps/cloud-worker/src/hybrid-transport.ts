@@ -1,3 +1,4 @@
+import type { BotReply, BotSource } from "./bot-parent";
 import { CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
 import { NotifyUserWorkerRequestSchema, type NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
@@ -312,6 +313,14 @@ export class HybridTransport implements Transport {
   async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
     await this.request("local-commands/retire-sender", request, undefined, 5_000);
   }
+  botSource(body: BotSource, signal: AbortSignal): Promise<unknown> {
+    return this.request("bot-source", body, signal, 60_000);
+  }
+  async botReply(body: BotReply, signal: AbortSignal): Promise<void> {
+    const response = await this.request("bot-reply", body, signal);
+    if (response.ok !== true) throw new Error("Bot delivery not confirmed.");
+  }
+
   async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
     // turn-events-v1: an outcome rides in the next history batch (401 is handled where the batch settles).
     if (operation === "outcome" && this.eventsEnabled()) {
@@ -564,6 +573,17 @@ export class HybridTransport implements Transport {
       (reply.expiresAt !== undefined && (typeof reply.expiresAt !== "number" || !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= 0)))
       throw new Error("Invalid MCP authorization response.");
     return { headers: reply.headers as Record<string, string>, ...(reply.expiresAt === undefined ? {} : { expiresAt: reply.expiresAt as number }) };
+  }
+  /** Always allow (mcp-always-allow-v1): the control plane saves it as the turn's person, if they may still change the
+   * server's rules. Only success resolves; the reply carries nothing the worker keeps. */
+  async mcpAlwaysAllow(request: { contextId: string; serverId: string; tool: string; readOnly: boolean }, signal?: AbortSignal): Promise<void> {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(request.serverId)) throw new Error("Invalid MCP server identity.");
+    try { await this.request(`mcp/${request.serverId}/always-allow`, { contextId: request.contextId, tool: request.tool, readOnly: request.readOnly }, signal, 15_000); }
+    catch (error) {
+      // This 401 authenticates the worker, not the person.
+      if (error instanceof HttpFailure && error.status === 401) this.failed(error);
+      throw error;
+    }
   }
   private recover(): void {
     if (this.stopped) return;
@@ -830,7 +850,7 @@ export class HybridTransport implements Transport {
           ...(this.options.runtimeHandoff ? { "X-Zeros-Runtime-Handoff": this.options.runtimeHandoff.id } : {}) },
         ...(encoded === undefined ? {} : { body: encoded }), redirect: "error", signal: controller.signal,
       });
-      if (!response.ok) {
+      if (!response.ok || ((path === "bot-reply" || path === "bot-source") && response.status !== 200)) {
         let code: "mcp_auth_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined, contextCode: string | undefined, agent: string | undefined,
           loginRequiredFrom: "self" | "creator" | undefined;
         if ((path.startsWith("mcp/") && response.status === 409) || path === "github-token" || decodesContext(path)) {

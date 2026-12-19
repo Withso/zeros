@@ -129,7 +129,8 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
    * member (members can't turn it off); `toolRules` the most a shared
    * server's tools may do; `excluded` the repositories a shared server is
    * not used in. */
-  onAdd: (draft: Draft, where: { thisComputer: boolean; required?: boolean; toolRules?: McpToolRules; excluded?: string[] }) => Promise<boolean>;
+  /** `logo`: one picked in the form (Cust-MCP-Add-flows #2), saved with the new server. */
+  onAdd: (draft: Draft, where: { thisComputer: boolean; required?: boolean; toolRules?: McpToolRules; excluded?: string[]; logo?: string }) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const id = useId();
@@ -200,7 +201,8 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     // Saved: the drawer stays busy until it turns into the new server's.
     let saved = false;
     // A shared command's tools aren't checked, so it has no "Most it may do".
-    const where = step !== "share" ? { thisComputer: keptHere }
+    const logo = step !== "share" && connection.logo ? { logo: connection.logo } : {};
+    const where = step !== "share" ? { thisComputer: keptHere, ...logo }
       : { thisComputer: false, required: !membersCanTurnOff, excluded, ...(draft.transport !== "stdio" ? { toolRules: sharedToolRules(ceiling) } : {}) };
     try { saved = await onAdd(draft, where); }
     finally { if (!saved) setSaving(false); }

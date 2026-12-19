@@ -236,8 +236,11 @@ export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
 /** `member_tool_permissions` (U9): the delivering person's own stricter rules for an organization server, sent beside the
  * admin's `tool_permissions` only to a consumer that applies both (mcp-member-tool-rules-v1, or member-tool-rules-v1 on a
  * desktop's resolve): each tool takes the stricter of its two modes, Off over Ask over Allow. */
+/** `account` (mcp-tool-account-v1 only): the delivering person's account on the server, by its address or label, for the
+ * chat's Ask card. Display only: never a token. Added to a lease or configuration as it is sent, never sealed in material. */
+export const McpAccountNameSchema = z.string().min(1).max(128).refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
 const mcpIdentity = { id: McpUuidSchema, name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional(),
-  member_tool_permissions: McpToolPermissionsSchema.optional() };
+  member_tool_permissions: McpToolPermissionsSchema.optional(), account: McpAccountNameSchema.optional() };
 export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
   z.object({ ...mcpIdentity, transport: z.literal("stdio"), command: z.string().min(1).max(4096),
     args: z.array(z.string().max(8192)).max(128).optional(), cwd: z.string().max(4096).optional(),
@@ -268,6 +271,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
    * owns proxy token refresh. */
   z.object({
     t: z.literal("config"),
+    botParent: z.object({ chatId: z.uuid(), fast: z.boolean(), projectless: z.literal(true).optional() }).strict().optional(),
     api: z.object({
       url: z.string().url().max(2048).refine(value => new URL(value).protocol === "https:"),
       token: z.string().regex(/^zw2a_[A-Za-z0-9_-]{43}$/),
@@ -363,7 +367,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       behavior: RepositoryBehaviorSchema.optional(),
         /** Creator path: this repository's own pinned environment, seeded into its checkout. */
         environment: CloudWorkspaceEnvironmentSchema.optional(),
-      }).strict()).min(2).max(10).optional(),
+      }).strict()).max(10).optional(),
       /** workspace-submodules-v1: the submodules to bring each repository's checkout to (position 0 is the first). The
        * worker checks every field again; a submodule's token is read-only, so pushing from one is refused. */
       submodules: z.array(z.object({
@@ -380,7 +384,15 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   }).strict(),
   z.object({ t: z.literal("reply"), id: z.string().uuid(), token: z.string().min(1).max(8192), expiresAt: z.number().int() }).strict(),
   z.object({ t: z.literal("refusal"), id: z.string().uuid(), code: z.string().min(1).max(64) }).strict(),
-]);
+]).refine(frame => {
+  if (frame.t !== "config") return true;
+  const { botParent, workspace, ...config } = frame;
+  if (!botParent?.projectless) return workspace.repositories === undefined || workspace.repositories.length >= 2;
+  return workspace.repositories?.length === 0 && workspace.repository === "bot" && workspace.branch === "bot"
+    && workspace.baseBranch === "bot" && workspace.checkoutPath === "/home/user/bot"
+    && Object.keys(workspace).every(key => ["id", "organizationId", "repository", "branch", "baseBranch", "checkoutPath", "repositories"].includes(key))
+    && !config.environment && !config.actingUser && !config.api && !config.mcpServers && !config.githubUserTokens && !config.githubPullRequests;
+});
 export type CloudV2ControlFrame = z.infer<typeof CloudV2ControlFrameSchema>;
 
 /** Worker-only HTTPS inputs. Bearer tokens scope them to one workspace; the
@@ -414,6 +426,13 @@ export const MCP_TOOL_PERMISSIONS_WORKER_FEATURE = "mcp-tool-permissions-v1";
  * the stricter mode winning for each tool. Without it the control plane folds them into `tool_permissions` and
  * `disabled_tools`, never looser. */
 export const MCP_MEMBER_TOOL_RULES_WORKER_FEATURE = "mcp-member-tool-rules-v1";
+/** mcp-always-allow-v1: the worker reads a turn lease's `mcpEditable` and, for those servers only, offers Always allow on the
+ * chat's Ask card, saved through the worker's `mcp/:id/always-allow` as the turn's person. Without it the control plane
+ * leaves `mcpEditable` out, and the card offers Allow once and Deny. */
+export const MCP_ALWAYS_ALLOW_WORKER_FEATURE = "mcp-always-allow-v1";
+/** mcp-tool-account-v1: the worker parses each server's `account` and names it on the chat's Ask card. Without it the
+ * control plane leaves `account` out. */
+export const MCP_TOOL_ACCOUNT_WORKER_FEATURE = "mcp-tool-account-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),
@@ -494,6 +513,9 @@ export const CloudV2TurnLeaseSchema = z.object({
   personName: CloudV2GitIdentitySchema.shape.name.optional(),
   gitIdentity: CloudV2GitIdentitySchema.nullable(), environment: CloudWorkspaceEnvironmentSchema.optional(),
   mcpServers: z.array(RuntimeMcpServerSchema).max(128).optional(), api: contextApi.optional(),
+  /** mcp-always-allow-v1: the IDs of `mcpServers` whose tool rules the turn's person may change (their own; the
+   * organization's while they are an admin), so its Ask card offers Always allow for those alone. */
+  mcpEditable: z.array(McpUuidSchema).max(128).optional(),
 }).strict();
 export type CloudV2TurnLease = z.infer<typeof CloudV2TurnLeaseSchema>;
 export const CloudV2TerminalLeaseRequestSchema = z.object({ clientId: z.uuid(), terminalId: CloudV2PromptIdSchema, requestId: CloudV2PromptIdSchema }).strict();

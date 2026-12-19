@@ -1,24 +1,26 @@
 import {
-  LOCAL_COMMANDS,
+  LOCAL_CALL_COMMANDS,
   LOCAL_WORKSPACE_STATUSES,
   LOCAL_MAX_MESSAGE_CHARS,
   LocalOrchestrationError,
   parseLocalCall,
-  type LocalCommand,
+  type LocalCallCommand,
 } from "@zeros/protocol/local-orchestration";
 
 export interface ParsedLocalCliArgs {
   /** Absent only for root or command-group help. */
-  command?: LocalCommand;
+  command?: LocalCallCommand;
   args: Record<string, unknown>;
   requestId?: string;
   json: boolean;
+  inputFromStdin?: boolean;
   help?: string;
   /** CLI-only input; never forward this path to the service or read it in a tool. */
   messageFile?: string;
 }
 
 const options = {
+  "--input": ["JSON", "Workspace operation input or - for stdin. For schemas use tools catalog --input '{\"name\":\"session.create\"}'."],
   "--json": ["", "Print the protocol envelope as JSON."],
   "--request-id": ["ID", "Reuse the same ID and arguments when retrying a create or send."],
   "--help": ["", "Show help (-h)."],
@@ -72,7 +74,8 @@ interface CommandHelp {
   max?: number;
 }
 
-const commands: Record<LocalCommand, CommandHelp> = {
+const commands: Record<LocalCallCommand, CommandHelp> = {
+  tools: { usage: "tools <operation> [--input JSON] [--request-id ID]", description: "Run a shared workspace operation. Start with tools catalog.", flags: ["--input"], operand: "operation" },
   whoami: { usage: "whoami", description: "Show your chat, workspace, family and effective settings.", flags: [] },
   models: { usage: "models [--agent A]", description: "List model IDs, efforts, Fast support and account availability.", flags: ["--agent"] },
   "repo.list": { usage: "repo list", description: "List every repo already added to Zeros.", flags: [] },
@@ -97,10 +100,10 @@ const commands: Record<LocalCommand, CommandHelp> = {
   link: { usage: "link <chat|workspace>", description: "Get a navigation-only link for a visible chat or workspace.", flags: [], operand: "target" },
 };
 
-export function localCliHelp(topic?: LocalCommand | Group): string {
+export function localCliHelp(topic?: LocalCallCommand | Group): string {
   const lines = ["Zeros Local CLI — coordinate agents in Personal Local workspaces.", ""];
   if (topic && topic in commands) {
-    const spec = commands[topic as LocalCommand];
+    const spec = commands[topic as LocalCallCommand];
     lines.push("Usage: zeros local " + spec.usage, "", spec.description, "", "Options:");
     for (const flag of [...spec.flags, ...globals]) {
       const [value, description] = options[flag];
@@ -108,7 +111,7 @@ export function localCliHelp(topic?: LocalCommand | Group): string {
     }
   } else {
     lines.push("Usage: zeros local " + (topic ? topic + " <command>" : "<command>") + " [options]", "", "Commands:");
-    for (const name of LOCAL_COMMANDS) {
+    for (const name of LOCAL_CALL_COMMANDS) {
       if (topic && !name.startsWith(topic + ".")) continue;
       lines.push("  " + commands[name].usage, "      " + commands[name].description);
     }
@@ -163,7 +166,7 @@ export function parseLocalCliArgs(argv: readonly string[]): ParsedLocalCliArgs {
   }
   const name = groups.includes(first as Group) ? first + "." + words.shift() : first;
   if (!Object.hasOwn(commands, name)) usage("Unknown command " + name.replace(".", " ") + ". Run zeros local --help.");
-  const command = name as LocalCommand;
+  const command = name as LocalCallCommand;
   const spec = commands[command];
   for (const flag of flags.keys()) {
     if (!globals.includes(flag) && !spec.flags.includes(flag)) usage(flag + " is not valid for " + name.replace(".", " ") + ".");
@@ -192,6 +195,11 @@ export function parseLocalCliArgs(argv: readonly string[]): ParsedLocalCliArgs {
   if (command === "workspace.set-status" && !flags.has("--status")) usage("workspace set-status requires --status STATUS.");
 
   const args: Record<string, unknown> = {};
+  const inputFromStdin = command === "tools" && flags.get("--input") === "-";
+  if (command === "tools" && flags.has("--input") && !inputFromStdin) {
+    try { args.input = JSON.parse(String(flags.get("--input"))); }
+    catch { usage("--input must be a JSON object."); }
+  }
   if (command === "chat.search") args.query = words.join(" ");
   else if (spec.operand && words.length && command !== "chat.wait") args[spec.operand] = words[0];
   const copy = (target: Record<string, unknown>, flag: Option, key: string) => {
@@ -241,5 +249,5 @@ export function parseLocalCliArgs(argv: readonly string[]): ParsedLocalCliArgs {
   const call = parseLocalCall({ command, args: validationArgs, ...(requestId === undefined ? {} : { requestId }) });
   if (!call.ok) usage(call.error.message);
   if (messageFile && command !== "workspace.create") delete call.args.message;
-  return { command, args: call.args, ...globalResult, ...(messageFile === undefined ? {} : { messageFile }) };
+  return { command, args: call.args, ...globalResult, ...(inputFromStdin ? { inputFromStdin } : {}), ...(messageFile === undefined ? {} : { messageFile }) };
 }

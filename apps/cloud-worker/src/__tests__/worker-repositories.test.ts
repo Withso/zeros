@@ -124,6 +124,22 @@ it("prepares every repository's checkout and sends each Git request to the repos
   expect(other).toMatchObject({ type: "WORKSPACE_ERROR" });
 });
 
+it("reads the project folder's .context folder for a request that names it, and nothing else there", async () => {
+  const f = await fixture();
+  await mkdir(join(f.root, ".context", "demo"), { recursive: true });
+  await writeFile(join(f.root, ".context", "demo", "map.html"), "<h1>project</h1>");
+  await mkdir(join(f.root, "api", ".context", "demo"), { recursive: true });
+  await writeFile(join(f.root, "api", ".context", "demo", "map.html"), "<h1>api</h1>");
+  expect(await f.request("file.read", { path: ".context/demo/map.html", project: true }))
+    .toMatchObject({ type: "WORKSPACE_RESPONSE", result: { kind: "text", content: "<h1>project</h1>" } });
+  expect(await f.request("file.read", { path: ".context/demo/map.html" }))
+    .toMatchObject({ type: "WORKSPACE_RESPONSE", result: { kind: "text", content: "<h1>api</h1>" } });
+  for (const [op, params] of [["file.read", { path: "web/readme.txt" }], ["file.read", { path: ".context/../web/readme.txt" }], ["file.read", { path: ".context" }],
+    ["file.write", { path: ".context/demo/map.html", content: "x" }], ["git.status", {}]] as const)
+    expect([op, params, (await f.request(op, { ...params, project: true })).type]).toEqual([op, params, "WORKSPACE_ERROR"]);
+  expect(await readFile(join(f.root, ".context", "demo", "map.html"), "utf8")).toBe("<h1>project</h1>");
+});
+
 it("renames each repository's branch on its own, refusing one that is pushed or whose new name is taken", async () => {
   const f = await fixture();
   const git = (name: string, ...args: string[]) => exec("git", args, { cwd: join(f.root, name), env: workerChildEnvironment(), timeout: 10_000 })

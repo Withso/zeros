@@ -12,6 +12,9 @@ import { configureCloudPersonal, configureCloudTeamOwnership } from "./db-contex
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
+import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
+import { relayIssuer } from "./remote-hosts/relay-issuer.js";
+import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
 import { createAuthMiddleware } from "./auth.js";
 import type { SignInVerdicts } from "./sign-in-verdicts.js";
 import type { SessionVerdicts } from "./session-verdicts.js";
@@ -459,11 +462,24 @@ export function createApp(
     app.use(path, feedbackBodyLimit);
   }
 
+  if (config.development && "kind" in config.development && config.development.kind === "preview") {
+    const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
+    if (keys) {
+      const remote = createRemoteProviderRoutes({ pool, keys, requireOwnerSession: true });
+      app.route("/", remote.owner);
+      app.route("/", remote.host);
+    }
+    // A preview's one deployment secret. Its HKDF labels keep these keys apart
+    // from the router's HMAC answers, which accept only a hex challenge.
+    if (config.previewRouterProof)
+      app.route("/", createRelayIssuerRoutes({ pool, issuer: relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
+  }
+
   app.route("/", createFeedbackRoutes(config.feedback));
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));
   app.route("/", createAccountRecoveryRoutes(pool));
-  app.route("/", createAccountSessionRoutes(pool, workosProvider));
+  app.route("/", createAccountSessionRoutes(pool, workosProvider, !!config.previewWorkOS));
   if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {

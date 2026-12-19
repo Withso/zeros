@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { developmentContainers } from "../db/local-development-paths.cjs";
 import { realProfileRoots, zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
+import { assertWindowsStorage, localWindowsPath } from "./windows-profile";
 
 /** Every per-profile root a foreground host owns, all under one directory. */
 export interface HostProfileLayout {
@@ -69,7 +70,9 @@ export function canonicalHostPath(p: string): string {
   const tail: string[] = [];
   for (;;) {
     try {
-      const real = realpathSync(current);
+      // Git for Windows records expanded drive paths even if TEMP used an
+      // 8.3 alias. Establish the same name once, before granting ownership.
+      const real = process.platform === "win32" ? realpathSync.native(current) : realpathSync(current);
       return tail.length ? path.join(real, ...tail.reverse()) : real;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -82,8 +85,10 @@ export function canonicalHostPath(p: string): string {
   }
 }
 
-export const within = (child: string, parent: string) =>
-  child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+export function within(child: string, parent: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
 
 /** First path segment of `p` below `parent`, or null when `p` is not strictly below it. */
 function segmentBelow(p: string, parent: string): string | null {
@@ -224,7 +229,13 @@ export function assertHostProfilePathsSafe(layout: HostProfileLayout, input: Own
       return refuse(target, `could not be checked (${(error as Error).message})`);
     }
   };
+  const onWindows = process.platform === "win32";
+  const children: string[] = [];
   const owned = (target: string, stat: Stats) => {
+    if (onWindows) {
+      if (target !== layout.root) children.push(target);
+      return;
+    }
     if (uid !== undefined && stat.uid !== uid) refuse(target, "belongs to another user");
     if (stat.mode & 0o022) refuse(target, "is writable by other users");
   };
@@ -249,5 +260,10 @@ export function assertHostProfilePathsSafe(layout: HostProfileLayout, input: Own
     // The lock is published with link(2), so it briefly has two names.
     if (file !== layout.lockFile && stat.nlink !== 1) refuse(file, "has another name on disk");
     owned(file, stat);
+  }
+  if (onWindows) {
+    if (!root || !localWindowsPath(layout.root)) refuse(layout.root, "requires a private local folder");
+    try { assertWindowsStorage(layout.root, children); }
+    catch { refuse(layout.root, "requires a private Windows access list"); }
   }
 }

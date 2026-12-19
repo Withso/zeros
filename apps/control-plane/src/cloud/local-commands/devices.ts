@@ -10,6 +10,7 @@ import type { CloudExecutionContexts } from "../execution/store.js";
 import type { DeviceSyncConnectionsReply, SyncFlags } from "../workspace-sync/contract.js";
 import { DEVICE_LIVENESS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, type ConnectedMac, type LocalDevice, type LocalDeviceBinding, type LocalDevicePresence, type LocalDeviceRegistration } from "./contract.js";
 import { localCommandDiagnostic } from "./diagnostics.js";
+import { commandLinkLive, syncLinkLive } from "./connection-window.js";
 
 export const DEVICE_HEARTBEAT_MS = 25_000;
 export const DEVICE_LIVENESS_HEARTBEAT_MS = 300_000;
@@ -19,11 +20,13 @@ export const DEVICE_LEASE_MS = 65_000;
 export const notFound = () => new HttpError(404, "not_found", "Local command resource not found");
 const changed = () => new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");
 export const limited = () => new HttpError(429, "local_commands_limited", "Local command capacity is temporarily full");
-export type DeviceRow = { user_id: string; device_id: string; provider_session_id: string; registration_id: string; instance_id: string;
+export type DeviceRow = { cli_mirror_workspace_id: string | null; user_id: string; device_id: string; provider_session_id: string; registration_id: string; instance_id: string;
   registration_request_id: string; registration_hash: Buffer; name: string; revoked_at: Date | null; reachable_until: Date | null;
   presence_required: boolean; has_requests: boolean; checked_at: Date; reason_instance_id: string | null;
   liveness_instance_id: string | null; liveness_stream_id: string | null; machine_id: string | null; online_until: Date | null;
   presence_lease_until: Date | null };
+type MacRow = { device_id: string; name: string; connected: boolean; sync_connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null;
+  syncing: boolean | null; sync_wanted: boolean | null; machine_id: string | null; online_lease: boolean; device_reachable: boolean };
 const DEVICE_CAP = 20;
 /** Live registrations of the person other than device $2: the cap counts these. */
 const OTHER_LIVE = `FROM local_command_devices d
@@ -42,8 +45,8 @@ const IDLE = `(d.online_until IS NULL OR d.online_until<=clock_timestamp()) AND 
   AND greatest(d.updated_at,d.online_until)<clock_timestamp()-interval '7 days'
   AND NOT EXISTS (SELECT 1 FROM local_command_requests r WHERE r.sender_user_id=d.user_id AND r.target_device_id=d.device_id
     AND r.target_registration_id=d.registration_id AND r.device_ack_at IS NULL)`;
-const connectionLive = `(c.disconnected_at IS NULL AND c.registration_id=d.registration_id
-  AND (c.is_latest_sender OR greatest(c.connected_at,c.last_used_at)>clock_timestamp()-interval '12 hours'))`;
+const connectionLive = commandLinkLive("c", "d.registration_id");
+const syncLive = syncLinkLive("c", "d.registration_id");
 const presenceSql = `EXISTS (SELECT 1 FROM cloud_v2_connected_macs c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
   WHERE c.user_id=d.user_id AND c.device_id=d.device_id AND ${connectionLive} AND w.state NOT IN ('deleting','deleted')
     AND ${CLOUD_V2_LIVE_ACCESS} AND EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=w.org_id AND m.user_id=d.user_id))`;
@@ -88,7 +91,7 @@ export class CloudLocalDevices {
     }, { consistentRead: read && !proof });
   }
 
-  async verify(tx: Tx, user: AuthedUser, binding: LocalDeviceBinding, lock = false): Promise<DeviceRow> {
+  async verify(tx: Tx, user: AuthedUser, binding: LocalDeviceBinding, lock = false, syncWorkspace?: string): Promise<DeviceRow> {
     const row = (await tx.query<DeviceRow>(`SELECT d.*,clock_timestamp() AS checked_at,${presenceSql} AS presence_required,
       CASE WHEN ${DEVICE_LEASE_HELD} THEN (SELECT l.expires_at FROM cloud_control_plane_leases l WHERE l.process_id=d.presence_process_id) END
         AS presence_lease_until,
@@ -97,6 +100,7 @@ export class CloudLocalDevices {
       WHERE user_id=$1 AND device_id=$2 ${lock ? "FOR UPDATE OF d" : ""}`, [user.id, binding.deviceId])).rows[0];
     if (!row) throw notFound();
     await localUserAuthority(tx, user, true);
+    if (row.cli_mirror_workspace_id && row.cli_mirror_workspace_id !== syncWorkspace) throw changed();
     if (row.revoked_at || row.provider_session_id !== user.authentication.sessionId || row.registration_id !== binding.registrationId || row.instance_id !== binding.instanceId) throw changed();
     return row;
   }
@@ -172,6 +176,67 @@ export class CloudLocalDevices {
     [user.id, binding.deviceId, binding.registrationId, binding.instanceId, streamId, user.authentication.sessionId]));
   }
 
+  // Derive a stable non-secret id per login and workspace. A caller cannot
+  // select an existing desktop id or retire another login's mirror.
+  private mirrorId(user: AuthedUser, workspaceId: string) {
+    const hex = createHash("sha256").update(JSON.stringify(["zeros.cli-mirror.v1", user.id, user.authentication.sessionId, workspaceId])).digest("hex");
+    return [hex.slice(0, 8), hex.slice(8, 12), "4" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20, 32)].join("-");
+  }
+
+  async enrollMirror(user: AuthedUser, workspaceId: string, input: { requestId: string; platform: "darwin" | "linux" | "win32" }) {
+    const deviceId = this.mirrorId(user, workspaceId);
+    const name = { darwin: "Mac", linux: "Linux", win32: "Windows" }[input.platform] + " CLI";
+    return this.workspace(user, workspaceId, async tx => {
+      await localUserAuthority(tx, user, true);
+      await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
+      await localWorkspace(tx, workspaceId, user.id, true);
+      const previous = (await tx.query<DeviceRow & { connected: boolean }>(`SELECT d.*,coalesce(${connectionLive},false) AS connected
+        FROM local_command_devices d LEFT JOIN cloud_v2_connected_macs c ON c.device_id=d.device_id AND c.user_id=d.user_id
+          AND c.workspace_id=d.cli_mirror_workspace_id WHERE d.user_id=$1 AND d.device_id=$2 FOR UPDATE OF d`, [user.id, deviceId])).rows[0];
+      await localUserAuthority(tx, user, true);
+      if (previous) {
+        if (previous.cli_mirror_workspace_id !== workspaceId || previous.provider_session_id !== user.authentication.sessionId) throw changed();
+        if (previous.registration_request_id === input.requestId) {
+          if (previous.revoked_at || !previous.connected || previous.name !== name) throw changed();
+          return { deviceId, registrationId: previous.registration_id, instanceId: previous.instance_id };
+        }
+        if (!previous.revoked_at && previous.connected) throw new HttpError(409, "mirror_in_use", "Disconnect the existing mirror first");
+      }
+      if (Number((await tx.query(`SELECT (${OTHER_LIVE_DEVICES}) AS count`, [user.id, deviceId])).rows[0].count) >= DEVICE_CAP) throw limited();
+      const registrationId = randomUUID(), instanceId = randomUUID();
+      await tx.query(`INSERT INTO local_command_devices
+        (user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name,cli_mirror_workspace_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        ON CONFLICT(user_id,device_id) DO UPDATE SET registration_id=EXCLUDED.registration_id,instance_id=EXCLUDED.instance_id,
+        registration_request_id=EXCLUDED.registration_request_id,registration_hash=EXCLUDED.registration_hash,
+        name=EXCLUDED.name,revoked_at=NULL,updated_at=clock_timestamp()`,
+      [user.id, deviceId, user.authentication.sessionId, registrationId, instanceId, input.requestId,
+        createHash("sha256").update(name).digest(), name, workspaceId]);
+      await tx.query(`INSERT INTO cloud_v2_connected_macs(workspace_id,user_id,device_id,registration_id,syncing,sync_wanted)
+        VALUES($1,$2,$3,$4,true,true) ON CONFLICT(workspace_id,user_id,device_id) DO UPDATE SET
+        registration_id=EXCLUDED.registration_id,connected_at=clock_timestamp(),disconnected_at=NULL,syncing=true,sync_wanted=true`,
+      [workspaceId, user.id, deviceId, registrationId]);
+      return { deviceId, registrationId, instanceId };
+    });
+  }
+
+  async endMirror(user: AuthedUser, workspaceId: string, requestId?: string) {
+    const deviceId = this.mirrorId(user, workspaceId);
+    // Revocation must still work after the workspace or membership is gone.
+    await withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user, true);
+      const row = (await tx.query<DeviceRow>("SELECT * FROM local_command_devices WHERE user_id=$1 AND device_id=$2 FOR UPDATE",
+        [user.id, deviceId])).rows[0];
+      if (!row || row.revoked_at) return;
+      if (row.cli_mirror_workspace_id !== workspaceId || row.provider_session_id !== user.authentication.sessionId ||
+          (requestId && row.registration_request_id !== requestId)) throw changed();
+      await tx.query("UPDATE local_command_devices SET revoked_at=clock_timestamp(),updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2",
+        [user.id, deviceId]);
+      await tx.query(`UPDATE cloud_v2_connected_macs SET disconnected_at=clock_timestamp(),syncing=false,sync_wanted=false
+        WHERE user_id=$1 AND device_id=$2 AND workspace_id=$3`, [user.id, deviceId, workspaceId]);
+    });
+  }
+
   async register(user: AuthedUser, deviceId: string, input: LocalDeviceRegistration, machineId: string | null = null) {
     let replayed = false, evicted: string | null = null;
     const result = await withSystemTx(this.pool, async tx => {
@@ -187,6 +252,7 @@ export class CloudLocalDevices {
       await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       const old = (await tx.query<DeviceRow>("SELECT * FROM local_command_devices WHERE user_id=$1 AND device_id=$2 FOR UPDATE", [user.id, deviceId])).rows[0];
       await localUserAuthority(tx, user, true);
+      if (old?.cli_mirror_workspace_id) throw changed();
       const hash = createHash("sha256").update(JSON.stringify([input.name, input.capabilities])).digest();
       if (old?.registration_request_id === input.requestId) {
         if (old.revoked_at || old.provider_session_id !== user.authentication.sessionId) throw changed();
@@ -268,10 +334,10 @@ export class CloudLocalDevices {
     });
   }
 
-  async macs(tx: Tx, userId: string, workspaceId: string, includeSync = false, includeWanted = false, includeMachines = false): Promise<ConnectedMac[]> {
-    const { rows } = await tx.query<{ device_id: string; name: string; connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null; syncing: boolean | null; sync_wanted: boolean | null;
-      machine_id: string | null; online_lease: boolean; device_reachable: boolean }>(
+  private async macRows(tx: Tx, userId: string, workspaceId: string): Promise<MacRow[]> {
+    const { rows } = await tx.query<MacRow>(
       `WITH devices AS (SELECT d.device_id,d.name,d.machine_id,coalesce(d.online_until>clock_timestamp(),false) AS online_lease,coalesce(${connectionLive},false) AS connected,
+        coalesce(${syncLive},false) AS sync_connected,
         coalesce(${connectionLive} AND c.is_latest_sender,false) AS active,coalesce(${DEVICE_REACHABLE},false) AS device_reachable,c.syncing,
         (c.registration_id=d.registration_id AND c.disconnected_at IS NULL AND c.sync_wanted) AS sync_wanted,
         CASE WHEN ${connectionLive} AND NOT c.is_latest_sender THEN greatest(c.connected_at,c.last_used_at)+interval '12 hours' END AS expires_at
@@ -280,9 +346,27 @@ export class CloudLocalDevices {
         WHERE d.user_id=$1 AND d.revoked_at IS NULL AND s.status='active' AND s.revoked_at IS NULL
           AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp()))
        SELECT *,connected AND device_reachable AS reachable FROM devices ORDER BY active DESC,name,device_id LIMIT 20`, [userId, workspaceId]);
-    return rows.map(row => ({ deviceId: row.device_id, name: row.name, connected: row.connected, active: row.active,
+    return rows;
+  }
+
+  /** Records a sync grant attempt by this exact registration on a still-live sync link; a lapsed or ended link is
+   * never revived. Written in the grant's own transaction, also while the workspace is stopped. */
+  async checkInSync(tx: Tx, user: AuthedUser, binding: LocalDeviceBinding, workspaceId: string): Promise<void> {
+    await tx.query(`INSERT INTO cloud_v2_sync_check_ins(workspace_id,user_id,device_id,registration_id)
+      SELECT c.workspace_id,c.user_id,c.device_id,c.registration_id FROM cloud_v2_connected_macs c
+        JOIN local_command_devices d ON d.user_id=c.user_id AND d.device_id=c.device_id
+      WHERE c.workspace_id=$1 AND c.user_id=$2 AND c.device_id=$3 AND d.registration_id=$4 AND d.instance_id=$5
+        AND d.provider_session_id=$6 AND d.revoked_at IS NULL AND ${syncLive}
+      ON CONFLICT (workspace_id,user_id,device_id) DO UPDATE SET registration_id=EXCLUDED.registration_id,checked_at=clock_timestamp()`,
+    [workspaceId, user.id, binding.deviceId, binding.registrationId, binding.instanceId, user.authentication.sessionId]);
+  }
+
+  /** `connected`, `active`, `reachable` and `expiresAt` describe the command window; `syncing` the sync link. */
+  async macs(tx: Tx, userId: string, workspaceId: string, includeSync = false, includeWanted = false, includeMachines = false,
+    rows?: MacRow[]): Promise<ConnectedMac[]> {
+    return (rows ?? await this.macRows(tx, userId, workspaceId)).map(row => ({ deviceId: row.device_id, name: row.name, connected: row.connected, active: row.active,
       reachable: row.reachable, expiresAt: row.expires_at?.toISOString() ?? null,
-      ...(includeSync ? { syncing: row.connected && row.syncing === true } : {}),
+      ...(includeSync ? { syncing: row.sync_connected && row.syncing === true } : {}),
       ...(includeWanted ? { syncWanted: row.sync_wanted === true } : {}),
       // A lease-held stream (the device topic's, which no token end reopens) is online without online_until; a route
       // stream rewrites online_until at each open, so this adds nothing for it.
@@ -309,7 +393,7 @@ export class CloudLocalDevices {
          JOIN cloud_v2_workspaces w ON w.id=c.workspace_id JOIN live_organizations allowed ON allowed.org_id=w.org_id
          WHERE c.user_id=$1 AND c.device_id=$2 AND c.registration_id=$3
            AND d.registration_id=$3 AND d.instance_id=$4 AND d.provider_session_id=$5 AND d.revoked_at IS NULL
-           AND ${connectionLive} AND (CASE WHEN w.creator_user_id=$1 THEN true
+           AND ${syncLive} AND (CASE WHEN w.creator_user_id=$1 THEN true
              ELSE w.execution_mode='active' AND ${CLOUD_V2_LIVE_ACCESS} END) AND w.state NOT IN ('deleting','deleted')
            AND ($6::uuid IS NULL OR c.workspace_id>$6) ORDER BY c.workspace_id LIMIT 201`,
       [user.id, binding.deviceId, binding.registrationId, binding.instanceId, user.authentication.sessionId, cursor]);
@@ -337,10 +421,7 @@ export class CloudLocalDevices {
       WHERE workspace_id=$1 AND user_id=$2 AND device_id<>$3 AND is_latest_sender`, [workspaceId, user.id, binding.deviceId]);
     await tx.query(`INSERT INTO cloud_v2_connected_macs(workspace_id,user_id,device_id,registration_id,is_latest_sender)
       VALUES($1,$2,$3,$4,$5) ON CONFLICT(workspace_id,user_id,device_id) DO UPDATE SET registration_id=EXCLUDED.registration_id,
-        syncing=CASE WHEN cloud_v2_connected_macs.registration_id=EXCLUDED.registration_id
-          AND cloud_v2_connected_macs.disconnected_at IS NULL AND (cloud_v2_connected_macs.is_latest_sender
-            OR greatest(cloud_v2_connected_macs.connected_at,cloud_v2_connected_macs.last_used_at)>clock_timestamp()-interval '12 hours')
-          THEN cloud_v2_connected_macs.syncing ELSE false END,
+        syncing=CASE WHEN ${syncLinkLive("cloud_v2_connected_macs", "EXCLUDED.registration_id")} THEN cloud_v2_connected_macs.syncing ELSE false END,
         disconnected_at=NULL,connected_at=CASE WHEN $5 THEN cloud_v2_connected_macs.connected_at ELSE clock_timestamp() END,
         last_used_at=CASE WHEN $5 THEN clock_timestamp() ELSE cloud_v2_connected_macs.last_used_at END,
         is_latest_sender=$5 OR (cloud_v2_connected_macs.registration_id=EXCLUDED.registration_id AND cloud_v2_connected_macs.is_latest_sender)`,
@@ -390,9 +471,10 @@ export class CloudLocalDevices {
       await this.verify(tx, user, binding);
       if (!(await tx.query("SELECT device_id FROM local_command_devices WHERE user_id=$1 AND device_id=$2 AND registration_id=$3 AND revoked_at IS NULL",
         [user.id, targetId, target.registration_id])).rowCount) throw changed();
-      const current = (await this.macs(tx, user.id, workspaceId, true, includeWanted)).find(row => row.deviceId === targetId);
-      if (!current) throw notFound();
-      if ((input.syncing || input.wanted !== undefined) && !current.connected) throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
+      const rows = await this.macRows(tx, user.id, workspaceId), row = rows.find(value => value.device_id === targetId);
+      const current = (await this.macs(tx, user.id, workspaceId, true, includeWanted, false, rows)).find(value => value.deviceId === targetId);
+      if (!row || !current) throw notFound();
+      if ((input.syncing || input.wanted !== undefined) && !row.sync_connected) throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
       // The connection lock fences its fields, but membership and an unconnected caller can change during the reads.
       const admission = await tx.query<{ live: boolean }>(`WITH authority AS MATERIALIZED (
         SELECT ${SECURITY_STREAM_AUTHORITY}
@@ -405,7 +487,7 @@ export class CloudLocalDevices {
             LEFT JOIN cloud_v2_connected_macs c ON c.user_id=d.user_id AND c.device_id=d.device_id AND c.workspace_id=$7
             WHERE d.user_id=$1 AND d.device_id=$8 AND d.registration_id=$12 AND d.revoked_at IS NULL
               AND s.status='active' AND s.revoked_at IS NULL AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
-              AND (($13::boolean IS NOT TRUE AND $14::boolean IS NULL) OR ${connectionLive})) AS live
+              AND (($13::boolean IS NOT TRUE AND $14::boolean IS NULL) OR ${syncLive})) AS live
         ), changed AS (UPDATE cloud_v2_connected_macs SET syncing=coalesce($13::boolean,syncing),sync_wanted=coalesce($14::boolean,sync_wanted)
           WHERE workspace_id=$7 AND user_id=$1 AND device_id=$8 AND (SELECT live FROM authority)
             AND (($13::boolean IS NOT NULL AND syncing IS DISTINCT FROM $13) OR ($14::boolean IS NOT NULL AND sync_wanted IS DISTINCT FROM $14))
@@ -415,9 +497,9 @@ export class CloudLocalDevices {
         target.registration_id, input.syncing ?? null, input.wanted ?? null]);
       if (!admission.rows[0]?.live) {
         await localWorkspace(tx, workspaceId, user.id); await this.verify(tx, user, binding);
-        const latest = (await this.macs(tx, user.id, workspaceId)).find(row => row.deviceId === targetId);
+        const latest = (await this.macRows(tx, user.id, workspaceId)).find(value => value.device_id === targetId);
         if (!latest) throw notFound();
-        if (!latest.connected) throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
+        if (!latest.sync_connected) throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
         throw changed();
       }
       return { mac: { ...current, ...(input.syncing === undefined ? {} : { syncing: input.syncing }),

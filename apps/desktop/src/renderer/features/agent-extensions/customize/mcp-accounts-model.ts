@@ -40,19 +40,38 @@ export function signInAccount(accounts: readonly McpAccountInput[] | undefined, 
 
 const repositoryName = (repository: string) => repository.split("/").pop() || repository;
 
+/** "zeros, okit"; a long list ends with how many more: "a, b and 3 more". */
+function repositoryNames(repositories: readonly string[]): string {
+  const names = repositories.map(repositoryName);
+  return names.length <= 3 ? names.join(", ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+}
+
 /** The rows, Default first, as the list shows them. `labels` names repositories chosen by id (This computer).
- * `ownSignIn`: a member's accounts on a shared server, each their own sign-in (Cust-MCP-Roles #2). */
+ * `ownSignIn`: a member's accounts on a shared server, each their own sign-in (Cust-MCP-Roles #2).
+ * `usedIn`: the repositories the server is used in, where known: those no other account chose fall to the
+ * Default, which names them too (Cust-MCP-Drawer #1, "used in Zeros, Okit"). */
 export function mcpAccountRows(accounts: readonly McpAccountInput[], chosen: readonly McpAccountRepositoryInput[] = [],
-  labels?: ReadonlyMap<string, string>, options: { ownSignIn?: boolean } = {}): McpAccountRow[] {
+  labels?: ReadonlyMap<string, string>, options: { ownSignIn?: boolean; usedIn?: readonly { value: string; label: string }[] } = {}): McpAccountRow[] {
   const ordered = [...accounts].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  const holders = new Map(chosen.map((row) => [row.repository.toLowerCase(), row.accountId]));
   return ordered.map((account, index) => {
     const name = account.label ?? account.identity ?? (account.isDefault ? "Default account" : `Account ${index + 1}`);
-    const repositories = chosen.filter((row) => row.accountId === account.id).map((row) => labels?.get(row.repository) ?? row.repository).sort();
+    const own = chosen.filter((row) => row.accountId === account.id);
+    const repositories = own.map((row) => labels?.get(row.repository) ?? row.repository).sort();
+    // The Default signs in wherever the server is used and no other account was
+    // chosen. With one account that only repeats Used in, so it says nothing.
+    const usedIn = account.isDefault && accounts.length > 1 ? options.usedIn : undefined;
+    const shown = !usedIn ? repositories : [
+      ...usedIn.filter((repository) => { const holder = holders.get(repository.value.toLowerCase()); return !holder || holder === account.id; })
+        .map((repository) => repository.label),
+      ...own.filter((row) => !usedIn.some((repository) => repository.value.toLowerCase() === row.repository.toLowerCase()))
+        .map((row) => labels?.get(row.repository) ?? row.repository).sort(),
+    ];
     const parts = [
       account.label && account.identity ? account.identity : null,
       options.ownSignIn ? "your own sign-in" : null,
       account.status === "connected" ? null : "Not signed in",
-      repositories.length ? `used in ${repositories.map(repositoryName).join(", ")}` : null,
+      shown.length ? `used in ${repositoryNames(shown)}` : null,
     ].filter((part): part is string => !!part);
     return {
       id: account.id, name, initial: [...name.trim()][0]?.toUpperCase() ?? "?",

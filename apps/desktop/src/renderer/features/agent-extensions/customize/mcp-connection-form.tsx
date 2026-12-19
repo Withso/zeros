@@ -3,7 +3,7 @@
 // already use it), sign-in method, headers and variables stored through the
 // vault, and "Advanced client identity" (D33, today's OAuth client options).
 
-import { useId, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { ChevronRight, Copy, Trash2 } from "lucide-react";
 
 import { cn, Input } from "../../../shared/ui";
@@ -20,6 +20,7 @@ import { KeyValueFields } from "../mcp-server-editor";
 import { nextKvId, type Draft, type KV, type OAuthClientMode, type RawServer, type Transport } from "../mcp-server-model";
 import { McpLogo } from "./mcp-logo";
 import { mcpLogoSourceText } from "./mcp-logo-catalog";
+import { MCP_LOGO_FILE_ACCEPT, MCP_LOGO_FILE_DEPS, mcpLogoFromFile } from "./mcp-logo-file";
 
 export interface ArgRow { id: number; value: string }
 
@@ -28,6 +29,9 @@ export interface ConnectionDraft {
   args: ArgRow[];
   /** The Command field as typed, while it is being edited. */
   line?: string;
+  /** A logo picked for the server (Cust-MCP-Add-flows #2), saved with it; null
+   * is Reset to the logo found for it. Undefined keeps the saved one. */
+  logo?: string | null;
 }
 
 /** Splits a pasted command into words as a shell would (quotes and
@@ -106,16 +110,47 @@ function logoServer(draft: Draft, args: readonly ArgRow[]): RawServer {
 }
 
 /** Name, with the server's logo inside the field and, for a new server,
- * where the logo comes from under it (Cust-MCP-Add-flows #2, States #3);
- * Edit shows the name and logo only (Cust-MCP-Edit-flows #1). */
-function NameField({ id, value, server, autoFocus, source, onChange }: { id: string; value: string; server: RawServer; autoFocus: boolean; source: boolean; onChange: (name: string) => void }) {
+ * where the logo comes from under it, then "You can change it."
+ * (Cust-MCP-Add-flows #2, States #3). Edit doesn't say where it comes from
+ * (Cust-MCP-Edit-flows #1), only offers the change. A logo you picked says
+ * so, with Reset to the one found. */
+function NameField({ id, value, server, autoFocus, source: sourced, logo, onChange, onLogo }: {
+  id: string; value: string; server: RawServer; autoFocus: boolean;
+  /** A new server: say where its logo comes from. */
+  source: boolean;
+  /** The logo shown: one picked or saved, else null for the one found. */
+  logo: string | null;
+  onChange: (name: string) => void;
+  /** Absent: the logo can't be changed here. */
+  onLogo?: ((logo: string | null) => void) | undefined;
+}) {
+  const file = useRef<HTMLInputElement>(null);
+  const source = sourced ? mcpLogoSourceText(server) : null;
+  const pick = async (picked: File | undefined) => {
+    if (!picked || !onLogo) return;
+    try { onLogo(await mcpLogoFromFile(picked, MCP_LOGO_FILE_DEPS)); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "That image can’t be a logo."); }
+  };
+  const change = (label: string) => (
+    <Button type="button" variant="accent" size="inline" className="h-4 px-0" onClick={() => file.current?.click()}>{label}</Button>
+  );
+  const hint = !onLogo ? source ?? undefined : logo ? (
+    <>Your own logo.{" "}{change("Change it")}{" "}
+      <Button type="button" variant="accent" size="inline" className="h-4 px-0" onClick={() => onLogo(null)}>Reset</Button></>
+  ) : (
+    <>{source ? `${source} ` : ""}{change(source ? "You can change it." : sourced ? "Add a logo" : "Change logo")}</>
+  );
   return (
-    <SettingsField label="Name" htmlFor={id} hint={source ? mcpLogoSourceText(server) ?? undefined : undefined}>
+    <SettingsField label="Name" htmlFor={id} hint={hint}>
       <InputGroup>
-        <InputGroupAddon><McpLogo server={server} size="header" /></InputGroupAddon>
+        <InputGroupAddon><McpLogo server={server} size="header" custom={logo} /></InputGroupAddon>
         <InputGroupInput id={id} autoFocus={autoFocus} value={value} onChange={(event) => onChange(event.target.value)}
           placeholder="e.g. context7" className="text-fg1 font-sans text-xs" autoComplete="off" spellCheck={false} />
       </InputGroup>
+      {onLogo ? (
+        <Input ref={file} type="file" className="sr-only" tabIndex={-1} accept={MCP_LOGO_FILE_ACCEPT} aria-label="Logo image"
+          onChange={(event) => { void pick(event.target.files?.[0]); event.target.value = ""; }} />
+      ) : null}
     </SettingsField>
   );
 }
@@ -163,7 +198,7 @@ export function McpCallbackUrlField({ url }: { url: string }) {
   );
 }
 
-export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, secretsHere = false, callbackUrl = null, clientIdentity = true, children }: {
+export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, secretsHere = false, callbackUrl = null, clientIdentity = true, savedLogo = null, logoChangeable = true, children }: {
   value: ConnectionDraft;
   onChange: (next: ConnectionDraft) => void;
   /** An existing server's saved transport: its type stays as saved, with no
@@ -184,6 +219,10 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
   /** Its keys and values stay in this computer's vault (This computer), not
    * in Zeros (Myself, organizations) (Cust-MCP-States #3). */
   secretsHere?: boolean;
+  /** The logo saved for this server, a small PNG data URL; null for none. */
+  savedLogo?: string | null;
+  /** Whether "You can change it." is offered under the logo line. */
+  logoChangeable?: boolean;
   /** Fields of the drawer's own, placed after the connection and before the
    * Advanced disclosures (Cust-MCP-Add-flows #2, States #3). */
   children?: ReactNode;
@@ -195,6 +234,8 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
   const existing = legacyTransport !== undefined;
   const fieldCls = "text-fg1 font-sans text-xs";
   const server = logoServer(draft, args);
+  const logo = value.logo !== undefined ? value.logo : savedLogo;
+  const onLogo = logoChangeable ? (next: string | null) => onChange({ ...value, logo: next }) : undefined;
   const stored = secretsHere ? "Values stay in this computer’s Keychain." : "Stored securely.";
   return (
     <fieldset disabled={disabled} className="m-0 flex min-w-0 flex-col border-0 p-0">
@@ -216,7 +257,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
             <Input id={`${id}-url`} value={draft.url} onChange={(event) => set("url", event.target.value)}
               placeholder="https://mcp.example.com/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} source={!existing} onChange={(name) => set("name", name)} /> : null}
+          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} source={!existing} logo={logo} onLogo={onLogo} onChange={(name) => set("name", name)} /> : null}
           <SettingsField label="Sign-in" className="items-start"
             hint={existing ? "Changing the URL or sign-in asks every account to sign in again." : undefined}>
             <SegmentedControl aria-label="Authentication" value={draft.auth} options={authOptions} disabled={disabled}
@@ -235,11 +276,11 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
               onChange={(event) => {
                 const line = event.target.value;
                 const [command = "", ...rest] = splitCommandLine(line);
-                onChange({ draft: { ...draft, command }, args: rest.map((word) => ({ id: nextKvId(), value: word })), line });
+                onChange({ ...value, draft: { ...draft, command }, args: rest.map((word) => ({ id: nextKvId(), value: word })), line });
               }}
               placeholder="npx -y @acme/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} source={!existing} onChange={(name) => set("name", name)} /> : null}
+          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} source={!existing} logo={logo} onLogo={onLogo} onChange={(name) => set("name", name)} /> : null}
         </>
       )}
       {variablesApply(draft) ? remote ? (
@@ -297,12 +338,12 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
                 </SettingsField>
                 <SettingsField label="Client secret" htmlFor={`${id}-secret`}>
                   <Input id={`${id}-secret`} type="password" autoComplete="new-password" value={draft.oauthClientSecret}
-                    onChange={(event) => onChange({ draft: { ...draft, oauthClientSecret: event.target.value, clearOAuthClientSecret: false }, args })}
+                    onChange={(event) => onChange({ ...value, draft: { ...draft, oauthClientSecret: event.target.value, clearOAuthClientSecret: false } })}
                     placeholder={savedClientSecret ? (draft.clearOAuthClientSecret ? "Removed on save" : "Leave blank to keep saved value") : "Optional"} className={fieldCls} />
                 </SettingsField>
                 {savedClientSecret ? (
                   <Button variant="ghost" className="self-start"
-                    onClick={() => onChange({ draft: { ...draft, clearOAuthClientSecret: !draft.clearOAuthClientSecret, oauthClientSecret: "" }, args })}>
+                    onClick={() => onChange({ ...value, draft: { ...draft, clearOAuthClientSecret: !draft.clearOAuthClientSecret, oauthClientSecret: "" } })}>
                     {draft.clearOAuthClientSecret ? "Keep saved client secret" : "Remove saved client secret"}
                   </Button>
                 ) : null}

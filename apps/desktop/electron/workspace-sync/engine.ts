@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { SYNC_LIMITS, isSyncPath, type SyncEntry, type SyncReadBatchReply, type SyncReadBatchRequest, type SyncReadRequest, type SyncSnapshotReply,
   type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
 import { admitEntries, inspectSyncParent, safeParent, type SyncProblem } from "./paths";
@@ -231,11 +231,19 @@ export class SyncEngine {
     }
   }
 
+  // Closing a socket cannot cancel a response already queued for delivery.
+  private requireCurrent() {
+    this.deps.signal?.throwIfAborted();
+    if (this.deps.isCurrent && !this.deps.isCurrent()) throw new Error("Device sync stopped.");
+  }
+
   /** One cycle: the snapshot since our position (all pages of a full one), then
    * apply. `retry` means the cloud moved during the cycle; pull again soon. */
   async pull(source: SyncSource, onProgress: (remaining: number) => void = () => {}): Promise<SyncResult> {
+    this.requireCurrent();
     this.stamp = undefined; this.changedInCycle = false; this.counts = { files: 0, bytes: 0, deletes: 0 };
     let reply = await source.snapshot(this.state.epoch !== undefined && this.state.seq !== undefined ? { epoch: this.state.epoch, seq: this.state.seq } : {});
+    this.requireCurrent();
     if (reply.stopped) return { state: "stopped", problems: [], skipped: [], stopped: reply.stopped };
     let full: SyncEntry[] | undefined, skipped = reply.skipped ?? [];
     const head = reply.head;
@@ -245,6 +253,7 @@ export class SyncEngine {
       while (reply.nextPage) {
         reply = await source.snapshot({ page: reply.nextPage });
         // A page from another view (expired, restarted) means start over next cycle.
+        this.requireCurrent();
         if (!reply.full || reply.epoch !== epoch || reply.seq !== seq) return { state: "retry", problems: [], skipped };
         full.push(...reply.full);
         skipped = reply.skipped ?? skipped;
@@ -258,12 +267,14 @@ export class SyncEngine {
       const problems = full ? await this.applyFull(source, full, pacer, onProgress) : await this.applyChanges(source, reply.changes ?? [], reply.deletes ?? [], pacer, onProgress);
       const stats = { kind: full ? "full" as const : "delta" as const, ...this.counts };
       if (this.changedInCycle) { await this.commit(); return { state: "retry", problems: [], skipped, stats }; }
-      this.state.epoch = reply.epoch; this.state.seq = reply.seq;
-      await this.commit();
+      this.requireCurrent();
+      await this.commit({ epoch: reply.epoch, seq: reply.seq });
       await this.pruneOverwritten();
       const git = early ?? (head ? await this.syncGit(source, head) : undefined);
       if (git === "too_many_bytes") return { state: "stopped", problems, skipped, stopped: "too_many_bytes", stats };
+      this.requireCurrent();
       const storage = await this.deps.git.storage?.(stats.files > 0 || stats.deletes > 0).catch(() => undefined);
+      this.requireCurrent();
       return { state: "in_sync", problems, skipped, stats, ...(git ? { git } : {}), ...(storage ? { storage } : {}) };
     } catch (error) {
       await this.commit();
@@ -279,12 +290,14 @@ export class SyncEngine {
     if (!await this.deps.git.available()) return "missing";
     try {
       if (current?.head === head.sha && current.branch === head.branch && await this.deps.git.current?.(current)) return "ok";
+      this.requireCurrent();
       const next = await this.deps.git.apply({ bootstrap: source.bootstrap.bind(source), bundleRead: source.bundleRead.bind(source) }, current);
       if (next === "too_many_bytes") return next;
       this.state.git = next;
       await this.commit();
       return "ok";
-    } catch {
+    } catch (error) {
+      if (this.deps.retryGitFailure?.(error)) throw error;
       // The files stay in sync; the clone is finished next cycle (nothing was recorded).
       return "failed";
     }
@@ -324,8 +337,10 @@ export class SyncEngine {
     const worker = async () => {
       for (let group = groups.shift(); group && failure === undefined; group = groups.shift()) {
         try {
+          this.requireCurrent();
           if (group.batch) {
             const contents = await this.fetchBatch(source, group.entries);
+            this.requireCurrent();
             for (const entry of group.entries) {
               const content = contents.get(entry.path);
               if (content === "changed") { this.changedInCycle = true; onProgress(--remaining); continue; }
@@ -379,6 +394,7 @@ export class SyncEngine {
 
   /** Write one cloud entry unless the local file is already exactly it. */
   private async write(source: SyncSource, entry: SyncEntry, pacer: Pacer, content?: Buffer): Promise<SyncProblem["reason"] | undefined> {
+    this.requireCurrent();
     const absolute = join(this.root, ...entry.path.split("/"));
     const recordDirectory = (path: string, info: Stats) => {
       Object.defineProperty(this.state.directories ??= {}, path, { value: localIdentity(info), enumerable: true, writable: true, configurable: true });
@@ -386,6 +402,7 @@ export class SyncEngine {
     const parent = await safeParent(this.root, entry.path, true, recordDirectory);
     if (!parent) return "unsafe_parent";
     const previous = this.state.files[entry.path], local = await lstat(absolute).catch(() => null);
+    this.requireCurrent();
     if (local && !previous) return "local_file";
     if (local && local.isDirectory()) return "type_conflict";
     if (previous && local && untouched(previous, local)) {
@@ -397,17 +414,25 @@ export class SyncEngine {
         }
         return undefined;
       }
-    } else if (previous && local && await this.edited(absolute, previous, local)) await this.keepOverwritten(entry.path, absolute);
+    }
     const temp = join(this.root, META, "tmp", randomUUID());
     try {
       if (entry.symlink !== undefined) await symlink(entry.symlink, temp);
       else if (content) await this.place(entry, temp, content);
       else await this.download(source, entry, temp, pacer);
+      this.requireCurrent();
       const written = await lstat(temp);
       // The parent was checked before the download; check it again just before the rename.
       if (await safeParent(this.root, entry.path, false) !== parent) return "unsafe_parent";
       const now = await lstat(absolute).catch(() => null);
       if (now?.isDirectory()) return "type_conflict";
+      this.requireCurrent();
+      if (now && !previous) return "local_file";
+      // Keep the current edit in place until all bytes have arrived and
+      // passed the hash check. It may have changed during the download.
+      if (previous && now && !untouched(previous, now) && await this.edited(absolute, previous, now))
+        await this.keepOverwritten(entry.path, absolute);
+      this.requireCurrent();
       await rename(temp, absolute);
       this.record(entry, written);
     } finally { await rm(temp, { force: true }).catch(() => {}); }
@@ -422,6 +447,7 @@ export class SyncEngine {
       for (let offset = 0; offset < entry.size; ) {
         const length = Math.min(SYNC_LIMITS.macRequestBytes, entry.size - offset);
         const chunk = await this.budget.run(length, () => source.read({ path: entry.path, sha256: entry.sha256, offset, length }));
+        this.requireCurrent();
         const bytes = Buffer.from(chunk.base64, "base64");
         if (bytes.length !== chunk.bytes || !bytes.length || bytes.length > length) throw new SyncChangedError();
         hash.update(bytes); await file.write(bytes, 0, bytes.length, offset);
@@ -443,18 +469,21 @@ export class SyncEngine {
 
   /** Delete a path this engine wrote, keeping a local edit first. */
   private async remove(path: string): Promise<void> {
+    this.requireCurrent();
     const previous = this.state.files[path], absolute = join(this.root, ...path.split("/"));
     delete this.state.files[path];
     if (!previous || !await safeParent(this.root, path)) return;
     const local = await lstat(absolute).catch(() => null);
+    this.requireCurrent();
     if (!local || local.isDirectory()) return;
     if (!untouched(previous, local) && await this.edited(absolute, previous, local)) await this.keepOverwritten(path, absolute);
-    else await unlink(absolute).catch(() => {});
+    else { this.requireCurrent(); await unlink(absolute).catch(() => {}); }
     this.counts.deletes++;
     // Empty directories the mirror no longer needs go too; others stay.
-    for (let directory = dirname(absolute); directory.startsWith(this.root + "/") && directory !== this.root; directory = dirname(directory)) {
+    for (let directory = dirname(absolute); directory.startsWith(this.root + sep) && directory !== this.root; directory = dirname(directory)) {
+      this.requireCurrent();
       if (!await rmdir(directory).then(() => true, () => false)) break;
-      if (this.state.directories) delete this.state.directories[directory.slice(this.root.length + 1)];
+      if (this.state.directories) delete this.state.directories[directory.slice(this.root.length + 1).split(sep).join("/")];
     }
   }
 
@@ -465,9 +494,11 @@ export class SyncEngine {
   }
 
   private async keepOverwritten(path: string, absolute: string): Promise<void> {
+    this.requireCurrent();
     this.stamp ??= `${new Date(this.deps.now()).toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
     const destination = join(this.root, META, "overwritten", this.stamp, ...path.split("/"));
     await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+    this.requireCurrent();
     await rename(absolute, destination);
   }
 
@@ -477,12 +508,13 @@ export class SyncEngine {
     const cutoff = this.deps.now() - OVERWRITTEN_DAYS * 86_400_000;
     const kept: Array<{ name: string; bytes: number }> = [];
     for (const name of names) {
+      this.requireCurrent();
       const created = Date.parse(name.slice(0, 24).replace(/^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z.*/, "$1:$2:$3.$4Z"));
       if (!Number.isFinite(created) || created < cutoff) { await rm(join(base, name), { recursive: true, force: true }); continue; }
       kept.push({ name, bytes: await treeBytes(join(base, name)) });
     }
     let total = kept.reduce((sum, item) => sum + item.bytes, 0);
-    for (const item of kept) { if (total <= this.deps.overwrittenBytes) break; await rm(join(base, item.name), { recursive: true, force: true }); total -= item.bytes; }
+    for (const item of kept) { if (total <= this.deps.overwrittenBytes) break; this.requireCurrent(); await rm(join(base, item.name), { recursive: true, force: true }); total -= item.bytes; }
   }
 
   private record(entry: SyncEntry, local: Stats): void {
@@ -492,8 +524,18 @@ export class SyncEngine {
   }
 
   /** One state.json write at a time, in order (writes run concurrently). */
-  private commit(): Promise<void> {
-    const next = this.committing.catch(() => {}).then(() => writeAtomic(join(this.root, META), "state.json", JSON.stringify(this.state)));
+  private commit(cursor?: { epoch: string; seq: number }): Promise<void> {
+    const next = this.committing.catch(() => {}).then(async () => {
+      this.requireCurrent();
+      const state = cursor ? { ...this.state, ...cursor } : this.state;
+      const text = JSON.stringify(state);
+      await writeAtomic(join(this.root, META), "state.json", text, () => {
+        this.requireCurrent();
+        this.deps.beforeStatePublish?.(text);
+        this.requireCurrent();
+      });
+      if (cursor) Object.assign(this.state, cursor);
+    });
     this.committing = next;
     return next;
   }
@@ -514,6 +556,9 @@ export interface SyncEngineDeps {
   now(): number; sleep(ms: number): Promise<void>; paceBytesPerSecond: number; commitEvery: number; overwrittenBytes: number;
   git: Pick<GitMirror, "available" | "apply"> & Partial<Pick<GitMirror, "current" | "storage">>;
   gitFactory?(root: string, meta: string): GitMirror;
+  retryGitFailure?(error: unknown): boolean;
+  /** Seal the exact bytes about to replace the old cursor, before rename. */
+  beforeStatePublish?(text: string): void;
   archivedCleanup?: boolean;
   signal?: AbortSignal;
   isCurrent?(): boolean;
@@ -529,10 +574,16 @@ const missingEntry = (error: NodeJS.ErrnoException): null => {
   throw error;
 };
 
-async function writeAtomic(directory: string, name: string, text: string): Promise<void> {
+async function writeAtomic(directory: string, name: string, text: string, beforePublish?: () => void): Promise<void> {
   const temp = join(directory, `.${name}.${randomUUID()}`);
   await writeFile(temp, text, { mode: 0o600, flag: "wx" });
-  await rename(temp, join(directory, name));
+  try {
+    beforePublish?.();
+    await rename(temp, join(directory, name));
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 async function hashFile(path: string): Promise<string> {

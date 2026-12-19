@@ -16,6 +16,8 @@ export class CloudV2PromptSignals {
   private count = 0;
   constructor(private readonly options: { singleLongPollPerKey?: boolean } = {}) {}
 
+  get hasWaiters(): boolean { return this.count > 0; }
+
   wait(workspaceId: string, milliseconds: number, signal: AbortSignal, boot?: CloudPromptPollBoot) {
     const long = this.options.singleLongPollPerKey && milliseconds > CLOUD_V2_PROMPT_POLL_MS;
     const previous = long ? this.longPolls.get(workspaceId) : undefined;

@@ -36,7 +36,7 @@ describe("the controller test driver stays out of every shipped build", () => {
     });
     const inputs = Object.keys(result.metafile.inputs);
     expect(inputs).toContain("apps/desktop/electron/remote-hosts/controller.ts");
-    expect(inputs.filter(input => input.includes("remote-hosts/driver/") || input.endsWith("engine/host/fixture-entry.ts"))).toEqual([]);
+    expect(inputs.filter(input => input.includes("remote-hosts/driver/") || input.endsWith("remote-hosts/host-install.ts") || input.endsWith("engine/host/fixture-entry.ts") || input.endsWith("engine/host/dev-claude.ts"))).toEqual([]);
     expect(inputs.filter(input => input.includes("remote-hosts/__tests__/"))).toEqual([]);
     expect(inputs.filter(input => /\/(?:controller-relay|controller-invitations|relay-(?:carrier|connector|ingress|sockets|target))\.ts$/.test(input))).toEqual([]);
   }, 120_000);

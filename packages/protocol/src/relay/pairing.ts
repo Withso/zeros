@@ -47,6 +47,7 @@ const invitation = z.strictObject({
   secret: encoded(32),
   pass: passSchema,
 });
+export { invitation as RelayInvitationSchema };
 type Invitation = z.infer<typeof invitation>;
 export function openInvitation(
   input: unknown,

@@ -1,3 +1,6 @@
+import { BotParentTools, validBotPrompt, type BotParent } from "./bot-parent";
+import { WorkspaceToolError } from "@zeros/protocol/workspace-tools";
+import { expandVisualize } from "@zeros/protocol/visualize-tools";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { claudeAutoCompactWindowFromEnv, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
@@ -24,6 +27,7 @@ import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome, type Mc
 import { mcpFailureNotice } from "./mcp/failure";
 import { mcpCallServerId, mcpKeyName } from "./mcp/removed-calls";
 import { withCloudMcp } from "./mcp/session-inventory";
+import { withMcpFormSource } from "./mcp/elicitation-source";
 import { mcpToolDecision, mcpToolPermissionRequest, type McpToolApprovalRequest, type McpToolDecision } from "./mcp/tool-permissions";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
 import { TurnService } from "./workspace/turns";
@@ -89,6 +93,9 @@ interface Runtime {
   mcpFailures?: Set<string>;
   /** Organization servers this execution's driver received, by provider name, and the latest connection outcome of each. */
   mcpServers?: Map<string, { id: string; name: string }>;
+  /** Always allow (mcp-always-allow-v1) answered during this turn's context, by server ID and tool: its later calls run
+   * without asking. From the next turn the saved rule decides, so a rule made stricter since then asks again. */
+  mcpAlwaysAllowed?: { contextId: string; tools: Set<string> };
   mcpConnections?: Map<string, McpConnectionOutcome>;
   /** This execution's calls to Zeros servers, by tool call: the server's id and a name from its native key. */
   mcpCalls?: Map<string, { serverId: string; keyName?: string }>;
@@ -142,6 +149,8 @@ export class Agents {
   private readonly models: CodexModelAvailability;
   /** Set by the worker (creator-commit-identity-v1): a turn context's Git author env, following the Creator rule. */
   commitIdentity?: (contextId: string, identity: Parameters<typeof gitIdentityEnvironment>[0]) => Record<string, string>;
+  /** Set by the worker (mcp-always-allow-v1): saves Always allow through the control plane as the turn's person. */
+  mcpAlwaysAllow?: (request: { contextId: string; serverId: string; tool: string; readOnly: boolean }) => Promise<void>;
   /** Set by the worker: a recovery replacement holds new turns until its restored setup succeeds. */
   turnsHeld?: () => boolean;
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
@@ -175,6 +184,7 @@ export class Agents {
     private readonly application?: ApplicationEnvironment,
     private readonly resumeIdleExecutions = false,
     private readonly zeros?: WorkspaceApiEnvironment,
+    private readonly botParent?: BotParent,
   ) { this.config = config; this.reviewConfig = config.codeReview; this.models = new CodexModelAvailability(modelDiscovery); this.models.configure(config); this.turns = new TurnService(store, scope); }
 
   fenceReviewConfiguration(review: WorkerConfig["codeReview"]): boolean {
@@ -235,7 +245,26 @@ export class Agents {
   async mcpApproval(executionId: string, request: McpToolApprovalRequest, signal: AbortSignal): Promise<McpToolDecision> {
     const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
     if (!route || route.closed || this.chats.get(route.chatId) !== route || !route.interactions) return "deny";
-    return mcpToolDecision(await route.interactions.permission(mcpToolPermissionRequest(request, route.id), signal));
+    const context = route.context, key = JSON.stringify([request.serverId, request.tool]);
+    if (context && route.mcpAlwaysAllowed?.contextId === context.id && route.mcpAlwaysAllowed.tools.has(key)) return "allow";
+    // Always allow (Cust-MCP-Chat #1), only where the control plane says the turn's person may change this server's
+    // rules; it checks again when saving. Without acting users there is nobody to save it as.
+    const alwaysAllow = Boolean(this.acting && this.mcpAlwaysAllow && context && !context.ended && context.lease.mcpEditable?.includes(request.serverId));
+    const answer = mcpToolDecision(await route.interactions.permission(mcpToolPermissionRequest(request, route.id, { alwaysAllow }), signal), { alwaysAllow });
+    if (answer !== "allow_always") return answer;
+    // The person allowed this call, so it runs even if saving fails; then nothing was saved, and the next call asks again.
+    if (context && route.context === context && !context.ended) {
+      const allowed = route.mcpAlwaysAllowed?.contextId === context.id ? route.mcpAlwaysAllowed : route.mcpAlwaysAllowed = { contextId: context.id, tools: new Set() };
+      allowed.tools.add(key);
+      void Promise.resolve().then(() => this.mcpAlwaysAllow!({ contextId: context.id, serverId: request.serverId, tool: request.tool, readOnly: request.readOnly }))
+        .catch((error: unknown) => {
+          allowed.tools.delete(key);
+          // Names only the server's ID and the failure's status: never arguments, headers or the server's URL.
+          const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? ` (${error.status})` : "";
+          console.warn(`[mcp] could not save Always allow for server ${request.serverId.slice(0, 8)}${status}; the next call asks again`);
+        });
+    }
+    return "allow";
   }
   /** The name the server was configured with, for the chat's note. */
   private mcpServerName(route: Runtime, serverId: string): string | undefined {
@@ -447,6 +476,9 @@ export class Agents {
 
   private async admitOutbox(item: CloudV2PromptDelivery, signal?: AbortSignal): Promise<InboxEntry> {
     const { payload } = item;
+    if (this.config.botParent && (!this.botParent || payload.planReview || payload.bubble?.attachments?.length ||
+        !validBotPrompt(this.config, payload.chatId, payload.agentId, payload.prompt, payload)))
+      throw new WorkspaceError("invalid-params", "Invalid Bot parent delivery.");
     const reviewer = this.acting ? item.senderUserId : undefined;
     if (payload.planReview) {
       if (this.config.agentInteractions !== 1 || payload.agentId !== "claude" || payload.mode !== "prompt" ||
@@ -468,7 +500,8 @@ export class Agents {
     if (metadata?.executionId) this.readopt(metadata.executionId, payload.agentId, payload.chatId);
     await this.open({ id: "outbox", send: async () => {} }, createMessage({ type: "AGENT_NEW_SESSION", source: "browser",
       chatId: payload.chatId, agentId: payload.agentId, cwd: this.scope.root, workspaceId: this.scope.workspace.id,
-      env: { ...(payload.model ? { [MODEL_ENV[payload.agentId]]: payload.model } : {}), ...(payload.effort ? { ZEROS_THINKING_EFFORT: payload.effort } : {}) },
+      env: { ...(this.config.botParent ? { ZEROS_PERMISSION_MODE: "plan", ZEROS_FAST_MODE: this.config.botParent.fast ? "1" : "0" } : {}),
+        ...(payload.model ? { [MODEL_ENV[payload.agentId]]: payload.model } : {}), ...(payload.effort ? { ZEROS_THINKING_EFFORT: payload.effort } : {}) },
     }), true, signal, { ...(item.sessionName?.trim() ? { title: item.sessionName.trim() } : {}) });
     const route = this.chats.get(payload.chatId)!;
     route.admitting++;
@@ -495,7 +528,7 @@ export class Agents {
     if (!route || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering) return;
     const next = this.store.outboxEntries(chatId).find(({ entry }) => entry.state === "queued" && entry.outbox?.acknowledged)?.entry;
     const matchesActiveMode = () => next?.outbox?.permissionMode === undefined || next.outbox.permissionMode === route.activePermissionMode;
-    if (route.active && route.nativeRunning && next?.outbox?.mode === "steer" && !next.outbox.steerDeclined &&
+    if (!this.config.botParent && route.active && route.nativeRunning && next?.outbox?.mode === "steer" && !next.outbox.steerDeclined &&
         next.outbox.model === route.model && next.outbox.effort === route.effort &&
         matchesActiveMode() && !route.interactions?.blocking) {
       const active = route.active, stopping = route.stopping;
@@ -517,7 +550,7 @@ export class Agents {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
           else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveMode() || route.interactions?.blocking) outcome = "queued";
-          else outcome = await route.driver!.steer(this.withSender(entry, content));
+          else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)));
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
@@ -571,6 +604,7 @@ export class Agents {
   }
 
   async handle(client: AppClient, message: BridgeMessage): Promise<void> {
+    if (this.config.botParent) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Bot sessions are private.");
     if (this.turnsHeld?.() && (message.type === "AGENT_NEW_SESSION" || message.type === "AGENT_LOAD_SESSION" ||
         message.type === "AGENT_PROMPT" || message.type === "AGENT_STEER")) {
       // Retryable admission refusal (the desktop's session-admission path), never auth or session expiry.
@@ -784,10 +818,9 @@ export class Agents {
     this.activity();
   }
 
-  /** Stop fences review writes by retiring their grant (the next turn reopens
-   * the driver). Read-only terminal and diff tools stay with their execution. */
+  /** Grants that can mutate other work retire on Stop. Read-only tools may stay with the driver. */
   private stopWorkspaceTools(route: Runtime): Promise<void> {
-    if (route.workspaceTools?.review === false) { route.workspaceTools.cancel(); return Promise.resolve(); }
+    if (!this.config.botParent && route.workspaceTools?.review === false && !route.workspaceTools.coordination) { route.workspaceTools.cancel(); return Promise.resolve(); }
     return this.retireWorkspaceTools(route);
   }
 
@@ -994,7 +1027,7 @@ export class Agents {
     // server definition. Reopen between turns after that pushed revision.
     const shared = [login, this.config.mcpServers ?? [], this.config.mcpServers?.length ? this.config.loginRevision : undefined, this.config.agentInteractions, this.config.codeReview];
     const key = JSON.stringify(context ? [...shared, context.id] : shared);
-    if (route.driver && route.login === key && !route.driver.closed) return;
+    if (!this.config.botParent && route.driver && route.login === key && !route.driver.closed) return;
     if (!login) throw new WorkspaceError("auth-required", "Connect this agent before sending a message.");
     const factory = this.factories[route.agentId];
     if (!factory) throw new WorkspaceError("agent-unavailable", "This agent is not installed in the worker.");
@@ -1141,7 +1174,8 @@ export class Agents {
         if (!route.active) this.pump(route);
       });
       try {
-        const mcpServers = await (context ? this.mcpProviders?.(route.mcpExecutionId, { contextId: context.id, servers: context.lease.mcpServers ?? [] })
+        const parent = this.config.botParent;
+        const mcpServers = parent ? undefined : await (context ? this.mcpProviders?.(route.mcpExecutionId, { contextId: context.id, servers: context.lease.mcpServers ?? [] })
           : this.mcpProviders?.(route.mcpExecutionId));
         const executionId = route.mcpExecutionId;
         route.mcpServers = new Map(((context ? context.lease.mcpServers : this.config.mcpServers) ?? [])
@@ -1156,7 +1190,35 @@ export class Agents {
           if (route.stopping !== openingStop || this.reviewConfiguration !== openingReview)
             throw new WorkspaceError("session-expired", "This execution's tools have been retired.");
         };
-        route.workspaceTools = await this.workspaceToolFactory?.({ agentId: route.agentId, conversationId: route.chatId, executionId, nativeExecutionId: route.id,
+        // An acting user's execution may only use that lease, even when the VM has a creator token.
+        const environment = () => context ? this.actingVariables(route.chatId, context) : this.zeros?.variables(route.chatId);
+        const env = parent ? undefined : environment();
+        const coordination = env?.ZEROS_API_TOKEN && env.ZEROS_API_URL ? () => {
+          const turn = route.active;
+          const writable = () => !!turn && route.active === turn && route.nativeRunning === true && !turn.cancelRequested &&
+            route.activePermissionMode === "bypass" && !route.cancelling;
+          return { env, writable: writable(), check: (write: boolean) => {
+            assertToolsCurrent();
+            if (context && (context !== route.context || context.ended || !this.contexts?.live(context.id)) ||
+                environment()?.ZEROS_API_TOKEN !== env.ZEROS_API_TOKEN || route.active !== turn)
+              throw new WorkspaceToolError("NO_CAPABILITY", "This execution is no longer current.");
+            if (write && !writable()) throw new WorkspaceToolError("MODE_FORBIDS", "A running writable turn is required.");
+          } };
+        } : undefined;
+        if (parent) {
+          const active = route.active;
+          if (!this.botParent || context || route.chatId !== parent.chatId || !active?.outbox || route.permissionMode !== "plan" || route.agentId === "codex")
+            throw new WorkspaceError("invalid-params", "Invalid Bot turn.");
+          const turn = { chatId: route.chatId, userMessageId: active.userMessageId, deliveryId: active.outbox.deliveryId };
+          route.workspaceTools = await this.botParent.mcp.admit(executionId, new BotParentTools(this.botParent, turn, assertToolsCurrent, () => {
+            assertToolsCurrent();
+            const current = route.active;
+            if (!route.nativeRunning || route.activePermissionMode !== "plan" || route.cancelling || current?.cancelRequested ||
+                current?.userMessageId !== turn.userMessageId || current.outbox?.deliveryId !== turn.deliveryId ||
+                !current.outbox.dispatchId || current.outbox.epoch !== this.store.deliveryEpoch(turn.chatId))
+              throw new WorkspaceError("session-expired", "Bot delivery ended.");
+          }));
+        } else route.workspaceTools = await this.workspaceToolFactory?.({ coordination, agentId: route.agentId, conversationId: route.chatId, executionId, nativeExecutionId: route.id,
           assertCurrent: assertToolsCurrent, assertExecutionCurrent });
         assertToolsCurrent();
         this.assertCurrent(route);
@@ -1164,9 +1226,12 @@ export class Agents {
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
         const catalogRevision = this.config.loginRevision;
-        const instructions = await this.instructions?.().catch(() => undefined);
+        const instructions = parent ? undefined : await this.instructions?.().catch(() => undefined);
         this.assertCurrent(route);
-        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
+        const native = await driver.open({ ...(parent ? {
+          botParent: parent.projectless ? "projectless" : true, cwd: this.botParent!.directory, sessionId: route.id, model: route.model, effort: route.effort,
+          fast: parent.fast, modeId: "plan", mcpServers: route.workspaceTools!.servers,
+        } : { ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
           ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
@@ -1184,12 +1249,14 @@ export class Agents {
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
           ...(mcpServers || route.workspaceTools ? { mcpServers: { ...mcpServers, ...route.workspaceTools?.servers } } : {}),
           ...(this.config.agentInteractions === 1 ? { modeId: cloudModeId(route.agentId, route.permissionMode ?? "bypass"),
-            onQuestion: (request, signal) => interactions!.question(request, signal),
+            onQuestion: (request, signal) => interactions!.question(withMcpFormSource(request, route.mcpServers,
+              (context ? context.lease.mcpServers : this.config.mcpServers) ?? []), signal),
             onPermission: (request, signal) => interactions!.permission(request, signal) } : {}),
           onTiming: stage => {
             if (!route.closed && this.chats.get(route.chatId) === route && route.driver === driver)
               (route.turnTiming ?? openingTiming)?.mark(stage);
           },
+          }),
           nativeSessionId: this.store.metadata(route.chatId)?.nativeSessionId ?? this.store.metadata(route.chatId)?.chat?.providerBinding?.resumeId,
           ...("oauthToken" in login ? { oauthToken: login.oauthToken } : "apiKey" in login
             ? { apiKey: login.apiKey } : { proxy: { baseUrl: login.baseUrl, token: login.token } }) });
@@ -1394,6 +1461,7 @@ export class Agents {
 
   /** Wire "Personal env files in shared mode": one line, for the driver only, naming where the repository's expected env files are. */
   private withEnvNotice<T extends { type: string }>(route: Runtime, content: T[]): Array<T | { type: "text"; text: string }> {
+    content = expandVisualize(content);
     const files = route.context?.env ? route.context.lease.environment?.files ?? [] : [];
     if (!files.length) return content;
     const names = files.map(file => file.path).join(", ");
@@ -1502,6 +1570,8 @@ export class Agents {
         try {
           // Hold the background lease through begin. A drain during admission must not replace its driver.
           if (route.context && !this.hasBackgroundOrPending(route)) await this.retireContext(route);
+          if (this.config.botParent && (entry.planReview || !validBotPrompt(this.config, route.chatId, route.agentId, entry.prompt, entry.outbox)))
+            throw new WorkspaceError("invalid-params", "Invalid persisted Bot turn.");
           const review = entry.planReview;
           const requestId = entry.requestId;
           if (review) this.store.parkedPlanText(route.chatId, review.id, entry.reviewerUserId);
@@ -1555,7 +1625,10 @@ export class Agents {
               if (!prepared) response = { stopReason: "cancelled" };
               else {
                 entry = prepared; route.active = entry;
-                if (!await this.outboxDispatch?.(entry)) response = { stopReason: "cancelled" };
+                const dispatched = await this.outboxDispatch?.(entry);
+                if (this.config.botParent && dispatched && dispatched !== true)
+                  throw new WorkspaceError("session-expired", "Unexpected shared Bot execution.");
+                if (!dispatched) response = { stopReason: "cancelled" };
                 if (!response && !route.closed && stopping === route.stopping) {
                   if (!review) await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
                   await this.turnState(route, entry, "running");
@@ -1573,7 +1646,7 @@ export class Agents {
             else if (!response) {
               await route.events;
               const turnId = entry.userMessageId;
-              await this.turns.begin(route.chatId, entry, route.agentId, () => route.backgroundRefresh, () => {
+              if (!this.config.botParent) await this.turns.begin(route.chatId, entry, route.agentId, () => route.backgroundRefresh, () => {
                 route.checkpointTurnId = turnId;
                 route.backgroundPaths = undefined;
                 route.observeBackgroundChanges = undefined;
@@ -1593,7 +1666,7 @@ export class Agents {
                     // steering matches follow-ups against it.
                     const requested = cloudModeId(route.agentId, mode);
                     const effective = route.driver!.effectiveMode ? route.driver!.effectiveMode(requested) : requested;
-                    if (effective === null || review && effective !== requested)
+                    if (effective === null || (review || this.config.botParent) && effective !== requested)
                       throw new WorkspaceError("invalid-params", review
                         ? "Your organization's policy does not allow this permission mode. Choose another mode."
                         : "Your organization's Codex policy does not allow this permission mode. Choose another mode.");
@@ -1643,7 +1716,7 @@ export class Agents {
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                   route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
-                  const completion = route.driver!.prompt(this.withEnvNotice(route, this.withSender(admittedEntry, content))); void completion.catch(() => {});
+                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content))); void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion };
                 });
@@ -1664,7 +1737,10 @@ export class Agents {
           const where = failedAt ? ` ${turnFailureFields(failedAt)}` : "";
           if (stage || failedAt) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage ?? "prompt_failed", errorCode(error))) + where);
         }
-        finally { route.nativeRunning = false; }
+        finally {
+          route.nativeRunning = false;
+          if (this.config.botParent) await this.retireWorkspaceTools(route);
+        }
         const endedAt = Date.now();
         // Cancelled after begin, or its lease refused or rejected: no one will retire that context through route.context,
         // and the control plane keeps the chat busy until it is retired.
@@ -1695,7 +1771,7 @@ export class Agents {
               route.context === context && !route.active && !route.pumping && !route.closed && this.hasBackgroundOrPending(route) &&
               this.store.hasQueued(route.chatId, entry => !!entry.outbox && !entry.cancelRequested && !this.canReuseTurnContext(route, entry)));
           }
-          const recordedPrompt = await this.turns.finish(route.chatId, entry.userMessageId, {
+          const recordedPrompt = this.config.botParent ? undefined : await this.turns.finish(route.chatId, entry.userMessageId, {
             status: receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" ? "failed" : "completed",
             stopReason: receipt.response?.stopReason ?? null,
             // Rides turnSummary on the mirrored prompt row; the control plane totals it per workspace.
@@ -1807,7 +1883,7 @@ export class Agents {
             let outcome: SteerOutcome = "queued";
             if (route.closed) outcome = "interrupted";
             else if (accepting && route.active === accepting && route.stopping === stopping && route.driver) {
-              try { outcome = await route.driver.steer(message.prompt); } catch { outcome = "interrupted"; }
+              try { outcome = await route.driver.steer(expandVisualize(message.prompt)); } catch { outcome = "interrupted"; }
             }
             await this.store.update(route.chatId, (draft) => {
               draft.steers.find((value) => value.executionId === route.id && value.attemptId === attemptId)!.outcome = outcome;

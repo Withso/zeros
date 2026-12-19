@@ -45,7 +45,7 @@ export const ApiWorkspaceCreateSchema = CloudWorkspaceRepositoryCreateSchema.omi
   sessionName: sessionName.optional(), env: environment.optional(),
 }).strict().refine(value => value.message === undefined || value.agent !== undefined)
   .refine(value => value.message !== undefined || value.messageId === undefined && value.sessionName === undefined);
-export const ApiSessionCreateSchema = z.object({ workspaceId: z.string().uuid(), ...selection, message,
+export const ApiSessionCreateSchema = z.object({ strictReplay: z.literal(true).optional(), workspaceId: z.string().uuid(), ...selection, message,
   name: sessionName.optional(), sessionId: CloudV2PromptIdSchema.optional(), messageId: CloudV2PromptIdSchema.optional() }).strict();
 export const ApiMessageSendSchema = z.object({ message, messageId: CloudV2PromptIdSchema.optional() }).strict();
 export const ApiRenameSchema = z.object({ name }).strict();

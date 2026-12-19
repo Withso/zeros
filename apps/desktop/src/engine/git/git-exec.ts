@@ -105,6 +105,7 @@ export function runGitProbeSync(
 }
 
 export interface RunFileOptions {
+  beforeSpawn?: () => void;
   cwd?: string;
   maxBufferBytes?: number;
   timeoutMs?: number;
@@ -243,6 +244,7 @@ export async function runFile(
       ? opts.signal.reason
       : new DOMException("The operation was aborted", "AbortError");
   }
+  opts.beforeSpawn?.();
   const bun = bunSubprocessRuntime();
   if (bun) {
     const maxBufferBytes = opts.maxBufferBytes ?? 16 * 1024 * 1024;
@@ -361,6 +363,8 @@ export async function runFile(
 }
 
 export interface RunGitOptions {
+  /** Revalidate at each dispatch, including retries after index lock contention. */
+  beforeSpawn?: () => void;
   /** Treat the named git error categories as "expected" — they're
    *  returned to the caller via `expectedError` instead of thrown.
    *  Used by pull/rebase to surface conflicts without raising. */
@@ -1291,9 +1295,10 @@ function engineExecutable(name: string, enginePath = process.env.PATH ?? ""): st
         const entry: EngineExecutableCacheEntry = { binary: resolved };
         if (localGit) {
           const paths: string[] = [];
+          const executable = path.basename(candidate);
           for (const directory of enginePath.split(path.delimiter)) {
-            paths.push(directory, path.join(directory, name));
-            if (path.join(directory, name) === candidate) break;
+            paths.push(directory, path.join(directory, executable));
+            if (path.join(directory, executable) === candidate) break;
           }
           paths.push(resolved);
           const fingerprint = executableSelectionFingerprint(paths);
@@ -2057,6 +2062,7 @@ export async function runGit(
       try {
         const result = await runFile("git", childArgs, {
           cwd,
+          beforeSpawn: opts.beforeSpawn,
           maxBufferBytes: opts.maxBufferBytes,
           timeoutMs: opts.timeoutMs,
           // The caller is filtered first; the engine-owned broker coordinates

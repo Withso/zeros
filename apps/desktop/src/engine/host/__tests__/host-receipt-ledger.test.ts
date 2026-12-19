@@ -343,26 +343,12 @@ describe("host database schema", () => {
 
 describe("concurrent claims", () => {
   const repo = path.resolve(__dirname, "../../../../../..");
-  const tsx = path.join(repo, "node_modules", ".bin", "tsx");
+  const fixture = path.join(__dirname, "fixtures", "host-race-child.ts");
 
   /** A process that opens the same host database, waits for the parent's go,
    * claims one operation id and reports whether it inserted. */
   function claimer(file: string, controllerId: string) {
-    const script = `
-      import { randomUUID } from "node:crypto";
-      import { openHostStateDb } from ${JSON.stringify(path.join(__dirname, "..", "host-db.ts"))};
-      import { HostReceiptLedger } from ${JSON.stringify(path.join(__dirname, "..", "receipt-ledger.ts"))};
-      const bootId = randomUUID();
-      const db = openHostStateDb(${JSON.stringify(file)}, { bootId });
-      const ledger = new HostReceiptLedger(db, bootId);
-      process.stdout.write("ready\\n");
-      process.stdin.once("data", () => {
-        const existing = ledger.claim(${JSON.stringify(receipt())});
-        process.stdout.write(JSON.stringify({ inserted: existing === undefined }) + "\\n");
-        db.close();
-        process.exit(0);
-      });`.replace(JSON.stringify(ME), JSON.stringify(controllerId));
-    const child = spawn(tsx, ["--eval", script], { cwd: repo, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--import", "tsx", fixture, "claim", file, JSON.stringify(receipt({ controllerId }))], { cwd: repo, stdio: ["pipe", "pipe", "pipe"] });
     let out = "", err = "";
     const lines: Array<(line: string) => void> = [];
     child.stdout.on("data", d => {
@@ -377,6 +363,7 @@ describe("concurrent claims", () => {
     child.stderr.on("data", d => { err += d; });
     const next = () => new Promise<string>((resolve, reject) => {
       lines.push(resolve);
+      child.once("error", reject);
       child.once("exit", () => reject(new Error(`claimer exited: ${out} ${err}`)));
     });
     const ready = next();
@@ -410,8 +397,8 @@ describe("host database migrations", () => {
 
   it("opens a new database at the latest version", () => {
     const host = open(tempFile());
-    expect(latestHostSchemaVersion()).toBe(10);
-    expect(versions(host.db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(latestHostSchemaVersion()).toBe(14);
+    expect(versions(host.db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(tables(host.db)).toEqual(expect.arrayContaining(["host_controllers", "host_repositories", "remote_workspace_reservations"]));
   });
 
@@ -421,8 +408,9 @@ describe("host database migrations", () => {
     const v1 = hostDbAtVersion1(file, ledgerId, NOW);
     const bootId = randomUUID();
     const old = { db: v1, bootId, ledger: new HostReceiptLedger(v1, bootId), bindings: new HostWorkspaceBindings(v1, () => NOW) };
-    bound(old.bindings);
-    expect((await accept(old)).action).toBe("execute");
+    // Read the original binding without the active-workspace view introduced in schema 13.
+    const original = bound(old.bindings);
+    expect((await accept(old, { binding: id => id === original.workspaceId ? original : undefined })).action).toBe("execute");
     old.ledger.settle(OP, "succeeded", NOW + 1, { result: { turnId: "t1" } });
     const settled = old.ledger.get(OP)!;
     expect(tables(v1)).not.toContain("remote_workspace_reservations");
@@ -432,12 +420,89 @@ describe("host database migrations", () => {
     const db = openHostStateDb(file, { bootId: nextBoot, ledgerId, now: () => NOW + 5 });
     handles.push(db);
     const host = { db, bootId: nextBoot, ledger: new HostReceiptLedger(db, nextBoot), bindings: new HostWorkspaceBindings(db, () => NOW) };
-    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(readHostLedgerId(db)).toBe(ledgerId);
     expect(fs.readdirSync(path.dirname(file)).filter(name => /^host\.db\.pre-migration-v1-.*\.bak$/.test(name))).toHaveLength(1);
     expect(await accept(host)).toEqual({ action: "replay", receipt: settled });
     // The version 2 tables work, with their guards.
     host.bindings.reserve({ operationId: uuid(30), workspaceId: uuid(31), hostId: HOST, profileId: PROFILE, repositoryId: "web", nativeWorkspaceId: NATIVE_B });
     expect(() => db.prepare("DELETE FROM remote_workspace_reservations").run()).toThrow();
+  });
+});
+
+describe("offline workspace retirement", () => {
+  it("requires the exact binding, excludes retired rows and retains both IDs after restart", async () => {
+    const file = tempFile();
+    const owner = open(file);
+    const active = bound(owner.bindings);
+    for (const mismatch of [
+      { generation: 2 }, { hostId: OTHER }, { profileId: OTHER }, { nativeWorkspaceId: NATIVE_B },
+      { workspaceId: OTHER }, { repositoryId: "another" },
+    ]) expect(owner.bindings.retire({ ...active, ...mismatch })).toBe(false);
+    expect(owner.bindings.get(WS)).toEqual(active);
+    expect((await accept(owner)).action).toBe("execute");
+    owner.ledger.settle(OP, "succeeded", NOW + 1, { result: { turnId: "t1" } });
+    expect(owner.bindings.retire(active)).toBe(true);
+    expect(owner.bindings.retire(active)).toBe(false);
+    owner.db.close();
+    const next = open(file);
+    expect(next.bindings.list(HOST, PROFILE)).toEqual([]);
+    expect(await accept(next)).toEqual({ action: "reject", reason: "unknown-workspace" });
+    expect(next.ledger.get(OP)?.state).toBe("succeeded");
+    expect(next.bindings.get(WS)).toBeUndefined();
+    expect(next.bindings.inventory(HOST, PROFILE)).toEqual([{ workspaceId: WS, repositoryId: "web", generation: 1, retired: true, removal: null }]);
+    expect(() => bound(next.bindings)).toThrow();
+    expect(() => next.bindings.create({ ...active, workspaceId: OTHER })).toThrow();
+    expect(() => next.bindings.remap(WS, 1, { nativeWorkspaceId: NATIVE_B, repositoryId: "web" })).toThrow();
+    for (const statement of [
+      "DELETE FROM remote_workspace_retirements",
+      "UPDATE remote_workspace_retirements SET retired_at=100",
+      "DELETE FROM remote_workspace_bindings",
+      "UPDATE remote_workspace_bindings SET generation=2",
+      "INSERT OR REPLACE INTO remote_workspace_retirements SELECT * FROM remote_workspace_retirements",
+    ]) expect(() => next.db.exec(statement)).toThrow();
+    expect(next.bindings.get(WS)).toBeUndefined();
+  });
+
+  it("requires offline ownership, preserves user data, and never revives a retired reservation", async () => {
+    const { runInternalHost } = await import("../internal-launch");
+    const { openHostProfile } = await import("../start");
+    const { ensureHostIdentity } = await import("../host-db");
+    const root = fs.realpathSync(path.dirname(tempFile()));
+    fs.chmodSync(root, 0o700);
+    const out: string[] = [];
+    const run = (...args: string[]) => runInternalHost(["workspaces", ...args, "--profile", root], {
+      io: { out: line => out.push(line), err: () => {} },
+    });
+    const retire = ["retire", WS, "--generation", "1"];
+    expect(await run("list")).toBe(1);
+    expect(fs.readdirSync(root)).toEqual([]);
+    const profile = openHostProfile({ root });
+    const sentinel = path.join(profile.layout.workspacesRoot, "keep.txt");
+    try {
+      ensureHostIdentity(profile.hostDb, { hostId: HOST, profileId: PROFILE });
+      const bindings = new HostWorkspaceBindings(profile.hostDb);
+      bindings.reserve({ operationId: OP, workspaceId: WS, repositoryId: "web", nativeWorkspaceId: NATIVE, hostId: HOST, profileId: PROFILE });
+      bindings.bindReservation(OP);
+      fs.mkdirSync(profile.layout.workspacesRoot, { recursive: true });
+      fs.writeFileSync(sentinel, "kept");
+      expect(await run(...retire)).toBe(1);
+      expect(bindings.get(WS)).toBeDefined();
+    } finally { profile.release(); }
+    expect(await run("retire", WS, "--generation", "2")).toBe(1);
+    expect(await run("retire", WS, "--generation", "1junk")).toBe(2);
+    expect(await run("list")).toBe(0);
+    expect(out.at(-1)).toContain('"retired":false');
+    expect(await run(...retire)).toBe(0);
+    expect(await run("list")).toBe(0);
+    expect(out.at(-1)).toContain('"retired":true');
+    expect(out.join(" ")).not.toContain(NATIVE);
+    const reopened = openHostProfile({ root });
+    try {
+      const bindings = new HostWorkspaceBindings(reopened.hostDb);
+      expect(bindings.unboundReservations(HOST, PROFILE)).toEqual([]);
+      expect(bindings.get(WS)).toBeUndefined();
+      expect(fs.readFileSync(sentinel, "utf8")).toBe("kept");
+    } finally { reopened.release(); }
   });
 });

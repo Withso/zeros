@@ -233,7 +233,12 @@ describe("Local CLI admission", () => {
         requestInit: { headers: { Authorization: tools.env[LOCAL_ORCHESTRATION_ENV.toolsCapability]! } },
       }));
       expect(tools.listedMcpServers?.()).toEqual([]);
-      await client.listTools();
+      const listed = await client.listTools();
+      expect(listed.tools.map(tool => tool.name)).toEqual(["run", "ListWorkspaceTools", "CallWorkspaceTool"]);
+      await client.callTool({ name: "CallWorkspaceTool", arguments: { operation: "session.status", input: { sessionId: "shared" } } });
+      expect(calls.at(-1)).toMatchObject({ scope: { chatId: "local", surface: "tool" }, body: {
+        command: "tools", args: { operation: "session.status", input: { sessionId: "shared" } },
+      } });
       expect(tools.listedMcpServers?.()).toEqual([LOCAL_ORCHESTRATION_TOOL_SERVER]);
     } finally {
       await client.close();

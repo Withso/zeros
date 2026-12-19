@@ -436,6 +436,7 @@ export type CloudV2Config = {
    * repository gets a stopped machine cloned and set up from it, and creates
    * fork that machine, falling back to the direct clone when none is ready. */
   readyCopies?: boolean;
+  botsEnabled?: boolean;
   /** Before a ready copy is promoted, read its checkouts back through one throwaway fork of its archive,
    * CLOUD_V2_READY_COPY_VERIFY_FORK=true. Default off. */
   readyCopyVerifyFork?: boolean;
@@ -604,6 +605,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     throw new Error("Invalid environment: CLOUD_V2_WORKER_WATCHDOG_ENABLED must be true or false");
   const asyncCreate = env.CLOUD_V2_ASYNC_CREATE_ENABLED?.trim().toLowerCase();
   if (asyncCreate && !["true", "false"].includes(asyncCreate)) throw new Error("Invalid environment: CLOUD_V2_ASYNC_CREATE_ENABLED must be true or false");
+  const bots = env.CLOUD_V2_BOTS_ENABLED?.trim().toLowerCase();
+  if (bots && !["true", "false"].includes(bots)) throw new Error("Invalid environment: CLOUD_V2_BOTS_ENABLED must be true or false");
   const readyCopies = env.CLOUD_V2_READY_COPIES_ENABLED?.trim().toLowerCase();
   if (readyCopies && !["true", "false"].includes(readyCopies)) throw new Error("Invalid environment: CLOUD_V2_READY_COPIES_ENABLED must be true or false");
   const readyCopyVerifyFork = env.CLOUD_V2_READY_COPY_VERIFY_FORK?.trim().toLowerCase();
@@ -734,6 +737,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     silentWorkerStop: silentWorkerStop === "true",
     workerWatchdog: workerWatchdog === "true",
     readyCopies: readyCopies === "true",
+    // Leased Dev previews support projectless parents only. They must keep ready copies and shared bases off.
+    botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
     personalCloud: personalCloud === "true",

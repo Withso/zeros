@@ -19,7 +19,7 @@ import {
   localFail,
   localOk,
   parseLocalCall,
-  type LocalCommand,
+  type LocalCallCommand,
   type LocalEnvelope,
 } from "@zeros/protocol/local-orchestration";
 import { localCliHelp, parseLocalCliArgs } from "./cli-parse";
@@ -111,14 +111,14 @@ async function dropboxExchange(dir: string, token: string, body: string, signal:
   }
 }
 
-async function readBoundedText(input: AsyncIterable<string | Uint8Array>): Promise<string> {
+async function readBoundedText(input: AsyncIterable<string | Uint8Array>, limit = LOCAL_MAX_MESSAGE_CHARS): Promise<string> {
   const decoder = new StringDecoder("utf8");
   const chunks: string[] = [];
   let size = 0;
   const append = (text: string) => {
     size += text.length;
-    if (size > LOCAL_MAX_MESSAGE_CHARS) {
-      throw new LocalOrchestrationError("USAGE", "Message exceeds " + LOCAL_MAX_MESSAGE_CHARS + " characters.");
+    if (size > limit) {
+      throw new LocalOrchestrationError("USAGE", "Message exceeds " + limit + " characters.");
     }
     chunks.push(text);
   };
@@ -161,14 +161,14 @@ function keyValues(value: unknown): string {
   return Object.entries(value).map(([key, item]) => terminalText(key) + ": " + terminalText(item)).join("\n");
 }
 
-const listColumns: Partial<Record<LocalCommand, { key: string; columns: string[] }>> = {
+const listColumns: Partial<Record<LocalCallCommand, { key: string; columns: string[] }>> = {
   models: { key: "models", columns: ["agent", "model", "availability", "effortLevels", "defaultEffort", "supportsFast"] },
   "repo.list": { key: "repos", columns: ["repoId", "name", "repoRoot"] },
   "workspace.list": { key: "workspaces", columns: ["workspaceId", "name", "state", "branch", "link"] },
   "chat.list": { key: "chats", columns: ["chatId", "title", "state", "agent", "link"] },
 };
 
-function humanResult(command: LocalCommand | undefined, value: unknown): string {
+function humanResult(command: LocalCallCommand | undefined, value: unknown): string {
   const spec = command ? listColumns[command] : undefined;
   const rows = spec && (Array.isArray(value) ? value : isRecord(value) ? value[spec.key] : null);
   if (spec && Array.isArray(rows) && rows.every(isRecord)) {
@@ -231,7 +231,7 @@ export async function runLocalCli(argv: readonly string[], injected: Partial<Loc
     ...injected,
   };
   let json = argv.includes("--json");
-  let command: LocalCommand | undefined;
+  let command: LocalCallCommand | undefined;
   const token = io.env[LOCAL_ORCHESTRATION_ENV.token];
   const scrub = (text: string, encoded = false) => {
     if (!token) return text;
@@ -242,7 +242,7 @@ export async function runLocalCli(argv: readonly string[], injected: Partial<Loc
     .replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, (char) => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0")) + "\n";
   const output = (envelope: LocalEnvelope, text?: string): number => {
     const serialized = jsonLine(envelope);
-    if (json) io.stdout(serialized);
+    if (json) io.stdout(command === "tools" ? jsonLine(envelope.ok ? envelope.result : { version: 1, placement: "local", ok: false, error: envelope.error }) : serialized);
     else {
       const safe = JSON.parse(serialized) as LocalEnvelope;
       if (safe.ok) {
@@ -290,6 +290,10 @@ export async function runLocalCli(argv: readonly string[], injected: Partial<Loc
       return output(localFail("NO_CAPABILITY", "No valid Local capability. Run this inside a Zeros Local agent chat; use the zeros_local tools if its shell cannot reach Zeros."));
     }
 
+    if (parsed.inputFromStdin) {
+      try { parsed.args.input = JSON.parse(await readBoundedText(io.stdin, LOCAL_MAX_REQUEST_BYTES)); }
+      catch { return output(localFail("USAGE", "Supply one bounded JSON object on stdin.")); }
+    }
     if (parsed.messageFile !== undefined) {
       let message: string;
       try {
@@ -312,9 +316,10 @@ export async function runLocalCli(argv: readonly string[], injected: Partial<Loc
     const body = JSON.stringify(request);
     if (Buffer.byteLength(body, "utf8") > LOCAL_MAX_REQUEST_BYTES) return output(localFail("USAGE", "Request exceeds the Local protocol byte limit."));
 
+    const receipted = command === "tools" ? parsed.requestId !== undefined : LOCAL_REQUEST_ID_COMMANDS.has(command);
     const timeoutMs = command === "chat.wait"
       ? Number(parsed.args.timeoutMs) + LOCAL_CLI_WAIT_MARGIN_MS
-      : command === "workspace.archive" ? LOCAL_CLI_ARCHIVE_TIMEOUT_MS : LOCAL_CLI_REQUEST_TIMEOUT_MS;
+      : command === "workspace.archive" || (command === "tools" && parsed.args.operation === "workspace.archive") ? LOCAL_CLI_ARCHIVE_TIMEOUT_MS : LOCAL_CLI_REQUEST_TIMEOUT_MS;
     const controller = new AbortController();
     let timedOut = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -361,10 +366,10 @@ export async function runLocalCli(argv: readonly string[], injected: Partial<Loc
       const unreachable = connectFailure(error);
       if (unreachable === "refused") return output(localFail("ENGINE_RESTARTED", "Cannot connect to the Local engine. Let Zeros reconnect this chat, then use its refreshed environment.", { retryable: true }));
       if (unreachable === "denied") return output(localFail("NO_CAPABILITY", 'This shell may not open network connections (a sandboxed mode). Use the zeros_local "run" tool with the same arguments; nothing was sent.'));
-      if (error instanceof LocalOrchestrationError && (error.code === "PROTOCOL_MISMATCH" || !LOCAL_REQUEST_ID_COMMANDS.has(command))) {
+      if (error instanceof LocalOrchestrationError && (error.code === "PROTOCOL_MISMATCH" || !receipted)) {
         return output(localFail(error.code, error.message, error.options));
       }
-      if (LOCAL_REQUEST_ID_COMMANDS.has(command)) {
+      if (receipted) {
         return output(localFail("OUTCOME_UNKNOWN", parsed.requestId
           ? "The reply was lost; the operation may have completed. Retry only with the same --request-id and arguments."
           : "The reply was lost; the operation may have completed. Check the target before submitting more work; use --request-id on future create/send calls.", {

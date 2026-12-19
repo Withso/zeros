@@ -49,6 +49,7 @@ import {
   serverUrlHint,
   suggestedMoveName,
   statusPill,
+  switchesToSignIn,
   askEnforced,
   cappedToolOptions,
   editableToolRules,
@@ -254,6 +255,9 @@ export interface McpServerDrawerActions {
   /** The default for a group's tools without their own rule. */
   onToolGroupChange?: (group: McpToolGroup, mode: McpToolMode) => void;
   onSaveConnection: (draft: Draft) => Promise<boolean>;
+  /** Saves the logo picked in Edit, or null to Reset it (Cust-MCP-Add-flows
+   * #2), for the server as `name` now names it. Absent: it can't be changed. */
+  onSetLogo?: (logo: string | null, name: string) => Promise<boolean>;
   onRemove: () => void;
   onSignIn: () => void;
   onSignInWithoutBrowser?: () => void;
@@ -319,7 +323,11 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
   const [scopes, setScopes] = useState(initial.oauthScopes);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [missingClient, setMissingClient] = useState(false);
   const save = async () => {
+    // Sign in is always offered (Cust-MCP-Signin-2 #1); it first asks for what is missing.
+    if (!clientId.trim()) { setMissingClient(true); setError("Add the client ID from the OAuth app."); return; }
+    setMissingClient(false);
     const draft: Draft = { ...initial, oauthMode: "custom", oauthClientId: clientId.trim(), oauthClientSecret: secret, clearOAuthClientSecret: false, oauthScopes: scopes };
     const problem = mcpDraftError(draft);
     if (problem) { setError(problem); return; }
@@ -337,7 +345,8 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
     <Section title="Advanced client identity">
       <fieldset disabled={disabled || saving} className={cn("m-0 flex min-w-0 flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
         <SettingsRow label="Client ID" htmlFor={`${id}-client`}>
-          <Input id={`${id}-client`} aria-label="Client ID" value={clientId} onChange={(event) => setClientId(event.target.value)}
+          <Input id={`${id}-client`} aria-label="Client ID" value={clientId} aria-invalid={missingClient || undefined}
+            onChange={(event) => { setClientId(event.target.value); if (missingClient && event.target.value.trim()) { setMissingClient(false); setError(null); } }}
             className={fieldCls} spellCheck={false} autoComplete="off" />
         </SettingsRow>
         <SettingsRow label="Client secret" htmlFor={`${id}-secret`} hint={row.storage === "cloud" ? "Saved on Zeros, encrypted" : "Saved on this computer, encrypted"}>
@@ -358,7 +367,7 @@ function ClientIdentityFix({ row, callbackUrl, disabled, onSave }: {
         </SettingsRow>
         {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
         <div className="flex justify-end">
-          <Button variant="primary" size="compact" loading={saving} disabled={!clientId.trim()} onClick={() => void save()}>Sign in</Button>
+          <Button variant="primary" size="compact" loading={saving} onClick={() => void save()}>Sign in</Button>
         </div>
       </fieldset>
     </Section>
@@ -430,6 +439,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // (the same definition read again) keeps what the person is typing.
   useEffect(() => { setConnection(initial); setFormError(null); }, [initial]);
   const dirty = draftSignature(connection) !== draftSignature(initial);
+  const savedLogo = row.customLogo ?? null;
+  const logoChanged = connection.logo !== undefined && connection.logo !== savedLogo;
   const [toolQuery, setToolQuery] = useState("");
   const toolControls = toolAccessEnforced(row);
   // Q9: Ask shows wherever something asks before the tool runs.
@@ -463,13 +474,16 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const cloudUsedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
   // This computer: the repositories on this Mac, read from the Local engine (D45, D85).
   const thisComputerUsedIn = row.storage === "local" ? localUsedIn : null;
-  const usedIn = cloudUsedIn !== null || thisComputerUsedIn !== null;
   const usedInEditable = editable && !!actions.onUsedIn;
   // New repositories (Cust-MCP-Repos #1): null where the control plane or engine can't keep it.
   const newRepositories = thisComputerUsedIn ? localNewRepositories ?? null
     : cloudUsedIn ? row.cloud?.usedIn?.newRepositories ?? null : null;
   const cloudIncluded = row.cloud?.usedIn?.included;
   const included = useMemo(() => newRepositories === false && cloudUsedIn ? cloudIncluded ?? [] : null, [newRepositories, cloudUsedIn, cloudIncluded]);
+  // A member reads Used in only where it leaves repositories out (D72 A); in
+  // every repository there is nothing to read (Cust-MCP-Roles #2).
+  const everywhereForMember = member && cloudUsedIn !== null && cloudUsedIn.length === 0 && included === null;
+  const usedIn = (cloudUsedIn !== null && !everywhereForMember) || thisComputerUsedIn !== null;
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
   const repoChoices = useMemo(() => thisComputerUsedIn ?? (cloudUsedIn && repositories?.data ? usedInChoices(repositories.data, cloudUsedIn, included) : []),
@@ -484,6 +498,16 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const ownAccounts = accountList?.length ? accountList : null;
   const accountChoices = row.storage === "cloud" ? row.cloud?.accountRepositories ?? [] : localAccounts?.accountRepositories ?? [];
   const accountRepositories = row.storage === "cloud" ? repositories : localAccounts ? { data: localAccounts.repositories, error: null } : undefined;
+  // Where the server is used, for the Default's "used in …" (Cust-MCP-Drawer #1): a Zeros server's
+  // Used in by repository, This computer's by its repositories here, matched by name.
+  const accountUsedIn = useMemo(() => {
+    if (cloudUsedIn !== null) return repositories?.data ? repoChoices.filter((choice) => choice.used).map((choice) => ({ value: choice.repository, label: choice.label })) : undefined;
+    if (thisComputerUsedIn && localAccounts) {
+      const used = new Set(thisComputerUsedIn.filter((choice) => choice.used).map((choice) => choice.label));
+      return localAccounts.repositories.filter((repository) => used.has(repository.label));
+    }
+    return undefined;
+  }, [cloudUsedIn, repositories?.data, repoChoices, thisComputerUsedIn, localAccounts]);
   // The move waits for an inline confirm; null when none is open.
   const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
   const [moving, setMoving] = useState(false);
@@ -613,8 +637,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     if (error) { setFormError(error); return; }
     setFormError(null);
     setSaving(true);
-    try { if (await actions.onSaveConnection(draft)) setEditing(false); }
-    finally { setSaving(false); }
+    try {
+      // A logo alone never saves the definition, so running chats go on.
+      const saved = !dirty || await actions.onSaveConnection(draft);
+      if (saved && (!logoChanged || await actions.onSetLogo?.(connection.logo ?? null, draft.name.trim()))) setEditing(false);
+    } finally { setSaving(false); }
   };
 
   // Sign out of the only account asks first (Cust-MCP-Accounts #2): agents
@@ -645,12 +672,19 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const logsOpen = cloudLogsShown && logsOf === row.key;
   const statusText = signingIn ? waitingForCode ? "Waiting for the code…" : "Waiting for the browser…" : statusLine(row);
   const problem = row.tone === "warning" || row.tone === "error";
-  const statusAction = actions.onCheck && (!command || problem) ? (
+  // Saved without sign-in, and its check says it needs one: Sign in switches
+  // it to sign-in, then signs in. Only those who may change it can.
+  const switchToSignIn = !readOnly && switchesToSignIn(row);
+  const statusHint = switchToSignIn && !row.canEdit ? `Ask an admin of ${organizationName ?? "your organization"} to turn on sign-in.`
+    : row.detail ?? row.status.hint ?? undefined;
+  const statusAction = switchToSignIn ? row.canEdit ? (
+    <Button variant="secondary" size="compact" disabled={!!locked || busy || signInWaiting || !enabled} onClick={actions.onSignIn}>Sign in</Button>
+  ) : null : actions.onCheck && (!command || problem) ? (
     <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
       {row.status.tone === "error" ? "Check again" : "Check connection"}
     </Button>
   ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
-    <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onRetry}>Retry</Button>
+    <Button variant="secondary" size="compact" loading={checking} disabled={busy} onClick={actions.onRetry}><RefreshCw aria-hidden="true" />Retry</Button>
   ) : null;
   // The steps of a connection, while signing in or after a failed check
   // (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3), replace the status card.
@@ -678,7 +712,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   };
   // While it connects, can't connect, needs a client identity or can't sign in
   // from Zeros cloud, the drawer holds only that and Metadata
-  // (Cust-MCP-Signin #4, Signin-2 #1–#2, Cust-MCP-Add-flows #3).
+  // (Cust-MCP-Signin #4, Cust-MCP-Add-flows #3). Before it connects, Used in
+  // stays settable, so a client identity or a refused sign-in keeps
+  // Repositories (Signin-2 #1–#2; Arun, 17 Dec: Repositories only).
   const clientFix = needsClient && !readOnly && !signingIn;
   const refusal = cloudSignInRefused && !refusalDismissed;
   const focused = !!steps || clientFix || refusal;
@@ -692,21 +728,22 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
       <>
         <SideDrawerHeader onBack={stopEditing} title={(
           <span className="flex min-w-0 items-center gap-2">
-            <McpLogo server={row.server} size="row" />
+            <McpLogo server={row.server} size="row" custom={savedLogo} />
             <span className="min-w-0 truncate">{`Edit ${name}`}</span>
           </span>
         )} />
         <SideDrawerBody>
           <section aria-label="Connection" className="flex flex-col gap-4">
             <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} savedClientSecret
-              disabled={saving || busy} secretsHere={row.storage !== "cloud"} callbackUrl={callbackUrl} />
+              disabled={saving || busy} secretsHere={row.storage !== "cloud"} callbackUrl={callbackUrl}
+              savedLogo={savedLogo} logoChangeable={!!actions.onSetLogo} />
             {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
           </section>
         </SideDrawerBody>
         <SideDrawerFooter>
           <Button variant="ghost" disabled={saving} onClick={stopEditing}>Cancel</Button>
           {/* Save is always offered (Cust-MCP-Edit-flows #1); with nothing changed it just returns. */}
-          <Button variant="primary" loading={saving} onClick={() => { if (dirty) void save(); else stopEditing(); }}>Save</Button>
+          <Button variant="primary" loading={saving} onClick={() => { if (dirty || logoChanged) void save(); else stopEditing(); }}>Save</Button>
         </SideDrawerFooter>
       </>
     );
@@ -714,7 +751,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
 
   const title = (
     <span className="flex min-w-0 items-center gap-2">
-      <McpLogo server={row.server} size="row" />
+      <McpLogo server={row.server} size="row" custom={savedLogo} />
       <span className="min-w-0 truncate">{name}</span>
     </span>
   );
@@ -787,8 +824,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         {showStatus ? (
           <section aria-label="Status">
             <SettingsList>
-              <SettingsRow label={<span role="status" className={STATUS_TEXT[signingIn ? "warning" : row.tone]}>{statusText}</span>}
-                hint={row.detail ?? row.status.hint ?? undefined}>
+              <SettingsRow
+                // An error leads with its red mark; the words stay plain beside it (Cust-MCP-States #4).
+                {...(!signingIn && row.tone === "error" ? { leading: <CircleAlert aria-hidden="true" data-mcp-status-icon="" className="text-red-text size-3.5 shrink-0" /> } : {})}
+                label={<span role="status" className={!signingIn && row.tone === "error" ? undefined : STATUS_TEXT[signingIn ? "warning" : row.tone]}>{statusText}</span>}
+                hint={statusHint}>
                 {statusAction}
               </SettingsRow>
               {row.startFailure && !signingIn ? (
@@ -1004,7 +1044,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               )}
               {ownAccounts && actions.accounts ? (
                 <McpAccountsList name={name} accounts={ownAccounts} chosen={accountChoices}
-                  {...(accountRepositories ? { repositories: accountRepositories } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
+                  {...(accountRepositories ? { repositories: accountRepositories } : {})} {...(accountUsedIn ? { usedIn: accountUsedIn } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
                   waitingFor={signInWaiting ? signInWaitingFor : null} ownSignIn={member} actions={actions.accounts} />
               ) : confirmSignOut && actions.onSignOut && row.status.label === "Connected" && !signingIn ? (
                 <div role="group" aria-label={`Sign out of ${name}?`} className="flex flex-col gap-2 py-3">
@@ -1033,7 +1073,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {usedIn && !usedInFirst && !focused ? (
+        {usedIn && !usedInFirst && !steps ? (
           <Section title="Repositories">
             <SettingsList>
               {usedInRow}
@@ -1057,114 +1097,107 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {!readOnly && !focused && !(command && !toolsShown) ? (
+        {!readOnly && !focused && toolsShown ? (
           // Tools (Cust-MCP-States #1): one card with search and Refresh on
           // top, the group defaults with their counts, then each tool and
-          // "Show N more". Until it connects the section says when they
-          // appear; a server that needs sign-in shows none, even from an
-          // earlier check. A command's tools load when a chat starts it, so it
-          // has no Tools card until then (Cust-MCP-States #4, Repos #2).
+          // "Show N more". Until it connects there is no Tools card (Arun,
+          // 17 Dec: Repositories only before connecting); a server that needs
+          // sign-in shows none, even from an earlier check.
           <Section title="Tools"
-            meta={!toolsShown ? undefined : toolNote && !member ? toolNote : toolsUpdated ?? toolText(toolList.length)}
-            hint={toolsShown && toolNote && member ? toolNote : undefined}>
-            {!toolsShown ? (
-              <SettingsList>
-                <SettingsRow label={<span className="text-fg3">{!enabled ? "Tools appear when it’s on and connected." : "Tools appear after it connects."}</span>} />
-              </SettingsList>
-            ) : (
-              <>
-                {!toolControls ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
-                <div className={TOOLS_CARD_CLS}>
-                  {toolList.length > TOOL_FIRST || actions.onRefreshTools ? (
-                    <div className="flex items-center gap-2 py-2.5">
-                      {toolList.length > TOOL_FIRST ? (
-                        <InputGroup className="min-w-0 flex-1">
-                          <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
-                          <InputGroupInput aria-label="Search tools" placeholder={`Search ${toolList.length} tools`} value={toolQuery}
-                            onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_FIRST); }}
-                            spellCheck={false} autoComplete="off" />
-                        </InputGroup>
-                      ) : <span className="flex-1" />}
-                      {actions.onRefreshTools ? (
-                        <Button variant="ghost" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
-                          <RefreshCw aria-hidden="true" />Refresh
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {toolControls && toolRules && actions.onToolGroupChange ? (
-                    <div role="group" aria-label="Tool groups" className="divide-border1 flex flex-col divide-y">
-                      {TOOL_GROUPS.map(({ group, label }) => {
-                        const count = toolList.filter((tool) => readOnlySet.has(tool) === (group === "read_only")).length;
-                        const mode = toolRules.defaults?.[group] ?? "allow";
-                        // U9: where the control plane keeps a member's own rules, they
-                        // choose within the admins' level, which shows beside the count.
-                        if (ownRulesEditable) return (
-                          <SettingsRow key={group} label={label}
-                            hint={mode === "allow" ? toolText(count) : `${toolText(count)} · ${mode === "ask" ? "Admins allow Ask at most" : "Admins turned these off"}`}>
+            meta={toolNote && !member ? toolNote : toolsUpdated ?? toolText(toolList.length)}
+            hint={toolNote && member ? toolNote : undefined}>
+            <>
+              {!toolControls ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
+              <div className={TOOLS_CARD_CLS}>
+                {toolList.length > TOOL_FIRST || actions.onRefreshTools ? (
+                  <div className="flex items-center gap-2 py-2.5">
+                    {toolList.length > TOOL_FIRST ? (
+                      <InputGroup className="min-w-0 flex-1">
+                        <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+                        <InputGroupInput aria-label="Search tools" placeholder={`Search ${toolList.length} tools`} value={toolQuery}
+                          onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_FIRST); }}
+                          spellCheck={false} autoComplete="off" />
+                      </InputGroup>
+                    ) : <span className="flex-1" />}
+                    {actions.onRefreshTools ? (
+                      <Button variant="ghost" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
+                        <RefreshCw aria-hidden="true" />Refresh
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {toolControls && toolRules && actions.onToolGroupChange ? (
+                  <div role="group" aria-label="Tool groups" className="divide-border1 flex flex-col divide-y">
+                    {TOOL_GROUPS.map(({ group, label }) => {
+                      const count = toolList.filter((tool) => readOnlySet.has(tool) === (group === "read_only")).length;
+                      const mode = toolRules.defaults?.[group] ?? "allow";
+                      // U9: where the control plane keeps a member's own rules, they
+                      // choose within the admins' level, which shows beside the count.
+                      if (ownRulesEditable) return (
+                        <SettingsRow key={group} label={label}
+                          hint={mode === "allow" ? toolText(count) : `${toolText(count)} · ${mode === "ask" ? "Admins allow Ask at most" : "Admins turned these off"}`}>
+                          <SegmentedControl
+                            aria-label={label}
+                            value={stricterMode(mode, ownRules?.defaults?.[group] ?? "allow")}
+                            options={cappedToolOptions(toolOptions, mode)}
+                            disabled={ownRulesDisabled}
+                            onValueChange={(value) => actions.onMemberToolRules?.(withMemberGroupMode(ownRules, group, value, mode))}
+                          />
+                        </SettingsRow>
+                      );
+                      return (
+                        <SettingsRow key={group} label={label} hint={toolText(count)}>
+                          {member ? <LockedMode mode={mode} /> : (
                             <SegmentedControl
                               aria-label={label}
-                              value={stricterMode(mode, ownRules?.defaults?.[group] ?? "allow")}
-                              options={cappedToolOptions(toolOptions, mode)}
-                              disabled={ownRulesDisabled}
-                              onValueChange={(value) => actions.onMemberToolRules?.(withMemberGroupMode(ownRules, group, value, mode))}
-                            />
-                          </SettingsRow>
-                        );
-                        return (
-                          <SettingsRow key={group} label={label} hint={toolText(count)}>
-                            {member ? <LockedMode mode={mode} /> : (
-                              <SegmentedControl
-                                aria-label={label}
-                                value={mode}
-                                options={toolOptions}
-                                disabled={!editable || busy}
-                                onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
-                              />
-                            )}
-                          </SettingsRow>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                  <ul aria-label="Tools" className={TOOLS_LIST_CLS}>
-                    {shownTools.map((tool) => {
-                      const readOnly = readOnlySet.has(tool), admins = toolModeOf(row.server, tool, readOnly);
-                      return (
-                        <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
-                          <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
-                          {!toolControls ? null : ownRulesEditable ? (
-                            <SegmentedControl
-                              aria-label={toolLabel(tool)}
-                              value={stricterMode(admins, memberModeOf(ownRules, tool, readOnly))}
-                              options={cappedToolOptions(toolOptions, admins)}
-                              disabled={ownRulesDisabled}
-                              onValueChange={(value) => actions.onMemberToolRules?.(withMemberToolMode(ownRules, tool, readOnly, value, admins))}
-                            />
-                          ) : member ? <LockedMode mode={admins} /> : (
-                            <SegmentedControl
-                              aria-label={toolLabel(tool)}
-                              value={admins}
+                              value={mode}
                               options={toolOptions}
                               disabled={!editable || busy}
-                              onValueChange={(value) => actions.onToolChange(tool, value)}
+                              onValueChange={(value) => actions.onToolGroupChange?.(group, value)}
                             />
                           )}
-                        </li>
+                        </SettingsRow>
                       );
                     })}
-                    {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
-                  </ul>
-                  {matchingTools.length > shownTools.length ? (
-                    <div className="py-1.5">
-                      <Button variant="ghost" size="compact" className="text-fg3 -ml-2" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
-                        {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              </>
-            )}
+                  </div>
+                ) : null}
+                <ul aria-label="Tools" className={TOOLS_LIST_CLS}>
+                  {shownTools.map((tool) => {
+                    const readOnly = readOnlySet.has(tool), admins = toolModeOf(row.server, tool, readOnly);
+                    return (
+                      <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
+                        <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
+                        {!toolControls ? null : ownRulesEditable ? (
+                          <SegmentedControl
+                            aria-label={toolLabel(tool)}
+                            value={stricterMode(admins, memberModeOf(ownRules, tool, readOnly))}
+                            options={cappedToolOptions(toolOptions, admins)}
+                            disabled={ownRulesDisabled}
+                            onValueChange={(value) => actions.onMemberToolRules?.(withMemberToolMode(ownRules, tool, readOnly, value, admins))}
+                          />
+                        ) : member ? <LockedMode mode={admins} /> : (
+                          <SegmentedControl
+                            aria-label={toolLabel(tool)}
+                            value={admins}
+                            options={toolOptions}
+                            disabled={!editable || busy}
+                            onValueChange={(value) => actions.onToolChange(tool, value)}
+                          />
+                        )}
+                      </li>
+                    );
+                  })}
+                  {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
+                </ul>
+                {matchingTools.length > shownTools.length ? (
+                  <div className="py-1.5">
+                    <Button variant="ghost" size="compact" className="text-fg3 -ml-2" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
+                      {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            </>
           </Section>
         ) : null}
 

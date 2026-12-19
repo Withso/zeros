@@ -360,6 +360,13 @@ Object.assign(window, {
     on: () => () => {},
     invoke: async (op: string, invokeParams?: Record<string, unknown>) => {
       requests.push({ op, params: invokeParams });
+      if (params.has("bots")) {
+        if (op === "auth_get_access_token") return { access_token: "synthetic-bots-session" };
+        if (op === "auth_get_session_user") {
+          const userId = "55555555-5555-4555-8555-555555555555";
+          return { sub: userId, accountId: userId, email: "fixture@example.test", name: "Fixture", provider: "workos" };
+        }
+      }
       if (op === "process_metrics_snapshot") return structuredClone(resourceSnapshot);
       if (op === "process_diagnostics_report")
         return {
@@ -534,6 +541,7 @@ const SettingsPage = params.has("settings")
   : null;
 const { RepoPage } = await import("../features/repositories/repo-page");
 const { DashboardPage } = await import("../features/dashboard/dashboard-page");
+const { BotsPage, BotsSidebarSlot } = await import("../features/bots/bots-page");
 const { CustomizePage } = await import("../features/agent-extensions/customize-page");
 const { useProjects, notifyWorkspacesChanged } = await import("../state/use-projects");
 const { AddProjectProvider, useAddProject } =
@@ -895,7 +903,10 @@ function Harness() {
       <Toaster />
       {shortcutHarness && <ShortcutReference />}
       <ShellFrame
-        sidebar={<AppSidebar hidden={page === "settings" || ((collapsed || !sidebarAvailable) && !peeking)} />}
+        sidebar={<>
+          <AppSidebar hidden={page === "settings" || page === "bots" || ((collapsed || !sidebarAvailable) && !peeking)} />
+          <BotsSidebarSlot active={page === "bots"} />
+        </>}
         sidebarNavActive={page === "settings"}
         sidebarAvailable={sidebarAvailable}
         tabStrip={<ShellTabStrip />}
@@ -904,7 +915,9 @@ function Harness() {
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         data-harness-page={page}
       >
-        {page === "customize" ? (
+        {page === "bots" ? (
+          <BotsPage active />
+        ) : page === "customize" ? (
           <div className="absolute inset-0 flex min-h-0 min-w-0">
             <CustomizePage surfaceActive />
           </div>

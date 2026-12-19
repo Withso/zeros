@@ -13,13 +13,17 @@ export const LOCAL_COMMAND_ICONS = [Laptop, Terminal] as const;
  * qualified name, Cursor's providerIdentifier/toolName. Never an unqualified
  * name or a foreign server's misleading title. */
 export function workspaceToolCall(tool: AgentToolMessage): { name: string; args: Record<string, unknown> } | null {
+  return productToolCall(tool, SERVER);
+}
+
+export function productToolCall(tool: AgentToolMessage, server: string): { name: string; args: Record<string, unknown> } | null {
   if (tool.toolKind !== "mcp") return null;
   const input = toolRecord(tool.rawInput);
   if (typeof input.server === "string")
-    return input.server === SERVER && typeof input.tool === "string" ? { name: input.tool, args: toolRecord(input.arguments) } : null;
+    return input.server === server && typeof input.tool === "string" ? { name: input.tool, args: toolRecord(input.arguments) } : null;
   if (typeof input.providerIdentifier === "string" && !input.providerIdentifier.startsWith("mcp__"))
-    return input.providerIdentifier === SERVER && typeof input.toolName === "string" ? { name: input.toolName, args: toolRecord(input.args) } : null;
-  const prefix = `mcp__${SERVER}__`;
+    return input.providerIdentifier === server && typeof input.toolName === "string" ? { name: input.toolName, args: toolRecord(input.args) } : null;
+  const prefix = `mcp__${server}__`;
   for (const value of [input.toolName, input.providerIdentifier, tool.title]) {
     if (typeof value !== "string") continue;
     const name = value.replace(/^MCP /, "");

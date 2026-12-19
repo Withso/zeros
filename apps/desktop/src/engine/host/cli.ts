@@ -19,6 +19,7 @@ export interface HostCliIo {
 }
 
 export interface HostCliDeps {
+  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort">;
   io?: HostCliIo;
   /** Resolves when a foreground host should stop; by default SIGINT or SIGTERM. */
   untilStopped?: () => Promise<void>;
@@ -30,6 +31,7 @@ export interface HostCliDeps {
 
 const USAGE = `Usage:
   zeros host start --profile <dir>
+  zeros host stop --profile <dir>
   zeros host status --profile <dir> [--json]
   zeros host grants list --profile <dir> [--json]
   zeros host grants revoke <controller-id> --profile <dir>
@@ -45,6 +47,7 @@ export const HOST_CLI_EXIT = Object.freeze({ ok: 0, failed: 1, usage: 2, notRunn
 type Command =
   | { kind: "help" }
   | { kind: "start"; profile: string }
+  | { kind: "stop"; profile: string }
   | { kind: "status"; profile: string; json: boolean }
   | { kind: "grants-list"; profile: string; json: boolean }
   | { kind: "grants-revoke"; profile: string; controllerId: string }
@@ -86,6 +89,7 @@ export function parseHostArgs(args: readonly string[]): Command {
     return path.resolve(profile);
   };
   if (verb === "start" && positional.length === 1 && !json) return { kind: "start", profile: needProfile() };
+  if (verb === "stop" && positional.length === 1 && !json) return { kind: "stop", profile: needProfile() };
   if (verb === "status" && positional.length === 1) return { kind: "status", profile: needProfile(), json };
   if (verb === "grants" && sub === "list" && positional.length === 2) return { kind: "grants-list", profile: needProfile(), json };
   if (verb === "grants" && sub === "revoke" && target && rest.length === 0 && !json) {
@@ -107,16 +111,42 @@ const consoleIo: HostCliIo = {
   err: line => console.error(line),
 };
 
-function untilSignal(): Promise<void> {
-  return new Promise(resolve => {
-    const stop = () => {
-      process.off("SIGINT", stop);
-      process.off("SIGTERM", stop);
-      resolve();
-    };
-    process.on("SIGINT", stop);
-    process.on("SIGTERM", stop);
-  });
+const DEVICE_USAGE = `Usage:
+  zeros connect <comparison-code> --profile <dir>
+  zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <new-absolute-folder> [--once]
+  zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>
+  zeros devices [--json] --profile <dir>
+  zeros disconnect <controller-id> --profile <dir>`;
+
+/** The comparison code only selects a pending signed request. It never
+ * substitutes for the owner's interactive grant or a device signature. */
+export async function runDeviceCli(args: readonly string[], deps: HostCliDeps = {}): Promise<number> {
+  const io = deps.io ?? consoleIo;
+  const [command, ...rest] = args;
+  if (rest.length === 1 && rest[0] === "--help") {
+    io.out(DEVICE_USAGE);
+    return HOST_CLI_EXIT.ok;
+  }
+  const index = rest.indexOf("--profile");
+  const profile = rest[index + 1];
+  if (index >= 0 && profile && !profile.startsWith("-") && !profile.includes("\0")) {
+    rest.splice(index, 2);
+    const root = path.resolve(profile);
+    try {
+      if (command === "connect" && rest.length === 1 && /^[0-9A-Za-z]{3}-?[0-9A-Za-z]{3}$/.test(rest[0]!)) {
+        return await pairingReview(root, io, deps.prompt ?? (process.stdin.isTTY ? terminalPrompt : undefined), normalizeCode(rest[0]!));
+      }
+      if (command === "devices" && (!rest.length || (rest.length === 1 && rest[0] === "--json")))
+        return await grantsList(root, rest.length === 1, io, true);
+      if (command === "disconnect" && rest.length === 1 && UUID.test(rest[0]!))
+        return await grantsRevoke(root, rest[0]!, io);
+    } catch {
+      io.err("Device operation failed. Check the host status and grants before retrying.");
+      return HOST_CLI_EXIT.failed;
+    }
+  }
+  io.err(DEVICE_USAGE);
+  return HOST_CLI_EXIT.usage;
 }
 
 export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}): Promise<number> {
@@ -135,6 +165,20 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
         return HOST_CLI_EXIT.ok;
       case "start":
         return await start(command.profile, io, deps);
+      case "stop": {
+        const layout = checkedLayout(command.profile);
+        const result = await callHostAdmin(layout.root, { op: "stop" }).catch(error => {
+          if (error instanceof HostNotRunningError) return null;
+          throw error;
+        });
+        if (!result) {
+          io.out("No host is running.");
+          return HOST_CLI_EXIT.notRunning;
+        }
+        if (!result.ok || !("stopping" in result)) throw new Error("Could not request shutdown.");
+        io.out("Shutdown requested. The host will drain pending work before releasing the profile.");
+        return HOST_CLI_EXIT.ok;
+      }
       case "status":
         return await status(command.profile, command.json, io);
       case "grants-list":
@@ -161,6 +205,7 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
 /** Serves in the foreground until stopped. Controllers are admitted only once recovery finished. */
 async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise<number> {
   const running = await serveHost(hostServeSteps({
+    ...deps.launch,
     root: profile,
     diagnostic: entry => io.err(JSON.stringify({ type: "host-diagnostic", ...entry })),
   }));
@@ -187,7 +232,10 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
       repositories: { approved: repositories.filter(row => row.state === "approved").length, retired: repositories.filter(row => row.retired).length },
     };
   };
+  let requestStop!: () => void;
+  const stopped = new Promise<void>(resolve => { requestStop = resolve; });
   const admitting = new HostAdminChannel({
+    requestStop,
     profileRoot: running.profile.layout.root, runtimeDir: running.profile.layout.runtimeDir, admin, status: statusNow,
   });
   try {
@@ -196,8 +244,17 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
       channel = admitting;
       const ready = statusNow();
       io.out(`Zeros host is running for ${ready.profileRoot} (host ${ready.hostId}). Press Ctrl-C to stop.`);
-      deps.onReady?.(ready);
-      await (deps.untilStopped ?? untilSignal)();
+      if (!deps.untilStopped) {
+        process.once("SIGTERM", requestStop);
+        process.once("SIGINT", requestStop);
+      }
+      try {
+        deps.onReady?.(ready);
+        await (deps.untilStopped ? Promise.race([stopped, deps.untilStopped()]) : stopped);
+      } finally {
+        process.off("SIGTERM", requestStop);
+        process.off("SIGINT", requestStop);
+      }
     } finally {
       // Admin first, then controllers. A failure closing the admin channel
       // must never skip draining controllers and releasing the profile, so
@@ -277,12 +334,13 @@ function describeGrant(grant: RemoteGrant): string {
   return `${grant.controllerId}  epoch ${grant.epoch}  ${state}  ${repositories}`;
 }
 
-async function grantsList(profile: string, json: boolean, io: HostCliIo): Promise<number> {
+async function grantsList(profile: string, json: boolean, io: HostCliIo, devicesOnly = false): Promise<number> {
   const outcome = await withGrants(profile, dir => callHostAdmin(dir, { op: "grants.list" }), controllers => controllers.list());
   let grants: RemoteGrant[];
   if ("offline" in outcome) grants = outcome.offline;
   else if (outcome.online.ok && "grants" in outcome.online) grants = outcome.online.grants;
   else throw new Error("The host could not list its grants.");
+  if (devicesOnly) grants = grants.filter(grant => grant.revokedAt === undefined);
   if (json) io.out(JSON.stringify({ grants }));
   else io.out(grants.length ? grants.map(describeGrant).join("\n") : "No controllers have been admitted to this host.");
   return HOST_CLI_EXIT.ok;
@@ -316,7 +374,7 @@ async function terminalPrompt(question: string): Promise<string> {
 }
 
 /** Crockford base32 as people type it: case-insensitive, with the usual look-alikes folded. */
-function normalizeCode(typed: string): string {
+export function normalizeCode(typed: string): string {
   return typed.trim().toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
 }
 
@@ -334,7 +392,7 @@ function parseCapabilities(typed: string): RemoteCapability[] | null {
  * starting empty. An empty or wrong code, an unknown capability, no
  * repository chosen, or anything but "yes" at the end refuses the pairing.
  */
-async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps["prompt"]): Promise<number> {
+async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps["prompt"], suppliedCode?: string): Promise<number> {
   if (!prompt) {
     io.err("Pairing review needs an interactive terminal.");
     return HOST_CLI_EXIT.usage;
@@ -352,11 +410,11 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
   const pairing: PairingView | undefined = listed.pairings[0];
   if (!pairing) {
     io.out("No pairing request is waiting.");
-    return HOST_CLI_EXIT.ok;
+    return suppliedCode ? HOST_CLI_EXIT.failed : HOST_CLI_EXIT.ok;
   }
   if (pairing.state !== "confirmed") {
     io.out(`"${pairing.controllerName}" asked to pair and has not confirmed on its screen yet. Run this again once it has.`);
-    return HOST_CLI_EXIT.ok;
+    return suppliedCode ? HOST_CLI_EXIT.failed : HOST_CLI_EXIT.ok;
   }
   // Reports only what the host confirmed: a refusal it recorded, a pairing that
   // had already ended some other way, or that the outcome is unknown.
@@ -383,7 +441,7 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
     `  This host's device key ${deviceKeyFingerprint(pairing.hostKey)}`,
     `  Expires                ${new Date(pairing.expiresAt).toISOString()}`,
   ].join("\n"));
-  const code = normalizeCode(await prompt("Type the 6-character code shown on the controller (Enter to refuse): "));
+  const code = suppliedCode ?? normalizeCode(await prompt("Type the 6-character code shown on the controller (Enter to refuse): "));
   if (!code) return refuse("no code was entered.");
   if (code !== pairing.comparisonCode) return refuse("the code does not match. Someone else may be in the middle of this connection.");
 

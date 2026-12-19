@@ -233,7 +233,7 @@ interface CommitIndexSnapshot {
   env: { GIT_INDEX_FILE: string };
 }
 
-async function createCommitIndexSnapshot(
+export async function createCommitIndexSnapshot(
   cwd: string,
   expectedHead: string | null,
   files?: readonly string[],
@@ -339,6 +339,7 @@ async function updateHeadFromSnapshot(opts: {
   message: string;
   amend: boolean;
   identity?: "zeros";
+  beforeUpdate?: () => void;
 }): Promise<string> {
   const { stdout: treeOut } = await runGit(opts.cwd, ["write-tree"], {
     env: opts.snapshot.env,
@@ -399,7 +400,7 @@ async function updateHeadFromSnapshot(opts: {
       "HEAD",
       nextHead,
       expected,
-    ]);
+    ], { beforeSpawn: opts.beforeUpdate });
   } catch (cause) {
     throw new GitError({
       code: "GIT_COMMAND_FAILED",
@@ -531,7 +532,7 @@ async function assertDirectCommitSupported(cwd: string, files: string[] | undefi
     });
 }
 
-export async function commit(opts: CommitOptions): Promise<CommitResult> {
+export async function commit(opts: CommitOptions, beforeUpdate?: () => void): Promise<CommitResult> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
   const authority = opts.authority ?? "code";
   if (!opts.message || opts.message.length === 0) {
@@ -744,6 +745,7 @@ export async function commit(opts: CommitOptions): Promise<CommitResult> {
       expectedHead,
       message: opts.message,
       amend: opts.amend === true,
+      beforeUpdate,
     });
   } finally {
     await rm(snapshot.directory, { recursive: true, force: true }).catch(

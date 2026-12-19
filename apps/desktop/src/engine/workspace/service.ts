@@ -5,7 +5,7 @@ import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } 
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
-import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetLogoInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpLogo, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -590,6 +590,7 @@ const WRITE_OPS = new Set<string>([
   "mcp.deleteServer",
   "mcp.restoreServer",
   "mcp.setUsedIn",
+  "mcp.setLogo",
   "codeReview.create",
   "codeReview.reply",
   "codeReview.setResolved",
@@ -1530,6 +1531,9 @@ export class WorkspaceService {
   setMcpLocalStore(store: McpLocalStoreDeps): void { this.mcpLocalStore = store; }
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
+  /** Retry on a This computer command server: runs the SAVED command once (by name, never a draft). */
+  private mcpCommandRun?: (name: string, repoRoot: string | undefined, requestId: string, cancel: boolean, shown?: { command: string; args: string[] }) => Promise<unknown>;
+  setMcpCommandRun(run: NonNullable<WorkspaceService["mcpCommandRun"]>): void { this.mcpCommandRun = run; }
   /** Every live MCP gateway: This computer's, projects' and workspaces' organization ones (C5). */
   private mcpGateways?: () => Promise<readonly McpRetryGateway[]>;
   setMcpGateways(read: NonNullable<WorkspaceService["mcpGateways"]>): void { this.mcpGateways = read; }
@@ -3396,7 +3400,7 @@ export class WorkspaceService {
           !Array.isArray(params.doc)
             ? (params.doc as Record<string, unknown>)
             : null;
-        setTeamContext({ teamId: optStr(params, "teamId") ?? null, doc });
+        setTeamContext({ teamId: optStr(params, "teamId") ?? null, doc, mcpOrganizationId: optStr(params, "mcpOrganizationId") ?? null });
         return { ok: true, ...getTeamContextMeta() };
       }
 
@@ -4050,6 +4054,12 @@ export class WorkspaceService {
         if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
         return setStoredMcpUsedIn(mcpSetUsedInInputSchema.parse(params), this.mcpLocalStore);
       }
+      // LOCAL-ONLY: the logo a This computer server shows (Cust-MCP-Add-flows #2; local MCP store only).
+      case "mcp.setLogo": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return setStoredMcpLogo(mcpSetLogoInputSchema.parse(params), this.mcpLocalStore);
+      }
       // LOCAL-ONLY, and not a remote write: secret values leave the vault only for the private host pipe.
       case "mcp.moveToCloud": {
         if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
@@ -4071,6 +4081,20 @@ export class WorkspaceService {
         const root = optStr(params, "repoRoot");
         if (root) this.assertSettingsRepoRoot(root, false);
         return this.mcpProbe(params.server, (params.secrets ?? {}) as Record<string, unknown>, root ? personalRepoRoot(root) : undefined, reqStr(params, "requestId"), op === "mcp.cancelProbe");
+      }
+      // LOCAL-ONLY: Retry runs a saved command server once on this Mac and
+      // replaces its last start failure. A paired or cloud client never starts a command here.
+      case "mcp.runCommand":
+      case "mcp.cancelRunCommand": {
+        if (remote || !hostLocalResources || !this.mcpCommandRun) throw new Error("Command servers can be retried only on this Mac.");
+        const root = optStr(params, "repoRoot");
+        // Only a repository open in Zeros: its local settings name the command.
+        if (root) this.assertSettingsRepoRoot(root, true);
+        const name = op === "mcp.runCommand" ? reqStr(params, "name") : "";
+        // The command and arguments Customize shows, so Retry never runs another same-named server.
+        const command = optStr(params, "command");
+        const args = Array.isArray(params.args) && params.args.length <= 256 && params.args.every((arg): arg is string => typeof arg === "string") ? params.args : undefined;
+        return this.mcpCommandRun(name, root, reqStr(params, "requestId"), op === "mcp.cancelRunCommand", command !== undefined && args ? { command, args } : undefined);
       }
       // LOCAL-ONLY: start failures and the masked output of This computer's
       // servers. Output can name local paths, so no paired or cloud client reads it.

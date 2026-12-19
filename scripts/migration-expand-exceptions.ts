@@ -225,6 +225,45 @@ $$;`],
   "0304_cloud_v2_execution_due_hints.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_execution_due() FROM PUBLIC;"],
   },
+  "0338_cloud_v2_bot_home.sql": {
+    "bot-mirror": [`CREATE OR REPLACE FUNCTION cloud_v2_first_repository_inserted() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, branch, base_branch, base_commit, setup_status)
+  SELECT id, 0, repository, branch, base_branch, base_commit, setup_status FROM inserted_workspaces
+  WHERE (bot_parent @> '{"projectless":true}') IS NOT TRUE
+  ON CONFLICT (workspace_id, position) DO NOTHING;
+  RETURN NULL;
+END $$;`, `CREATE OR REPLACE FUNCTION cloud_v2_first_repository() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.bot_parent @> '{"projectless":true}' THEN RETURN NULL; END IF;
+  INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, branch, base_branch, base_commit, setup_status)
+  VALUES (NEW.id, 0, NEW.repository, NEW.branch, NEW.base_branch, NEW.base_commit, NEW.setup_status)
+  ON CONFLICT (workspace_id, position) DO UPDATE SET repository = EXCLUDED.repository, branch = EXCLUDED.branch,
+    base_branch = EXCLUDED.base_branch, base_commit = EXCLUDED.base_commit, setup_status = EXCLUDED.setup_status;
+  RETURN NULL;
+END $$;`],
+    "bot-home": [`ALTER TABLE cloud_v2_bots
+  ALTER COLUMN project_id DROP NOT NULL,
+  DROP CONSTRAINT cloud_v2_bots_repositories_check,
+  ADD CONSTRAINT cloud_v2_bot_scope CHECK (
+    jsonb_typeof(repositories)='array' AND
+    ((project_id IS NULL AND repositories='[]'::jsonb)
+      OR (project_id IS NOT NULL AND jsonb_array_length(repositories) BETWEEN 1 AND 10))
+  ) NOT VALID;`],
+  },
+  "0335_cloud_v2_bot_turns.sql": {
+    "bot-worker-session": [`CREATE OR REPLACE TRIGGER zz_cloud_v2_worker_session AFTER DELETE OR UPDATE ON cloud_v2_workspaces
+  FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_worker_session('w', 'id', 'id', 'worker_token_hash', 'worker_boot_id', 'state',
+    'execution_mode', 'access_epoch', 'login_revision', 'org_id', 'creator_user_id', 'archived_at', 'execution_transition_id',
+    'bot_parent');`],
+  },
+  "0331_mcp_tool_loosening_keeps_turns.sql": {
+    "mcp-loosening-fence": [`CREATE OR REPLACE TRIGGER execution_mcp_definition_fence AFTER UPDATE ON organization_extensions
+  FOR EACH ROW WHEN (NOT mcp_update_only_loosens_tools(OLD, NEW))
+  EXECUTE FUNCTION fence_cloud_execution_authority();`],
+  },
   "0299_cloud_fence_before_rewrites.sql": {
     "fence-before-rewrites": [
       `CREATE OR REPLACE TRIGGER execution_workspace_fence AFTER UPDATE ON cloud_v2_workspaces

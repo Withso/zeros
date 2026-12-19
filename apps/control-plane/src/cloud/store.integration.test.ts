@@ -563,7 +563,7 @@ d("cloud v2 store", () => {
       .toEqual({ checkpoint_object: saved.object, source_repositories: ["withso/zeros"] });
   });
 
-  it("admits only one concurrent workspace for a Dev fixture receipt and restores it without a Computer", async () => {
+  it("admits only one ordinary workspace for a Dev fixture receipt and restores it without a Computer", async () => {
     const input = { organizationId: org, creatorUserId: creator, name: "Dev fixture",
       repository: "zeros-dev-tester-1/zd-fixture-1", branch: `zd-ghfix001-${"a".repeat(32)}`, baseBranch: "main",
       computerBuildId: null, sourceRepositoryId: "19", devFixture: true as const };
@@ -581,6 +581,64 @@ d("cloud v2 store", () => {
     const request = attemptRequest();
     expect(await store.beginRestore(w.id, "bx_fixture", { ...request, stockFixture: true }))
       .toMatchObject({ attempt: request.attempt, create: { from: null, name: request.name, env: request.env } });
+  });
+
+  function fixtureRoute({ promptOutbox = true, broker = true, actor = creator } = {}) {
+    const repository = "zeros-dev-tester-1/zd-fixture-1", branch = `zd-ghfix002-${"b".repeat(32)}`;
+    const receipt = { repository, branch, baseBranch: "main", repositoryId: 19 };
+    const prepare = vi.fn(async () => receipt);
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", { id: actor } as never); await next(); });
+    app.onError((error, c) => {
+      if (error instanceof HttpError) return c.json({ code: error.code }, error.status);
+      throw error;
+    });
+    app.route("/", createCloudV2Routes({
+      store, bridgeBaseUrl: "wss://api.example.test", computers: { requireMember: vi.fn() }, promptOutbox,
+      devGithub: broker ? { prepare, isFixtureRepository: (name: string) => name === repository } : undefined,
+      authorizeSource: vi.fn(),
+    } as unknown as CloudV2RouteDeps));
+    const post = (key?: string, peer?: string, repo = repository) => app.request("/v1/cloud-v2/workspaces", {
+      method: "POST", headers: { "content-type": "application/json", ...(key && { "Idempotency-Key": key }), authorization: "Bearer synthetic" },
+      body: JSON.stringify({ organizationId: org, repository: repo, name: peer ? "Target" : "Source", devFixturePeerOf: peer }),
+    });
+    return { post, receipt, prepare, branch };
+  }
+
+  it("limits a fixture peer request to keyed creation on an opted-in Dev fixture", async () => {
+    const { post, prepare } = fixtureRoute();
+    const id = randomUUID();
+    expect((await fixtureRoute({ promptOutbox: false }).post("peer", id)).status).toBe(400);
+    expect((await fixtureRoute({ broker: false }).post("peer", id)).status).toBe(400);
+    expect((await post(undefined, id)).status).toBe(400);
+    expect((await post("peer", id, "example/project")).status).toBe(400);
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it("allows one explicitly paired Dev fixture workspace and replays its receipt without allocating another VM", async () => {
+    const { post, receipt, prepare, branch } = fixtureRoute();
+    const source = await post("source");
+    expect(source.status).toBe(201);
+    const first = (await source.json()).workspace.id;
+    expect((await post("source", first)).status).toBe(409);
+    expect((await post("unknown", randomUUID())).status).toBe(409);
+    expect((await fixtureRoute({ actor: member }).post("foreign", first)).status).toBe(409);
+    prepare.mockResolvedValueOnce({ ...receipt, repositoryId: 20 });
+    expect((await post("changed", first)).status).toBe(409);
+    const attempts = await Promise.all(["target-a", "target-b"].map(key => post(key, first)));
+    expect(attempts.map(r => r.status).sort()).toEqual([201, 409]);
+    const winner = attempts.findIndex(r => r.status === 201);
+    const second = (await attempts[winner]!.json()).workspace.id;
+    expect(second).not.toBe(first);
+    const retry = await post(winner === 0 ? "target-a" : "target-b", first);
+    expect(retry.status).toBe(201);
+    expect((await retry.json()).workspace.id).toBe(second);
+    expect((await post("third", second)).status).toBe(409);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='deleted' WHERE id=$1", [second]);
+    expect((await post("replacement", first)).status).toBe(409);
+    const rows = await pool.query("SELECT id,branch FROM cloud_v2_workspaces WHERE org_id=$1", [org]);
+    expect(rows.rows).toHaveLength(2);
+    expect(rows.rows).toEqual(expect.arrayContaining([{ id: first, branch }, { id: second, branch }]));
   });
 
   it("refuses a late save from an earlier stop, so it can never replace a newer checkpoint", async () => {

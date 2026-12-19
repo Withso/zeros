@@ -1,0 +1,183 @@
+# Headless CLI checks
+
+These commands run from the source checkout with Node 24 and a frozen dependency install. The examples use `zeros` for `node --import tsx apps/desktop/src/cli.ts`. Use separate disposable profiles per environment. The desktop launcher and production controller remain disabled for remote admission.
+
+## Sign in to a Dev preview
+
+Use the preview slot and lease from the Dev operator. Run in an interactive terminal. Choose an unlock phrase of at least 12 characters for the local encrypted record. It is independent of the password used in the browser.
+
+```sh
+zeros login --preview <slot>/<lease>
+zeros whoami --preview <slot>/<lease>
+zeros logout --preview <slot>/<lease>
+```
+
+Enter the temporary sign-in code only at the address printed by the CLI. The preview verifies the account before it can be saved. The CLI stores an encrypted login per lease under the user's home in `.zeros-cli-dev`. It never imports desktop credentials. A new sign-in requires signing out of the old one first. Sign out while the preview is still running. An unsuccessful server revocation leaves the encrypted record in place for retry. Signing out of the CLI does not revoke separate host grants.
+
+## Connect to a Cloud workspace
+
+Sign in to the Dev preview first. From the destination machine, use the ID of a running single-repository workspace you can access. Supply an absolute path for a new folder under an existing physical directory.
+
+```sh
+zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <new-absolute-folder>
+zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>
+```
+
+Connect creates a passive device tied to this CLI session and workspace. The initial copy includes supported files and available Git history. While the command runs, it checks for changes every 30 seconds. Cloud is authoritative. Local edits do not sync back. The device cannot accept Cloud commands or request terminal access through this registration.
+
+Add `--once` for one snapshot. Press Ctrl+C to stop the running command, or use disconnect from another terminal with the same CLI login. A disconnected process stops at its next access check. The command renews its CLI login before each access token expires and runs until stopped. Signing out, or a login that can no longer be renewed, stops it. Disconnection preserves the files on disk. A new invocation needs a new folder. If an interrupted process left a registration behind, run disconnect before reconnecting.
+
+During continuous sync, a network interruption, sleep, a lapsed login or a change during a download is retried after 1, 3, 10 and 30 seconds, then every minute, while the command runs. A stopped workspace is checked every minute and never woken. The mirror resumes when it runs again. Each attempt needs a fresh grant for the original device. A successful pull resets the delay. An access refusal or divergence stops the mirror. If the login ended or the network was down during cleanup, sign in if needed and run `zeros disconnect --cloud` with the original workspace ID and preview. One-time snapshots do not retry. The mirror does not start by itself after a restart. To keep it running after closing the terminal, start it inside a terminal multiplexer such as tmux.
+
+## Review an existing pairing
+
+Use the disposable SSH test setup in [the controller guide](../../../electron/remote-hosts/driver/README.md). Start the fixture host and approve a repository first. When the controller confirms its signed request, the owner can review it from the host terminal.
+
+```sh
+zeros connect <comparison-code> --profile <host-directory>
+zeros devices --profile <host-directory> --json
+zeros disconnect <controller-id> --profile <host-directory>
+zeros host stop --profile <host-directory>
+```
+
+The six characters compare a single pending signed pairing. They cannot locate a host, establish transport or grant access alone. The owner still selects the permissions for each repository and approves explicitly. Use `zeros host pairing review` to enter the comparison code at a prompt instead of on the command line.
+
+The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
+
+## Retire and remove one workspace on an installed host
+
+Stop the host and wait for it to exit. Run these commands on the host machine with the signed internal launcher. Use the same profile path each time.
+
+```sh
+node "$INSTALL/zeros.cjs" host workspaces list --profile "$PROFILE"
+node "$INSTALL/zeros.cjs" host workspaces retire <workspace-id> --generation <generation> --profile "$PROFILE"
+```
+
+List prints JSON. Check the repository ID and use the workspace ID and generation of an active row. If the generation has changed, review the latest list before acting.
+
+**Retirement is permanent.** It removes the workspace from every controller's active list and prevents further remote access through that workspace ID. It keeps the checkout, branch, local files, history and receipts. It does not free disk space, revoke repository grants or erase copies a controller already received. A controller with permission to create another workspace can still do so. Revoke that controller separately if needed.
+
+To reclaim the disk space of a retired workspace, remove its checkout with the same workspace ID and generation:
+
+```sh
+node "$INSTALL/zeros.cjs" host workspaces remove <workspace-id> --generation <generation> --profile "$PROFILE"
+```
+
+Removal applies only to a retired workspace, and only after the host proves the folder is that workspace's managed checkout inside the profile. It refuses uncommitted or untracked changes unless you add `--discard-changes`. The workspace branch is kept. Add `--delete-branch` to delete it too, which the host refuses while the branch holds commits that no other branch, tag or remote-tracking branch contains. Receipts, transcripts, the retired ID and the repository are kept. The list shows `"removal": "complete"` afterwards. If removal is interrupted, rerun the same command with the same options to finish it.
+
+While `host start` serves the profile, these commands go to the running host through its owner-only admin channel, and the host keeps serving. A retired workspace's terminals close within a second. Removal refuses while a turn, a terminal that has not exited yet, or another removal still uses the workspace; try again once it ends. A turn waiting on a prompt nobody can answer ends when the prompt expires or the host stops. With no host running, the commands take exclusive ownership of the profile instead. A Relay host offers no admin channel: stop it first. An older running host refuses these commands; update or stop it. The first open upgrades the host ledger to version 14. Keep the pre-upgrade backup private. Older builds refuse the upgraded profile.
+
+To verify this with a real installed child and local Relay, run `ZEROS_TEST_INSTALLED_RELAY=1 ZEROS_TEST_RETIRED_WORKSPACE=1 pnpm test:git installed-relay.test.ts`.
+
+## Host diagnostics and provider sign-in
+
+```sh
+zeros host doctor --json
+zeros agents list
+zeros agents status claude
+zeros agents login codex
+```
+
+Doctor and list inspect standard install locations without running any provider. Status runs the provider's own check in an isolated temporary working directory. A status check can contact the provider. Login starts an interactive provider command on the host. Use a trusted installation. The provider stores its credentials under the host account. No controller receives those credentials or gains permission to use them from this command. The Cursor CLI login is separate from the SDK account selected in Zeros.
+
+## Internal standalone host
+
+On the target OS and architecture, use Node 24 with the frozen dependencies to build a new private directory. The second command runs a portable smoke check from scratch with a temporary home.
+
+```sh
+node scripts/build-internal-host.mjs <new-private-directory>
+node scripts/check-internal-host.mjs <private-directory>
+```
+
+Transfer the whole directory over a trusted channel and verify the printed SHA-256 of `zeros.cjs` independently before launch. Each internal build generates its own signing key and pins the public half in this launcher. It checks the platform and signed payloads before loading. This requires trusting the launcher. A replacement launcher could trust a different signing key. Keep these development bundles out of public distribution.
+
+The target needs Node 24 and Git. Use `node --no-global-search-paths /absolute/path/zeros.cjs` for `zeros` below. A direct host on macOS or Linux starts with an owner-only profile and an interactive unlock. Keep the phrase private. Losing it requires a new profile and new pairings.
+
+```sh
+zeros host init --profile <new-absolute-folder>
+zeros host start --profile <absolute-folder>
+```
+
+In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. The standalone host refuses agent turns without a configured provider. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+
+### Host through Relay with a Zeros account
+
+A Relay host needs no inbound port. The first run uses the CLI login for a Dev preview to reserve a room for that account, then seals the room key in the profile under the unlock phrase. Later runs reconnect with the phrase alone.
+
+```sh
+zeros login --preview <slot>/<lease>
+zeros host start --relay <origin> --profile <absolute-folder> --preview <slot>/<lease> --repository <id>=<absolute-folder> --grant read,edit
+```
+
+The account must hold the developer or platform owner role on that preview, and the Relay must bind the preview's issuer keys. A staff session reads them from `GET /v1/remote-hosts/relay/issuer`. Each account holds at most three rooms and ten reservations an hour. Rooms are staging rooms and end at the Relay's run deadline. `http://127.0.0.1:<port>` reaches a local Relay running the staging environment with the same keys.
+
+With `--repository` the run prints a pairing invitation for one device, valid for 10 minutes. When the device asks to pair, compare the code it shows, then type that code to grant each listed repository the `--grant` capabilities (read by default). Press Enter or a different code to refuse. A new invitation follows each outcome. This terminal is the host's only admin channel. Stop with Ctrl-C. If Relay no longer has the room, the run keeps retrying; start over with a new profile.
+
+To free one of the account's rooms, stop the host and run `zeros host remove-room --relay <origin> --profile <absolute-folder> --preview <slot>/<lease>`. Devices paired through that room can no longer reach the host. A later start with `--preview` reserves a new room and needs new pairings.
+
+To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_PORT=<port> pnpm electron:compile`. For hosts that reserved rooms through the staging Worker's account entry, set `ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` instead. A build pins exactly one of them. The normal account, window, role and feature gates still apply. Release builds reject both options.
+
+## Resume a verified Dev Cloud mirror
+
+Add `--remember` to the original Cloud connect command to seal a checkpoint under the current CLI login's unlock phrase. On a subsequent invocation replace `--remember` with `--resume`, keeping the same preview, account, workspace and physical directory. Either option can accompany `--once`. A successful resume still requires fresh server authorization. It never restores a saved access grant.
+
+Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground until stopped and asks for the unlock phrase on every start.
+
+## Synchronize selected Cloud files to another workspace
+
+This Dev command runs under the signed-in creator's two editor connections. It requires two running single-repository workspaces in the same organization and preview. Start with matching UTF-8 text in each checkout at the same relative path. The maximum size is 96 KiB per file.
+
+```sh
+zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file src/example.ts --file src/types.ts
+```
+
+Repeat `--file` for up to eight distinct, non-sensitive paths. The CLI checks every selected file for conflicts before starting a pass. Each write has its own checkpoint. A disconnection or a concurrent edit can interrupt a pass after some files have been saved. After a conflict, resolve it and rerun the same command. Files that already match need no write.
+
+The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. While running it renews the CLI login and retries a disconnection, sleep, a lapsed login, a rate limit or an unavailable service after 1, 3, 10 and 30 seconds, then every minute. A stopped workspace is checked every minute. The next pass then reconnects both editors and continues from the confirmed checkpoints. It stops on divergence, a missing file, a worker error, an archived workspace or a change of owner or organization. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access.
+
+## Installed-host integration checks
+
+Run these on disposable profiles. The Relay check uses local workerd, a signed build of the actual CLI, an inherited control channel and an in-memory test key sealer. It opens no controller or admin socket. It pairs, creates and edits a workspace, verifies restart and revokes the device.
+
+```sh
+ZEROS_TEST_INSTALLED_RELAY=1 pnpm test:git installed-relay.test.ts
+ZEROS_TEST_INSTALLED_SSH=1 pnpm test:git installed-ssh.test.ts
+```
+
+The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler and a disposable private worktree. The native helper refuses unrelated folders.
+
+For an additional local model check set `ZEROS_TEST_OPENCODE` to a verified OpenCode 2.4.4 executable and `ZEROS_TEST_LOCAL_MODEL_PORT` to a private loopback inference server serving the qwenlocal alias. Verify the downloads independently first. The trusted parent pins both executables. It authorizes one controller, repository and grant epoch after pairing. The controller never supplies a binary, endpoint or credential. This check also requires the terminal option and an isolated Linux or macOS shell.
+
+### Remote Git checks
+
+The Linux installed Relay test uses a disposable smart HTTP server on loopback. The host stays offline for Git transfers unless its parent explicitly configures publication for the paired controller, profile, grant epoch, repository, workspace and binding generation. The parent selects the target, either that loopback fixture or an exact GitHub project with a host-held token. The controller cannot configure a remote, choose a branch or force a push.
+
+Both fetch and push require Read and Publish. Fetch tracks only `zeros/<workspace-id>`. Push compares the expected commit on each side and verifies ancestry before sending. Check the remote tip after an unknown result. Never automatically retry a push. Merge accepts only a clean fast-forward to the exact fetched commit and requires Read, Edit and Commit locally. Divergence needs manual reconciliation.
+
+### One-turn Cursor Auto check
+
+Only the internal build with `ZEROS_INTERNAL_CURSOR=1` includes the separate signed Cursor SDK payload. The trusted host launcher must send the key as a buffer over its inherited startup channel. Never pass it in command arguments or give it to the controller. Use a disposable home, a private temporary directory and an empty environment except for required OS paths in the host child.
+
+The host permits one SDK send per provisioned instance, with Auto, transport retries off, no external MCP servers or built-in file or shell tools, and one isolated workspace command. The device requires Run agent, Read, Edit and Terminal. The SDK limits steps and output but cannot enforce a dollar ceiling. Obtain separate operator approval for any paid turn.
+
+### Internal Claude and Codex checks
+
+Build with `ZEROS_INTERNAL_CLAUDE=1` or `ZEROS_INTERNAL_CODEX=1` to include the corresponding pinned runtime. Use a new package directory. The private parent selects the provider, repository, device and grant epoch. The credential comes from the host account and travels only over the inherited startup channel. Never send credentials in a prompt, command argument or controller frame.
+
+Each provider permits one turn and one isolated workspace command per launch, with no fallback to a different model. The device must have Read, Run agent, Edit and Terminal. Use only disposable checkouts. The Claude SDK uses Haiku with a 0.20 USD budget setting. The Codex app server uses gpt-5.4-mini with a read-only sandbox and no native shell or image tools. Its API has no enforced per-turn dollar limit. Live calls require owner approval.
+
+These Linux and macOS checks use the real packaged binaries with synthetic local responses. They use no provider login.
+
+```sh
+ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_CODEX_CLI=1 pnpm test:git installed-agent.test.ts installed-codex.test.ts claude-command.test.ts
+```
+
+### Internal Antigravity check
+
+The parent pins an Antigravity CLI the owner installed, by absolute path and SHA-256, and sends the owner's Gemini API key over the inherited startup channel. The host never uses a Google sign-in, a Keychain item or the owner's Antigravity profile. Each turn gets a private home and profile and an empty working directory marked as its own repository, so rules, skills and hooks from folders above it never load. A hook in that profile refuses all of Antigravity's own tools, including web search and schedules. A permission request, a completed tool or a reply that repeats the key ends the turn unanswered. Workspace commands go only through the host's isolated command backend, one per launch, with the same grants as Claude and Codex. macOS and Linux only. Live calls require owner approval.
+
+Set `ZEROS_TEST_ANTIGRAVITY_CLI` to a verified 1.5.23 CLI to run it against a synthetic local model:
+
+```sh
+ZEROS_TEST_ANTIGRAVITY_CLI=<absolute path> pnpm test:git installed-agent.test.ts installed-antigravity.test.ts
+```

@@ -134,6 +134,7 @@ export const scenarioRegistry = [
   ),
   fresh("draft-indicators", "draft-indicators", "runDraftIndicatorsSmoke"),
   fresh("app-sidebar", "app-sidebar", "runAppSidebarSmoke", 1280, 800),
+  fresh("bots", "bots", "runBotsSmoke", 1280, 800),
   fresh("chat-titles", "chat-titles", "runChatTitlesSmoke"),
   shared(
     "composer-editor",

@@ -10,6 +10,7 @@
 // "<source name> fork". A copy only becomes ready once stopped, and a newer
 // generation replaces it in one transaction; the old machine is deleted only
 // after every fork that began from it has its machine.
+import { secretForms } from "../secret-forms.js";
 import { CLOUD_V2_HOME_PATH, projectFolderName, repositoryFolderNames } from "./workspace-layout.js";
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
@@ -703,8 +704,7 @@ function tailBytes(text: string, limit: number): string {
 /** Every build secret out of a setup's output before it is kept: the exact
  * value, and its base64, base64url and URL-encoded forms. */
 export function redactSecrets(output: string, values: readonly string[]): string {
-  const forms = values.filter(value => value.length > 0).flatMap(value => [value, Buffer.from(value, "utf8").toString("base64"),
-    Buffer.from(value, "utf8").toString("base64url"), encodeURIComponent(value), Buffer.from(value, "utf8").toString("base64").replace(/=+$/, "")])
+  const forms = values.filter(value => value.length > 0).flatMap(secretForms)
     .filter((form, index, all) => form.length >= 3 && all.indexOf(form) === index).sort((a, b) => b.length - a.length);
   let redacted = output;
   for (const form of forms) redacted = redacted.split(form).join("[redacted]");

@@ -23,8 +23,15 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
   if (refused.n) throw new Error("A schema 7 host.db holds no transcript refusals.");
   db.exec(`
     BEGIN IMMEDIATE;
+    DROP TABLE IF EXISTS remote_workspace_removals;
+    DROP VIEW IF EXISTS active_remote_workspace_bindings;
+    DROP TRIGGER IF EXISTS retired_binding_fixed;
+    DROP TRIGGER IF EXISTS retired_binding_kept;
+    DROP TABLE IF EXISTS remote_workspace_retirements;
     DROP TRIGGER IF EXISTS host_relay_controller_revoked;
     DROP TABLE IF EXISTS host_relay_routes;
+    DROP TABLE IF EXISTS host_sealed_keys;
+    DROP TABLE IF EXISTS host_relay_generations;
     DELETE FROM schema_migrations WHERE version >= 9;
     DROP TRIGGER host_transcript_appended; DROP TRIGGER host_transcript_fixed; DROP TRIGGER host_transcript_kept;
     ALTER TABLE host_transcript RENAME TO host_transcript_v8_old;

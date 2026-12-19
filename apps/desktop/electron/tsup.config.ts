@@ -16,7 +16,12 @@ import { defineConfig } from "tsup";
 import { readFileSync } from "node:fs";
 import { cloudWorkspaceChannelEnabled } from "../shared/cloud-workspace-channel";
 
+import { controllerBuild } from "./remote-hosts/controller-build";
+const remote = controllerBuild(process.env.ZEROS_CHANNEL, process.env.ZEROS_INTERNAL_RELAY_PORT,
+  process.env.ZEROS_INTERNAL_RELAY_ORIGIN);
+
 export default defineConfig({
+  esbuildPlugins: remote.plugins,
   entry: {
     main: "apps/desktop/electron/main.ts",
     preload: "apps/desktop/electron/preload.ts",
@@ -41,6 +46,7 @@ export default defineConfig({
   // main.ts reads this via `declare const __ZEROS_CHANNEL_BAKED__` and seeds
   // process.env.ZEROS_CHANNEL so the spawned engine inherits the same value.
   define: {
+    ...remote.define,
     __ZEROS_LOCAL_DEVELOPMENT_BUILD__: JSON.stringify(
       process.env.ZEROS_LOCAL_DEVELOPMENT === "1",
     ),

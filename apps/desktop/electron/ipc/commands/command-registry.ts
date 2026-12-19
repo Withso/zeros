@@ -67,6 +67,7 @@ import { agentContextFiles } from "./agent-context";
 import { agentMemoryFiles } from "./agent-memory";
 import { pickCssFile, readCssFile, writeCssFile } from "./css-files";
 import { readFile, readFileRange, readImageThumbnail, writeFile } from "./files";
+import { openArtifact, closeArtifact } from "../../artifact-protocol";
 import { openFileMediaSource, closeFileMediaSource, replyFileMediaRange, downloadFileMediaSource } from "../../file-media-protocol";
 import { skillsList } from "./skills";
 import { agentCommandsList } from "./agent-commands";
@@ -245,6 +246,8 @@ export function registerAllCommands(): void {
   setCommand("file_media_close", closeFileMediaSource);
   setCommand("file_media_reply", replyFileMediaRange);
   setCommand("file_media_download", downloadFileMediaSource);
+  setCommand("artifact_open", openArtifact);
+  setCommand("artifact_close", closeArtifact);
   setCommand("open_media_default", openMediaDefault);
   setCommand("read_image_thumbnail", readImageThumbnail);
   setCommand("write_file", writeFile);

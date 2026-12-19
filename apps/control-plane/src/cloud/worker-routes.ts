@@ -1,10 +1,12 @@
-import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE } from "./contract.js";
+import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
 import type { CloudPromptPollBoot } from "./prompt-signals.js";
+import { BotSourceSchema } from "./bot-source.js";
+import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "./bot-conversations.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
@@ -55,6 +57,7 @@ import { cachedWorkerSession, knownDigest, workerSessionBounds, workerSessionKey
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
+  botConversations?: Pick<CloudBotConversations, "source" | "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
   providerStop?: Pick<ProviderStopCheck, "afterWake">;
@@ -155,15 +158,18 @@ function sameMaterialAuthority(before: CloudV2WorkerSession, after: CloudV2Worke
 }
 const workerFeatures = (c: Context) => new Set((c.req.header("x-zeros-worker-features") ?? "").split(",").map(value => value.trim()));
 /** Configurations and leases keep each server's `tool_permissions` (with Ask
- * also listed in `disabled_tools`) and the person's `member_tool_permissions`;
- * a worker that does not enforce them gets only what it can. */
+ * also listed in `disabled_tools`), the person's `member_tool_permissions` and
+ * their account's name (`account`); a worker gets only what it reads. */
 const workerMcpServers = (features: ReadonlySet<string>, servers: RuntimeMcpServer[]) => workerRuntimeMcpServers(servers,
-  { toolPermissions: features.has(MCP_TOOL_PERMISSIONS_WORKER_FEATURE), memberToolRules: features.has(MCP_MEMBER_TOOL_RULES_WORKER_FEATURE) });
-function leaseReply<T extends { gitIdentity: { name: string } | null; personName?: string | undefined; mcpServers?: RuntimeMcpServer[] | undefined }>(c: Context, lease: T) {
+  { toolPermissions: features.has(MCP_TOOL_PERMISSIONS_WORKER_FEATURE), memberToolRules: features.has(MCP_MEMBER_TOOL_RULES_WORKER_FEATURE),
+    account: features.has(MCP_TOOL_ACCOUNT_WORKER_FEATURE) });
+function leaseReply<T extends { gitIdentity: { name: string } | null; personName?: string | undefined; mcpServers?: RuntimeMcpServer[] | undefined; mcpEditable?: string[] | undefined }>(c: Context, lease: T) {
   // Persisted material remains readable by a control plane without this field.
-  const { personName: _personName, ...value } = lease;
+  const { personName: _personName, mcpEditable, ...value } = lease;
   const features = workerFeatures(c), personName = features.has("creator-commit-identity-v1") ? lease.gitIdentity?.name : undefined;
-  return { ...value, ...(value.mcpServers ? { mcpServers: workerMcpServers(features, value.mcpServers) } : {}), ...(personName ? { personName } : {}) };
+  // mcp-always-allow-v1: a worker that does not offer Always allow parses leases strictly, so it never gets `mcpEditable`.
+  return { ...value, ...(value.mcpServers ? { mcpServers: workerMcpServers(features, value.mcpServers) } : {}), ...(personName ? { personName } : {}),
+    ...(mcpEditable?.length && value.mcpServers && features.has(MCP_ALWAYS_ALLOW_WORKER_FEATURE) ? { mcpEditable } : {}) };
 }
 function bearer(c: Context): string {
   const header = c.req.header("authorization") ?? "";
@@ -253,11 +259,18 @@ async function session(c: Context, deps: CloudV2WorkerRouteDeps, privateBoot = f
   credentialVerified(c);
   return { token, bootId, workspace };
 }
+function supportsParent(features: ReadonlySet<string>, parent: NonNullable<CloudV2WorkerSession["botParent"]>) {
+  return features.has("bot-parent-v1") && features.has("agent-interactions-v1") &&
+    (!parent.projectless || features.has("bot-projects-v1"));
+}
+
 /** `current`: the session this request has just read or bound (hello's bind, the config route's own session read), used as
  * the first attempt's snapshot instead of reading it again. */
 async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission", handoff?: string, current?: CloudV2WorkerSession): Promise<ConfigFrame> {
   assertLegacyMaterial(workspace);
   const active = workspace.executionMode === "active";
+  if (workspace.botParent && (active || !deps.botConversations || !supportsParent(features, workspace.botParent)))
+    throw new HttpError(409, "worker_runtime_mismatch", "Bot delivery requires a compatible runtime.");
   if (active && !features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
   let fence: Promise<CloudV2WorkerSession | null> | undefined = current ? Promise.resolve(current) : currentSession(deps, token, bootId, handoff);
   fence.catch(() => {});
@@ -270,11 +283,12 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
     let localCommandsEnabled = false;
     try {
       config = await deps.config(before, mode, before);
-      if (!active && features.has("workspace-api-v1") && deps.apiConfiguration) {
+      if (before.botParent && !config.botParent) throw unauthorized();
+      if (!before.botParent && !active && features.has("workspace-api-v1") && deps.apiConfiguration) {
         const api = await deps.apiConfiguration(before.id);
         if (api) config = { ...config, api };
       }
-      localCommandsEnabled = Boolean(features.has(LOCAL_COMMANDS_FEATURE) && deps.promptOutbox &&
+      localCommandsEnabled = Boolean(!before.botParent && features.has(LOCAL_COMMANDS_FEATURE) && deps.promptOutbox &&
         (active ? config.localCommands === 1 : await deps.localCommands?.requests.enabled(before.id)));
     }
     catch (error) {
@@ -300,9 +314,10 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
       if (setupScript !== undefined && !features.has("repository-setup-v1"))
         throw new HttpError(409, "cloud_repository_setup_runtime_required", "Update the cloud runtime before opening this workspace.");
       // A workspace of several repositories needs a worker that holds them all.
-      if (repositories && !features.has(WORKSPACE_REPOSITORIES_FEATURE))
+      if (repositories && !before.botParent?.projectless && !features.has(WORKSPACE_REPOSITORIES_FEATURE))
         throw new HttpError(409, "cloud_repositories_runtime_required", "Update the cloud runtime before opening this workspace.");
       return { ...legacy, workspace: { ...workspaceConfig, ...(primaryBehavior ? { behavior: primaryBehavior } : {}),
+        ...(before.botParent?.projectless ? { repositories: [] } : {}),
         ...(root && repositories ? { root, repositories: repositories.map(entry => ({ ...entry,
           behavior: workerBehavior(entry.behavior, supports),
           ...(features.has("github-pr-v1") ? {} : { github: undefined }),
@@ -322,14 +337,14 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has("workspace-api-v1") && api ? { api } : {}),
         ...(localCommandsEnabled ? { localCommands: 1 } : {}),
         ...(localCommandsEnabled && features.has(LOCAL_COMMANDS_REASON_FEATURE) ? { localCommandReason: 1 } : {}),
-        ...(features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
+        ...(!before.botParent && features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
         ...(environment ? { environment } : {}),
-        ...(!active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
+        ...(!before.botParent && !active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
         ...(features.has(BOOT_TIMINGS_FEATURE) ? { bootTimings: 1 } : {}),
         ...(features.has(CHECKOUT_FAILURE_CAUSE_FEATURE) ? { checkoutFailureCause: 1 } : {}),
         ...(deps.checkoutUpstream && features.has(CHECKOUT_UPSTREAM_FEATURE) ? { checkoutUpstream: 1 } : {}),
-        ...(!active && deps.directGithub && features.has(DIRECT_GITHUB_FEATURE) ? { directGithub: 1 } : {}),
-        ...(features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
+        ...(!before.botParent && !active && deps.directGithub && features.has(DIRECT_GITHUB_FEATURE) ? { directGithub: 1 } : {}),
+        ...(!before.botParent?.projectless && features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
         ...(features.has("push-signals-v1") && deps.promptOutbox && pushSignals === 1 ? { pushSignals } : {}),
         loginRevision: revision, ...(features.has("history-replace-v1") ? { historyReplacement: 1 } : {}),
         ...(features.has("history-replace-v1") && features.has(HISTORY_DIGEST_FEATURE) && deps.store.workerHistoryDigests ? { historyDigest: 1 } : {}),
@@ -365,19 +380,20 @@ export function turnEventsOffered(deps: Pick<CloudV2WorkerRouteDeps, "store" | "
 /** Each event in its own savepoint, answered as its own route would: a refusal (4xx) rolls back only that event; anything
  * else fails the batch, which the worker replays whole (every event is idempotent). */
 async function applyTurnEvents(deps: CloudV2WorkerRouteDeps, tx: Tx, auth: { token: string; bootId: string }, events: readonly CloudV2TurnEvent[],
-  features: ReadonlySet<string>) {
+  features: ReadonlySet<string>, completed: BotCompletion[]) {
   const results: Array<{ ok: true; value: Record<string, unknown> } | { ok: false; status: number; code?: string }> = [];
   for (const event of events) {
     await tx.query("SAVEPOINT turn_event");
     try {
-      let value: Record<string, unknown>;
-      if (event.t === "outcome") value = await deps.store.prompts!.outcomeIn(tx, auth.token, auth.bootId, event.outcome, features.has(SHARED_TURN_FOLLOW_UPS_FEATURE));
+      let value: Record<string, unknown>, bot: BotCompletion | undefined;
+      if (event.t === "outcome") value = await deps.store.prompts!.outcomeIn(tx, auth.token, auth.bootId, event.outcome, features.has(SHARED_TURN_FOLLOW_UPS_FEATURE), value => { bot = value; });
       else {
         if (!deps.execution) throw new HttpError(404, "not_found", "Not found");
         if (!features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
         value = await deps.execution.retiredIn(tx, auth, event.contextId, event.retired);
       }
       await tx.query("RELEASE SAVEPOINT turn_event");
+      if (bot) completed.push(bot);
       results.push({ ok: true, value });
     } catch (error) {
       if (!(error instanceof HttpError) || error.status < 400 || error.status >= 500) throw error;
@@ -539,6 +555,18 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     });
     app.route("/",local);
   }
+  if (deps.botConversations) app.post(`${CLOUD_V2_WORKER_API}/bot-source`, bodyLimit({ maxSize: 16 * 1024 }), async c => {
+    const { token, bootId, workspace } = await session(c, deps);
+    if (!workspace.botParent?.projectless || !supportsParent(workerFeatures(c), workspace.botParent)) throw unauthorized();
+    c.header("Cache-Control", "no-store");
+    return c.json(await deps.botConversations!.source(workspace, token, bootId, await body(c, BotSourceSchema)));
+  });
+  if (deps.botConversations) app.post(`${CLOUD_V2_WORKER_API}/bot-reply`, bodyLimit({ maxSize: 640 * 1024 }), async c => {
+    const { token, bootId, workspace } = await session(c, deps);
+    const input = await body(c, BotReplySchema);
+    await deps.botConversations!.reply(workspace, token, bootId, input);
+    return c.json({ ok: true });
+  });
   app.post(`${CLOUD_V2_WORKER_API}/hello`, async c => {
     const input = await body(c, CloudV2WorkerHelloSchema);
     const token = bearer(c);
@@ -573,7 +601,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     // A wake may start the release's previous pin from disk; never in place of
     // a canary, activation, creation or recovery pin.
-    const previous = channel && input.runtimeSha256 === deps.previousRuntimeSha256;
+    const previous = channel && !identity?.botParent?.projectless && input.runtimeSha256 === deps.previousRuntimeSha256;
     const outdated = async () => {
       // A start whose worker is refused installs the pin on its next step, now.
       await deps.store.refuseWorkerRuntime?.(token);
@@ -584,6 +612,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       throw await outdated();
     if (deps.promptOutbox && !(c.req.header("x-zeros-worker-features") ?? "").split(",").map(value => value.trim()).includes("prompt-outbox-v1"))
       throw await outdated();
+    if (identity?.botParent && !supportsParent(features, identity.botParent)) throw await outdated();
     const recoveryCapable = workerFeatures(c).has(CLOUD_RECOVERY_QUIESCE_FEATURE);
     if (identity?.recoveryAttemptId && (!deps.recovery || !await deps.recovery.hello(token, input.bootId, input.runtimeSha256, recoveryCapable, identity.recoveryAttemptId)))
       throw unauthorized();
@@ -731,8 +760,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       }
       const events = input.events ?? [];
       if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+      const completed: BotCompletion[] = [];
       const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
-        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features) : undefined));
+        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features, completed) : undefined));
+      for (const bot of completed) await deps.botConversations?.advance(bot);
       return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
     } finally { historyBatches.delete(slot); }
   });
@@ -862,6 +893,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   });
   app.post(`${CLOUD_V2_WORKER_API}/mcp/:id/authorization`, async c => {
     const auth = await session(c, deps), input = await body(c, z.object({ force: z.boolean().optional(), contextId: z.uuid().optional() }).strict());
+    if (auth.workspace.botParent) throw unauthorized();
     const id = z.string().uuid().safeParse(c.req.param("id"));
     if (auth.workspace.executionMode === "active") {
       if (!id.success) throw new HttpError(400, "invalid_request", "Invalid MCP server");
@@ -872,6 +904,18 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const result = await deps.mcpAuthorization(auth.workspace, id.data, input.force ?? false);
     if (!sameMaterialAuthority(auth.workspace, await deps.store.workerSession(auth.token, auth.bootId))) throw unauthorized();
     return c.json(result);
+  });
+  // Always allow from a turn's Ask card (mcp-always-allow-v1), as that turn's person. Only an activated workspace's
+  // turns act for a person; a workspace without acting users has nobody to act for, so it is refused.
+  app.post(`${CLOUD_V2_WORKER_API}/mcp/:id/always-allow`, async c => {
+    const auth = await session(c, deps), input = await body(c, z.object({ contextId: z.uuid(), tool: z.string().min(1).max(256),
+      readOnly: z.boolean().optional() }).strict());
+    const id = z.string().uuid().safeParse(c.req.param("id"));
+    if (!id.success) throw new HttpError(400, "invalid_request", "Invalid MCP server");
+    if (auth.workspace.executionMode !== "active" || !deps.execution)
+      throw new HttpError(403, "mcp_always_allow_unavailable", "Always allow needs the person who sent this message");
+    const { contextId, tool, readOnly } = input;
+    return c.json(await deps.execution.mcpAlwaysAllow(auth, contextId, id.data, { tool, ...(readOnly === undefined ? {} : { readOnly }) }));
   });
   const GithubTokenRequestSchema = z.object({ purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(), contextId: z.uuid().optional(),
     // workspace-repositories-v1: one of the workspace's repositories; the first without one.
@@ -902,7 +946,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
             if (!current) throw unauthorized();
             assertLegacyMaterial(current);
             first = current;
-            return current.executionMode === "active" ? null : current;
+            return current.botParent || current.executionMode === "active" ? null : current;
           } catch (error) { refusal = error; throw error; }
         };
         try {
@@ -920,6 +964,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     auth ??= await session(c, deps);
     assertLegacyMaterial(auth.workspace);
+    if (auth.workspace.botParent && (auth.workspace.botParent.projectless || input.purpose === "gh"))
+      throw new HttpError(403, "github_access_denied", "This operation is unavailable.");
     let granted: { token: string; expiresAt: number };
     try {
       if (auth.workspace.executionMode === "active") return c.json(await deps.execution!.githubToken(auth, input.contextId, input.purpose ?? "git", input.failedTokenSha256, input.repository));
@@ -938,6 +984,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   });
   app.post(`${CLOUD_V2_WORKER_API}/github-checkout`, async c => {
     const auth = await session(c, deps);
+    if (auth.workspace.botParent?.projectless) throw unauthorized();
     if (!deps.githubCheckout) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
     const input = await body(c, CloudGithubCheckoutSchema);
     await deps.githubCheckout(auth.token, auth.bootId, input);
@@ -956,6 +1003,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (bucket.tokens < 1) throw new HttpError(429, "rate_limited", "Too many pull request reports.");
     bucket.tokens -= 1;
     const auth = await session(c, deps);
+    if (auth.workspace.botParent?.projectless) throw unauthorized();
     const input = await body(c, z.object({ repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
       contextId: z.uuid().optional() }).strict());
     assertLegacyMaterial(auth.workspace);
@@ -1010,6 +1058,19 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const beginAcks = features.has(CLOUD_PROMPT_BEGIN_ACK_FEATURE) ? true as const : undefined;
       const forWorker = async ({ settled: _settled, ...read }: CloudV2PromptPullReply & { settled?: boolean }): Promise<CloudV2PromptPullReply> => {
         let batch: CloudV2PromptPullReply = read;
+        // A queued prompt may have waited through a project or account change.
+        // Check after the claim commits, before returning any text to the worker.
+        if (auth.workspace.botParent && read.prompts.length) {
+          if (!deps.botConversations || !supportsParent(features, auth.workspace.botParent)) throw unauthorized();
+          try {
+            await deps.botConversations.assignment(auth.workspace);
+          } catch (error) {
+            if (!(error instanceof HttpError) || ![401, 403, 404, 409, 422].includes(error.status)) throw error;
+            for (const { payload, deliveryId } of read.prompts)
+              await outbox.outcome(auth.token, auth.bootId, { userMessageId: payload.userMessageId, deliveryId, state: "failed" });
+            batch = { ...batch, prompts: [] };
+          }
+        }
         if (!features.has("chat-edit-v1")) { const { chatEdits: _edits, ...legacy } = batch; batch = legacy; }
         if (!features.has("session-name-v1")) batch = { ...batch, prompts: batch.prompts.map(({ sessionName: _name, ...item }) => item) };
         if (!features.has(CLOUD_PROMPT_ACTIVITY_FEATURE)) batch = { ...batch, prompts: batch.prompts.map(({ personActivity: _activity, ...item }) => item) };
@@ -1126,8 +1187,11 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/outcome`, async c => {
       const auth = credentials(c);
-      return c.json(await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema),
-        workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE)));
+      let completed: BotCompletion | undefined;
+      const result = await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema),
+        workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE), bot => { completed = bot; });
+      if (completed) await deps.botConversations?.advance(completed);
+      return c.json(result);
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/stop-ack`, async c => {
       const auth = credentials(c);

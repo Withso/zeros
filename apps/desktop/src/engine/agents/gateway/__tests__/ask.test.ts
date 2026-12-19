@@ -1,7 +1,7 @@
 // Tools set to Ask (B16, D51): the gateway holds the call until the person in
 // the calling chat answers. Each chat reaches the gateway with its own
 // capability, so the approval lands in that chat.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
@@ -93,6 +93,28 @@ describe("McpGateway Ask", () => {
     expect(backend.calls).toEqual(["list_issues", "create_issue"]);
   });
 
+  it("names the account the call runs as, where the server has one (Cust-MCP-Chat #1)", async () => {
+    const { gateway, callers, asked } = await setup({ toolPermissions: { defaults: { write: "ask" } }, account: "ada@acme.example" }, async () => "allow_once");
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    await client.callTool({ name: "Linear__create_issue", arguments: { title: "Bug" } });
+    expect(asked[0]).toMatchObject({ server: "Linear", tool: "create_issue", account: "ada@acme.example" });
+  });
+
+  it("does not run an allowed call when its account changed while the card was open", async () => {
+    const switched = { reload: async () => {} };
+    const { backend, gateway, callers } = await setup({ toolPermissions: { defaults: { write: "ask" } }, account: "ada@acme.example" },
+      async () => { await switched.reload(); return "allow_once"; });
+    switched.reload = () => gateway.reload([{ name: "Linear", url: backend.url, auth: "header", source: "user",
+      toolPermissions: { defaults: { write: "ask" } }, account: "ravi@acme.example" }]);
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    const result = (await client.callTool({ name: "Linear__create_issue", arguments: { title: "Bug" } })) as TextResult;
+    expect(result.content[0]!.text).toContain("account");
+    expect(result.content[0]!.text).toContain("did not run");
+    expect(backend.calls).toEqual([]);
+  });
+
   it("returns a tool error and never calls the server on Deny or no answer", async () => {
     let decision: McpToolDecision = "deny";
     const { backend, gateway, callers } = await setup({ toolPermissions: { tools: { delete_issue: "ask" } } }, async () => decision);
@@ -142,6 +164,50 @@ describe("McpGateway Ask", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]!.canAlwaysAllow).toBe(true);
     expect(saved).toEqual(["row-1:create_issue"]);
+    expect(backend.calls).toEqual(["create_issue", "create_issue"]);
+  });
+
+  it("saves Always allow for a Zeros server the person may change, and stops asking for that tool in this chat", async () => {
+    const saved: string[] = [];
+    const { backend, gateway, callers, asked } = await setup({ toolPermissions: { tools: { create_issue: "ask" } },
+      alwaysAllow: async (tool, readOnly) => { saved.push(`${tool}:${readOnly}`); } }, async () => "allow_always");
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    await client.callTool({ name: "Linear__create_issue", arguments: {} });
+    await client.callTool({ name: "Linear__create_issue", arguments: {} });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.canAlwaysAllow).toBe(true);
+    expect(saved).toEqual(["create_issue:false"]);
+    expect(backend.calls).toEqual(["create_issue", "create_issue"]);
+  });
+
+  it("offers no Always allow for a Zeros server the person may not change, and never saves", async () => {
+    const saved: string[] = [];
+    const { backend, gateway, callers, asked } = await setup({ toolPermissions: { tools: { create_issue: "ask" } } },
+      async () => "allow_always", async (_row, tool) => { saved.push(tool); });
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    await client.callTool({ name: "Linear__create_issue", arguments: {} });
+    await client.callTool({ name: "Linear__create_issue", arguments: {} });
+    // A stale or forged Always allow runs that call once and keeps asking.
+    expect(asked.map((request) => request.canAlwaysAllow)).toEqual([false, false]);
+    expect(saved).toEqual([]);
+    expect(backend.calls).toEqual(["create_issue", "create_issue"]);
+  });
+
+  it("runs an always-allowed call once when saving fails, logs a warning without the server's secrets, and asks next time", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    cleanups.push(async () => warn.mockRestore());
+    const { backend, gateway, callers, asked } = await setup({ toolPermissions: { tools: { create_issue: "ask" } },
+      alwaysAllow: async () => { throw new Error("MCP request could not complete."); } }, async () => "allow_always");
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    expect(((await client.callTool({ name: "Linear__create_issue", arguments: {} })) as TextResult).content[0]!.text).toBe("called create_issue");
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[mcp-gateway] could not save Always allow for "Linear": MCP request could not complete.'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("Bearer");
+    // Nothing was saved, so the next call asks again.
+    await client.callTool({ name: "Linear__create_issue", arguments: {} });
+    expect(asked).toHaveLength(2);
     expect(backend.calls).toEqual(["create_issue", "create_issue"]);
   });
 

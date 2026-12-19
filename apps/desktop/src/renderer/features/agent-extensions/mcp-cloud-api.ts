@@ -9,6 +9,7 @@ import type { RawServer } from "./mcp-server-model";
 import type { McpSecretChanges } from "./mcp-form-save";
 import { joinBasePath } from "../../../../shared/base-url";
 import { GithubConnectionRequiredError } from "./github-connection-error";
+import { isMcpCustomLogo } from "../../../../shared/mcp-custom-logo";
 
 const uuid = z.string().uuid();
 /** A member's turn-off, Used in exclusions and the account each repository uses.
@@ -40,6 +41,8 @@ const accountSchema = z.object({ id: uuid, label: z.string().nullable(), identit
 export type CloudMcpAccount = z.infer<typeof accountSchema>;
 /** A person as the control plane names them: you, or a display name (null when they have none). */
 const authorSchema = z.object({ you: z.boolean(), name: z.string().max(512).nullable() });
+/** A chosen logo as the list reads it: a small PNG data URL (isMcpCustomLogo), else none. */
+const logoSchema = z.string().nullable().transform((value) => isMcpCustomLogo(value) ? value : null).catch(null);
 const extensionSchema = z.object({
   id: uuid, kind: z.literal("mcp"), owner: z.enum(["organization", "user"]), repository: z.string().nullable(),
   revision: z.number().int().positive(), config: z.record(z.string(), z.unknown()),
@@ -63,6 +66,9 @@ const extensionSchema = z.object({
   // this control plane keeps none, so the drawer offers none; rules this
   // client can't read count as absent.
   memberToolPermissions: memberToolRulesSchema.nullable().optional().catch(undefined),
+  // The logo chosen for it (migration 0329), null for none. Absent: this
+  // control plane keeps no logos. One this client can't show reads as none.
+  logo: logoSchema.optional(),
 });
 export type CloudMcpLastCheck = NonNullable<z.infer<typeof extensionSchema>["lastCheck"]>;
 export type CloudMcpExtension = z.infer<typeof extensionSchema>;
@@ -89,7 +95,13 @@ function cloudConfig(config: RawServer): RawServer {
   if (origin?.protocol !== "https:") throw new Error("Published identity requires an HTTPS service. Choose Automatic for local development.");
   return { ...config, oauth_client_id: joinBasePath(origin, "/.well-known/mcp-client.json").href };
 }
-export async function saveCloudMcp(key: string, input: { id: string; owner: "organization" | "user"; repository: string | null; expectedRevision: number | null; config: RawServer; secrets?: McpSecretChanges }): Promise<CloudMcpExtension> {
+/** Share's Used in (D45), sent with a create: the repositories the new
+ * server leaves out, each with the GitHub ID the repository list showed. */
+export interface CloudMcpCreateUsedIn { excluded: { repository: string; repositoryId?: string }[] }
+/** `usedIn` only with a create of a server for every repository: the control
+ * plane saves it in the same transaction. One before that refuses the key
+ * as `invalid_mcp_config`. */
+export async function saveCloudMcp(key: string, input: { id: string; owner: "organization" | "user"; repository: string | null; expectedRevision: number | null; config: RawServer; secrets?: McpSecretChanges; usedIn?: CloudMcpCreateUsedIn }): Promise<CloudMcpExtension> {
   const organizationId = assertMcpOwnerKey(key);
   const { id, ...body } = input;
   const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}${githubPlacement(key) === "cloud" ? "?githubPlacement=cloud" : ""}`, z.object({ extension: extensionSchema }), {
@@ -97,7 +109,7 @@ export async function saveCloudMcp(key: string, input: { id: string; owner: "org
   });
   assertMcpOwnerKey(key);
   if (result.extension.id !== id) throw new Error("MCP response changed identity.");
-  cloudMcpCache.invalidate(key);
+  for (const listKey of new Set([key, cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")])) cloudMcpCache.invalidate(listKey);
   return result.extension;
 }
 /** `restorable` is true when Zeros keeps the removed server for Undo
@@ -163,6 +175,20 @@ export async function setCloudMcpMemberToolRules(key: string, id: string, rules:
   assertMcpOwnerKey(key);
   listSavedChoices(organizationId, id, { memberToolPermissions });
   return memberToolPermissions;
+}
+/** The logo a server shows (Cust-MCP-Add-flows #2): a small PNG data URL, or
+ * null to show the one Customize finds again (Reset). Whoever can edit the
+ * server may: its owner, or an admin for an organization server. A control
+ * plane before migration 0329 answers 404. Answers with the logo kept. */
+export async function setCloudMcpLogo(key: string, id: string, logo: string | null): Promise<string | null> {
+  if (logo !== null && !isMcpCustomLogo(logo)) throw new Error("Use a PNG logo up to 256 pixels square.");
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/logo`,
+    z.object({ logo: z.string().nullable() }), { method: "PUT", idempotencyKey: crypto.randomUUID(), body: { logo } });
+  assertMcpOwnerKey(key);
+  const kept = isMcpCustomLogo(result.logo) ? result.logo : null;
+  listSavedChoices(organizationId, id, { logo: kept });
+  return kept;
 }
 /** Turns an organization server off, or back on, for the caller alone. */
 export const setCloudMcpUse = (key: string, id: string, use: boolean) => saveCloudMcpChoice(key, id, "use", { use });
@@ -268,7 +294,9 @@ export async function signOutCloudMcp(key: string, id: string) {
     { method: "DELETE", body: {}, idempotencyKey: crypto.randomUUID() });
 }
 
-export async function readCloudMcpRepositories(key: string) {
+/** A repository Used in can choose; `id` is its GitHub ID, where known. */
+export interface CloudMcpRepositoryOption { value: string; label: string; id?: string }
+export async function readCloudMcpRepositories(key: string): Promise<CloudMcpRepositoryOption[]> {
   const organizationId = assertMcpOwnerKey(key);
   if (githubPlacement(key) === "cloud") {
     const userId = (JSON.parse(key) as string[])[1]!;
@@ -278,13 +306,13 @@ export async function readCloudMcpRepositories(key: string) {
       throw new Error("Dev fixture GitHub provides repository metadata only. Cloud MCP configuration requires a full GitHub connection.");
     if (!connection.selectedMethod || connection.methods[connection.selectedMethod].health !== "connected")
       throw new GithubConnectionRequiredError("Connect cloud GitHub in this organization's settings to choose repositories.");
-    const repositories = new Map<string, { value: string; label: string }>();
+    const repositories = new Map<string, CloudMcpRepositoryOption>();
     for (let page = 1; page <= 100;) {
       const result = await readSelectedCloudRepositories(userId, organizationId, connection.generation, page);
       assertMcpOwnerKey(key);
       for (const row of result.repositories) {
         const repository = `${row.owner}/${row.name}`;
-        repositories.set(repository.toLowerCase(), { value: repository, label: repository });
+        repositories.set(repository.toLowerCase(), { value: repository, label: repository, id: row.id });
       }
       if (result.nextPage === null && result.complete) return [...repositories.values()].sort((a, b) => a.label.localeCompare(b.label));
       if (result.nextPage === null || result.nextPage <= page) break;
@@ -311,7 +339,10 @@ export async function readCloudMcpRepositories(key: string) {
       page = result.nextPage;
     }
   }
-  const result = await cloudAccountRequest(`${base(organizationId)}/mcp/repositories`, z.object({ repositories: z.array(z.object({ repository: z.string(), defaultBranch: z.string().optional() })).max(10000) }));
+  // `repositoryId`: the GitHub ID admission recorded, null once that proof expired.
+  const result = await cloudAccountRequest(`${base(organizationId)}/mcp/repositories`, z.object({ repositories: z.array(z.object({ repository: z.string(),
+    defaultBranch: z.string().optional(), repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/).nullable().optional().catch(undefined) })).max(10000) }));
   assertMcpOwnerKey(key);
-  return result.repositories.map(row => ({ value: row.repository, label: row.repository })).sort((a, b) => a.label.localeCompare(b.label));
+  return result.repositories.map(row => ({ value: row.repository, label: row.repository, ...(row.repositoryId ? { id: row.repositoryId } : {}) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }

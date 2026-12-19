@@ -6,6 +6,8 @@ import { labelRequestOperation } from "../request-timing.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import type { WorkspaceSubmoduleRepositoryInput, WorkspaceSubmoduleRow } from "./workspace-submodules.js";
 import { CloudV2InstallScriptSchema } from "./computer.js";
+import { createBotEventRoutes, type CloudBotEvents } from "./bot-events.js";
+import { createBotRoutes, type BotRouteDeps } from "./bot-routes.js";
 import type { CloudProjects } from "./projects.js";
 import { createProjectRoutes, type ProjectRouteDeps } from "./project-routes.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
@@ -102,6 +104,7 @@ export type CloudV2RouteDeps = {
   teamSharing?: CloudTeamSharing;
   execution?: CloudExecutionContexts;
   workspaceSync?: CloudWorkspaceSync;
+  cliMirrors?: boolean;
   workspaceGithubReadTokens?: CloudWorkspaceGithubReadTokens;
   localDevices?: CloudLocalDeviceRoutes;
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
@@ -124,6 +127,8 @@ export type CloudV2RouteDeps = {
   resolveMemberRepository?(organizationId: string, userId: string, repository: string): Promise<{ repository: string; repositoryId: string; defaultBranch: string }>;
   /** Projects' and GitHub connections' own routes. */
   projectRoutes?: ProjectRouteDeps;
+  bots?: BotRouteDeps;
+  botEvents?: CloudBotEvents;
   devGithub?: DevGithubChooser;
   devFixturePr?(workspaceId: string, userId: string, body: unknown): Promise<object | undefined>;
   /** Present only when ready copies are on (CloudV2Config.readyCopies). */
@@ -240,12 +245,14 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
     { historyTailRange: deps.historyTailRange === true }));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
-  if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync));
+  if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync, deps.cliMirrors ? deps.localDevices?.devices : undefined));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens));
   if (deps.repositoryBehavior) app.route("/", deps.repositoryBehavior);
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
   if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections, devGithubChooser));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));
+  if (deps.bots) app.route("/", createBotRoutes(deps.bots));
+  if (deps.botEvents && deps.bots?.conversations) app.route("/", createBotEventRoutes(deps.botEvents, deps.bots.conversations));
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>
     (deps.github ? await deps.github.documents(workspaces) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));
   const document = async (c: Context, workspace: CloudV2Workspace) => {

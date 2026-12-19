@@ -71,6 +71,13 @@ final class AccountStreamConnection: StreamCoverage {
         return follower.coverage(of: workspaceID)
     }
 
+    /// Whether this socket proves the workspace's live states now, so a chat it shows no turn for is idle. Nothing is
+    /// proven while no socket is open: the states it published were cleared when it dropped.
+    func provesLive(of workspaceID: String) -> Bool {
+        guard url != nil, active, socket != nil else { return false }
+        return follower.provesLive(of: workspaceID)
+    }
+
     private func restart() {
         drop(announce: false)
         attempt = 0

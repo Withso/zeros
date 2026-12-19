@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
+import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
   type RemoteDestination, type RemoteWorkspaceTarget,
@@ -31,7 +33,8 @@ export interface RemoteHostView {
   hostId: string;
   name: string;
   hostKeyFingerprint: string;
-  sshKeyFingerprint: string;
+  carrier?: "relay" | "ssh";
+  sshKeyFingerprint: string | null;
   lastSeen: number | null;
   repositoryLabels: Record<string, string>;
   connected: boolean;
@@ -151,6 +154,8 @@ export type RemoteUncertainSend = z.infer<typeof UncertainSendSchema>;
 export type RemoteUncertainStatus = RemoteUncertainSend["status"];
 
 const READ_RESULTS = {
+  ...checkoutReadResults,
+  PTY_LIST: terminalView,
   "workspace.list": z.object({ workspaces: z.array(RemoteWorkspaceRowSchema) }).strict(),
   "workspace.get": RemoteWorkspaceRowSchema,
   "chats.list": z.object({ chats: z.array(RemoteChatRowSchema) }).strict(),
@@ -232,6 +237,7 @@ const workspaceTarget = (key: string): RemoteWorkspaceTarget => {
 /** The same connection and grant, as main reported them. */
 function sameAccess(before: RemoteHostView | undefined, after: RemoteHostView | undefined): boolean {
   if (!before || !after) return before === after;
+  if (before.pairing !== after.pairing || before.carrier !== after.carrier) return false;
   if (before.connected !== after.connected || before.grant.expiresAt !== after.grant.expiresAt) return false;
   const a = Object.entries(before.grant.repositories);
   const b = after.grant.repositories;
@@ -370,6 +376,30 @@ export class RemoteHostBridge implements RemoteRouter {
     const parsed = READ_RESULTS[operation].safeParse(result.result);
     if (!parsed.success) throw new RemoteRefusedError("invalid-response");
     return parsed.data as z.infer<(typeof READ_RESULTS)[R]>;
+  }
+
+  async checkout<K extends keyof typeof checkoutReads>(
+    key: string, operation: K, params: z.input<(typeof checkoutReads)[K]>,
+  ): Promise<z.infer<(typeof checkoutReadResults)[K]>> {
+    const target = workspaceTarget(key);
+    if (!Object.hasOwn(checkoutReads, operation)) throw new RemoteRefusedError("invalid-params");
+    const request = checkoutReads[operation].safeParse(params);
+    if (!request.success) throw new RemoteRefusedError("invalid-params");
+    const reply = await this.read(operation, target.hostId, { kind: "workspace", ...target }, request.data);
+    if (("path" in request.data && (!("path" in reply) || reply.path !== request.data.path)) ||
+        ("sha" in request.data && (!("sha" in reply) || reply.sha !== request.data.sha)))
+      throw new RemoteRefusedError("invalid-response");
+    return reply as z.infer<(typeof checkoutReadResults)[K]>;
+  }
+
+  async terminal(key: string, params: TerminalQuery) {
+    const target = workspaceTarget(key);
+    const query = terminalQuery.safeParse(params);
+    if (!query.success) throw new RemoteRefusedError("invalid-params");
+    const result = await this.read("PTY_LIST", target.hostId, { kind: "workspace", ...target }, query.data);
+    if ("terminalId" in query.data ? !("terminalId" in result) || result.terminalId !== query.data.terminalId : !("terminals" in result))
+      throw new RemoteRefusedError("invalid-response");
+    return result;
   }
 
   /** Every workspace the host shows this Mac. */

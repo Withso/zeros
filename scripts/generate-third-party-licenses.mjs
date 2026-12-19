@@ -223,6 +223,7 @@ const isTermsGovernedPackage = (name) =>
 // reviewed and resolve to an open-source license file in the exact package
 // archive. Keep this allowlist separate from proprietary vendor terms.
 const REVIEWED_LICENSE_REFERENCES = new Map([
+  ["khroma", "MIT (exact package license file)"],
   ["posthog-js", "Apache-2.0 (exact package LICENSE file)"],
 ]);
 

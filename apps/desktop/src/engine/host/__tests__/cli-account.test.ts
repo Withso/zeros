@@ -1,0 +1,738 @@
+import { mkdtempSync, readFileSync, realpathSync, rmSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { it, expect, onTestFinished, vi } from "vitest";
+import { runCliAccount } from "../../../cli-account";
+
+const preview = "zd-1234abcd/12345678abcd";
+// The real Windows vault inspects each ACL in a separate PowerShell process.
+if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000 });
+
+function setup() {
+  // Windows TEMP can be an 8.3 alias. Give the CLI the physical path it requires.
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-test-"));
+  onTestFinished(() => rmSync(home, { force: true, recursive: true }));
+  const lines: string[] = [];
+  const times: number[] = [];
+  let now = 100;
+  const account = randomUUID();
+  const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic",
+    accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 300000, name: null,
+    clientKind: "desktop" as const, authenticationMethod: null };
+  const grant = { device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device", interval: 5, expires_in: 300 };
+  const queue = [Response.json(grant), Response.json({ error: "authorization_pending" }, { status: 400 }),
+    Response.json({ error: "slow_down" }, { status: 400 }), Response.json({ fixture: true })];
+  const send = vi.fn(async (url: string, init: RequestInit) => {
+    expect(init.redirect).toBe("error");
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    if (url.endsWith("/v1/auth/sessions/end-current")) return new Response(null, { status: 204 });
+    return queue.shift()!;
+  });
+  const deps = {
+    home, send, out: (line: string) => lines.push(line), secret: async () => "synthetic phrase for tests",
+    now: () => now, wait: async (ms: number) => { times.push(ms); now += ms; },
+    client: { verifyIssuedSession: vi.fn(async () => session),
+      refresh: vi.fn(async () => ({ status: "active" as const, session: { ...session, expiresAt: 800000 } })) },
+  };
+  const run = (command: string, lease = preview) => runCliAccount([command, "--preview", lease], deps);
+  return { home, lines, times, deps, run, queue, grant, session, account, setTime: (value: number) => { now = value; } };
+}
+
+it("polls Dev with backoff, verifies the Zeros account and revokes only that login", async () => {
+  const { home, lines, times, deps, run, grant, session } = setup();
+  expect(await run("login")).toBe(0);
+  expect(times).toEqual([5000, 5000, 10000]);
+  expect(lines.join(" ")).toContain(grant.user_code);
+  expect(deps.client.verifyIssuedSession).toHaveBeenCalledOnce();
+  expect(await run("whoami")).toBe(0);
+  const file = readdirSync(home, { recursive: true, encoding: "utf8" }).find(f => f.endsWith(".sealed"))!;
+  const stored = readFileSync(join(home, file), "utf8");
+  for (const secret of [session.accessToken, session.refreshToken, grant.device_code]) {
+    expect(stored).not.toContain(secret);
+    expect(lines.join(" ")).not.toContain(secret);
+  }
+  expect(await run("login")).not.toBe(0);
+  expect(await run("whoami", "zd-1234abcd/ffffffffffff")).not.toBe(0);
+  expect(await run("logout")).toBe(0);
+  expect(deps.send.mock.calls.at(-1)?.[1].body).toBeUndefined();
+  expect(await run("whoami")).not.toBe(0);
+});
+
+it("refuses an untrusted target, an unverified login, or a different account after refresh", async () => {
+  const { run, deps, setTime } = setup();
+  expect(await run("login", "https://foreign.invalid")).not.toBe(0);
+  expect(deps.send).not.toHaveBeenCalled();
+  expect(await run("login")).toBe(0);
+  setTime(310000);
+  deps.send.mockResolvedValueOnce(Response.json({ user: { id: randomUUID() } }));
+  expect(await run("whoami")).not.toBe(0);
+  expect(deps.client.refresh).toHaveBeenCalledOnce();
+});
+
+it("will not authenticate on the wrong passphrase or forward server errors", async () => {
+  const { run, deps, lines } = setup();
+  expect(await run("login")).toBe(0);
+  deps.send.mockClear();
+  deps.secret = async () => "a different test phrase";
+  expect(await run("whoami")).not.toBe(0);
+  expect(deps.send).not.toHaveBeenCalled();
+  expect(lines.join(" ")).not.toContain("different");
+});
+
+it.each(["denied", "origin", "expired", "signature"])("never saves an incomplete device login (%s)", async kind => {
+  const { run, deps, grant, queue, lines, home } = setup();
+  if (kind === "origin") queue[0] = Response.json({ ...grant, verification_uri: "https://example.authkit.app.foreign.invalid/device" });
+  if (kind === "expired") queue[0] = Response.json({ ...grant, expires_in: 5 });
+  if (kind === "denied") queue[1] = Response.json({ error: "access_denied", error_description: "private detail" }, { status: 400 });
+  if (kind === "signature") deps.client.verifyIssuedSession.mockRejectedValue(new Error("private detail"));
+  expect(await run("login")).not.toBe(0);
+  expect(lines.join(" ")).not.toMatch(/private detail|foreign.invalid/);
+  expect(readdirSync(home, { recursive: true, encoding: "utf8" }).some(f => f.endsWith(".sealed"))).toBe(false);
+  if (kind === "expired" || kind === "origin") expect(deps.send).toHaveBeenCalledOnce();
+});
+
+it("does not publish a login that expired in flight and cleans up the verified session", async () => {
+  const { deps, run, setTime, session } = setup();
+  deps.client.verifyIssuedSession.mockImplementation(async () => { setTime(301000); return session; });
+  expect(await run("login")).not.toBe(0);
+  expect(deps.send.mock.calls.at(-1)?.[0]).toMatch(/end-current$/);
+  expect(await run("whoami")).not.toBe(0);
+});
+
+it("retains the local login on a failed logout and never follows redirects with a bearer", async () => {
+  const { run, deps } = setup();
+  expect(await run("login")).toBe(0);
+  deps.send.mockResolvedValueOnce(Response.redirect("https://foreign.invalid"));
+  expect(await run("logout")).not.toBe(0);
+  expect(await run("whoami")).toBe(0);
+  expect(await run("logout")).toBe(0);
+});
+
+async function mirrorFixture() {
+  const { run, deps, lines, home, account, session } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const { createHash } = await import("node:crypto");
+  const workspace = randomUUID(), folder = join(home, "copy");
+  const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
+  const grant = { url: "https://worker.example.test/", portAuth: "synthetic-auth-value", grant: "v1.payload.signature", expiresAt: new Date(60000).toISOString() };
+  const text = "synthetic host contents";
+  const stop = new AbortController();
+  let round = 0;
+  const requests: string[] = [];
+  const dial = vi.fn(() => {
+    const bytes = Buffer.from(text + ++round);
+    const entry = { path: "readme.txt", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), mode: 420, mtimeMs: 1 };
+    const events = new EventEmitter();
+    queueMicrotask(() => events.emit("open"));
+    return Object.assign(events, {
+      readyState: 1, close: () => { events.emit("close"); }, terminate: () => { events.emit("close"); },
+      send: (raw: string) => {
+        const req = JSON.parse(raw);
+        requests.push(req.op);
+        const result = req.op === "sync.snapshot" ? { full: [entry], seq: 1, epoch: randomUUID() }
+          : { bytes: bytes.length, base64: bytes.toString("base64") };
+        events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: req.id, source: "engine", result }), false);
+      },
+    });
+  });
+  deps.send.mockClear();
+  deps.send.mockImplementation(async (url, init) => {
+    expect(init.redirect).toBe("error");
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + session.accessToken);
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    expect(url).toContain("/p/" + preview + "/v1/cloud-v2/workspaces/" + workspace + "/sync/");
+    if (url.endsWith("/device")) return Response.json(device);
+    if (url.endsWith("/grant")) {
+      expect(new Headers(init.headers).get("x-zeros-device-id")).toBe(device.deviceId);
+      return Response.json(grant);
+    }
+    if (url.endsWith("/disconnect")) return new Response(null, { status: 204 });
+    throw new Error("unexpected network call");
+  });
+  const args = ["connect", "--cloud", workspace, "--preview", preview, "--folder", folder, "--once"];
+  return { args, account, deps, workspace, folder, runCloudCli, requests, dial, stop, round: () => round, text, grant, session, lines };
+}
+
+it.each(["once", "continuous"])("connects one explicitly named Cloud workspace and releases its passive device (%s)", async mode => {
+  const { args, deps, workspace, folder, runCloudCli, requests, dial, stop, round, text, grant, session, lines } = await mirrorFixture();
+  for (const bad of [[...args, "--once"], [...args.slice(0, 2), "../escape", ...args.slice(3)], ["connect", "--cloud", workspace, "--preview", preview]])
+    expect(await runCloudCli(bad, { ...deps, dial })).toBe(2);
+  expect(deps.send).not.toHaveBeenCalled();
+  const once = mode === "once";
+  const file = join(folder, "readme.txt");
+  expect(await runCloudCli(once ? args : args.slice(0, -1), { ...deps, dial, signal: stop.signal, wait: async () => {
+    expect(readFileSync(file, "utf8")).toBe(text + round());
+    if (round() >= 2) stop.abort();
+  } })).toBe(0);
+  expect(requests).toEqual(once ? ["sync.snapshot", "sync.read"] : ["sync.snapshot", "sync.read", "sync.snapshot", "sync.read"]);
+  expect(readFileSync(file, "utf8")).toBe(text + (once ? 1 : 2));
+  const calls = deps.send.mock.calls;
+  expect(calls.map(([url]) => url.split("/").at(-1))).toEqual(["me", "device", "grant", ...(once ? [] : ["grant"]), "disconnect"]);
+  expect(JSON.parse(String(calls.at(-1)![1].body))).toEqual({ requestId: JSON.parse(String(calls[1]![1].body)).requestId });
+  expect(lines.join(" ")).not.toContain(grant.portAuth);
+  expect(lines.join(" ")).not.toContain(text);
+  expect(lines.join(" ")).not.toContain(session.accessToken);
+  expect(await runCloudCli(["disconnect", "--cloud", workspace, "--preview", preview], deps)).toBe(0);
+  expect(deps.send.mock.calls.at(-1)![1].body).toBe("{}");
+});
+
+it.each(["denied", "expired", "malformed", "abort", "lost-ack", "busy"])("releases only its own mirror on %s, with no local checkout", async kind => {
+  const { run, deps, home, account, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { existsSync } = await import("node:fs");
+  const output = join(home, "new-folder");
+  const stop = new AbortController();
+  const dial = vi.fn(() => { throw new Error("unexpected socket"); });
+  const calls: string[] = [];
+  deps.send.mockImplementation(async url => {
+    const path = url.split("/").at(-1)!;
+    calls.push(path);
+    if (path === "me") return Response.json({ user: { id: account } });
+    if (path === "disconnect") return new Response(null, { status: 204 });
+    if (path === "device") {
+      if (kind === "busy") return Response.json({}, { status: 409 });
+      if (kind === "lost-ack") throw new Error("private details");
+      if (kind === "abort") stop.abort();
+      return Response.json({ deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() });
+    }
+    if (kind === "denied") return Response.json({ message: "private details" }, { status: 403 });
+    return Response.json({ url: kind === "malformed" ? "https://example.test/path" : "https://example.test/",
+      portAuth: "synthetic-auth-value", grant: "v1.payload.signature", expiresAt: new Date(kind === "expired" ? 1 : 60000).toISOString() });
+  });
+  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", output, "--once"],
+    { ...deps, dial, signal: stop.signal });
+  expect(code).toBe(kind === "abort" ? 0 : 1);
+  expect(calls).toContain("device");
+  expect(calls.filter(step => step === "disconnect")).toHaveLength(kind === "busy" ? 0 : 1);
+  expect(existsSync(output)).toBe(false);
+  expect(dial).not.toHaveBeenCalled();
+  expect(lines.join(" ")).not.toMatch(/private details|synthetic-auth/);
+});
+
+it("never adopts an existing folder or guesses another signed-in user's workspace", async () => {
+  const { run, home, deps } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  deps.send.mockClear();
+  const args = ["connect", "--cloud", randomUUID(), "--preview", preview, "--folder"];
+  expect(await runCloudCli([...args, home], deps)).toBe(1);
+  deps.send.mockImplementationOnce(async () => Response.json({ user: { id: randomUUID() } }));
+  expect(await runCloudCli([...args, join(home, "empty")], deps)).toBe(1);
+  expect(deps.send.mock.calls.every(([url]) => url.endsWith("/v1/me"))).toBe(true);
+});
+
+it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "replace", "stop", "exhaust", "once", "policy", "change", "offline",
+  "sleep", "expired-asleep", "asleep", "throttled"])(
+  "keeps a passive registration bounded across a failed pull (%s)", async scenario => {
+    const { run, deps, home, account, setTime, lines } = setup();
+    expect(await run("login")).toBe(0);
+    const { runCloudCli } = await import("../../../cli-cloud");
+    const { EventEmitter } = await import("node:events");
+    const { mkdirSync, renameSync } = await import("node:fs");
+    const folder = join(home, "receiver");
+    const stop = new AbortController();
+    const calls: string[] = [], grants: string[] = [];
+    const delays: number[] = [];
+    let issued = 0;
+    deps.send.mockImplementation(async url => {
+      const op = url.split("/").at(-1)!;
+      calls.push(op);
+      if (op === "me") return Response.json({ user: { id: account } });
+      if (op === "device") return Response.json({ deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() });
+      if (op === "disconnect") return new Response(null, { status: 204 });
+      if (op !== "grant") throw Error();
+      issued++;
+      if (scenario === "revoke" && issued > 1) return Response.json({}, { status: 403 });
+      if (scenario === "proxy" && issued === 1) return new Response("<html>temporarily down</html>", { status: 503 });
+      if (scenario === "offline" && issued === 1) throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
+      if (scenario === "asleep" && issued === 1)
+        return Response.json({ error: { code: "cloud_workspace_not_running", message: "The cloud workspace is not running" } }, { status: 409 });
+      if (scenario === "throttled" && issued === 1) return Response.json({ error: { code: "rate_limited", message: "Slow down" } }, { status: 429 });
+      return Response.json({ url: "https://worker.example.test/", portAuth: "synthetic-auth-value",
+        grant: "v1.payload" + issued + ".signature", expiresAt: new Date(1_000_000).toISOString() });
+    });
+    const result = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", folder,
+      ...(scenario === "once" ? ["--once"] : [])], {
+      ...deps, signal: stop.signal,
+      wait: async ms => {
+        delays.push(ms);
+        if (scenario === "exhaust" ? delays.length === 7 : ms === 30000 || scenario === "stop" || delays.length > 4) stop.abort();
+        if (scenario === "sleep") setTime(295000);
+        if (scenario === "expired-asleep") setTime(400000);
+        if (scenario === "replace") { renameSync(folder, folder + "-aside"); mkdirSync(folder); }
+      },
+      dial: (_url, _protocol, headers) => {
+        grants.push(headers["X-Zeros-Worker-Auth"]!);
+        const events = new EventEmitter();
+        queueMicrotask(() => events.emit("open"));
+        return Object.assign(events, {
+          readyState: 1, close() { events.emit("close", 1000); }, terminate() { events.emit("close", 1006); },
+          send(raw: string) {
+            const { id, op, params } = JSON.parse(raw);
+            if (scenario === "git-change" && issued === 1 && op === "sync.snapshot") {
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { full: [], seq: 1, epoch: randomUUID(), head: { branch: "main", sha: "a".repeat(40) } } }), false);
+            } else if ((scenario === "mid-read" || scenario === "two-files") && op === "sync.snapshot") {
+              const full = [{ path: "text", size: 1, sha256: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", mode: 420, mtimeMs: 1 }];
+              if (scenario === "two-files") full.push({ ...full[0]!, path: "next" });
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { full, seq: 1, epoch: randomUUID() } }), false);
+            } else if (scenario === "two-files" && issued === 1 && params.path === "next") {
+              void vi.waitFor(() => expect(readFileSync(join(folder, "text"), "utf8")).toBe("a"))
+                .then(() => events.emit("close", 1006), () => events.emit("close", 1008));
+            } else if ((scenario === "mid-read" && issued > 1 || scenario === "two-files") && op === "sync.read") {
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+                result: { bytes: 1, base64: "YQ==" } }), false);
+            } else if ((scenario === "change" || scenario === "git-change" && op === "sync.bootstrap") && issued === 1) {
+              events.emit("message", JSON.stringify({ type: "WORKSPACE_ERROR", source: "engine", requestId: id, code: "SYNC_CHANGED" }), false);
+            } else if (issued === 1 || scenario === "exhaust") events.emit("close", scenario === "policy" ? 1008 : 1006);
+            else events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: id,
+              result: { full: [], seq: 1, epoch: randomUUID() } }), false);
+          },
+        });
+      },
+    });
+    const recovered = ["recover", "mid-read", "two-files", "proxy", "git-change", "change", "offline", "sleep", "expired-asleep", "asleep", "throttled"]
+      .includes(scenario);
+    const retries = scenario === "exhaust" ? [1000, 3000, 10000, 30000, 60000, 60000, 60000]
+      : ["asleep", "throttled"].includes(scenario) ? [60000] : ["once", "policy"].includes(scenario) ? [] : [1000];
+    expect(delays).toEqual(recovered ? [...retries, 30000] : retries);
+    expect(result).toBe(recovered || scenario === "stop" || scenario === "exhaust" ? 0 : 1);
+    expect(calls.filter(op => op === "device")).toHaveLength(1);
+    expect(calls.filter(op => op === "disconnect")).toHaveLength(1);
+    expect(calls.at(-1)).toBe("disconnect");
+    // A lapsed login renews in place. The fixture refresh keeps the same token.
+    expect(deps.client.refresh).toHaveBeenCalledTimes(["sleep", "expired-asleep"].includes(scenario) ? 1 : 0);
+    const notice = scenario === "asleep" ? "Cloud workspace is not running. Waiting for it to start." : "Cloud mirror interrupted. Retrying.";
+    expect(lines.filter(line => line === notice)).toHaveLength(["once", "policy"].includes(scenario) ? 0 : 1);
+    expect(issued).toBe(scenario === "exhaust" ? 7 : recovered || scenario === "revoke" ? 2 : 1);
+    expect(grants).toEqual(Array.from({ length: issued }, (_, i) => "v1.payload" + (i + 1) + ".signature")
+      .filter((_, i) => !(["offline", "proxy", "asleep", "throttled"].includes(scenario) && !i || scenario === "revoke" && i)));
+    if (scenario === "replace") expect(readdirSync(folder)).toEqual([]);
+    if (scenario === "two-files") expect(readFileSync(join(folder, "next"), "utf8")).toBe("a");
+    if (scenario === "mid-read" || scenario === "two-files") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
+  });
+
+it.each(["renew", "adopt", "ended", "logout"])("renews a continuous mirror's login under the vault lock (%s)", async kind => {
+  const { run, deps, home, account, session, setTime, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { accountVault } = await import("../../../cli-vault");
+  const { EventEmitter } = await import("node:events");
+  const phrase = "synthetic phrase for tests";
+  const vault = () => accountVault(home, preview.replace("/", "-"));
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockImplementation((async () => kind === "ended" ? { status: "terminal", reason: "invalid_grant" }
+    : { status: "active", session: renewed }) as never);
+  const calls: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    const op = url.split("/").at(-1)!;
+    calls.push(op + " " + new Headers(init.headers).get("authorization"));
+    if (op === "me") return Response.json({ user: { id: account } });
+    if (op === "end-current" || op === "disconnect") return new Response(null, { status: 204 });
+    if (op === "device") return Response.json({ deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() });
+    return Response.json({ url: "https://worker.example.test/", portAuth: "synthetic-auth-value", grant: "v1.payload.signature",
+      expiresAt: new Date(1_000_000).toISOString() });
+  });
+  const stop = new AbortController();
+  const delays: number[] = [];
+  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", join(home, "receiver")], {
+    ...deps, signal: stop.signal,
+    wait: async ms => {
+      delays.push(ms);
+      if (delays.length > 1) return stop.abort();
+      if (kind === "adopt") {
+        const store = vault();
+        try { store.save(phrase, { account, session: renewed }); } finally { store.release(); }
+      }
+      if (kind === "logout") expect(await run("logout")).toBe(0);
+      // Renewal starts a minute early. An ended login must not retry after the token lapsed.
+      setTime(kind === "renew" || kind === "adopt" ? 280000 : 400000);
+    },
+    dial: () => {
+      const events = new EventEmitter();
+      queueMicrotask(() => events.emit("open"));
+      return Object.assign(events, {
+        readyState: 1, close() { events.emit("close", 1000); }, terminate() { events.emit("close", 1006); },
+        send(raw: string) {
+          events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: JSON.parse(raw).id,
+            result: { full: [], seq: 1, epoch: randomUUID() } }), false);
+        },
+      });
+    },
+  });
+  const first = "Bearer " + session.accessToken, next = "Bearer " + renewed.accessToken;
+  if (kind === "renew" || kind === "adopt") {
+    expect(code).toBe(0);
+    expect(delays).toEqual([30000, 30000]);
+    expect(calls).toEqual(["me " + first, "device " + first, "grant " + first, "grant " + next, "disconnect " + next]);
+    const store = vault();
+    try { expect(store.open(phrase)).toMatchObject({ account, session: { refreshToken: renewed.refreshToken } }); } finally { store.release(); }
+  } else {
+    expect(code).toBe(1);
+    expect(delays).toEqual([30000]);
+    expect(calls.filter(call => !call.startsWith("end-current"))).toEqual(["me " + first, "device " + first, "grant " + first]);
+    expect(lines.at(-1)).toBe((kind === "ended" ? "Login expired." : "Signed out.") +
+      " Run zeros login again. Then run zeros disconnect --cloud for this workspace.");
+    expect(await run("whoami")).toBe(1);
+    expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
+  }
+  if (kind === "renew" || kind === "ended")
+    expect(deps.client.refresh).toHaveBeenCalledExactlyOnceWith({ refreshToken: session.refreshToken, expectedSubject: "fixture",
+      expectedSessionId: "synthetic" });
+  else expect(deps.client.refresh).not.toHaveBeenCalled();
+  expect(lines.join(" ")).not.toContain(renewed.accessToken);
+});
+
+it("resumes a pull cut short by a lapsed login once renewal succeeds", async () => {
+  const { run, deps, home, account, session, setTime, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockResolvedValueOnce({ status: "transient", reason: "network" } as never)
+    .mockResolvedValueOnce({ status: "active", session: renewed } as never);
+  const calls: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    const op = url.split("/").at(-1)!;
+    calls.push(op + " " + new Headers(init.headers).get("authorization"));
+    if (op === "me") return Response.json({ user: { id: account } });
+    if (op === "disconnect") return new Response(null, { status: 204 });
+    if (op === "device") return Response.json({ deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() });
+    return Response.json({ url: "https://worker.example.test/", portAuth: "synthetic-auth-value", grant: "v1.payload.signature",
+      expiresAt: new Date(1_000_000).toISOString() });
+  });
+  const stop = new AbortController();
+  const delays: number[] = [];
+  let lapsed = false;
+  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", join(home, "receiver")], {
+    ...deps, signal: stop.signal,
+    wait: async ms => { delays.push(ms); if (ms === 30000) stop.abort(); },
+    dial: () => {
+      const events = new EventEmitter();
+      queueMicrotask(() => events.emit("open"));
+      return Object.assign(events, {
+        readyState: 1, close() { events.emit("close", 1000); }, terminate() { events.emit("close", 1006); },
+        send(raw: string) {
+          if (!lapsed) { lapsed = true; setTime(400000); }
+          events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: JSON.parse(raw).id,
+            result: { full: [], seq: 1, epoch: randomUUID() } }), false);
+        },
+      });
+    },
+  });
+  expect(code).toBe(0);
+  expect(delays).toEqual([1000, 3000, 30000]);
+  expect(deps.client.refresh).toHaveBeenCalledTimes(2);
+  const first = "Bearer " + session.accessToken, next = "Bearer " + renewed.accessToken;
+  expect(calls).toEqual(["me " + first, "device " + first, "grant " + first, "grant " + next, "disconnect " + next]);
+  expect(lines.filter(line => line.startsWith("Cloud mirror"))).toEqual(["Cloud mirror interrupted. Retrying.",
+    "Cloud mirror connected. Press Ctrl+C to stop.", "Cloud mirror stopped."]);
+});
+
+it("mirrors only matching Cloud text files and stops on another writer or change of owner", async () => {
+  const { deps, run, account, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const org = randomUUID(), a = randomUUID(), b = randomUUID();
+  let source = "initial", destination = "initial", writes = 0, foreign = false, loseReply = false;
+  let dropSource = false, changedOwner = false;
+  const clone = ["connect", "--cloud", a, "--preview", preview, "--to-cloud", b, "--file", "src/test.txt", "--once"];
+  deps.send.mockImplementation(async (url, init) => {
+    expect(new Headers(init.headers).get("authorization")).toBeDefined();
+    const item = url.includes(a) ? a : b;
+    if (url.endsWith("/me")) return Response.json({ user: { id: account } });
+    if (url.endsWith(item)) return Response.json({ workspace: {
+      id: item, creatorUserId: account, organizationId: item === b && foreign ? randomUUID() : org,
+      state: "running", archivedAt: null, repository: "org/repository",
+    } });
+    expect(url.endsWith("/connect?wakePolicy=explicit")).toBe(true);
+    expect(init.body).toBe(JSON.stringify({ wake: false }));
+    return Response.json({
+      url: "wss://dev-api.zeros.build/p/" + preview + "/v2/cloud/workspaces/" + item + "/bridge",
+      protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(60000).toISOString(),
+    });
+  });
+  let concurrent = false;
+  const openEditor = vi.fn((url: string) => {
+    const events = new EventEmitter();
+    const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
+    reply({ type: "ENGINE_READY", protocolVersion: 1 });
+    return Object.assign(events, {
+      terminate: () => events.emit("close"),
+      send: (text: string) => {
+        const frame = JSON.parse(text);
+        if (frame.type === "CONNECTED") return;
+        expect(frame.params.path).toBe("src/test.txt");
+        let result: unknown;
+        if (frame.op === "file.write") {
+          expect(url).toContain(b);
+          expect(frame.params.expectedContent).toBe(destination);
+          destination = frame.params.mirrorText;
+          writes++;
+          if (loseReply) return queueMicrotask(() => events.emit("close"));
+          result = { kind: "success", path: frame.params.path, bytes: destination.length };
+        } else {
+          expect(frame.op).toBe("file.read");
+          if (url.includes(a) && concurrent) destination = "new edit";
+          if (url.includes(a) && changedOwner) foreign = true;
+          if (url.includes(a) && dropSource) queueMicrotask(() => queueMicrotask(() => events.emit("close")));
+          const content = url.includes(a) ? source : destination;
+          result = { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) };
+        }
+        reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result });
+      },
+    });
+  });
+  const sync = (args = clone) => runCloudCli(args, { ...deps, openEditor });
+  expect(await sync(clone.map(word => word === b ? a : word))).toBe(2);
+  expect(await sync(clone.map(word => word === "src/test.txt" ? ".env" : word))).toBe(2);
+  expect(await sync()).toBe(0);
+  concurrent = true;
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  concurrent = false;
+  destination = source;
+  source = "private file content";
+  changedOwner = true;
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  changedOwner = false;
+  foreign = false;
+  const original = destination;
+  destination = source;
+  source = "someone changed this";
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  destination = original;
+  source = "private file content";
+  dropSource = true;
+  expect(await sync()).toBe(1);
+  expect(writes).toBe(0);
+  dropSource = false;
+  loseReply = true;
+  expect(await sync()).toBe(1);
+  expect(destination).toBe(source);
+  expect(writes).toBe(1);
+  loseReply = false;
+  expect(await sync()).toBe(0);
+  expect(writes).toBe(1);
+  source = "next";
+  expect(await sync()).toBe(0);
+  expect(destination).toBe(source);
+  destination = "edited separately";
+  source = "new revision";
+  expect(await sync()).toBe(1);
+  expect(destination).toBe("edited separately");
+  expect(writes).toBe(2);
+  foreign = true;
+  openEditor.mockClear();
+  expect(await sync()).toBe(1);
+  expect(openEditor).not.toHaveBeenCalled();
+  expect(lines.join(" ")).not.toContain("private file content");
+}, process.platform === "win32" ? 240_000 : 60_000);
+
+it("keeps a continuous Cloud file copy signed in past the first access token", async () => {
+  const { deps, run, account, session, setTime, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const org = randomUUID(), a = randomUUID(), b = randomUUID();
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockResolvedValue({ status: "active", session: renewed } as never);
+  let source = "first", destination = "first";
+  const tokens: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    tokens.push(new Headers(init.headers).get("authorization")!);
+    if (url.endsWith("/me")) return Response.json({ user: { id: account } });
+    const item = url.includes(a) ? a : b;
+    if (url.endsWith(item)) return Response.json({ workspace: { id: item, creatorUserId: account, organizationId: org,
+      state: "running", archivedAt: null, repository: "org/repository" } });
+    return Response.json({ url: "wss://dev-api.zeros.build/p/" + preview + "/v2/cloud/workspaces/" + item + "/bridge",
+      protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(1_000_000).toISOString() });
+  });
+  const openEditor = vi.fn((url: string) => {
+    const events = new EventEmitter();
+    const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
+    reply({ type: "ENGINE_READY", protocolVersion: 1 });
+    return Object.assign(events, {
+      terminate: () => events.emit("close"),
+      send: (text: string) => {
+        const frame = JSON.parse(text);
+        if (frame.type === "CONNECTED") return;
+        if (frame.op === "file.write") {
+          destination = frame.params.mirrorText;
+          return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result: { kind: "success", path: frame.params.path, bytes: destination.length } });
+        }
+        const content = url.includes(a) ? source : destination;
+        reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id,
+          result: { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) } });
+      },
+    });
+  });
+  const stop = new AbortController();
+  let cycles = 0;
+  const code = await runCloudCli(["connect", "--cloud", a, "--preview", preview, "--to-cloud", b, "--file", "src/test.txt"], {
+    ...deps, openEditor, signal: stop.signal,
+    wait: async () => {
+      if (++cycles === 2) return stop.abort();
+      source = "second";
+      setTime(400000);
+    },
+  });
+  expect(code).toBe(0);
+  expect(destination).toBe("second");
+  expect(openEditor).toHaveBeenCalledTimes(2);
+  expect(deps.client.refresh).toHaveBeenCalledOnce();
+  expect(tokens.at(-1)).toBe("Bearer " + renewed.accessToken);
+  expect(lines).toContain("Cloud file synchronized. Watching for changes until Ctrl+C.");
+});
+
+it.each(["drop", "asleep", "unavailable", "throttled", "lost", "owner", "archived", "conflict", "worker-error"])(
+  "reconnects a continuous Cloud file copy only after a transient failure (%s)", async scenario => {
+    const { deps, run, account, lines } = setup();
+    expect(await run("login")).toBe(0);
+    const { runCloudCli } = await import("../../../cli-cloud");
+    const { EventEmitter } = await import("node:events");
+    const org = randomUUID(), a = randomUUID(), b = randomUUID();
+    let source = "first", destination = "first", writes = 0, phase = 1, injected = false;
+    const inject = () => phase === 2 && !injected && (injected = true);
+    deps.send.mockImplementation(async url => {
+      if (url.endsWith("/me")) return Response.json({ user: { id: account } });
+      const item = url.includes(a) ? a : b;
+      if (url.endsWith(item)) {
+        if (item === a && ["unavailable", "throttled"].includes(scenario) && inject())
+          return Response.json({ error: { code: "unavailable", message: "Try again" } }, { status: scenario === "throttled" ? 429 : 503 });
+        const changed = item === b && ["asleep", "owner", "archived"].includes(scenario) && inject();
+        return Response.json({ workspace: { id: item, creatorUserId: account, organizationId: changed && scenario === "owner" ? randomUUID() : org,
+          state: changed && scenario === "asleep" ? "stopped" : "running", archivedAt: changed && scenario === "archived" ? new Date(0).toISOString() : null,
+          repository: "org/repository" } });
+      }
+      return Response.json({ url: "wss://dev-api.zeros.build/p/" + preview + "/v2/cloud/workspaces/" + item + "/bridge",
+        protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(1_000_000).toISOString() });
+    });
+    const openEditor = vi.fn((url: string) => {
+      const events = new EventEmitter();
+      const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
+      reply({ type: "ENGINE_READY", protocolVersion: 1 });
+      return Object.assign(events, {
+        terminate: () => events.emit("close"),
+        send: (text: string) => {
+          const frame = JSON.parse(text);
+          if (frame.type === "CONNECTED") return;
+          if (frame.op === "file.write") {
+            destination = frame.params.mirrorText;
+            writes++;
+            if (scenario === "lost" && inject()) return queueMicrotask(() => events.emit("close"));
+            return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result: { kind: "success", path: frame.params.path, bytes: destination.length } });
+          }
+          if (url.includes(a) && scenario === "worker-error" && inject())
+            return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, error: { code: "NOT_FOUND" } });
+          if (url.includes(a) && scenario === "drop" && inject()) queueMicrotask(() => queueMicrotask(() => events.emit("close")));
+          const content = url.includes(a) ? source : destination;
+          reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id,
+            result: { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) } });
+        },
+      });
+    });
+    const stop = new AbortController();
+    const delays: number[] = [];
+    const code = await runCloudCli(["connect", "--cloud", a, "--preview", preview, "--to-cloud", b, "--file", "src/test.txt"], {
+      ...deps, openEditor, signal: stop.signal,
+      wait: async ms => {
+        delays.push(ms);
+        if (ms !== 30000) return;
+        if (++phase === 3) return stop.abort();
+        source = "next";
+        if (scenario === "conflict") destination = "edited separately";
+      },
+    });
+    const recovers = ["drop", "asleep", "unavailable", "throttled", "lost"].includes(scenario);
+    expect(code).toBe(recovers ? 0 : 1);
+    expect(delays).toEqual(recovers ? [30000, ["asleep", "throttled"].includes(scenario) ? 60000 : 1000, 30000] : [30000]);
+    expect(writes).toBe(recovers ? 1 : 0);
+    expect(destination).toBe(recovers ? "next" : scenario === "conflict" ? "edited separately" : "first");
+    expect(openEditor).toHaveBeenCalledTimes(recovers ? 4 : 2);
+    if (recovers) {
+      expect(lines).toContain(scenario === "asleep" ? "A Cloud workspace is not running. Waiting for it to start." : "Cloud file sync interrupted. Retrying.");
+      expect(lines.at(-2)).toBe("Cloud file sync resumed.");
+      expect(lines.at(-1)).toBe("Cloud file sync stopped.");
+    } else {
+      expect(lines.at(-1)).toBe(scenario === "conflict" ? "Cloud file differs on the destination. Resolve it before continuing."
+        : "Cloud file sync interrupted. Check both workspaces and access before reconnecting.");
+    }
+  });
+
+it.each(["resume", "copied", "metadata", "unregistered"])("validates a saved mirror before connecting (%s)", async scenario => {
+  const { cpSync, renameSync, writeFileSync } = await import("node:fs");
+  const { args, deps, folder, runCloudCli, dial, text } = await mirrorFixture();
+  const file = join(folder, "readme.txt");
+  expect(await runCloudCli(scenario === "unregistered" ? args : [...args, "--remember"], { ...deps, dial })).toBe(0);
+  if (scenario === "copied") {
+    renameSync(folder, folder + "-saved");
+    cpSync(folder + "-saved", folder, { recursive: true });
+  }
+  if (scenario === "metadata") writeFileSync(join(folder, ".zeros-sync", "state.json"), "{}");
+  const ok = scenario === "resume";
+  expect(await runCloudCli([...args, "--resume"], { ...deps, dial })).toBe(ok ? 0 : 1);
+  expect(dial).toHaveBeenCalledTimes(ok ? 2 : 1);
+  expect(readFileSync(file, "utf8")).toBe(text + (ok ? 2 : 1));
+});
+
+it("resumes only engine-authored metadata if the last pull stops before vault confirmation", async () => {
+  const { SyncEngine } = await import("../../../../electron/workspace-sync/engine");
+  const { args, deps, folder, runCloudCli, dial, text } = await mirrorFixture();
+  const pull = SyncEngine.prototype.pull;
+  const interrupted = vi.spyOn(SyncEngine.prototype, "pull").mockImplementationOnce(async function(this: typeof SyncEngine.prototype, ...input) {
+    await pull.apply(this, input);
+    throw new Error("interrupted after state publication");
+  });
+  try {
+    expect(await runCloudCli([...args, "--remember"], { ...deps, dial })).toBe(1);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + 1);
+    expect(await runCloudCli([...args, "--resume"], { ...deps, dial })).toBe(0);
+    expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + 2);
+  } finally { interrupted.mockRestore(); }
+}, 60_000);
+
+it("uses an explicit Cloud consent and sends signed text only through the current CLI login", async () => {
+  const { grantCloudText } = await import("../cloud-text");
+  const { generateDeviceKey } = await import("../device-keys");
+  const { deps, run, session, account } = setup();
+  expect(await run("login")).toBe(0);
+  const { signer } = generateDeviceKey();
+  const scope = { hostId: randomUUID(), profileId: randomUUID(), controllerId: randomUUID(), grantEpoch: 3, repositoryId: "repo" };
+  const choice = { consent: "remote-provider-text", organizationId: randomUUID(), credentialId: randomUUID(),
+    credentialRevision: 1, connectionRevision: 1, hostKey: signer.publicKey, scope, provider: "claude", model: "claude-haiku-4-5" };
+  const calls: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    expect(init.credentials).toBe("omit");
+    expect(init.redirect).toBe("error");
+    expect(new Headers(init.headers).get("authorization") === "Bearer " + session.accessToken).toBe(true);
+    calls.push(url.split("/").at(-1)!);
+    if (url.endsWith("/approve")) return Response.json({ id: randomUUID(), consentId: randomUUID(), expiresAt: 50000 });
+    return Response.json(url.endsWith("/turn") ? { ok: true, text: "done" } : { ok: true });
+  });
+  const code = await runCliAccount(["whoami", "--preview", preview], deps, async identity => {
+    await expect(grantCloudText(identity, { ...choice, consent: "remote-text" }, () => 100)).rejects.toThrow();
+    const consent = await grantCloudText(identity, choice, () => 100);
+    expect(JSON.stringify(consent.grant)).not.toContain(session.accessToken);
+    expect(JSON.stringify(consent.grant)).not.toContain(choice.credentialId);
+    const request = { ...scope, grantId: consent.grant.grantId, provider: "claude", model: choice.model,
+      turnId: randomUUID(), prompt: "test", signature: signer.sign(Buffer.from("synthetic")) };
+    const signal = AbortSignal.timeout(10000);
+    await expect(consent.turn({ ...request, controllerId: randomUUID() }, signal)).rejects.toThrow();
+    expect(await consent.turn(request, signal)).toEqual({ ok: true, text: "done" });
+    await consent.revoke();
+    await expect(consent.turn(request, signal)).rejects.toThrow();
+    return 0;
+  });
+  expect(code).toBe(0);
+  expect(calls).toEqual(["approve", "turn", "revoke"]);
+});

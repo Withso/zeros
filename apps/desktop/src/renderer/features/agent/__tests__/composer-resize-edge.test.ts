@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import {
   COMPOSER_EDITOR_MAX_HEIGHT_VAR,
+  COMPOSER_EDITOR_MIN_HEIGHT_VAR,
   clampComposerEditorMaxHeight,
   getComposerEditorMaxHeight,
   setComposerEditorMaxHeight,
@@ -92,12 +93,26 @@ describe("the composer's resize edge", () => {
     pointer(window, "pointerup", 450);
     expect(getComposerEditorMaxHeight()).toBe(350);
     expect(card.style.getPropertyValue(COMPOSER_EDITOR_MAX_HEIGHT_VAR)).toBe("350px");
+    // The editor holds the dropped height: a short draft does not snap back.
+    expect(card.style.getPropertyValue(COMPOSER_EDITOR_MIN_HEIGHT_VAR)).toBe("350px");
     expect(editor.style.minHeight).toBe("");
 
     pointer(edge!, "pointerdown", 600);
     pointer(window, "pointermove", 0);
     pointer(window, "pointerup", 0);
     expect(getComposerEditorMaxHeight()).toBe(500);
+  });
+
+  it("keeps a short draft at the 200px floor when dragged there", () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const { card, editor, edge } = mount();
+    editor.getBoundingClientRect = () => ({ height: 40 }) as DOMRect;
+    pointer(edge!, "pointerdown", 600);
+    pointer(window, "pointermove", 560);
+    pointer(window, "pointerup", 560);
+    expect(getComposerEditorMaxHeight()).toBe(200);
+    expect(card.style.getPropertyValue(COMPOSER_EDITOR_MIN_HEIGHT_VAR)).toBe("200px");
   });
 
   it("resets to the default on double-click", () => {
@@ -107,6 +122,7 @@ describe("the composer's resize edge", () => {
     act(() => { edge!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
     expect(getComposerEditorMaxHeight()).toBeNull();
     expect(card.style.getPropertyValue(COMPOSER_EDITOR_MAX_HEIGHT_VAR)).toBe("");
+    expect(card.style.getPropertyValue(COMPOSER_EDITOR_MIN_HEIGHT_VAR)).toBe("");
   });
 
   it("a click without travel commits nothing", () => {

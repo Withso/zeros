@@ -58,6 +58,10 @@ vi.mock("../customize/mcp-view-sources", async (original) => ({
     },
   } : null,
 }));
+vi.mock("../customize/mcp-logo-file", async (original) => {
+  const { pngLogo } = await import("./mcp-custom-logo-fixture");
+  return { ...await original<object>(), mcpLogoFromFile: async () => pngLogo() };
+});
 vi.mock("../../auth/use-auth", () => ({ useAuth: () => ({ status: "authenticated", startBrowserSignIn: async () => ({ ok: true }) }) }));
 vi.mock("../../team/team-store", async (original) => ({
   ...await original<typeof import("../../team/team-store")>(),
@@ -84,6 +88,7 @@ vi.mock("../mcp-cloud-api", async () => {
     cancelCloudMcpAuth: async () => {},
     cloudMcpAuthStatus: async () => ({ status: "pending" }),
     saveCloudMcp: vi.fn(),
+    setCloudMcpLogo: vi.fn(async () => null),
     removeCloudMcp: vi.fn(),
     setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
     // As the real one: the saved choices go into the cached list.
@@ -378,6 +383,8 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
     expect(group("Only in this repository")).not.toBeNull();
     // Nothing else runs there in cloud chats now (Cust-MCP-Repo-view #5).
     expect(group("From your views")).toBeNull();
+    // Nothing can be added there either.
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(false);
   });
 
   it("says nothing while the repository is still listed", async () => {
@@ -392,6 +399,8 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
     expect(host.querySelector("[data-customize-lost-access]")!.textContent).toContain("You no longer have access to acme/app on GitHub");
+    // The checkout on this Mac still takes a server.
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(true);
   });
 });
 
@@ -463,6 +472,38 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     await act(async () => button("Add and sign in")!.click());
     await flush();
     expect(save).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ owner: "user", repository: "acme/app" }));
+  });
+
+  it("adds a Myself server with the logo picked in the form (Cust-MCP-Add-flows #2)", async () => {
+    const { saveCloudMcp, setCloudMcpLogo } = await import("../mcp-cloud-api");
+    const { pngLogo } = await import("./mcp-custom-logo-fixture");
+    vi.mocked(saveCloudMcp).mockReset();
+    vi.mocked(saveCloudMcp).mockResolvedValue({ id: "new-server" } as never);
+    vi.mocked(setCloudMcpLogo).mockClear();
+    setSetting(`customize:view:${ORG}`, "user");
+    await render();
+    const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim().startsWith(name));
+    const typeInto = async (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      await act(async () => { setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    };
+    await act(async () => button("Add server")!.click());
+    await flush();
+    await act(async () => button("Custom server")!.click());
+    await flush();
+    await typeInto(document.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://mcp.acme.dev/mcp");
+    const nameLabel = [...document.querySelectorAll("label")].find((node) => node.textContent === "Name")!;
+    await typeInto(document.getElementById(nameLabel.htmlFor) as HTMLInputElement, "acme-tools");
+    expect(document.body.textContent).toContain("Logo from mcp.acme.dev. You can change it.");
+    const input = document.querySelector<HTMLInputElement>("input[type='file']")!;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "logo.png", { type: "image/png" })], configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await flush();
+    expect(document.body.textContent).toContain("Your own logo.");
+    await act(async () => button("Add and sign in")!.click());
+    await flush();
+    expect(saveCloudMcp).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ owner: "user" }));
+    expect(setCloudMcpLogo).toHaveBeenCalledWith(expect.any(String), "new-server", pngLogo());
   });
 
   it("keeps This computer only for the Local owner", async () => {

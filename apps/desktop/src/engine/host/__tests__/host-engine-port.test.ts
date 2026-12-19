@@ -50,6 +50,10 @@ import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-en
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
 import { RealHostEnginePort, HostEnginePortError, hostRepositorySlug } from "../engine-port";
+import { HostControllers } from "../controllers";
+import { devAgentLogin } from "../dev-agent-login";
+import { generateDeviceKey } from "../device-keys";
+import { HostTextTurns } from "../text-turns";
 import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
 /** What the adapter does for a create: reserve a native id, then create exactly it. */
@@ -820,6 +824,34 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     expect(git(b.checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(branch);
   });
 
+  it.each([false, true])("repairs only the intended branch after a lost switch reply, unrelated switch %s", async moved => {
+    const b = await bound();
+    git(b.checkout, "restore", "README.md");
+    const from = git(b.checkout, "branch", "--show-current");
+    const sha = git(b.checkout, "rev-parse", "HEAD");
+    const name = "next-branch";
+    git(b.checkout, "branch", name);
+    const module = await import("../../git/git-exec");
+    const run = module.runGit;
+    const drop = vi.spyOn(module, "runGit").mockImplementation(async (...args) => {
+      const result = await run(...args);
+      if (args[1][0] === "switch") throw new Error("lost reply after switch");
+      return result;
+    });
+    try {
+      await expect(b.port.changeCheckout(b.native, "a", {
+        operation: "git.checkoutBranch", params: { name, expectedHead: sha, expectedTarget: sha },
+      }, () => true)).rejects.toThrow();
+    } finally { drop.mockRestore(); }
+    expect(git(b.checkout, "branch", "--show-current")).toBe(name);
+    if (moved) git(b.checkout, "switch", "-q", "-c", "unrelated");
+    const restarted = new RealHostEnginePort(b.w.repositories, () => {});
+    const read = await restarted.getWorkspace(b.native);
+    expect(read?.branch).toBe(moved ? undefined : name);
+    expect(getWorkspaceById(b.native)?.branch).toBe(moved ? from : name);
+    if (!moved) expect(await restarted.readCheckout(b.native, "a", { operation: "git.status", params: {} })).not.toBeNull();
+  });
+
   it("delivers no diff when the checkout switches branch while the diff is collected", async () => {
     const b = await bound();
     const port = b.port as unknown as { readDiff: (...args: unknown[]) => Promise<unknown> };
@@ -1345,6 +1377,115 @@ async function controllerOn(socketPath: string, controllerId: string, secret: st
   };
   return { client, principal, operate, read, editTurn };
 }
+
+describe("a host-selected text provider", () => {
+  it("allows only the approved controller to spend the selected login even with equal repository rights", async () => {
+    const w = world();
+    w.repositories.approve("repo-1", w.repo);
+    const ids = { hostId: HOST, profileId: PROFILE };
+    const controllers = new HostControllers(host!.hostDb, ids);
+    const first = controllers.issue({ repositories: { "repo-1": FULL } });
+    const second = controllers.issue({ repositories: { "repo-1": FULL } });
+    host!.release();
+    host = null;
+    const execute = vi.fn(async () => ({ ok: true, text: "answer" }));
+    const login = {
+      source: "cloud", provider: "claude", model: "claude-haiku-4-5",
+      grantId: randomUUID(), signer: generateDeviceKey().signer, expiresAt: Date.now() + 60_000,
+      scope: { ...ids, controllerId: first.controllerId, grantEpoch: 1, repositoryId: "repo-1" }, execute,
+    } as const;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, ...ids }),
+      composeServices: profile => composeHostServices(profile, {
+        ...ids, createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, devAgentLogin(login, emit)),
+      }),
+    });
+    try {
+      const path = running.services.transport.socketPath!;
+      const a = await controllerOn(path, first.controllerId, first.secret);
+      const b = await controllerOn(path, second.controllerId, second.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const created = await a.operate("workspace.create", repoDestination("repo-1"), {});
+      const destination = workspaceDestination(created.workspaceId as string);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId } });
+      const prompt = { chatId, prompt: "hello" };
+      expect(await b.client.call("operate", operation(b.principal, "AGENT_PROMPT", destination, prompt))).toMatchObject({ ok: false });
+      expect(execute).not.toHaveBeenCalled();
+      const op = operation(a.principal, "AGENT_PROMPT", destination, prompt);
+      expect(await a.client.call("operate", op)).toMatchObject({ ok: true });
+      await a.client.waitFor(f => f.type === "event" && (f as unknown as EventFrame).event.kind === "done");
+      expect(await a.client.call("operate", op)).toMatchObject({ ok: true, replayed: true });
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("streams under one receipt, replays without starting twice and drains on shutdown", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    const started = vi.fn();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let stopped = false;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, new HostTextTurns("claude", async function* (input) {
+          started(input.prompt);
+          yield "hello";
+          await new Promise<void>(resolve => input.signal.addEventListener("abort", () => resolve(), { once: true }));
+          stopped = true;
+          await held;
+        }, emit)),
+      }),
+    });
+    const services = running.services;
+    services.admin.approveRepository("repo-1", w.repo);
+    const auth = services.admin.issueController({ repositories: { "repo-1": FULL } });
+    const c = await controllerOn(services.transport.socketPath!, auth.controllerId, auth.secret);
+    try {
+      expect(await c.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const created = await c.operate("workspace.create", repoDestination("repo-1"), {});
+      const destination = workspaceDestination(created.workspaceId as string);
+      const chatId = randomUUID();
+      expect(await c.operate("chats.upsert", destination, { chat: { chatId } })).toMatchObject({ chat: { agentId: "claude" } });
+      const request = operation(c.principal, "AGENT_PROMPT", destination, { chatId, prompt: "test" });
+      expect(await c.client.call("operate", request)).toMatchObject({ ok: true });
+      await c.client.waitFor(f => f.type === "event" && (f as unknown as EventFrame).event.kind === "text");
+      expect(await c.client.call("operate", request)).toMatchObject({ ok: true, replayed: true });
+      expect(started.mock.calls).toEqual([["test"]]);
+      await c.client.close();
+      expect(stopped).toBe(false);
+      const stopping = running.stop();
+      await vi.waitFor(() => expect(stopped).toBe(true));
+      expect(() => acquireHostProfileLock(hostProfileLayout(w.profile))).toThrow(HostProfileBusyError);
+      release();
+      await stopping;
+    } finally {
+      release();
+      await running.stop();
+    }
+  });
+
+  it("does not start or relabel a chat owned by another provider", async () => {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    const emit = vi.fn();
+    const port = new RealHostEnginePort(w.repositories, emit);
+    const native = (await createVia(port, "a")).nativeWorkspaceId;
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId: "old" });
+    const generate = vi.fn(async function* () { yield "unexpected"; });
+    const other = new RealHostEnginePort(w.repositories, emit, Date.now, new HostTextTurns("claude", generate, emit));
+    await expect(other.upsertChatIfOwnedOrAbsent(native, { chatId: "old" })).rejects.toThrow();
+    await expect(other.startTurn({ nativeWorkspaceId: native, chatId: "old", turnId: "t", prompt: "hi", authorize: () => true })).rejects.toThrow();
+    expect(getChat("old")?.agentId).toBe("fixture");
+    expect(generate).not.toHaveBeenCalled();
+  });
+});
 
 describe("host shutdown drains controlled edits", () => {
   it("keeps the profile owned until a suspended edit whose controller left has settled, across concurrent stops", async () => {

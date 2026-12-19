@@ -55,7 +55,7 @@ export interface WorkspaceContextMenuProps {
    *  cannot rename the workspace. Runs after the menu has closed, so the field
    *  keeps focus. */
   onRename?: () => void;
-  /** Sidebar rows: "Open in new tab", or "Go to tab" when it is already open. */
+  /** Sidebar rows: "Open in new tab". */
   openInTab?: { label: string; onSelect: () => void };
   /** Opens the owning repository's settings; omit for folders and rows without a repository. */
   onOpenRepositorySettings?: () => void;

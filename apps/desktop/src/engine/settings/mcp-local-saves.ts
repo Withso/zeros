@@ -6,6 +6,7 @@ import { projectIdForRoot } from "../db/projects";
 import {
   addMcpAccount,
   clearMcpAccountForRepo,
+  clearMcpServerCheck,
   getMcpServer,
   insertMcpServer,
   listMcpAccountRepos,
@@ -14,6 +15,9 @@ import {
   listMcpServers,
   mcpServerIdsOffInRepo,
   mcpServerIdsWithNewReposOff,
+  mcpServerChecks,
+  mcpServerConnection,
+  recordMcpServerCheck,
   setMcpServerNewReposUsed,
   McpStoreError,
   purgeRemovedMcpServer,
@@ -26,12 +30,14 @@ import {
   updateMcpAccount,
   updateMcpServer,
   type McpAccountRecord,
+  type McpServerCheck,
   type McpServerPatch,
   type McpServerRecord,
   type McpToolPermissions,
 } from "../db/mcp-servers";
 import { mcpAccountKey } from "../agents/gateway/credential-key";
 import type { BackendCredentials, OAuthVault } from "../agents/gateway/oauth-provider";
+import type { McpProbeResult } from "../agents/gateway/probe";
 import type { GatewayAccountSignIn } from "../agents/gateway/server";
 import type { VaultSnapshot } from "../agents/gateway/vault-persist";
 import { gatewayToolPermissionsFromCloud, needsToolPermissions } from "../agents/gateway/tool-permissions";
@@ -58,6 +64,7 @@ import { opSettingsRead, type SettingsReadOpResult } from "./ops";
 import { personalRepoRoot } from "./personal-repo";
 import { mcpServerSchema, type McpSettingsServer, type RawSettingsDoc } from "./schema";
 import { mcpMacOnlyCommand, type McpMacOnlyCommand } from "../../../shared/mcp-mac-only-command";
+import { isMcpCustomLogo, MCP_CUSTOM_LOGO_MAX_CHARS, mcpCustomLogoOf } from "../../../shared/mcp-custom-logo";
 
 /** Undo keeps a removed server restorable for this long, with its vault entry; after it, purgeExpiredMcpServers deletes both. */
 export const MCP_RESTORE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -99,7 +106,7 @@ type DeleteInput = z.infer<typeof mcpDeleteInputSchema>;
 /** `savedId`: the credential_id the saved server reads back with. It differs from the one the editor sent when a
  *  legacy row keeps its id or a minted id was already taken; the editor finds and edits the server by it.
  *  `mcpServersAddedAt`: as withStoredMcpServers reads it, when the layer lives in zeros.db. */
-export type McpStoredSaveResult = McpSettingsWrite & { savedId?: string; mcpServersAddedAt?: Record<string, string>; mcpServersImportedFrom?: Record<string, string> };
+export type McpStoredSaveResult = McpSettingsWrite & { savedId?: string } & Partial<StoredLayerFacts>;
 export type McpStoredDeleteResult = McpSettingsWrite & { removedId?: string };
 
 interface StoreScope {
@@ -219,24 +226,43 @@ function isoFromStore(at: string): string {
   return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(at) ? `${at.replace(" ", "T")}Z` : at;
 }
 
+/** What a stored layer's read carries beside its doc, by lowercase name (unique per layer). */
+interface StoredLayerFacts {
+  mcpServersAddedAt: Record<string, string>;
+  mcpServersImportedFrom: Record<string, string>;
+  /** Each server's last connection check, while it has the address and sign-in that were checked. */
+  mcpServersLastCheck: Record<string, McpServerCheck>;
+  /** The logo chosen for a server (Cust-MCP-Add-flows #2), a small PNG data URL; servers without one are left out. */
+  mcpServersLogo: Record<string, string>;
+}
+
 /** A stored layer as settings.read shows it: its servers in the doc, and when each was added (the drawer's Source
  *  line), by lowercase name, which is unique per layer. Kept beside the doc so the editor never saves it back. */
-function storedLayer(doc: RawSettingsDoc, repoId: string | null): { doc: RawSettingsDoc; mcpServersAddedAt: Record<string, string>; mcpServersImportedFrom: Record<string, string> } {
+function storedLayer(doc: RawSettingsDoc, repoId: string | null): { doc: RawSettingsDoc } & StoredLayerFacts {
   const mcp = doc.mcp && typeof doc.mcp === "object" && !Array.isArray(doc.mcp) ? (doc.mcp as Record<string, unknown>) : {};
   const rows = scopeRows(repoId);
+  const checks = mcpServerChecks(rows);
   return {
     doc: { ...doc, mcp: { ...mcp, servers: rows.map(settingsEntry) } },
     mcpServersAddedAt: Object.fromEntries(rows.map((row) => [row.name.toLowerCase(), isoFromStore(row.createdAt)])),
     // The tool each imported server came from; a settings.toml move was the person's own, so it isn't named.
     mcpServersImportedFrom: Object.fromEntries(rows.flatMap((row) => row.source.startsWith(IMPORTED_TOOL)
       ? [[row.name.toLowerCase(), row.source.slice(IMPORTED_TOOL.length)]] : [])),
+    mcpServersLastCheck: Object.fromEntries(rows.flatMap((row) => {
+      const check = checks.get(row.id);
+      return check ? [[row.name.toLowerCase(), { ...check, checkedAt: isoFromStore(check.checkedAt) }]] : [];
+    })),
+    mcpServersLogo: Object.fromEntries(rows.flatMap((row) => {
+      const logo = mcpCustomLogoOf(row.logo);
+      return logo ? [[row.name.toLowerCase(), logo]] : [];
+    })),
   };
 }
 const IMPORTED_TOOL = "imported:tool:";
 
 /** Marked as settings.read marks it, so a write's result primes the same read: Customize offers Undo and moving
  *  to Zeros by it. */
-function storedLayerResult(scope: StoreScope): McpSettingsWrite & { mcpServersInLocalStore: true; mcpServersAddedAt: Record<string, string>; mcpServersImportedFrom: Record<string, string> } {
+function storedLayerResult(scope: StoreScope): McpSettingsWrite & StoredLayerFacts & { mcpServersInLocalStore: true } {
   const read = opSettingsRead(scope.layer, scope.repoRoot);
   return { layer: scope.layer, path: read.path, ...storedLayer(read.doc, scope.repoId), warnings: [], mcpServersInLocalStore: true };
 }
@@ -250,7 +276,7 @@ function isStoredLayer(layer: string, repoRoot: string | undefined): boolean {
  *  as the registry reads them, and `mcpServersInLocalStore` marks the layer's file as no longer the source for its
  *  MCP servers. The read carries no raw `text`: the layer lives in zeros.db, and its `path` names it there.
  *  Otherwise the read is returned untouched. */
-export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true; mcpServersAddedAt?: Record<string, string>; mcpServersImportedFrom?: Record<string, string> } {
+export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true } & Partial<StoredLayerFacts> {
   if (!isStoredLayer(result.layer, repoRoot)) return result;
   return {
     ...result,
@@ -337,7 +363,11 @@ async function saveStored(input: McpSaveInput, server: McpSettingsServer, store:
   const write = () => {
     try {
       db.transaction(() => {
-        if (current) updateMcpServer(current.id, current.version, fields);
+        if (current) {
+          updateMcpServer(current.id, current.version, fields);
+          // A new address, sign-in or key makes the last check another server's answer.
+          if (secretsChange(input.secrets) || mcpServerConnection(current) !== mcpServerConnection({ ...current, ...fields })) clearMcpServerCheck(current.id);
+        }
         else insertMcpServer({ ...fields, name: server.name, transport: server.transport, id, repoId: scope.repoId,
           source: input.importedFrom ? `imported:tool:${input.importedFrom}` : "added" });
         if (accountId && !account) addMcpAccount(id, { id: accountId });
@@ -351,6 +381,30 @@ async function saveStored(input: McpSaveInput, server: McpSettingsServer, store:
   if (accountId) await stageAndWrite(store, [mcpAccountKey(accountId), ...accountKeys], server, input.secrets ?? {}, write);
   else write();
   return { result: { ...storedLayerResult(scope), savedId: id }, credentials: vaultBacked };
+}
+
+function secretsChange(secrets: McpSaveInput["secrets"]): boolean {
+  return Object.values(secrets ?? {}).some((value) => value !== undefined && (value === null || typeof value !== "object" || Object.keys(value).length > 0));
+}
+
+/** Keeps a connection check of a saved This computer server (zeros.db v55), so Customize shows it after a restart.
+ *  Only the saved definition, checked with its saved secrets, in the scope it was checked for; a draft, a command
+ *  server or a check with typed secrets records nothing. Returns whether it was kept. */
+export function recordStoredMcpCheck(raw: unknown, secrets: McpSaveInput["secrets"], repoRoot: string | undefined, result: McpProbeResult): boolean {
+  if (!mcpLocalStoreActive() || secretsChange(secrets)) return false;
+  const parsed = mcpServerSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.transport === "stdio" || !parsed.data.credential_id) return false;
+  const row = getMcpServer(parsed.data.credential_id);
+  if (!row || row.repoId !== (repoRoot ? storedRepoId(repoRoot) : null)) return false;
+  const connection = mcpServerConnection(row);
+  if (connection !== mcpServerConnection({ ...row, ...rowFields(parsed.data, row) })) return false;
+  const failedStage = result.stages.find((stage) => stage.status === "failed")?.stage;
+  recordMcpServerCheck(row.id, connection, {
+    status: result.status,
+    ...(result.status === "connected" && result.toolCount !== undefined ? { toolCount: result.toolCount } : {}),
+    ...(result.status === "failed" && failedStage ? { failedStage } : {}),
+  });
+  return true;
 }
 
 /** Soft delete: the row leaves the registry now; its account and vault entry stay so Undo can restore it.
@@ -517,6 +571,38 @@ export async function setStoredMcpUsedIn(input: z.infer<typeof mcpSetUsedInInput
   store.afterWrite?.({ credentials: false });
   return { ok: true };
 }
+
+export const mcpSetLogoInputSchema = z
+  .object({
+    layer: z.enum(["user", "repo-local"]),
+    repoRoot: z.string().min(1).optional(),
+    name: z.string().min(1).max(256),
+    logo: z.string().max(MCP_CUSTOM_LOGO_MAX_CHARS).nullable(),
+  })
+  .strict();
+
+/** The logo a This computer server shows (Cust-MCP-Add-flows #2), or null to show the one Customize finds again
+ *  (Reset). The server is named as Customize shows it in its layer. Only the logo changes: the editor's entry and
+ *  what the registry runs stay as they were, so nothing reloads. Answers with the layer as settings.read reads it. */
+export async function setStoredMcpLogo(input: z.infer<typeof mcpSetLogoInputSchema>, store: McpLocalStoreDeps): Promise<McpSettingsWrite & StoredLayerFacts> {
+  if (input.logo !== null && !isMcpCustomLogo(input.logo)) throw new Error("Use a PNG logo up to 256 pixels square.");
+  const scope = scopeOf(input);
+  const logo = input.logo === null ? null : { src: input.logo };
+  // Under the settings lock, so a save that read this row's version never finds it changed.
+  await store.vault().exclusive(MCP_SETTINGS_LOCK, async () => {
+    if (!mcpLocalStoreActive()) throw new Error(LOGO_UNAVAILABLE);
+    const wanted = input.name.trim().toLowerCase();
+    const row = scopeRows(scope.repoId).find((candidate) => candidate.name.trim().toLowerCase() === wanted);
+    if (!row) throw new Error("This MCP server is no longer on this computer.");
+    try {
+      updateMcpServer(row.id, row.version, { logo });
+    } catch (error) {
+      throw storeError(error);
+    }
+  });
+  return storedLayerResult(scope);
+}
+const LOGO_UNAVAILABLE = "Changing a server's logo needs the new settings storage on this computer.";
 
 /** D50: once the restore window has passed, a removed This computer server is deleted for good, and so are its
  *  accounts' saved keys and sign-ins in the vault. Runs under the settings lock, so no save or restore interleaves,

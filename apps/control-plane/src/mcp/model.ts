@@ -82,8 +82,20 @@ export const McpWriteSchema = z.object({
   kind: z.literal("mcp"), owner: z.enum(["organization", "user"]), repository: McpRepositorySchema.nullable(),
   expectedRevision: z.number().int().positive().safe().nullable(), config: McpConfigSchema,
   secrets: McpSecretsPatchSchema.optional(), oauthAttemptId: McpUuidSchema.optional(),
+  /** Checked on its own (McpCreateUsedInSchema), so a client can tell a
+   * control plane that takes it from one that refuses the key. */
+  usedIn: z.unknown().optional(),
 }).strict();
 export type McpWrite = z.infer<typeof McpWriteSchema>;
+/** The most repositories Share may leave a new server out of in its create. */
+export const MCP_CREATE_EXCLUSIONS = 256;
+/** Share's Used in (D45), sent with the create of a server for every
+ * repository so it is never live in the ones it leaves out: each repository
+ * by name and, where the caller's list knew it, GitHub ID. */
+export const McpCreateUsedInSchema = z.object({
+  excluded: z.array(z.object({ repository: McpRepositorySchema, repositoryId: McpRepositoryIdSchema.optional() }).strict()).max(MCP_CREATE_EXCLUSIONS),
+}).strict();
+export type McpCreateUsedIn = z.infer<typeof McpCreateUsedInSchema>;
 export const McpDraftSchema = z.object({ config: McpConfigSchema, secrets: McpSecretsPatchSchema.optional(),
   extensionId: McpUuidSchema.optional(), expectedRevision: z.number().int().positive().safe().optional(), oauthAttemptId: McpUuidSchema.optional(),
   /** Sign-in only: the caller's account on the saved server to sign in; absent is the Default. */
@@ -253,10 +265,17 @@ export function foldMemberToolPermissions(servers: readonly RuntimeMcpServer[], 
  * the member's rules folded in (Ask stays in `disabled_tools`, as McpStore
  * delivers cloud servers) when it applies only `tool_permissions`; and only
  * what `disabled_tools` can carry when it applies neither. */
-export function workerRuntimeMcpServers(servers: readonly RuntimeMcpServer[], features: { toolPermissions: boolean; memberToolRules: boolean }): RuntimeMcpServer[] {
-  if (features.toolPermissions && features.memberToolRules) return servers.slice();
-  const folded = foldMemberToolPermissions(servers, { prompts: false });
+export function workerRuntimeMcpServers(servers: readonly RuntimeMcpServer[], features: { toolPermissions: boolean; memberToolRules: boolean; account?: boolean }): RuntimeMcpServer[] {
+  // mcp-tool-account-v1: an older worker parses runtime servers strictly, so it never gets `account`.
+  const named = features.account ? servers.slice() : servers.map(withoutMcpAccount);
+  if (features.toolPermissions && features.memberToolRules) return named;
+  const folded = foldMemberToolPermissions(named, { prompts: false });
   return features.toolPermissions ? folded : legacyRuntimeMcpServers(folded);
+}
+function withoutMcpAccount(server: RuntimeMcpServer): RuntimeMcpServer {
+  if (!("account" in server)) return server;
+  const { account: _account, ...rest } = server;
+  return rest as RuntimeMcpServer;
 }
 /** Rows without `tool_permissions` convert on read, never by an UPDATE: any
  * `organization_extensions` UPDATE ends active cloud turns. Every tool not

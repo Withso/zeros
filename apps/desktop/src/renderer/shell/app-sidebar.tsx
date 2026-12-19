@@ -212,6 +212,7 @@ import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
+import { useBotsAvailable } from "../features/bots/bots-page";
 
 // --- CONSTANTS ---
 
@@ -964,12 +965,21 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   const collapsed = useSidebarCollapsed();
   const { windowControls, rail, sidebarAvailable } = useShellSlots();
   const docked = sidebarAvailable && !collapsed;
+  // Like the column (shell-frame.tsx), the title bar segment eases only when
+  // the sidebar folds, never when the page changes in or out of one.
+  const availableBefore = useRef(sidebarAvailable);
+  const segmentAnimates = sidebarCollapseAnimates() && availableBefore.current === sidebarAvailable;
+  useEffect(() => {
+    availableBefore.current = sidebarAvailable;
+  }, [sidebarAvailable]);
   const peeking = sidebarPeekShown(useSidebarPeekPhase());
   // The list can peek wherever it is not on screen, except over Settings'
   // own section nav.
-  const canPeek = activePage !== "settings" && !docked;
+  // Bots fills the column with its own list, as Settings does with its nav.
+  const canPeek = activePage !== "settings" && activePage !== "bots" && !docked;
+  const botsAvailable = useBotsAvailable();
   const railPage: RailPage =
-    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "settings"
+    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "bots" || effectiveActivePage === "settings"
       ? effectiveActivePage
       : effectiveActivePage === "create" ? null : "workspaces";
   const profileSession: ProfileSession | null = isLocalDevelopment()
@@ -1230,13 +1240,14 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         <div
           data-tauri-drag-region
           data-window-controls=""
-          className={cn("flex h-full shrink-0 items-center gap-0.5 pr-1.5", sidebarCollapseAnimates() && "duration-slow ease-move transition-[min-width] motion-reduce:transition-none")}
+          className={cn("flex h-full shrink-0 items-center gap-0.5 pr-1.5", segmentAnimates && "duration-slow ease-move transition-[min-width] motion-reduce:transition-none")}
           style={{ minWidth: docked ? `calc(${SHELL_RAIL_PX}px + ${sidebarWidthCss})` : 0 }}
         >
           <div className={TRAFFIC_LIGHT_RESERVE_CLS} aria-hidden="true" />
           <SidebarToggleButton collapsed={!docked} unavailable={!sidebarAvailable} />
           <div className="ml-auto flex h-full shrink-0 items-center gap-0.5">
-            {!hidden && (
+            {/* A peek leaves the title bar exactly as it was. */}
+            {!hidden && !peeking && (
               <ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />
             )}
             {/* Settings is never a sidebar history entry; there the buttons
@@ -1275,6 +1286,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
           workspacesAttention={workspacesAttention}
           onHome={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" })}
           onCustomize={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" })}
+          onBots={botsAvailable ? () => dispatch({ type: "SET_ACTIVE_PAGE", page: "bots" }) : undefined}
           onCreate={handleCreateWorkspace}
           workspacesOpen={peeking}
           workspacesTooltip={!peeking}
@@ -1285,7 +1297,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
           onWorkspaces={() => {
             // The sidebar belongs to Workspaces: dock or fold it where the
             // page has it, else go back to the workspace tab last on screen.
-            const listPage = sidebarAvailable && activePage !== "settings";
+            const listPage = sidebarAvailable && activePage !== "settings" && activePage !== "bots";
             if (listPage && dockSidebarPeek()) return;
             closeSidebarPeek({ instant: true });
             if (listPage) toggleSidebarCollapsed();

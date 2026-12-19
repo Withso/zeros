@@ -1,3 +1,4 @@
+import type { BotMode } from "./bot-parent";
 import type { ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import type { ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
@@ -16,6 +17,7 @@ export const BACKGROUND_WORK_POLL_MS = 5_000;
 export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; supportsUltrafast?: boolean }>;
 
 interface DriverSession {
+  botParent?: BotMode;
   sessionId: string;
   cwd: string;
   /** The workspace's first-turn instructions (shared builder), after the machine line. */

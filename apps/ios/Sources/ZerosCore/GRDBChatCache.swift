@@ -9,6 +9,8 @@ public actor GRDBChatCache: ChatCache {
     private var databases: [ChatCacheKey.Account: any DatabaseWriter] = [:]
     private var purgedAccounts = Set<ChatCacheKey.Account>()
     private var purgedWorkspaces = Set<Fence>()
+    /// Each account's complete membership list from its last `purgeOrganizations`, in lowercase.
+    private var members: [ChatCacheKey.Account: Set<String>] = [:]
 
     public init() {
         self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory))
@@ -46,7 +48,7 @@ public actor GRDBChatCache: ChatCache {
     public func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) throws -> ChatCacheCommit {
         let account = base.key.workspace.account
         guard !purgedAccounts.contains(account), !purgedWorkspaces.contains(Fence(base.key.workspace)),
-              let writer = databases[account] else { return .invalidated }
+              admits(account, base.key.workspace.organizationID), let writer = databases[account] else { return .invalidated }
         return try writer.write { [afterWritingRows] db in
             guard var chat = try ChatRecord.lookup(base.key).fetchOne(db),
                   chat.generation == base.generation else { return .invalidated }
@@ -82,6 +84,7 @@ public actor GRDBChatCache: ChatCache {
         _ = try writer.write { db in
             try ChatRecord.filter(Self.matching(scope)).deleteAll(db)
             try SendQueueRecord.filter(Self.matching(scope)).deleteAll(db)
+            try SavedReadRecord.filter(Self.matching(scope)).deleteAll(db)
         }
     }
 
@@ -90,21 +93,32 @@ public actor GRDBChatCache: ChatCache {
         purgedWorkspaces.remove(Fence(scope))
     }
 
-    /// Erases every organization the account no longer belongs to, by the server's complete membership list.
+    /// Erases every organization the account no longer belongs to, by the server's complete membership list. Until a
+    /// later list names one of them again, its reads, commits and saves are refused, so a save still on its way when
+    /// access ended can't put its queue back.
     public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
         let writer = try database(for: account)
         let kept = organizationIDs.map { $0.lowercased() }
+        members[account] = Set(kept)
         _ = try writer.write { db in
             try ChatRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
             try SendQueueRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
             try CreateIntentRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
+            try SavedReadRecord.filter(Column("organizationID") != SavedReadRecord.none
+                                       && !kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
         }
     }
 
     public func purge(_ scope: ChatCacheKey.Account) throws {
         purgedAccounts.insert(scope)
         purgedWorkspaces = purgedWorkspaces.filter { $0.account != scope }
+        members[scope] = nil
         try removeDatabase(for: scope)
+    }
+
+    /// No membership list yet admits every organization: launch erases the ones a list leaves out before queues resume.
+    private func admits(_ account: ChatCacheKey.Account, _ organizationID: String) -> Bool {
+        members[account]?.contains(organizationID.lowercased()) ?? true
     }
 
     private struct Fence: Hashable {
@@ -126,7 +140,9 @@ public actor GRDBChatCache: ChatCache {
 
     private func open(_ scope: ChatCacheKey.Workspace) throws -> any DatabaseWriter {
         let writer = try database(for: scope.account)
-        guard !purgedWorkspaces.contains(Fence(scope)) else { throw ChatCacheError.workspacePurged }
+        guard !purgedWorkspaces.contains(Fence(scope)), admits(scope.account, scope.organizationID) else {
+            throw ChatCacheError.workspacePurged
+        }
         return writer
     }
 
@@ -208,6 +224,22 @@ public actor GRDBChatCache: ChatCache {
             try db.create(table: CreateIntentRecord.databaseTableName) { t in
                 t.primaryKey("organizationID", .text)
                 t.column("intent", .blob).notNull()
+            }
+        }
+        migrator.registerMigration("v4-preferences") { db in
+            try db.create(table: PreferenceRecord.databaseTableName) { t in
+                t.primaryKey("name", .text)
+                t.column("value", .blob).notNull()
+            }
+        }
+        migrator.registerMigration("v5-saved-reads") { db in
+            try db.create(table: SavedReadRecord.databaseTableName) { t in
+                t.column("organizationID", .text).notNull()
+                t.column("workspaceID", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("value", .blob).notNull()
+                t.column("savedAt", .double).notNull()
+                t.primaryKey(["organizationID", "workspaceID", "name"])
             }
         }
         try migrator.migrate(writer)
@@ -297,6 +329,8 @@ private struct SendQueueRecord: Codable, Sendable, FetchableRecord, PersistableR
 extension GRDBChatCache: CreateJournal {
     public func createIntent(_ account: ChatCacheKey.Account, organizationID: String) throws -> CloudCreateIntent {
         let writer = try database(for: account)
+        // Refused like its save while the membership list leaves the organization out, rather than read as empty.
+        guard admits(account, organizationID) else { throw ChatCacheError.workspacePurged }
         guard let record = try writer.read({ db in try CreateIntentRecord.lookup(organizationID).fetchOne(db) }) else {
             return CloudCreateIntent()
         }
@@ -305,6 +339,7 @@ extension GRDBChatCache: CreateJournal {
 
     public func save(_ intent: CloudCreateIntent, account: ChatCacheKey.Account, organizationID: String) throws {
         let writer = try database(for: account)
+        guard admits(account, organizationID) else { throw ChatCacheError.workspacePurged }
         let bytes = try JSONEncoder().encode(intent)
         try writer.write { db in
             if intent.key == nil {
@@ -323,5 +358,110 @@ private struct CreateIntentRecord: Codable, Sendable, FetchableRecord, Persistab
 
     static func lookup(_ organizationID: String) -> QueryInterfaceRequest<Self> {
         filter(Column("organizationID") == organizationID.lowercased())
+    }
+}
+
+/// The account's own choices on this iPhone share its database, so sign-out removes them too.
+extension GRDBChatCache: PreferenceJournal {
+    public func preference(_ name: String, account: ChatCacheKey.Account) throws -> Data? {
+        let writer = try database(for: account)
+        return try writer.read { db in try PreferenceRecord.fetchOne(db, key: name)?.value }
+    }
+
+    public func save(preference value: Data?, named name: String, account: ChatCacheKey.Account) throws {
+        let writer = try database(for: account)
+        try writer.write { db in
+            if let value {
+                try PreferenceRecord(name: name, value: value).upsert(db)
+            } else {
+                _ = try PreferenceRecord.deleteOne(db, key: name)
+            }
+        }
+    }
+}
+
+private struct PreferenceRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "preference"
+    let name: String
+    let value: Data
+}
+
+/// The saved copy shares the account's database, so sign-out removes it, and the fences that refuse a removed
+/// organization's or workspace's chats refuse its saved reads too.
+extension GRDBChatCache: SavedReadJournal {
+    public func savedRead(_ name: String, in scope: SavedReadScope, of account: ChatCacheKey.Account) throws -> SavedRead? {
+        let writer = try database(for: account)
+        guard admits(scope, of: account) else { throw ChatCacheError.workspacePurged }
+        return try writer.read { db in try SavedReadRecord.lookup(name, scope).fetchOne(db) }?.read
+    }
+
+    public func savedReads(_ name: String, inWorkspacesOf organizationID: String,
+                           of account: ChatCacheKey.Account) throws -> [String: SavedRead] {
+        let writer = try database(for: account)
+        guard admits(account, organizationID) else { throw ChatCacheError.workspacePurged }
+        let records = try writer.read { db in
+            try SavedReadRecord.filter(Column("organizationID") == organizationID.lowercased()
+                                       && Column("workspaceID") != SavedReadRecord.none && Column("name") == name).fetchAll(db)
+        }
+        var reads: [String: SavedRead] = [:]
+        for record in records where admits(.workspace(organizationID: organizationID, workspaceID: record.workspaceID), of: account) {
+            reads[record.workspaceID] = record.read
+        }
+        return reads
+    }
+
+    public func save(_ changes: [SavedReadChange], of account: ChatCacheKey.Account, at date: Date) throws {
+        let writer = try database(for: account)
+        let admitted = changes.filter { admits($0.scope, of: account) }
+        guard !admitted.isEmpty else { return }
+        try writer.write { db in
+            for change in admitted {
+                if let value = change.value {
+                    let (organizationID, workspaceID) = SavedReadRecord.ids(change.scope)
+                    try SavedReadRecord(organizationID: organizationID, workspaceID: workspaceID, name: change.name,
+                                        value: value, savedAt: date.timeIntervalSince1970).upsert(db)
+                } else {
+                    try SavedReadRecord.lookup(change.name, change.scope).deleteAll(db)
+                }
+            }
+        }
+    }
+
+    private func admits(_ scope: SavedReadScope, of account: ChatCacheKey.Account) -> Bool {
+        switch scope {
+        case .account: true
+        case .organization(let organizationID): admits(account, organizationID)
+        case .workspace(let organizationID, let workspaceID):
+            !purgedWorkspaces.contains(Fence(.init(account: account, organizationID: organizationID, workspaceID: workspaceID)))
+                && admits(account, organizationID)
+        }
+    }
+}
+
+private struct SavedReadRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "saved_read"
+    /// The id column of a read that no organization or workspace owns.
+    static let none = ""
+    let organizationID: String
+    let workspaceID: String
+    let name: String
+    let value: Data
+    let savedAt: Double
+
+    var read: SavedRead { SavedRead(value: value, savedAt: Date(timeIntervalSince1970: savedAt)) }
+
+    /// Ids in lowercase: the account stream names workspaces in lowercase while reads keep the server's spelling.
+    static func ids(_ scope: SavedReadScope) -> (String, String) {
+        switch scope {
+        case .account: (none, none)
+        case .organization(let organizationID): (organizationID.lowercased(), none)
+        case .workspace(let organizationID, let workspaceID): (organizationID.lowercased(), workspaceID.lowercased())
+        }
+    }
+
+    static func lookup(_ name: String, _ scope: SavedReadScope) -> QueryInterfaceRequest<Self> {
+        let (organizationID, workspaceID) = ids(scope)
+        return filter(Column("organizationID") == organizationID && Column("workspaceID") == workspaceID
+                      && Column("name") == name)
     }
 }

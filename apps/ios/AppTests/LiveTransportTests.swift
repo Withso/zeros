@@ -101,6 +101,15 @@ struct LiveTransportTests {
         return (session, native)
     }
 
+    /// Home's second read: the archived list's first page, here empty.
+    private func expectArchivedList() {
+        CloudProtocol.expect(list, Data(#"{"workspaces":[],"teamSharing":1,"nextCursor":null}"#.utf8)) { request in
+            let url = try #require(request.url)
+            let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(items.contains(.init(name: "archived", value: "only")))
+        }
+    }
+
     private func expectHistory(_ op: String, _ result: Data) {
         CloudProtocol.expect(list + "/" + ws + "/history", result) { request in
             #expect(request.httpMethod == "POST")
@@ -150,11 +159,13 @@ struct LiveTransportTests {
             #expect(Set(items.map(\.name)) == ["organizationId", "archived", "limit"])
             #expect(items.contains(.init(name: "archived", value: "exclude")))
         }
+        // Home's Archived row says how many there are: each Home read also reads the archived list's first page.
+        expectArchivedList()
         await reads.open(nil, in: stores, live: true)
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(59) }
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 2)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
         let listBody = try #require(JSONSerialization.jsonObject(with: listing) as? [String: Any])
         let row = try #require((listBody["workspaces"] as? [[String: Any]])?.first)
         CloudProtocol.expect(list + "/" + ws, try JSONSerialization.data(withJSONObject: ["workspace": row]))
@@ -162,7 +173,7 @@ struct LiveTransportTests {
         await reads.open(.workspace(key), in: stores, live: true)
         #expect(native.auth?.diagnostics.screenCounts["Workspace"] == 2)
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 2)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
         expectHistory("chats.list", try fixture("FixtureSessions"))
         await reads.open(.workspace(key), in: stores, live: true)
         #expect(native.auth?.diagnostics.screenCounts["Workspace"] == 3)
@@ -189,8 +200,9 @@ struct LiveTransportTests {
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(60) }
         CloudProtocol.expect(list, listing)
+        expectArchivedList()
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 5)
         CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
         _ = try await transport.identity(for: key.account)
         CloudProtocol.expect("/v1/cloud-v2/organizations/" + org + "/computer/repositories", try fixture("FixtureRepositories"))

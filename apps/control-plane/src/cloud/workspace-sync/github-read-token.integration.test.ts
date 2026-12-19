@@ -121,6 +121,16 @@ suite("passive GitHub read tokens through the production router and PostgreSQL",
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_execution_contexts WHERE workspace_id=$1", [f.workspaceId])).rows[0].n).toBe(0);
   });
 
+  it("keeps issuing to a sync link past the 12-hour command window only after a sync check-in", async () => {
+    const mac = await f.connected(), checkedIn = await f.connected();
+    expect((await f.call(`${f.path}/sync/grant`, "POST", undefined, checkedIn.headers)).status).toBe(409);
+    await pool.query(`UPDATE cloud_v2_connected_macs SET connected_at=connected_at-interval '13 hours',last_used_at=last_used_at-interval '13 hours'
+      WHERE workspace_id=$1`, [f.workspaceId]);
+    const expired = await f.issue(mac.headers);
+    expect(expired.status).toBe(403); expect((await expired.json()).error.code).toBe("mac_not_connected");
+    expect((await f.issue(checkedIn.headers)).status).toBe(200);
+  });
+
   it("uses B's own repository authority and never falls back to the Creator", async () => {
     await f.active();
     const a = await f.connected(), b = await f.connected(f.other);

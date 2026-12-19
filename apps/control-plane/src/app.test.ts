@@ -825,3 +825,41 @@ describe("app assembly — request body limits", () => {
     expect(response.status).toBe(413);
   });
 });
+
+it("keeps remote model access behind preview routing and the owner's login", async () => {
+  const credentials = { settingsSecretKeyV1: Buffer.alloc(32, 7).toString("base64url") };
+  const development = { kind: "preview" as const, lease: "12345678abcd", id: "dev", slot: "zd-1", commit: "a".repeat(40) };
+  const path = "/v1/remote-agent/turn";
+  for (const options of [
+    { ...config(null), cloudAgentCredentials: credentials },
+    { ...config(null), development, cloudAgentCredentials: null },
+  ]) {
+    const app = createApp(options, pool, emailConfig as never);
+    expect(app.routes.some(route => route.path.startsWith("/v1/remote-agent/"))).toBe(false);
+  }
+  const app = createApp({ ...config(null), development, cloudAgentCredentials: credentials }, pool, emailConfig as never);
+  expect(app.routes.some(route => route.path === path && route.method === "POST")).toBe(true);
+  expect((await app.request(path, { method: "POST" })).status).toBe(410);
+  for (const method of ["approve", "turn", "renew", "current", "revoke"]) {
+    const response = await app.request("/v1/remote-agent/" + method, {
+      method: "POST", headers: { "x-zeros-preview-lease": development.lease, "content-type": "application/json" }, body: "{}",
+    });
+    expect(response.status).toBe(401);
+  }
+});
+
+it("mounts the Relay issuer only in a preview with its router proof, behind sign-in", async () => {
+  const development = { kind: "preview" as const, lease: "12345678abcd", id: "dev", slot: "zd-1", commit: "a".repeat(40) };
+  const relay = (app: ReturnType<typeof createApp>) => app.routes.some(route => route.path.startsWith("/v1/remote-hosts/relay/"));
+  expect(relay(createApp({ ...config(null), previewRouterProof: "b".repeat(64) }, pool, emailConfig as never))).toBe(false);
+  expect(relay(createApp({ ...config(null), development }, pool, emailConfig as never))).toBe(false);
+  const app = createApp({ ...config(null), development, previewRouterProof: "b".repeat(64) }, pool, emailConfig as never);
+  expect(relay(app)).toBe(true);
+  for (const path of ["reserve", "ticket", "remove"]) {
+    const response = await app.request("/v1/remote-hosts/relay/" + path, {
+      method: "POST", headers: { "x-zeros-preview-lease": development.lease, "content-type": "application/json" }, body: "{}",
+    });
+    expect(response.status).toBe(401);
+  }
+  expect((await app.request("/v1/remote-hosts/relay/issuer", { headers: { "x-zeros-preview-lease": development.lease } })).status).toBe(401);
+});

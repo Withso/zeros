@@ -1,3 +1,5 @@
+import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
+import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -23,6 +25,11 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import { remoteRepositoriesWith, RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import {
+  checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
+  type CheckoutRead, type CheckoutWrite,
+} from "../../../shared/remote-checkout-contract";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
 import {
@@ -67,6 +74,12 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
+  terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
+    { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
+  readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
+  readonly publishingEnabled?: boolean;
+  changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number }): Promise<unknown>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
@@ -97,7 +110,10 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean }): Promise<boolean>;
+  startTurn(input: { scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  stopTurns?(): Promise<void>;
+  /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
+  listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
   /**
@@ -273,6 +289,7 @@ const FAILURES = {
   "access-changed": "Access to this workspace changed before the host could run it.",
   "binding-failed": "The host created the workspace but could not record it.",
   "host-operation-failed": "The host could not complete this operation.",
+  ...CHECKOUT_REFUSALS,
 } as const;
 type FailureCode = keyof typeof FAILURES;
 
@@ -290,7 +307,7 @@ class AccessChanged extends HostFailure {
 }
 
 const failureOutcome = (error: unknown): RemoteOperationOutcome => {
-  const code: FailureCode = error instanceof HostFailure ? error.failure : "host-operation-failed";
+  const code: FailureCode = error instanceof HostFailure ? error.failure : error instanceof CheckoutRefused ? error.code : "host-operation-failed";
   return { error: { code, message: FAILURES[code] } };
 };
 
@@ -411,6 +428,9 @@ export class HostAdapter {
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
 
+    if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
+        !this.deps.port.publishingEnabled) return refuse("not-available");
+
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
       input,
@@ -453,7 +473,7 @@ export class HostAdapter {
         result: await this.execute(request.operationId, request.operation, checked.data, target, session, workspaceId, capability) as RemoteOperationOutcome["result"],
       };
     } catch (error) {
-      if (error instanceof OutcomeUnknown) {
+      if (error instanceof OutcomeUnknown || error instanceof CheckoutUncertain) {
         await this.deps.ledger.settle(request.operationId, "unknown", this.now());
         return refuse("outcome-unknown");
       }
@@ -515,10 +535,11 @@ export class HostAdapter {
     const { principal, operation, destination, params } = parsed.data;
     if (!samePrincipal(principal, session)) return refuse("identity-changed");
     if (!isRead(operation)) return refuse(remoteOperationCapability(operation) ? "not-available" : "unknown-operation");
-    if (!HOST_READ_PARAMS[operation].safeParse(params ?? {}).success) return refuse("invalid-params");
+    const checked = HOST_READ_PARAMS[operation].safeParse(params === undefined ? {} : params);
+    if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
     try {
-      return await this.readChecked(session, operation, destination, params ?? {});
+      return await this.readChecked(session, operation, destination, checked.data);
     } catch {
       return hostFailed();
     }
@@ -746,6 +767,11 @@ export class HostAdapter {
 
   get outstandingEdits(): number {
     return this.editing.size;
+  }
+
+  /** A turn in this native workspace has not finished, whatever became of its binding. */
+  hasTurnIn(nativeWorkspaceId: string): boolean {
+    return [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
   }
 
   /**
@@ -1015,6 +1041,14 @@ export class HostAdapter {
     };
   }
 
+  /** Agents are listed to a controller with Run agent in at least one granted repository. */
+  private agentListRefusal(session: RemotePrincipal): HostRefusal | null {
+    const grant = this.deps.grant(session.controllerId);
+    const standing = remoteGrantStanding(grant, session, this.now());
+    if (!standing.ok) return standing.reason;
+    return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).length ? null : "capability-not-granted";
+  }
+
   private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
@@ -1037,6 +1071,17 @@ export class HostAdapter {
       return { ok: true, result: { workspaces } };
     }
 
+    if (operation === "agents.list") {
+      if (destination) return refuse("invalid-request");
+      const refusal = this.agentListRefusal(session);
+      if (refusal) return refuse(refusal);
+      if (!this.deps.port.listAgents) return refuse("not-available");
+      const list = RemoteAgentsListResultSchema.parse(await this.deps.port.listAgents(params as z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>));
+      // Detection runs provider CLIs; the grant may have changed meanwhile.
+      const still = this.agentListRefusal(session);
+      return still ? refuse(still) : { ok: true, result: list };
+    }
+
     if (destination?.kind !== "workspace") return refuse("invalid-request");
     if (destination.hostId !== session.hostId) return refuse("wrong-host");
     const binding = this.trustedBinding(destination.workspaceId);
@@ -1045,11 +1090,33 @@ export class HostAdapter {
     const before = this.recheck(session, "read", target, binding.workspaceId);
     if (!before.ok) return refuse(before.reason);
 
+    if (operation === "PTY_LIST") {
+      if (!this.deps.port.terminal || target.kind !== "workspace") return refuse("not-available");
+      const allowed = () => this.terminalAllowed(session, target, binding.workspaceId);
+      if (!allowed()) return refuse("capability-not-granted");
+      const result = await this.deps.port.terminal(binding.nativeWorkspaceId, binding.repositoryId, {
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch,
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
+      }, { operation, params: params as TerminalQuery }, allowed);
+      const after = this.recheck(session, "terminal", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      if (!allowed()) return refuse("capability-not-granted");
+      return { ok: true, result: terminalView.parse(result) };
+    }
     if (operation === "workspace.get") {
       const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       return view ? { ok: true, result: workspaceResult(binding.workspaceId, view, binding.repositoryId) } : refuse("unknown-workspace");
+    }
+    if (Object.hasOwn(checkoutReads, operation)) {
+      if (!this.deps.port.readCheckout) return refuse("not-available");
+      const request = { operation, params } as CheckoutRead;
+      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request);
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      const result = checkoutReadResults[request.operation].safeParse(value);
+      return result.success ? { ok: true, result: result.data } : hostFailed();
     }
     if (operation === "git.diff") {
       const diff = await this.deps.port.diff(binding.nativeWorkspaceId, binding.repositoryId, HOST_DIFF_LIMITS);
@@ -1113,6 +1180,12 @@ export class HostAdapter {
    */
   private finalCheck(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null): Allowed {
     return this.recheck(session, capability, target, workspaceId, () => true);
+  }
+
+  private terminalAllowed(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {
+    return this.finalCheck(session, "read", target, workspaceId).ok &&
+      this.finalCheck(session, "edit", target, workspaceId).ok &&
+      this.finalCheck(session, "terminal", target, workspaceId).ok;
   }
 
   /** Repository approval remembered for one synchronous pass over many rows. */
@@ -1187,6 +1260,38 @@ export class HostAdapter {
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
 
+    if (Object.hasOwn(terminalChanges, operation)) {
+      const command = { operation, params } as TerminalChange;
+      this.assertAccess(session, "read", target, workspaceId);
+      this.assertAccess(session, "edit", target, workspaceId);
+      const result = await this.deps.port.terminal?.(native, target.repositoryId, {
+        controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
+      }, command, () => this.terminalAllowed(session, target, workspaceId));
+      if (result == null) throw new HostFailure("host-operation-failed");
+      const verified = terminalResults[command.operation].safeParse(result);
+      if (!verified.success) throw new OutcomeUnknown();
+      return verified.data;
+    }
+    if (Object.hasOwn(checkoutWrites, operation)) {
+      const request = { operation, params } as CheckoutWrite;
+      this.assertAccess(session, "read", target, workspaceId);
+      const switching = operation === "git.checkoutBranch" || operation === "git.merge" || operation === "git.continue" ||
+        operation === "git.abort";
+      if (switching) this.assertAccess(session, "edit", target, workspaceId);
+      const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
+        (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&
+        this.finalCheck(session, "read", target, workspaceId).ok;
+      if (switching) this.membershipRevision++;
+      const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize, {
+        ...session, workspaceId, bindingGeneration: target.bindingGeneration,
+      }).finally(() => {
+        if (switching) this.membershipRevision++;
+      });
+      if (result == null) throw new HostFailure("host-operation-failed");
+      const verified = checkoutWriteResults[request.operation].safeParse(result);
+      if (!verified.success) throw new CheckoutUncertain();
+      return verified.data;
+    }
     if (operation === "chats.upsert") {
       const { chat } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.upsert"]>;
       // Before and after the write: a snapshot collecting across it collects again.
@@ -1227,6 +1332,7 @@ export class HostAdapter {
         }
         throw new AccessChanged(reading.reason);
       }
+      const terminalAtStart = this.terminalAllowed(session, target, workspaceId);
       const editAtStart = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, "edit", this.now()).ok;
       // Recorded before the provider starts: a provider may raise its first
       // prompt synchronously, and that prompt belongs to this turn's owner.
@@ -1245,7 +1351,9 @@ export class HostAdapter {
       let started: boolean;
       try {
         started = await this.deps.port.startTurn({
+          scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt,
+          mayRunCommand: () => terminalAtStart && this.terminalAllowed(session, target, workspaceId),
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);
             last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;

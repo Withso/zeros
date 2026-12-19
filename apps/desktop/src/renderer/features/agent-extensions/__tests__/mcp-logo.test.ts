@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeSetting } from "../../../platform/settings";
 import { McpLogoStore, type McpLogoDeps } from "../customize/mcp-logo-cache";
 import { McpLogo, mcpLogoTargets, useMcpLogoRefresh, type McpLogoSource } from "../customize/mcp-logo";
+import { pngLogo } from "./mcp-custom-logo-fixture";
 
 const KEY = "test:mcp-logo-hook";
 const PNG = "data:image/png;base64,AAAA";
@@ -119,5 +120,18 @@ describe("MCP logos", () => {
     expect(load).toHaveBeenCalledWith("https://mcp.example.com/favicon.ico");
     expect(host.querySelector("img")).toBeNull();
     expect(host.querySelector("[data-mcp-letter-tile]")?.textContent).toBe("C");
+  });
+
+  it("shows a chosen logo over the one found and the letter, and never an SVG or address", async () => {
+    const chosen = pngLogo();
+    await act(async () => root.render(createElement("div", null,
+      createElement(McpLogo, { server: custom, store, custom: chosen }),
+      createElement(McpLogo, { server: custom, store, custom: chosen, size: "tile" }),
+      createElement(McpLogo, { server: custom, store, custom: `data:image/svg+xml;base64,${btoa("<svg/>")}` }),
+      createElement(McpLogo, { server: custom, store, custom: "https://example.com/a.png" }))));
+    const images = [...host.querySelectorAll("img")].map((image) => image.getAttribute("src"));
+    expect(images).toEqual([chosen, chosen]);
+    expect(host.querySelector("[data-mcp-logo-tile] img")?.getAttribute("src")).toBe(chosen);
+    expect(host.querySelectorAll("[data-mcp-letter-tile]")).toHaveLength(2);
   });
 });

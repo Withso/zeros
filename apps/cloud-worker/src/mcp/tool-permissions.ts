@@ -5,8 +5,11 @@ import { mcpServerOrigin, mcpToolAskTitle } from "@zeros/protocol/mcp-tool-ask";
 
 export type McpToolMode = "off" | "ask" | "allow";
 /** What the gateway asks the chat about before an Ask tool runs. */
-export interface McpToolApprovalRequest { serverId: string; server: string; tool: string; readOnly: boolean; arguments: Record<string, unknown>; /** The server's URL; the card shows only its origin, for the logo. */ url?: string }
+export interface McpToolApprovalRequest { serverId: string; server: string; tool: string; readOnly: boolean; arguments: Record<string, unknown>; /** The server's URL; the card shows only its origin, for the logo. */ url?: string;
+  /** The person's account on the server, by its address or label (mcp-tool-account-v1), for "· as ada@acme.example". */ account?: string }
 export type McpToolDecision = "allow" | "deny" | "expired";
+/** The card's answer: Always allow (mcp-always-allow-v1) runs the call like Allow once, and also saves the rule. */
+export type McpToolAnswer = McpToolDecision | "allow_always";
 
 const strictness: Record<McpToolMode, number> = { allow: 0, ask: 1, off: 2 };
 const stricter = (a: McpToolMode, b: McpToolMode) => strictness[a] >= strictness[b] ? a : b;
@@ -35,21 +38,29 @@ function modeIn(permissions: McpToolPermissions, tool: string, readOnly: boolean
 
 /** The chat card for one Ask call, shaped like Local's (gateway/tool-approvals):
  * saved chat policies never answer it, and full access does not either
- * (AgentInteractions.allowPending), so a tool set to Ask asks every time. */
-export function mcpToolPermissionRequest(request: McpToolApprovalRequest, executionId: string): RequestPermissionRequest {
+ * (AgentInteractions.allowPending), so a tool set to Ask asks every time.
+ * `alwaysAllow`: the turn's person may change this server's rules (the lease's
+ * `mcpEditable`), so the card offers Always allow too. */
+export function mcpToolPermissionRequest(request: McpToolApprovalRequest, executionId: string, options: { alwaysAllow?: boolean } = {}): RequestPermissionRequest {
   const origin = mcpServerOrigin(request.url);
+  // "· as ada@acme.example" (Cust-MCP-Chat #1), bounded as Local's card is.
+  const account = request.account?.trim().slice(0, 128).trim() || undefined;
   return {
     sessionId: executionId, executionId,
     toolCall: { toolCallId: `mcp-ask:${randomUUID()}`, title: request.tool, kind: "other", status: "pending", rawInput: request.arguments },
-    options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
+    options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+      ...(options.alwaysAllow ? [{ optionId: "allow_always", name: "Always allow", kind: "allow_always" as const }] : []),
+      { optionId: "deny", name: "Deny", kind: "reject_once" }],
     title: mcpToolAskTitle(request.server, request.tool),
     contextItems: [request.tool, request.readOnly ? "Read-only" : "Can make changes"],
     useOptionNames: true, allowLocalPolicies: false,
-    mcpTool: { server: request.server, tool: request.tool, readOnly: request.readOnly, ...(origin ? { origin } : {}) },
+    mcpTool: { server: request.server, tool: request.tool, readOnly: request.readOnly, ...(origin ? { origin } : {}), ...(account ? { account } : {}) },
   };
 }
 
-export function mcpToolDecision(response: RequestPermissionResponse): McpToolDecision {
+/** Always allow counts only where the card offered it; any other choice denies. */
+export function mcpToolDecision(response: RequestPermissionResponse, options: { alwaysAllow?: boolean } = {}): McpToolAnswer {
   if (response.outcome.outcome !== "selected") return "expired";
+  if (response.outcome.optionId === "allow_always" && options.alwaysAllow) return "allow_always";
   return response.outcome.optionId === "allow_once" ? "allow" : "deny";
 }

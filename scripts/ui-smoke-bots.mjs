@@ -1,0 +1,212 @@
+import { randomUUID } from "node:crypto";
+import { expect } from "@playwright/test";
+
+export async function runBotsSmoke({ page, harnessBase, check }) {
+  const shots = process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR;
+  const organizationId = "11111111-1111-4111-8111-111111111111";
+  const ownerUserId = "55555555-5555-4555-8555-555555555555";
+  const root = `/v1/cloud-v2/organizations/${organizationId}`;
+  const time = new Date().toISOString();
+  const bot = {
+    id: randomUUID(), name: "Scout", lifecycle: "active", revision: 2, activity: "working",
+    avatar: { version: 1, type: "droid", color: "#8f7df2", shading: "plastic", glowColor: "#9fe8ff" },
+    updatedAt: time, createdAt: time, organizationId, ownerUserId, projectId: null,
+    instructions: null, agent: "cursor", model: "default", effort: null, fast: false,
+  };
+  const base = `${root}/bots/${bot.id}`;
+  const message = { id: randomUUID(), role: "user", text: "Check checkout.", createdAt: time, status: "working" };
+  const pending = { id: randomUUID(), revision: 1, editing: false, text: "Check retries." };
+  const queueItems = [pending];
+  const writes = [];
+  const reads = [];
+  const options = { agents: [{ id: "claude", defaultModel: "opus", models: [
+    { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "high", supportsFast: false },
+  ] }] };
+  let endPoll;
+  const closed = new Promise(resolve => { endPoll = resolve; });
+  const route = async request => {
+    const req = request.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    if (req.method() === "GET") {
+      reads.push(path + url.search);
+      if (path === root + "/bots/options") return request.fulfill({ json: options });
+      if (path === root + "/bots") return request.fulfill({ json: { bots: [bot] } });
+      if (path === root + "/cloud-projects") return request.fulfill({ json: { projects: [], personalAllowed: true, canCreateOrganization: true } });
+      if (path === base) return request.fulfill({ json: { bot } });
+      if (path === base + "/messages") return request.fulfill({ json: {
+        queue: queueItems, messages: [message], nextAfter: null, lifecycle: bot.lifecycle, activity: bot.activity, recovery: null,
+      } });
+      if (path === base + "/events") {
+        await closed;
+        return request.abort().catch(() => {});
+      }
+      return request.abort();
+    }
+    writes.push({ path, body: req.postDataJSON() });
+    if (path === root + "/bots" && req.method() === "POST") {
+      const body = req.postDataJSON();
+      return request.fulfill({ json: { bot: {
+        ...bot, ...body, id: randomUUID(), revision: 1, activity: "sleeping", lifecycle: "active", projectId: null,
+      } } });
+    }
+    if (path === base + "/stop" && req.method() === "POST") {
+      bot.activity = "idle";
+      bot.revision++;
+      message.status = "cancelled";
+      return request.fulfill({ json: { ok: true } });
+    }
+    return request.abort();
+  };
+  await page.route("https://api.example.test/**", route);
+  try {
+    await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=1`);
+    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
+    await expect(page.getByRole("button", { name: "Workspaces", exact: true }).first()).toBeVisible();
+    await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
+    await page.evaluate(() => window.appSidebarSeedCloud());
+    await page.locator("[data-rail-bots]").click();
+    const queue = page.locator("[data-bot-queue-row]");
+    await expect(page.locator("[data-bot-user-message]")).toHaveText(message.text);
+    await expect(page.locator("[data-bot-activity-label]")).toHaveText("Working");
+    await expect(queue).toContainText(pending.text);
+    check("The Cloud owner sees one live activity line and a queued follow-up", writes.length === 0);
+
+    await page.locator("[data-bot-stop]").click();
+    await expect(page.locator('[data-bot-pending-action="send"]')).toBeVisible();
+    await expect(page.locator("[data-bot-activity-label]")).toHaveCount(0);
+    await expect(queue).toContainText(pending.text);
+    await expect(page.getByText("Held", { exact: true })).toHaveCount(0);
+    expect(writes).toEqual([{ path: base + "/stop", body: { expectedRevision: 2 } }]);
+    check("Stop preserves queued text until the owner chooses to send", true);
+
+    await page.locator("[data-bots-all-toggle]").click();
+    await expect(page.locator("[data-bot-tile-open]")).toHaveAccessibleName("Open " + bot.name);
+    await page.locator('[data-all-tab="archived"]').click();
+    await expect(page.locator("[data-all-empty]")).toHaveText("No archived Bots");
+    await page.keyboard.press("Escape");
+    await expect(queue).toContainText(pending.text);
+    check("Leaving the directory restores the Bot and queue without a send", writes.length === 1);
+
+    // A failed turn has status on the owner's request and no Bot reply.
+    bot.activity = "failed";
+    message.status = "failed";
+    queueItems.length = 0;
+    await page.reload();
+    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
+    await page.evaluate(() => window.appSidebarSeedCloud());
+    await page.locator("[data-rail-bots]").click();
+    await expect(page.locator("[data-bot-turn-retry]")).toBeVisible();
+    await expect(page.locator('[data-bot-pending="recovery"]')).toHaveCount(0);
+    check("A failed request on a healthy machine offers a retry without replay on load", writes.length === 1);
+
+    // A Bot without a project names none and never reads the project list.
+    await page.locator("[data-bot-name-pill]").click();
+    await expect(page.locator("[data-bot-details] dt")).toHaveText(["Machine", "Model"]);
+    if (shots) {
+      await page.locator("[data-bot-details]").evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished)));
+      await page.screenshot({ path: `${shots}/bots-identity.png` });
+    }
+    await page.keyboard.press("Escape");
+    check("A project-independent Bot's details have no project row", !reads.some(read => read.includes("/cloud-projects")));
+
+    // New Bot loads organization options at once and has no project picker.
+    await page.locator("[data-bots-new]").first().click();
+    const creator = page.locator("[data-bots-creator]");
+    await expect(creator.locator("[data-bot-model-trigger]")).toBeVisible();
+    await expect(creator.locator("[data-bots-project-trigger]")).toHaveCount(0);
+    await expect(creator.locator("dt")).toHaveText(["Machine", "Model"]);
+    await expect(creator).not.toContainText(/project/i);
+    await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
+    if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
+    expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
+
+    // Gallery tiles start lively and change one at a time; cogs never sleep and at most one plush sleeps.
+    // The preview mirrors the selected tile's motion, in the gallery and in Customize.
+    const gallery = creator.locator("[role='radiogroup'][aria-label='Shape']");
+    const tileCanvases = gallery.locator("[data-slot='avatar-tile'] canvas");
+    await expect(tileCanvases).toHaveCount(37);
+    await expect(gallery.locator("[data-slot='avatar-tile'] canvas:not([data-ambient])")).toHaveCount(0);
+    const preview = creator.locator("[data-bots-creator-stage] canvas");
+    const cogs = new Set(["droid", "mech", "bracket", "cog", "keycap", "key", "hexplate", "diamond", "arch", "chip",
+      "trigon", "shield", "mushroom", "cloudlet", "slant", "stepped", "blossom", "card", "capsule", "pentagon"]);
+    const sample = () => creator.evaluate((el) => {
+      const radios = [...el.querySelectorAll("[role='radiogroup'][aria-label='Shape'] [role='radio']")];
+      const selected = radios.find((radio) => radio.getAttribute("aria-checked") === "true");
+      const stage = el.querySelector("[data-bots-creator-stage] canvas");
+      return {
+        tiles: radios.map((radio) => [radio.dataset.value, radio.querySelector("canvas")?.dataset.pose]),
+        selected: selected?.dataset.value, selectedPose: selected?.querySelector("canvas")?.dataset.pose,
+        follow: stage?.dataset.follow, previewPose: stage?.dataset.pose,
+      };
+    });
+    const watch = async (ms) => {
+      const start = await sample();
+      expect(start.tiles.every(([, pose]) => pose !== undefined)).toBe(true);
+      const changed = new Set();
+      let samples = 0, covered = 0;
+      for (let at = 0; at < ms; at += 250) {
+        const now = await sample();
+        samples++;
+        if (special.every((state) => now.tiles.some(([, pose]) => pose === state))) covered++;
+        expect(now.follow).toBe(now.selected);
+        expect(now.previewPose).toBe(now.selectedPose);
+        expect(now.tiles.filter(([type, pose]) => pose === "sleeping" && cogs.has(type))).toEqual([]);
+        expect(now.tiles.filter(([, pose]) => pose === "sleeping").length).toBeLessThanOrEqual(1);
+        expect(now.tiles.filter(([, pose]) => pose === "failed").length).toBeLessThanOrEqual(1);
+        // Needs you never shows in New Bot, in the gallery or the preview.
+        expect(now.tiles.filter(([, pose]) => pose === "needs")).toEqual([]);
+        expect(now.previewPose).not.toBe("needs");
+        now.tiles.forEach(([type, pose], i) => { if (pose !== start.tiles[i][1]) changed.add(type); });
+        await page.waitForTimeout(250);
+      }
+      // Thinking and done stay in view.
+      expect(covered / samples).toBeGreaterThan(0.9);
+      return changed.size;
+    };
+    // The gallery opens with all six states: thinking and done in every dozen tiles, one sleeping and one blocked plush, never needs you.
+    const special = ["thinking", "done"];
+    const openingTiles = (await sample()).tiles, opening = openingTiles.map(([, pose]) => pose);
+    expect(new Set(opening)).toEqual(new Set(["idle", "working", ...special, "sleeping", "failed"]));
+    for (const state of special) expect(opening.slice(0, 12)).toContain(state);
+    for (const state of special) expect(opening.slice(19)).toContain(state);
+    for (const rest of ["sleeping", "failed"]) {
+      expect(openingTiles.filter(([, pose]) => pose === rest)).toHaveLength(1);
+      expect(openingTiles.filter(([type, pose]) => pose === rest && cogs.has(type))).toEqual([]);
+    }
+    expect(await watch(4000)).toBeGreaterThan(5);
+    await gallery.locator("[role='radio'][aria-checked='false']").nth(3).click();
+    expect(await watch(2000)).toBeGreaterThan(0);
+    await creator.locator("[data-bots-customize]").click();
+    expect(await watch(2000)).toBeGreaterThan(0);
+    await creator.locator("[data-bots-customize-back]").click();
+    // With reduced motion nothing moves, and a pick still shows the new tile's pose in the preview.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await gallery.locator("[role='radio'][aria-checked='false']").nth(5).click();
+    await expect.poll(async () => { const now = await sample(); return now.follow === now.selected && now.previewPose === now.selectedPose; }).toBe(true);
+    const still = await sample();
+    await page.waitForTimeout(1500);
+    expect((await sample()).tiles).toEqual(still.tiles);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const shapes = creator.locator("[role='radiogroup'][aria-label='Shape']");
+    const home = await shapes.locator("[role='radio'][aria-checked='true']").getAttribute("data-value");
+    const swatch = creator.locator("[role='radiogroup'][aria-label='Colour'] [role='radio'][aria-checked='false']").first();
+    const color = await swatch.getAttribute("value");
+    await swatch.click();
+    await shapes.locator("[role='radio'][aria-checked='false']").first().click();
+    await shapes.locator(`[role='radio'][data-value='${home}']`).click();
+    await expect(shapes.locator("[role='radio'][aria-checked='true']")).toHaveAttribute("data-value", home);
+    await creator.locator("[data-bots-create]").click();
+    await expect(creator).toHaveCount(0);
+    const created = writes.find(write => write.path === root + "/bots");
+    expect(created?.body).toMatchObject({ agent: "claude", model: "opus", effort: "high", fast: false, instructions: null });
+    expect(Object.keys(created?.body ?? {}).filter(key => key.startsWith("project"))).toEqual([]);
+    expect(created?.body.avatar).toMatchObject({ type: home, color });
+    check("New Bot gallery shows every state, the preview follows its tile, and edits stay with their shape", true);
+    check("New Bot is created without a project, a project read or a picker",
+      !reads.some(read => read.includes("/cloud-projects")));
+  } finally {
+    endPoll();
+    await page.unroute("https://api.example.test/**", route);
+  }
+}

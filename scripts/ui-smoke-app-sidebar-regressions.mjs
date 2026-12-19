@@ -872,7 +872,116 @@ export async function checkSeamLineFade({ page, check, harnessBase }) {
   check("Seam lines show --border4 on hover and drag and fade out over a quarter of the seam at each end", true);
 }
 
+/** 17 Dec (Arun): the seam drag stays inside the column's real limits, the
+ *  rail keeps a faded line beside the docked column, and a peek leaves the
+ *  title bar and the island where they were, also as it slides away. */
+export async function checkShellEdges({ page, check, harnessBase }) {
+  // The resource summary raises the column's floor to 280.
+  await resetHarness(page, harnessBase, "?cached-internal-eligibility&shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const column = page.locator("[data-sidebar-column]");
+  const segment = page.locator("[data-window-controls]");
+  const width = async (locator) => Math.round((await locator.boundingBox()).width);
+  await expect.poll(() => width(column)).toBe(280);
+  const seam = page.getByRole("separator", { name: "Resize sidebar", exact: true });
+  let box = await seam.boundingBox();
+  const y = box.y + box.height / 2;
+  // Below the floor: the column holds at 280 during the drag and after it.
+  await page.mouse.move(box.x + 3, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 3 - 60, y, { steps: 6 });
+  expect(await width(column)).toBe(280);
+  await page.mouse.up();
+  expect(await width(column)).toBe(280);
+  // Wider: the title bar segment over the rail and column follows the drag,
+  // and the column stays where it was dropped.
+  box = await seam.boundingBox();
+  await page.mouse.move(box.x + 3, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 3 + 50, y, { steps: 6 });
+  await expect.poll(() => width(column)).toBe(330);
+  expect(await width(segment)).toBe(48 + 330);
+  await page.mouse.up();
+  // Once the segment's easing is back and nothing runs on it, both rest
+  // where the drag left them.
+  await page.waitForFunction(() => {
+    const node = document.querySelector("[data-window-controls]");
+    return node && !node.style.transition && node.getAnimations().length === 0;
+  });
+  expect(await width(column)).toBe(330);
+  expect(await width(segment)).toBe(48 + 330);
+  check("The sidebar drag stays within the column's floor and the window cap, so it never snaps back, and the title bar follows it", true);
+
+  // The rail's edge keeps the seam's faded line while the column is docked.
+  const railLine = page.locator('[data-seam-line="resting"]');
+  const lineOpacity = () => railLine.evaluate((node) => getComputedStyle(node).opacity);
+  await expect.poll(lineOpacity).toBe("1");
+  expect(await railLine.evaluate((node) => getComputedStyle(node).maskImage)).toContain("25%");
+  // At rest the line is no brighter than --border1 (Arun, 18 Dec).
+  expect(await railLine.evaluate((node) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--border1)";
+    node.parentElement.append(probe);
+    const border1 = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return getComputedStyle(node).backgroundColor === border1;
+  })).toBe(true);
+  await page.keyboard.press("Meta+b");
+  await expect.poll(lineOpacity).toBe("0");
+  await page.keyboard.press("Meta+b");
+  await expect.poll(lineOpacity).toBe("1");
+  check("The icon rail keeps a faded line beside the docked sidebar, and drops it with the sidebar", true);
+
+  // A peek over Customize: nothing in the title bar moves or appears, and the
+  // island does not slide in again as the peek leaves.
+  await page.evaluate(() => window.appSidebarNavigate("customize"));
+  const island = page.locator("[data-island-panel]");
+  await expect.poll(async () => Math.round((await island.boundingBox()).x)).toBe(48);
+  const titleBar = () => page.locator("[data-title-bar]").evaluate((bar) =>
+    [...bar.querySelectorAll("button")].filter((node) => node.getBoundingClientRect().width > 0)
+      .map((node) => `${node.getAttribute("aria-label") ?? node.textContent}@${Math.round(node.getBoundingClientRect().x)}`).join(" "));
+  // Changing page swaps the title bar at once, like the island: nothing in
+  // it is easing, so it is already where it rests.
+  const before = await titleBar();
+  expect(await page.locator("[data-window-controls]").evaluate((node) => node.getAnimations().length)).toBe(0);
+  await page.locator("[data-rail-workspaces]").hover();
+  await expect(page.locator('[data-sidebar-peek="open"]')).toBeVisible();
+  expect(await titleBar()).toBe(before);
+  // Sample the island every frame from the moment the pointer leaves until
+  // the peek is gone, and require frames from its closing slide.
+  const sampling = page.evaluate(() => new Promise((resolve) => {
+    const samples = [];
+    const island = document.querySelector("[data-island-panel]");
+    const frame = () => {
+      const phase = document.querySelector("[data-sidebar-peek]")?.getAttribute("data-sidebar-peek") ?? "closed";
+      samples.push({ phase, x: Math.round(island.getBoundingClientRect().x) });
+      if (phase === "closed" && samples.some((sample) => sample.phase === "closing")) {
+        // A few frames past the close, where the old slide played.
+        let more = 12;
+        const after = () => {
+          samples.push({ phase: "closed", x: Math.round(island.getBoundingClientRect().x) });
+          if ((more -= 1) > 0) requestAnimationFrame(after);
+          else resolve(samples);
+        };
+        requestAnimationFrame(after);
+        return;
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }));
+  await page.mouse.move(900, 500);
+  const samples = await sampling;
+  expect(samples.some((sample) => sample.phase === "closing")).toBe(true);
+  const xs = samples.map((sample) => sample.x);
+  await expect(page.locator("[data-sidebar-peek]")).toHaveCount(0);
+  expect(new Set(xs)).toEqual(new Set([48]));
+  expect(await titleBar()).toBe(before);
+  check("Changing page and peeking leave the title bar as it was, and the page does not slide again as the peek leaves", true);
+}
+
 export const appSidebarRegressionChecks = [
+  checkShellEdges,
   checkSidebarSmallestWindow,
   checkCommandBWhileTyping,
   checkSeamLineFade,

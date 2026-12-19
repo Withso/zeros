@@ -57,6 +57,8 @@ export class RuntimeAdoption {
     }
     if (input.op === "cancel") return await handoffs.cancel(token, input.id, bootId) ? { status: "cancelled", id: input.id } : { status: "unavailable" };
     const workspace = await this.options.store.workerSession(token, bootId);
+    // Rollback requires store.get, which excludes private parents. Install their pin on wake.
+    if (workspace?.botParent?.projectless) return { status: "unavailable" };
     // Shared execution needs the separate drain and clean-boot rollout before
     // a runtime handoff may use any legacy setup or credential path.
     if (this.closed || !workspace || workspace.state !== "running" || workspace.executionMode === "active") return { status: "unavailable" };

@@ -46,6 +46,11 @@ export const CONTROL_PLANE_DATABASE_INPUTS = Object.freeze([
   "packages/design-runtime/",
   // The local-command client suite drives the desktop device client against the real routes.
   "apps/desktop/electron/local-commands/",
+  // The remote login test signs a turn with the source host against the vault.
+  "apps/desktop/src/engine/host/dev-agent-login.ts",
+  "apps/desktop/src/engine/host/device-keys.ts",
+  "apps/desktop/src/engine/host/text-turns.ts",
+  "apps/desktop/src/engine/host/operation-params.ts",
   "apps/desktop/electron/cloud-chat-cache/",
   "apps/desktop/shared/cloud-chat-cache.ts",
   // The sync client suite drives the desktop sync connection and the renderer's Macs list against the real routes.

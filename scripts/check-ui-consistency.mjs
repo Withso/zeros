@@ -56,6 +56,12 @@ const ALLOWLIST = new Set([
   // Appearance's accent choices: theme INPUT the generator turns into tokens
   // (ThemeV1.accent is a #rrggbb by schema), not colours the UI paints.
   "apps/desktop/src/renderer/shared/theme/theme-presets.ts",
+  // Bot avatar palettes: persisted CloudBotAvatarSchema values (the control
+  // plane validates the same #rrggbb lists), not colours the UI paints.
+  "apps/desktop/src/renderer/features/bots/avatar/avatar-config.ts",
+  // The avatar's procedural 2D-canvas renderer: per-pixel colour strings for
+  // CanvasRenderingContext2D, which cannot read CSS custom properties.
+  "apps/desktop/src/renderer/features/bots/avatar/avatar-paint.ts",
   // Portable design-document boundary. This module emits an authored
   // `Zeros Design/tokens.css` seed whose palette cannot consume app-chrome
   // custom properties (the resulting files also render outside Zeros).

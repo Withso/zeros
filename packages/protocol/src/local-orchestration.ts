@@ -1,6 +1,7 @@
 // The Local CLI and in-process zeros_local tool share the engine's call contract.
 
 import { z } from "zod";
+import { workspaceToolRequest } from "./workspace-tools";
 import { isRemoteDestinationValue } from "./remote-host";
 
 /** Bumped when a request, result or error shape changes incompatibly. */
@@ -67,6 +68,8 @@ export const LOCAL_COMMANDS = [
   "link",
 ] as const;
 export type LocalCommand = (typeof LOCAL_COMMANDS)[number];
+export const LOCAL_CALL_COMMANDS = [...LOCAL_COMMANDS, "tools"] as const;
+export type LocalCallCommand = (typeof LOCAL_CALL_COMMANDS)[number];
 
 /** Commands that change state. Plan/read-only callers may run only the reads,
  * plus `card.answer` for questions and denials (the engine checks the rest). */
@@ -504,6 +507,7 @@ export const LOCAL_FOLLOW_EVENTS = ["done", "question", "permission"] as const;
 export type LocalFollowEvent = (typeof LOCAL_FOLLOW_EVENTS)[number];
 
 export const localArgsSchemas = {
+  tools: workspaceToolRequest.omit({ requestId: true }),
   whoami: z.object({}).strict(),
   models: z.object({ agent: z.string().min(1).max(64).optional() }).strict(),
   "repo.list": z.object({}).strict(),
@@ -578,14 +582,14 @@ export const localArgsSchemas = {
       }
     }),
   link: z.object({ target: ref }).strict(),
-} satisfies Record<LocalCommand, z.ZodType>;
+} satisfies Record<LocalCallCommand, z.ZodType>;
 
 export type LocalArgs<C extends LocalCommand> = z.infer<(typeof localArgsSchemas)[C]>;
 
 export const localCallRequestSchema = z
   .object({
     protocol: z.literal(LOCAL_ORCHESTRATION_PROTOCOL).optional(),
-    command: z.enum(LOCAL_COMMANDS),
+    command: z.enum(LOCAL_CALL_COMMANDS),
     args: z.record(z.string(), z.unknown()).default({}),
     requestId: requestId.optional(),
   })
@@ -595,7 +599,7 @@ export type LocalCallRequest = z.infer<typeof localCallRequestSchema>;
 export function parseLocalCall(
   raw: unknown,
 ):
-  | { ok: true; command: LocalCommand; args: Record<string, unknown>; requestId?: string }
+  | { ok: true; command: LocalCallCommand; args: Record<string, unknown>; requestId?: string }
   | { ok: false; error: LocalError } {
   const request = localCallRequestSchema.safeParse(raw);
   if (!request.success) {

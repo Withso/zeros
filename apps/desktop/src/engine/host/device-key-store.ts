@@ -7,12 +7,11 @@ import { deviceSigner } from "./device-keys";
 import { withImmediate } from "./host-db";
 
 /**
- * Where a host profile's device private key lives. On a real Mac that is the
- * Keychain, which lands with the native checkpoint. Until then the only store
- * is {@link FixtureFileKeyStore}, for disposable fixture profiles.
+ * Hosts can keep an encrypted record bound to their own profile. Plaintext
+ * fixture keys remain exclusive to marked, disposable test profiles.
  */
 export interface HostKeyStore {
-  readonly kind: "fixture-file";
+  readonly kind: "fixture-file" | "protected";
   /** The stored private key, or null when none was ever created. A store that exists but cannot be read throws. */
   load(): KeyObject | null;
   /**

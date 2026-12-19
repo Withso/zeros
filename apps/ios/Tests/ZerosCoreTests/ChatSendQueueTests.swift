@@ -162,6 +162,27 @@ struct ChatSendQueueTests {
         #expect(saved.next(busy: false)?.id == "b")
     }
 
+    /// The answer to a Stop can come only after a relaunch: the tap time is saved with it, for "Stopped by you".
+    @Test func aStopKeepsWhenYouTappedItUntilItSettles() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        queue.settle("a", .accepted(try receipt("a", epoch: "3")), at: now)
+        queue.requestStop(through: "3", at: now)
+        var saved = try JSONDecoder().decode(ChatSendQueue.self, from: JSONEncoder().encode(queue))
+        #expect(saved.pendingStopAt == now)
+        saved.settleStop(epoch: "4")
+        #expect(saved.pendingStop == nil && saved.pendingStopAt == nil)
+        queue.withdrawStop(through: "3")
+        #expect(queue.pendingStopAt == nil)
+        // A queue saved before the time was kept still reads, without one.
+        var older = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ChatSendQueue())) as? [String: Any] ?? [:]
+        older["pendingStop"] = "3"
+        older.removeValue(forKey: "pendingStopAt")
+        let read = try JSONDecoder().decode(ChatSendQueue.self, from: JSONSerialization.data(withJSONObject: older))
+        #expect(read.pendingStop == "3" && read.pendingStopAt == nil)
+    }
+
     @Test func aStopTheServerNeverTookPausesTheQueueAndIsNotSentAgain() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))
@@ -330,6 +351,19 @@ struct ChatSendQueueTests {
         #expect(queue.pendingStop == nil && queue.pausedAfterStop)
     }
 
+    @Test func stopsFromThisPhoneAreKeptWithTheQueueNewestLast() throws {
+        var queue = ChatSendQueue()
+        #expect(try JSONDecoder().decode(ChatSendQueue.self, from: Data(#"{"entries":[],"pausedAfterStop":false}"#.utf8))
+            .stops == nil)
+        for offset in 0..<(ChatSendQueue.keptStops + 2) { queue.markStopped(at: now.addingTimeInterval(Double(offset))) }
+        let stops = try #require(queue.stops)
+        #expect(stops.count == ChatSendQueue.keptStops)
+        #expect(stops.last == now.addingTimeInterval(Double(ChatSendQueue.keptStops + 1)))
+        // A mark alone isn't something to send: the queue still reads as empty.
+        #expect(queue.isEmpty)
+        #expect(try JSONDecoder().decode(ChatSendQueue.self, from: JSONEncoder().encode(queue)).stops == stops)
+    }
+
     @Test func aMessageSavedBeforeAttachmentsStillOpens() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))
@@ -434,6 +468,48 @@ struct ChatSendQueueTests {
         other.requestStop(through: "3")
         other.stopped(through: "3")
         #expect(other.pausedAfterStop)
+    }
+
+    /// What was queued at the tap is what a Stop covers, even when the queue gained a message while the Stop got under
+    /// way: that one means "go on", for a Stop sent and for one that found the turn already over. A message that was on
+    /// its way at the tap and comes back to wait is not a new one.
+    @Test func aStopCoversWhatWasQueuedAtTheTap() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.enqueue(try send("b"))
+        queue.requestStop(through: "3", fence: ["a"])
+        #expect(queue.stopFence == ["a"])
+        queue.stopped(through: "3")
+        #expect(!queue.pausedAfterStop)
+
+        var ended = ChatSendQueue()
+        ended.enqueue(try send("c"))
+        ended.stopSeen(fence: ["c"])
+        #expect(ended.pausedAfterStop && ended.pendingStop == nil)
+        ended.enqueue(try send("d"))
+        #expect(!ended.pausedAfterStop)
+        var late = ChatSendQueue()
+        late.enqueue(try send("e"))
+        late.enqueue(try send("f"))
+        late.stopSeen(fence: ["e"])
+        #expect(!late.pausedAfterStop)
+
+        var returned = ChatSendQueue()
+        returned.enqueue(try send("g"))
+        returned.begin("g")
+        returned.enqueue(try send("h"))
+        let fence = returned.entries.map(\.id)
+        // The post on its way at the tap never left: it waits again, and the Stop still covers it.
+        returned.settle("g", .neverLeft, at: now)
+        returned.requestStop(through: "3", fence: fence)
+        returned.stopped(through: "3")
+        #expect(returned.pausedAfterStop && returned.next(busy: false) == nil)
+        // Without a fence given, the Stop covers everything queued when it is asked for, on its way or not.
+        var unfenced = ChatSendQueue()
+        unfenced.enqueue(try send("i"))
+        unfenced.begin("i")
+        unfenced.requestStop(through: "3")
+        #expect(unfenced.stopFence == ["i"])
     }
 
     /// A send into a free chat shows in the chat at once; no card flashes "queued" or "waiting" while it goes.

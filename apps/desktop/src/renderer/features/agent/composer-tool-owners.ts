@@ -1,5 +1,7 @@
 import type { SessionToolInventoryEntry } from "@zeros/protocol/agent-extensions";
 
+import { isMcpCustomLogo } from "../../../../shared/mcp-custom-logo";
+
 /** A cloud chat's server row id: `<name>_<Zeros id without dashes>` (cloud worker driverMcpKey). */
 const CLOUD_ROW_ID = /_([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/;
 
@@ -43,6 +45,37 @@ export function mcpRowUrls(
     if (typeof url === "string" && url.trim()) urls.set(entry.id, url.trim());
   }
   return urls;
+}
+
+/** A cloud chat's chosen server logos by row id (Cust-MCP-Add-flows #2). */
+export function mcpRowLogos(
+  entries: readonly Pick<SessionToolInventoryEntry, "id">[],
+  extensions: readonly { id: string; logo?: string | null | undefined }[],
+): Map<string, string> {
+  const logos = new Map<string, string>();
+  const byId = new Map(extensions.map((extension) => [extension.id, extension]));
+  for (const entry of entries) {
+    const match = CLOUD_ROW_ID.exec(entry.id);
+    const logo = match ? byId.get(match.slice(1).join("-"))?.logo : undefined;
+    if (isMcpCustomLogo(logo)) logos.set(entry.id, logo);
+  }
+  return logos;
+}
+
+/** A cloud chat's rows by their server's place in the list Customize reads
+ * (Cust-MCP-Chat #3), so the composer lists them in Customize's order. */
+export function mcpCustomizeOrder(
+  entries: readonly Pick<SessionToolInventoryEntry, "id">[],
+  extensions: readonly { id: string }[],
+): Map<string, number> {
+  const places = new Map(extensions.map((extension, index) => [extension.id, index]));
+  const order = new Map<string, number>();
+  for (const entry of entries) {
+    const match = CLOUD_ROW_ID.exec(entry.id);
+    const place = match ? places.get(match.slice(1).join("-")) : undefined;
+    if (place !== undefined) order.set(entry.id, place);
+  }
+  return order;
 }
 
 /** The owner word before a server's status when two of one name reach the

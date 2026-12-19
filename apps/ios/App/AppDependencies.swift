@@ -20,6 +20,8 @@ nonisolated enum HomeList: Hashable, Codable {
 
 nonisolated enum Route: Hashable, Codable {
     case createWorkspace(OrganizationKey)
+    /// A new workspace's session while the workspace is made (Decision 8).
+    case creating(OrganizationKey)
     case list(OrganizationKey, HomeList)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
@@ -94,7 +96,8 @@ struct AppDependencies {
             let config = NativeAuthConfig(channel: channel, version: version, clientID: id)
             let cache = GRDBChatCache()
             let native = NativeAccount(config: config, liveReads: true) { signedOut in
-                AuthSession(config: config, accessGroup: group, cache: cache, signedOut: signedOut)
+                AuthSession(config: config, accessGroup: group, cache: cache,
+                            savedIdentity: { account in await SavedIdentity.read(cache, account) }, signedOut: signedOut)
             }
             return Self(native: native, cache: cache)
         }
@@ -105,8 +108,11 @@ struct AppDependencies {
     #if DEBUG
     static func fixture() -> Self {
         var counter: UInt32 = 0
-        return Self(transport: FixtureTransport(), credentials: { FixtureTransport.account },
-                    cache: GRDBChatCache.inMemory(), now: { Date(timeIntervalSince1970: 0) }, uuid: {
+        let cache = GRDBChatCache.inMemory(), fixture = FixtureTransport()
+        let transport: any ShellTransport = OfflineLaunchTransport.enabled
+            ? OfflineLaunchTransport(saving: fixture, into: cache) : fixture
+        return Self(transport: transport, credentials: { FixtureTransport.account },
+                    cache: cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
                         counter += 1
                         return UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                            UInt8(truncatingIfNeeded: counter >> 24), UInt8(truncatingIfNeeded: counter >> 16),
@@ -131,9 +137,19 @@ final class SessionStore {
     private let now: () -> Date
     private let uuid: () -> UUID
     private var account: ChatCacheKey.Account?
+    /// The signed-in account's View menu, shared by its organizations.
+    private var views: ViewPreferences?
     private(set) var identity = Resource<CloudMeResponse>()
     private(set) var scope: OrganizationStores?
     var organizations: [CloudOrganizationSummary] { identity.value?.organizations ?? [] }
+    /// The organization whose access ended while it was open, named on the Access board's "No access to" screen
+    /// until you switch to another organization.
+    private(set) var removed: String?
+    @ObservationIgnored private var checkingAccess = false
+    /// A refusal that came while another check read the account, with the organization's name from before that read.
+    @ObservationIgnored private var checkAfter: (key: OrganizationKey, name: String?)?
+    /// Who the account is, kept for a launch without a connection, in the order it was read.
+    @ObservationIgnored private let identitySaves = SerialSaves()
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any AppCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
@@ -150,15 +166,59 @@ final class SessionStore {
         uuid = UUID.init
     }
 
-    /// Reads the account's organizations again, as on the no-organization screen after one was made elsewhere.
+    /// Reads the account's organizations again, as on the no-organization and Access removed screens.
     func checkAgain() async {
-        // The answer on screen stays while the new one is read, and stays if that read fails.
+        // The screen on show stays while the account is read, and stays if that read fails or still names no
+        // organization: only one to open replaces it.
         guard scope == nil, identity.value != nil else { return }
+        let request = identity
         await open(fresh: true)
+        guard identity === request, !request.failed, scope == nil, let id = organizations.first?.id else { return }
+        select(id)
     }
 
-    /// `fresh` reads the server even when sign-in already gave the app this account's organizations.
-    func open(fresh: Bool = false) async {
+    /// A read of the organization on screen was refused as if it didn't exist. The account is read again: when the
+    /// server no longer names the organization, its saved data goes and the Access removed screen replaces the app.
+    /// Losing one organization doesn't sign you out.
+    func accessMayHaveEnded(_ key: OrganizationKey) async {
+        await checkAccess(key, name: nil)
+    }
+
+    private func checkAccess(_ key: OrganizationKey, name known: String?) async {
+        guard let scope, scope.key == key, account == key.account else { return }
+        let name = known ?? organizations.first { $0.id == key.organizationID }?.name
+        // One account read at a time. A refusal that comes meanwhile, for the organization you switched to or this
+        // one again, is checked with a read sent after it once this one ends.
+        guard !checkingAccess else {
+            checkAfter = (key, name)
+            return
+        }
+        checkingAccess = true
+        await open(fresh: true)
+        checkingAccess = false
+        await leaveIfGone(scope, name: name)
+        guard let next = checkAfter else { return }
+        checkAfter = nil
+        await checkAccess(next.key, name: next.name)
+    }
+
+    /// After a fresh read of the account: the organization on screen leaves when the server no longer names it.
+    private func leaveIfGone(_ scope: OrganizationStores, name: String?) async {
+        let key = scope.key
+        guard self.scope === scope, account == key.account, identity.value != nil, !identity.failed,
+              !organizations.contains(where: { $0.id == key.organizationID }) else { return }
+        // The fresh read already erased it; this one follows the stores' end, so nothing they still save stays.
+        scope.invalidate()
+        self.scope = nil
+        removed = name ?? ""
+        try? await cache.purgeOrganizations(of: key.account, keeping: Set(organizations.map(\.id)))
+    }
+
+    /// `fresh` reads the server even when sign-in already gave the app this account's organizations. `checked` is who
+    /// the check of the saved sign-in found the account is, a moment ago. It replaces only the saved copy, with no
+    /// read after it: every account read sent while that copy shows waits for a check, so one answered, or on its way,
+    /// is newer.
+    func open(fresh: Bool = false, checked: CloudMeResponse? = nil) async {
         let current: ChatCacheKey.Account
         let transport: any ShellTransport
         var bound: CloudMeResponse?
@@ -179,30 +239,70 @@ final class SessionStore {
         if account != current {
             resetScope()
             account = current
+            views = ViewPreferences(journal: cache, account: current)
         }
         let request = identity
         // Sign-in's copy only seeds an empty read: a later open must not put it back over a newer server answer.
         if let bound, !fresh, request.value == nil { request.retain(bound) }
-        let read: @MainActor @Sendable () async throws -> CloudMeResponse = { [transport] in
-            let result = try await transport.identity(for: current)
-            guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
-            return result
+        let read: @MainActor @Sendable () async throws -> CloudMeResponse = { [transport, cache] in
+            do {
+                let result = try await transport.identity(for: current)
+                guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
+                return result
+            } catch {
+                // Nothing to show and no server: the account opens on who it was when last read.
+                if request.value == nil, showsSavedCopy(error), let saved = await SavedIdentity.read(cache, current),
+                   request.value == nil {
+                    request.retain(saved)
+                }
+                throw error
+            }
         }
-        if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
-        guard identity === request, scope == nil, let id = organizations.first?.id else { return }
-        // The server's complete membership list: chats and queued messages of an organization it no longer names go
-        // before any of this account's queues can resume.
-        try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
-        guard identity === request, account == current, scope == nil else { return }
+        let reading = fresh || request.value == nil
+        // A connection lost before another read never leaves an organization on show that the check no longer named.
+        if let checked, checked.user.id == current.accountID { await request.settle(checked) }
+        else if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
+        guard identity === request, account == current, request.value != nil else { return }
+        // Only a server's answer is kept for a launch without a connection, and only it says what goes: a copy that
+        // was only saved can be older than what was saved after it.
+        let answered = !request.failed && native?.unverified != true
+        if answered, let me = request.value {
+            let cache = cache, at = now()
+            identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
+        }
+        // The server's complete membership list: chats, queued messages and creates of an organization it no longer
+        // names go before any of this account's queues can resume, and stay refused until a later list names it.
+        if answered, reading || scope == nil {
+            try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
+        }
+        // After an organization's access ended, the next one waits for you to pick it.
+        guard identity === request, account == current, scope == nil, removed == nil,
+              let id = organizations.first?.id else { return }
         select(id)
     }
+
+    /// The saved sign-in was checked after the app opened on the saved copy: Home goes by who the check found the
+    /// account is (`checked`, or a fresh read without it), then what showed only that copy is read again.
+    func verified(_ checked: CloudMeResponse? = nil) async {
+        let shown = scope
+        let name = shown.flatMap { shown in organizations.first { $0.id == shown.key.organizationID }?.name }
+        await open(fresh: true, checked: checked)
+        // The saved copy can be of an organization you have left since: it goes as a refused read would take it.
+        if let shown { await leaveIfGone(shown, name: name) }
+        await scope?.workspaces.refreshSaved()
+    }
+
+    /// Finishes once who the account is has been saved for the next launch.
+    func identitySaved() async { await identitySaves.settled() }
 
     private func resetScope() {
         scope?.invalidate()
         scope = nil
+        removed = nil
         identity.invalidate()
         identity = Resource()
         account = nil
+        views = nil
     }
 
     func select(_ id: String) {
@@ -215,13 +315,19 @@ final class SessionStore {
         }
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
         scope?.invalidate()
-        scope = OrganizationStores(key: OrganizationKey(account: account, organizationID: id),
-                                   generation: uuid(), transport: transport, cache: cache, isPersonal: organization.isPersonal, now: now)
+        removed = nil
+        let key = OrganizationKey(account: account, organizationID: id)
+        let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
+                                      isPersonal: organization.isPersonal, now: now, views: views)
+        next.workspaces.accessRefused = { [weak self] in
+            Task { await self?.accessMayHaveEnded(key) }
+        }
+        scope = next
     }
 }
 
 /// The app keeps queued messages in the same per-account store as transcripts, so sign-out removes both.
-typealias AppCache = ChatCache & SendJournal & CreateJournal
+typealias AppCache = ChatCache & SendJournal & CreateJournal & PreferenceJournal & SavedReadJournal
 
 enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
@@ -239,12 +345,13 @@ final class OrganizationStores {
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
-         isPersonal: Bool, now: @escaping () -> Date) {
+         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil) {
         self.key = key
         self.generation = generation
         self.cache = cache
         newWorkspace = WorkspaceDraft(journal: cache, owner: key)
-        let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
+        let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now, views: views,
+                                        saved: cache)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
                              findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) })
@@ -270,7 +377,7 @@ final class OrganizationStores {
     func authorizes(_ route: Route) -> Bool {
         guard valid else { return false }
         switch route {
-        case .createWorkspace(let owner): return owner == key
+        case .createWorkspace(let owner), .creating(let owner): return owner == key
         case .list(let owner, _): return owner == key
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)

@@ -2,9 +2,25 @@ import type Database from "better-sqlite3";
 import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import path from "node:path";
+import { localWindowsPath } from "./windows-profile";
 import { withImmediate } from "./host-db";
 import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform, type IdentityPlatform, type PersistentFolderIdentity } from "./persistent-identity";
 import { canonicalHostPath, within } from "./profile";
+
+// Version 2 stores absolute paths starting with "/". Encode a local drive
+// like the pathname of a file URL (/C:/repo). POSIX paths remain byte-for-byte.
+function storedPath(value: string): string {
+  if (process.platform !== "win32") return value;
+  if (!localWindowsPath(value)) throw new HostRepositoryError("Expected a local Windows drive path.");
+  return "/" + value.replaceAll("\\", "/");
+}
+
+function nativePath(value: string): string {
+  if (process.platform !== "win32") return value;
+  const native = value.slice(1).replaceAll("/", "\\");
+  if (storedPath(native) !== value) throw new HostRepositoryError("Invalid recorded Windows path.");
+  return native;
+}
 
 export class HostRepositoryError extends Error {
   readonly code = "HOST_REPOSITORY_REFUSED";
@@ -56,6 +72,9 @@ export class HostRepositories {
     private readonly identity: IdentityPlatform = systemIdentityPlatform,
   ) {}
 
+  /** The host profile these approvals belong to. */
+  get profileRoot(): string { return this.protect.profileRoot; }
+
   /** Host administration only. Stores the checkout's real path and Git directory identity. */
   approve(repositoryId: string, root: string): string {
     if (typeof repositoryId !== "string" || repositoryId.length < 1 || repositoryId.length > 256)
@@ -68,7 +87,7 @@ export class HostRepositories {
         this.db.prepare(`
           INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, volume_uuid, git_birth, approved_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(repositoryId, checkout.root, checkout.gitDir, checkout.gitDev, checkout.gitIno,
+        `).run(repositoryId, storedPath(checkout.root), storedPath(checkout.gitDir), checkout.gitDev, checkout.gitIno,
           persistent?.volumeUuid ?? null, persistent?.birthtimeNs ?? null, this.now());
       });
     } catch (error) {
@@ -91,6 +110,20 @@ export class HostRepositories {
   root(repositoryId: string): string | null {
     const row = this.row(repositoryId);
     if (!row || row.retired_at !== null) return null;
+    return this.verified(row);
+  }
+
+  /**
+   * Offline host administration only: the recorded folder, verified exactly as
+   * `root` verifies it, even after the id was retired. Lets the owner prove and
+   * remove a retired workspace's checkout. Never a grant for remote use.
+   */
+  administeredRoot(repositoryId: string): string | null {
+    const row = this.row(repositoryId);
+    return row ? this.verified(row) : null;
+  }
+
+  private verified(row: RepositoryRow): string {
     let current: Checkout;
     try {
       current = this.verifiedCheckout(row.root);
@@ -190,18 +223,19 @@ export class HostRepositories {
   list(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> {
     return (this.db.prepare("SELECT * FROM host_repositories ORDER BY repository_id").all() as RepositoryRow[])
       .map(row => ({
-        repositoryId: row.repository_id, root: row.root, retired: row.retired_at !== null,
+        repositoryId: row.repository_id, root: nativePath(row.root), retired: row.retired_at !== null,
         state: row.retired_at !== null ? "retired" : this.state(row.repository_id) ?? "unavailable",
       }));
   }
 
   private row(repositoryId: string): RepositoryRow | undefined {
-    return this.db.prepare("SELECT * FROM host_repositories WHERE repository_id = ?").get(repositoryId) as RepositoryRow | undefined;
+    const row = this.db.prepare("SELECT * FROM host_repositories WHERE repository_id = ?").get(repositoryId) as RepositoryRow | undefined;
+    return row && { ...row, root: nativePath(row.root), git_dir: nativePath(row.git_dir) };
   }
 
   /** A main checkout (its .git is a folder), outside the host profile and every desktop root. */
   private verifiedCheckout(root: string): Checkout {
-    if (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0"))
+    if (typeof root !== "string" || (process.platform === "win32" && !localWindowsPath(root)) || !path.isAbsolute(root) || root.includes("\0"))
       throw new HostRepositoryError("A repository folder must be an absolute path.");
     let real: string;
     let gitDir: string;
@@ -209,7 +243,7 @@ export class HostRepositories {
     let gitIno: string;
     let stat: BigIntStats;
     try {
-      real = realpathSync(root);
+      real = process.platform === "win32" ? realpathSync.native(root) : realpathSync(root);
       if (!lstatSync(real).isDirectory()) throw new HostRepositoryError(`${root} is not a folder.`);
       const dotGit = lstatSync(path.join(real, ".git"), { throwIfNoEntry: false });
       if (!dotGit?.isDirectory())

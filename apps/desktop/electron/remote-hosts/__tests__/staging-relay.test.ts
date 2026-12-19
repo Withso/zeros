@@ -3,7 +3,6 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
-import { RelayKeys } from "@zeros/protocol/relay/rotation";
 import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
 import { localRuntime } from "../../../../../apps/relay/test/workerd";
 import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
@@ -13,7 +12,7 @@ import { RelayIngress } from "../../../src/engine/transport/relay-ingress";
 import { RemoteHostController } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
-import { relayEndpoint } from "../relay-target";
+import { relayEndpoint, relayHeaders } from "../relay-target";
 import { testController } from "./controller-fixtures";
 
 it("pairs and re-admits through a staging Worker with separate keys for each Mac", async () => {
@@ -31,11 +30,10 @@ it("pairs and re-admits through a staging Worker with separate keys for each Mac
   const { roomId } = slot;
   const device = generateDeviceKey().signer;
   const token = randomToken(32);
-  const keys = new RelayKeys(device, { roomId, environment: "staging" });
   const dir = tempDir("zst-");
   let ingress!: RelayIngress;
   const h = await startHarness(dir, { clock: { now: Date.now() }, device: { signer: device, relay(db, controllers) {
-    return ingress = new RelayIngress({ enabled: true, token, roomId, db, controllers, keys, environment: "staging",
+    return ingress = new RelayIngress({ enabled: true, token, roomId, db, controllers, environment: "staging",
       roomKey: roomKey.publicKey, invitationKey: randomBytes(32) });
   } } });
   const stop = new AbortController();
@@ -90,5 +88,11 @@ it("requires an explicit, unambiguous staging destination even with a signer", (
   for (const invalid of [origin + ".invalid", origin + "?token=x", "http://localhost:9000", "http://127.0.0.1:0",
     origin.replace("https:", "http:"), origin.replace("-staging", "-production")]) {
     expect(() => relayEndpoint({ staging: { origin: invalid, signer } })).toThrow();
+    expect(() => relayEndpoint({ account: { origin: invalid } })).toThrow();
   }
+  for (const valid of [origin, "http://127.0.0.1:9000"])
+    expect(relayEndpoint({ account: { origin: valid } })).toEqual({ origin: valid, environment: "staging" });
+  expect(relayHeaders({ account: { origin } }, "/host", { Authorization: "Bearer x" })).toEqual({ Authorization: "Bearer x" });
+  for (const mixed of [{ account: { origin }, port: 12345 }, { account: { origin }, staging: { origin, signer } }])
+    expect(() => relayEndpoint(mixed)).toThrow();
 });

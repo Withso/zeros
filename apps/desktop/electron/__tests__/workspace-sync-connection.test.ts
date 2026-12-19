@@ -115,3 +115,34 @@ describe("sync grant refusals", () => {
     expect(syncGrantRefusal(new Error("network")).kind).toBe("unavailable");
   });
 });
+
+it("cancels a pending dial without waiting for the handshake deadline", async () => {
+  const signal = new AbortController();
+  const pending = new EventEmitter();
+  const terminate = vi.fn();
+  const dial = vi.fn(() => Object.assign(pending, { readyState: 0, send: vi.fn(), close: vi.fn(), terminate }));
+  const options = { grant: async () => grant(1), dial, signal: signal.signal };
+  const opening = DirectSyncConnection.connect(options, { hint() {}, closed() {} });
+  await vi.waitFor(() => expect(dial).toHaveBeenCalledOnce());
+  signal.abort();
+  const stopped = terminate.mock.calls.length;
+  pending.emit("error", new Error("test cleanup"));
+  await expect(opening).rejects.toThrow();
+  expect(stopped).toBe(1);
+});
+
+it("preserves a rejected upgrade's HTTP status when no error event follows", async () => {
+  vi.useFakeTimers();
+  try {
+    const pending = new EventEmitter();
+    const terminate = vi.fn();
+    const dial = () => Object.assign(pending, { readyState: 0, send: vi.fn(), close: vi.fn(), terminate });
+    const opening = DirectSyncConnection.connect({ grant: async () => grant(1), dial }, { hint() {}, closed() {} });
+    const refusal = expect(opening).rejects.toMatchObject({ kind: "unavailable", detail: "dial_403" });
+    await vi.advanceTimersByTimeAsync(0);
+    pending.emit("unexpected-response", {}, { statusCode: 403 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await refusal;
+    expect(terminate).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});

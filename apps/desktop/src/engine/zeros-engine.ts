@@ -5,9 +5,12 @@ import { McpServerLogs } from "./agents/gateway/server-logs";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpServerRoutes } from "./agents/gateway/server-routes";
 import { boundaryProcessLauncher } from "./agents/gateway/process-transport";
+import { McpCommandRuns, runMcpCommandOnce, type McpCommandServer } from "./agents/gateway/command-check";
+import { repositoryScriptEnv } from "./git/setup-hooks";
+import os from "node:os";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
+import { McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
@@ -15,7 +18,7 @@ import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
-import { allowStoredMcpTool, purgeExpiredMcpServers } from "./settings/mcp-local-saves";
+import { allowStoredMcpTool, purgeExpiredMcpServers, recordStoredMcpCheck } from "./settings/mcp-local-saves";
 import { McpGatewayCallers } from "./agents/gateway/callers";
 import { probeMcpServer } from "./agents/gateway/probe";
 import { claudeOrganizationStartupCode } from "@zeros/protocol/claude-startup-notice";
@@ -209,7 +212,7 @@ import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
 import { listKnownRepoRoots } from "./db/projects";
 import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
-import { configureSettingsOwnerLookup } from "./settings/team-context";
+import { configureSettingsOwnerLookup, getLocalChatMcpOrganizationId } from "./settings/team-context";
 import {
   filterRunActionsForPlatform,
   normalizeRunPlatform,
@@ -273,7 +276,7 @@ import { canonicalResourceUri } from "./agents/gateway/oauth-url";
 import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
-import { AgentFailureError, type AgentGatewayOptions } from "./agents/types";
+import { AgentFailureError, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
 import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
 import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -852,11 +855,21 @@ export class ZerosEngine {
     host: this.mcpHost,
     workspace: id => {
       const row = getWorkspaceById(id);
-      return row ? { organizationId: row.organizationId, placement: row.placement, repoRoot: row.repoRoot, path: row.path } : undefined;
+      if (!row) return undefined;
+      // A Local workspace this Mac owns resolves for the selected organization,
+      // so switching organization admits it again for the next chat.
+      const deviceOwned = !row.organizationId && row.placement !== "cloud";
+      const organizationId = row.organizationId ?? (deviceOwned ? getLocalChatMcpOrganizationId() : null);
+      return { organizationId, ...(deviceOwned ? { deviceOwned } : {}), placement: row.placement, repoRoot: row.repoRoot, path: row.path };
     },
     repository: async repoRoot => {
-      const { stdout } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 });
-      return organizationRepositoryOfOrigin(stdout.trim());
+      let origin: string;
+      try {
+        ({ stdout: origin } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 }));
+      } catch {
+        throw new McpCheckoutNotOnGitHubError();
+      }
+      return organizationRepositoryOfOrigin(origin.trim());
     },
     gateway: async (key, backends, force) => {
       const gateway = await this.scopedMcpGateways.get(key, backends, force);
@@ -879,6 +892,9 @@ export class ZerosEngine {
    *  Command servers start inside the same execution boundary as listen_url ones. */
   private readonly mcpServerRoutes: McpServerRoutes;
   private readonly mcpProbes = new Map<string, AbortController>();
+  private readonly mcpCommandRuns = new McpCommandRuns();
+  /** Retry runs whose process stop wasn't proven, by server name: stopped again before that server runs again. */
+  private readonly mcpUnstoppedCommands = new Map<string, () => Promise<void>>();
   private mcpClientOrigin(): string | undefined {
     return process.env.ZEROS_CONTROL_PLANE_URL || process.env.VITE_CONTROL_PLANE_URL || process.env.ZEROS_ACCOUNT_JWT_AUD;
   }
@@ -1304,8 +1320,37 @@ export class ZerosEngine {
       if (this.mcpProbes.size >= 4) throw new Error("Wait for the current connection checks to finish.");
       const secrets = mcpSaveInputSchema.shape.secrets.parse(changes) ?? {};
       const abort = new AbortController(); this.mcpProbes.set(id, abort);
-      try { return await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal); }
-      finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
+      try {
+        const result = await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal);
+        // A saved server's check outlives a restart (zeros.db); a cancelled one is no answer.
+        if (!abort.signal.aborted) {
+          try { recordStoredMcpCheck(server, secrets, root, result); } catch (error) { console.warn("[mcp] could not keep a connection check", error); }
+        }
+        return result;
+      } finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
+    });
+    // Retry on a command server that couldn't start (Customize): the saved
+    // command, run once inside the same boundary a chat's would use.
+    const runCommand = boundaryProcessLauncher(repoTaskBoundaryFactory);
+    this.workspace.setMcpCommandRun(async (name, root, id, cancel, shown) => {
+      if (!id || id.length > 128) throw new Error("Invalid retry.");
+      if (cancel) { this.mcpCommandRuns.cancel(id); return { ok: true }; }
+      return this.mcpCommandRuns.run(id, async (signal) => {
+        const registry = root ? await resolveMcpServersForRepo(root) : resolveMcpServers();
+        const server = registry.servers.find((row): row is McpCommandServer => row.name === name && row.transport === "stdio" && !row.listenUrl);
+        if (!server) throw new Error("This command server isn't saved here any more.");
+        // A same-named server from another layer (such as a managed one) wins here: never run it for this row.
+        if (shown && (server.command !== shown.command || JSON.stringify(server.args ?? []) !== JSON.stringify(shown.args))) {
+          throw new Error("This server runs a different command here. Reopen Customize and try again.");
+        }
+        if (signal.aborted) return { status: "failed", stages: [] };
+        const workspace = root ?? os.homedir();
+        return await runMcpCommandOnce(server, workspace, root ? personalRepoRoot(root) : workspace, {
+          launch: runCommand, logs: this.mcpServerLogs, baseEnv: () => repositoryScriptEnv({}),
+          resolveSecrets: (servers, env) => this.fillSavedMcpValues(servers, env), unstopped: this.mcpUnstoppedCommands,
+        }, signal);
+        // Keyed by name like the unstopped map: a second Retry for this server waits until this one has stopped.
+      }, name);
     });
     this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({
@@ -2318,23 +2363,13 @@ export class ZerosEngine {
       for (const server of unavailable) this.mcpServerLogs.recordFailure(server.name, server.detail);
     });
     this.agents.setOrganizationMcpResolver((id, env, signal, local, delivery) => this.organizationMcp.resolve(id, env, signal, local, delivery));
+    this.agents.setLocalChatMcpOrganization(getLocalChatMcpOrganizationId);
     this.agents.setMcpServerRoutes(this.mcpServerRoutes);
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
     });
-    this.agents.setMcpSecretResolver((servers, env) => {
-      const vault = this.ensureMcpVault();
-      for (const server of servers) {
-        if (server.transport !== "stdio" || !server.credentialKey) continue;
-        const saved = vault.readEntry(server.credentialKey)?.env;
-        for (const [name, alias] of Object.entries(server.envFromEnv ?? {})) {
-          const value = saved?.[name];
-          if (value === undefined) throw new McpServerStartError(`The saved variable ${name} is unavailable. Edit the server to enter it again.`);
-          env[alias] = value;
-        }
-      }
-    });
+    this.agents.setMcpSecretResolver((servers, env) => this.fillSavedMcpValues(servers, env));
     this.loadMcpRegistry(); // boot-load; re-run by the settings watcher on edit
 
     const engineStartTime = Date.now();
@@ -2344,6 +2379,21 @@ export class ZerosEngine {
       connections: this.local.connectionCount,
       stats: this.cache.stats(),
     }));
+  }
+
+  /** Fills each command server's saved variables from the vault into `env`
+   *  (by its alias); throws when one is gone. */
+  private fillSavedMcpValues(servers: readonly McpServerRegistration[], env: Record<string, string>): void {
+    const vault = this.ensureMcpVault();
+    for (const server of servers) {
+      if (server.transport !== "stdio" || !server.credentialKey) continue;
+      const saved = vault.readEntry(server.credentialKey)?.env;
+      for (const [name, alias] of Object.entries(server.envFromEnv ?? {})) {
+        const value = saved?.[name];
+        if (value === undefined) throw new McpServerStartError(`The saved variable ${name} is unavailable. Edit the server to enter it again.`);
+        env[alias] = value;
+      }
+    }
   }
 
   /** (Re)load the unified MCP registry from the resolved (user-level, global)
@@ -7820,8 +7870,8 @@ export class ZerosEngine {
       const changed = next.filter((m) => !prevSet.has(m));
       if (changed.length === 0) return;
       // Recorded before the renderer can ask: it lists the chat's notices
-      // when it sees this failed row.
-      for (const m of changed) if (m.kind === "tool" && m.status === "failed") noteMcpToolFailure(chatId, m);
+      // when it sees this failed row (or a script's failed MCP call).
+      for (const m of changed) if (m.kind === "tool" && (m.status === "failed" || m.status === "completed")) noteMcpToolFailure(chatId, m);
       const rows = changed.map((m) => ({
         msgId: m.id,
         kind: m.kind,
