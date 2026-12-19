@@ -26,7 +26,8 @@ const usage = [
   "zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file <relative-text-path> [--file <path> ...] [--once]",
   "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease> [--stored-unlock]",
 ].join("\n");
-type Dependencies = CopyOptions & { dial?: DirectDeps["dial"]; signal?: AbortSignal };
+/** `renewMs`: how often an open sync socket renews its grant (30 seconds; shorter in tests). */
+type Dependencies = CopyOptions & Partial<Pick<DirectDeps, "dial" | "renewMs">> & { signal?: AbortSignal };
 const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, protocol, {
   headers: auth, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024 + 4096,
 }) as unknown as SyncSocket;
@@ -236,7 +237,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
           throw endedBy("This mirror was disconnected or replaced by another zeros connect.");
         }
       }
-      if (relink && enrolled.status !== 200 && (enrolled.status >= 500 || enrolled.status === 429)) throw new RetryablePull(enrolled.status === 429 ? 60_000 : undefined);
+      // A Zeros that is briefly unavailable, or busy, is waited out as it asks; only the device limit is not.
+      if (enrolled.status >= 500 || enrolled.status === 429 && (relink || enrolled.code !== "local_commands_limited"))
+        throw new RetryablePull(enrolled.retryAfter ?? (enrolled.status === 429 ? 60_000 : undefined));
       if (enrolled.status === 409 && enrolled.code === "device_registration_changed")
         throw endedBy("Cloud mirror enrollment changed. Run the same command again.");
       if (enrolled.status === 409)
@@ -257,8 +260,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     for (let retries = 0; ; retries++) {
       try { await enroll(strict); break; } catch (error) {
         if (once || !(error instanceof RetryablePull)) throw error;
-        await (deps.wait ? deps.wait(retryMs[Math.min(retries, retryMs.length - 1)]!)
-          : sleep(retryMs[Math.min(retries, retryMs.length - 1)]!, undefined, { signal }));
+        if (!retries) out("Cloud mirror interrupted. Retrying.");
+        const delay = error.after ?? retryMs[Math.min(retries, retryMs.length - 1)]!;
+        await (deps.wait ? deps.wait(delay) : sleep(delay, undefined, { signal }));
       }
     }
     const sameFolder = () => {
@@ -284,8 +288,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         throw error;
       });
       signal.throwIfAborted();
-      if ([502, 503, 504].includes(response.status)) throw new RetryablePull();
-      if (response.status === 429) throw new RetryablePull(60_000);
+      if ([502, 503, 504].includes(response.status)) throw new RetryablePull(response.retryAfter);
+      if (response.status === 429) throw new RetryablePull(response.retryAfter ?? 60_000);
       // The mirror never wakes a stopped workspace. Its next start resumes the sync.
       if (response.status === 409 && response.code === "cloud_workspace_not_running") throw new RetryablePull(60_000, true);
       if (response.status === 409 && response.code === "device_registration_changed") {
@@ -355,10 +359,15 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       let disconnected: SyncConnectError | undefined;
       try {
         connection = await DirectSyncConnection.connect({
-          signal, renewMs: 30_000, dial: deps.dial ?? dial,
+          signal, renewMs: deps.renewMs ?? 30_000, dial: deps.dial ?? dial,
           grant: async () => {
             try { return await grant(); }
-            catch (error) { renewalFailure = error; connection?.close(); throw error; }
+            catch (error) {
+              // A Zeros briefly unavailable at a renewal leaves the open socket syncing: the worker allows 10 minutes
+              // between grants, and the next renewal tries again in 30 seconds.
+              if (connection && error instanceof RetryablePull && !error.asleep) throw error;
+              renewalFailure = error; connection?.close(); throw error;
+            }
           },
         }, {
           hint() {},
@@ -420,7 +429,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         if (asleep ? !waiting : !retries)
           out(asleep ? "Cloud workspace is not running. Waiting for it to start." : "Cloud mirror interrupted. Retrying.");
         waiting ||= asleep;
-        const delay = error instanceof RetryablePull && error.after || retryMs[Math.min(retries, retryMs.length - 1)]!;
+        const delay = error instanceof RetryablePull && error.after || error instanceof SyncConnectError && error.retryAfter ||
+          retryMs[Math.min(retries, retryMs.length - 1)]!;
         retries++;
         await wait(delay);
         continue;
@@ -466,7 +476,8 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
   }
   try {
     return await runCliAccount(["whoami", preview, lease], deps,
-      account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), deps, persistence, lease, service), { service, storedUnlock });
+      account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), deps, persistence, lease, service),
+      { service, storedUnlock, waitForZeros: command === "connect" && !options.includes("--once") });
   } catch (error) {
     out(error instanceof MirrorError ? error.message : "Cloud mirror unavailable. Check access, the destination and the Dev preview.");
     if (!service) return 1;

@@ -185,6 +185,16 @@ export function isSafeRemoteUrl(value: unknown): value is string {
   return typeof value === "string" && value.length <= 2048 && SAFE_REMOTE.some(pattern => pattern.test(value));
 }
 
+/** A Retry-After value, in seconds or as an HTTP date, as a wait in ms between 1 second and 5 minutes. Absent or
+ * unreadable gives undefined, and the caller keeps its own backoff. Shared by the sync socket and the CLI's requests. */
+export function retryAfterMs(value: string | null | undefined, now = Date.now()): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  // An HTTP date names its day and month; a bare or signed number that is not whole seconds is unreadable.
+  const ms = /^\d+$/.test(raw) ? Number(raw) * 1000 : /^[a-z]{3}, /i.test(raw) ? Date.parse(raw) - now : NaN;
+  return Number.isFinite(ms) ? Math.min(Math.max(ms, 1_000), 300_000) : undefined;
+}
+
 /** Only known ancestors can make an incremental bundle; older workers accept one known commit. */
 export const SyncBootstrapRequestSchema = z.object({
   have: z.union([gitSha, z.array(gitSha).min(1).max(64).refine(values => new Set(values).size === values.length, "Each commit once")]).optional(),

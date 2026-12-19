@@ -329,7 +329,9 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
               out(asleep ? "A Cloud workspace is not running. Waiting for it to start." : "Cloud file sync interrupted. Retrying.");
             waiting ||= asleep;
             const slow = asleep || error instanceof CliRequestRefused && error.status === 429;
-            await pause(slow ? 60_000 : retryMs[Math.min(retries, retryMs.length - 1)]!);
+            // A Zeros briefly unavailable or busy says how long to wait (at most five minutes).
+            await pause(error instanceof CliRequestRefused && error.retryAfter
+              || (slow ? 60_000 : retryMs[Math.min(retries, retryMs.length - 1)]!));
             retries++;
             continue;
           }
@@ -346,7 +348,7 @@ export async function runCloudCopy(args: readonly string[], deps: CopyOptions) {
       } finally {
         try { terminate(); } finally { releaseFiles(files); }
       }
-    });
+    }, { waitForZeros: !once });
   } catch (error) {
     if (signal.aborted) { out("Cloud file sync stopped."); return 0; }
     out(error instanceof SourceChanged ? "Cloud source changed during sync. Check both workspaces and try again."
