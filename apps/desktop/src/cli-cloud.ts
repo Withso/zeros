@@ -27,7 +27,14 @@ const usage = [
   "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease> [--stored-unlock]",
 ].join("\n");
 /** `renewMs`: how often an open sync socket renews its grant (30 seconds; shorter in tests). */
-type Dependencies = CopyOptions & Partial<Pick<DirectDeps, "dial" | "renewMs">> & { signal?: AbortSignal };
+/** `stdin`: the supervisor's pipe for STOP_ON_STDIN_CLOSE (process.stdin; a stream in tests). */
+type Dependencies = CopyOptions & Partial<Pick<DirectDeps, "dial" | "renewMs">> & { signal?: AbortSignal; stdin?: NodeJS.ReadableStream };
+/** The line a service mirror prints once it is syncing. A supervisor that waits for readiness matches it exactly. */
+export const MIRROR_CONNECTED = "Cloud mirror connected.";
+/** For a service supervisor only, after `--service` and before `--stored-unlock`: the end of stdin stops the run as
+ * SIGTERM does, keeping its registration. Windows has no SIGTERM, and a supervisor that dies closes the pipe, so its
+ * orphaned mirror stops too. Never implied by `--service`: a service manager may give stdin /dev/null. */
+export const STOP_ON_STDIN_CLOSE = "--stop-on-stdin-close";
 const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, protocol, {
   headers: auth, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024 + 4096,
 }) as unknown as SyncSocket;
@@ -469,7 +476,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       retries = 0;
       waiting = false;
       if (!ready) {
-        out(once ? "Cloud snapshot saved." : service ? "Cloud mirror connected." : "Cloud mirror connected. Press Ctrl+C to stop.");
+        out(once ? "Cloud snapshot saved." : service ? MIRROR_CONNECTED : MIRROR_CONNECTED + " Press Ctrl+C to stop.");
         ready = true;
       }
       if (once) break;
@@ -494,8 +501,10 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
   const storedUnlock = args.at(-1) === "--stored-unlock";
   const [command, flag, id, preview, lease, destination, folder, ...options] = storedUnlock ? args.slice(0, -1) : args;
   const persistence = options.includes("--resume") ? "--resume" : options.includes("--remember") ? "--remember" : undefined;
-  // A service run is continuous and resumes on its own; it takes no other option.
-  const service = options.length === 1 && options[0] === "--service";
+  // A service run is continuous and resumes on its own; it takes no other option. A supervised one, which never
+  // prompts because it opens the login with the stored key, may also stop when its stdin ends.
+  const supervised = storedUnlock && options.length === 2 && options[0] === "--service" && options[1] === STOP_ON_STDIN_CLOSE;
+  const service = supervised || options.length === 1 && options[0] === "--service";
   const out = deps.out ?? console.log;
   if (!id || !z.uuid().safeParse(id).success || flag !== "--cloud" || preview !== "--preview" || !lease ||
       !(command === "disconnect" && args.length === 5 + Number(storedUnlock) || command === "connect" && destination === "--folder" && folder &&
@@ -504,14 +513,33 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
     out(usage);
     return 2;
   }
+  const watched = supervised ? watchStdin(deps) : undefined;
+  const run = watched ? { ...deps, signal: deps.signal ? AbortSignal.any([deps.signal, watched.signal]) : watched.signal } : deps;
   try {
-    return await runCliAccount(["whoami", preview, lease], deps,
-      account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), deps, persistence, lease, service),
+    return await runCliAccount(["whoami", preview, lease], run,
+      account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), run, persistence, lease, service),
       { service, storedUnlock, waitForZeros: command === "connect" && !options.includes("--once") });
   } catch (error) {
     out(error instanceof MirrorError ? error.message : "Cloud mirror unavailable. Check access, the destination and the Dev preview.");
     if (!service) return 1;
     if (error instanceof MirrorError) return error.exit;
     return error instanceof TypeError || (error as Error | null)?.name === "TimeoutError" ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed;
-  }
+  } finally { watched?.detach(); }
+}
+
+/** Aborts when the supervisor's pipe ends, closes or fails. Input is read and discarded. */
+function watchStdin(deps: Dependencies) {
+  const input = deps.stdin ?? process.stdin, ended = new AbortController();
+  const stop = () => ended.abort();
+  for (const event of ["end", "close", "error"]) input.on(event, stop);
+  input.resume();
+  return {
+    signal: ended.signal,
+    detach() {
+      for (const event of ["end", "close", "error"]) input.off(event, stop);
+      // process.stdin would otherwise keep a finished run alive while the pipe stays open.
+      if (input === process.stdin) process.stdin.destroy();
+      else input.pause();
+    },
+  };
 }

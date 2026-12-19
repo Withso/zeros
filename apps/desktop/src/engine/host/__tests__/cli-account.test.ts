@@ -1137,6 +1137,46 @@ it("refuses a stored CLI login key that belongs to another login", async () => {
   expect(await runCliAccount(["whoami", "--preview", preview, "--stored-unlock"], unattended)).toBe(0);
 });
 
+it("stops a supervised service mirror when its stdin closes, keeping the registration, and ignores stdin otherwise", async () => {
+  const { args, deps, runCloudCli, dial, lines } = await mirrorFixture();
+  const { PassThrough } = await import("node:stream");
+  const { MIRROR_CONNECTED, STOP_ON_STDIN_CLOSE } = await import("../../../cli-cloud");
+  const keyed = { ...deps, store: keyStore };
+  expect(await unlockKey(keyed, "store")).toBe(0);
+  const prompts: string[] = [];
+  const unattended = { ...keyed, dial, secret: async (label: string) => { prompts.push(label); throw new Error("no terminal"); } };
+  const service = [...args.slice(0, -1), "--service"];
+  // Only a supervised service with the stored key takes the flag, so it can never prompt on the supervisor's pipe.
+  for (const bad of [[...args.slice(0, -1), STOP_ON_STDIN_CLOSE, "--stored-unlock"], [...service, STOP_ON_STDIN_CLOSE],
+    [...service, "--stored-unlock", STOP_ON_STDIN_CLOSE]]) expect(await runCloudCli(bad, unattended)).toBe(2);
+  const supervised = [...service, STOP_ON_STDIN_CLOSE, "--stored-unlock"];
+  const disconnects = () => deps.send.mock.calls.filter(([url]) => url.endsWith("/disconnect")).length;
+  // The supervisor closes the pipe, or dies: the run stops as on SIGTERM, with exit 0 and its registration open.
+  let stdin = new PassThrough(), pulls = 0;
+  expect(await runCloudCli(supervised, { ...unattended, stdin, wait: async () => {
+    if (++pulls > 3) throw new Error("kept running");
+    stdin.end();
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } })).toBe(0);
+  expect(pulls).toBe(1);
+  expect(lines).toContain(MIRROR_CONNECTED);
+  expect(lines.at(-1)).toBe("Cloud mirror stopped. It stays connected for its next start.");
+  expect(disconnects()).toBe(0);
+  expect(stdin.listenerCount("end") + stdin.listenerCount("close")).toBe(0);
+  // Without the flag a service ignores stdin, even one already at its end, such as /dev/null.
+  stdin = new PassThrough();
+  stdin.end();
+  const stop = new AbortController();
+  pulls = 0;
+  expect(await runCloudCli([...service, "--stored-unlock"], { ...unattended, stdin, signal: stop.signal, wait: async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (++pulls === 3) stop.abort();
+  } })).toBe(0);
+  expect(pulls).toBe(3);
+  expect(disconnects()).toBe(0);
+  expect(prompts).toEqual([]);
+});
+
 it("starts a service mirror from the stored CLI login key, and stops for good without one", async () => {
   const { args, deps, runCloudCli, dial, lines, device } = await mirrorFixture();
   const keyed = { ...deps, store: keyStore };
