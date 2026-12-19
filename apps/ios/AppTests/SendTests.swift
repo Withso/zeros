@@ -519,6 +519,59 @@ struct SendTests {
         await transport.releaseStops()
     }
 
+    /// A check that fails after a receipt read settled the Stop keeps the tap time for the next one: "Stopped by you"
+    /// lands where you tapped, not where the phone got through again.
+    @Test func aStopCheckThatFailsAfterAReceiptReadKeepsItsTapTime() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let first = sender(transport, journal: journal)
+        try await first.send("first", options: SendOptions())
+        try await waitUntil { first.queue.delivered != nil }
+        await transport.holdStops()
+        Task { await first.stopTurn() }
+        try await waitUntil { await transport.stops.count == 1 }
+        first.invalidate()
+
+        let relaunched = sender(transport, journal: journal, now: Date(timeIntervalSince1970: 100))
+        await transport.holdNextRead()
+        let loading = Task { await relaunched.load() }
+        try await waitUntil { await transport.heldReads == 1 }
+        await relaunched.receiptsChanged()
+        #expect(relaunched.queue.pendingStop == nil)
+        await transport.failReads(true)
+        await transport.releaseReads()
+        await loading.value
+        #expect(relaunched.stop == .unconfirmed(throughEpoch: "0") && relaunched.queue.stops == nil)
+        await transport.failReads(false)
+        await relaunched.checkStop()
+        #expect(relaunched.queue.stops == [Date(timeIntervalSince1970: 1)] && relaunched.stop == .idle)
+        await transport.releaseStops()
+    }
+
+    /// A Stop after the turn ended pauses what waits only on this phone, so the pause shows once saved: while it saves
+    /// the Stop reads as stopping and the card as queued, and nothing posts.
+    @Test func aStopAfterTheTurnEndedShowsThePauseOnceItIsSaved() async throws {
+        let journal = GatedJournal(GRDBChatCache.inMemory())
+        let transport = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("next", options: SendOptions())
+        await transport.holdNextRead()
+        let stopping = Task { await sender.stopTurn() }
+        try await waitUntil { await transport.heldReads == 1 }
+        sender.live = nil
+        await journal.hold()
+        await transport.releaseReads()
+        try await waitUntil { await journal.heldSaves == 1 }
+        #expect(sender.stop == .stopping && !sender.queue.pausedAfterStop && sender.stopNote == nil)
+        #expect(sender.card(inChat: false) == .queued(count: 1))
+        await journal.release()
+        await stopping.value
+        #expect(sender.stop == .idle && sender.queue.pausedAfterStop && sender.stopNote == .alreadyFinished)
+        #expect(try await journal.sendQueue(Self.key).pausedAfterStop)
+        #expect(await transport.posts.isEmpty)
+    }
+
     @Test func aStopTheServerTookBeforeTheAppClosedKeepsTheQueuePausedAfterRelaunch() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
@@ -754,7 +807,7 @@ private actor SendScript: ShellTransport {
     /// Stops never reach the server.
     func loseStops() { stopsLost = true }
     func failReads(_ failing: Bool) { readsFail = failing }
-    /// The next chat read waits until released, then answers from the chat as it is by then.
+    /// The next chat read waits until released, then answers from the chat as it is by then, or fails if reads fail by then.
     func holdNextRead() { readsToHold += 1 }
     func releaseReads() {
         for read in readsWaiting { read.resume() }
@@ -789,6 +842,8 @@ private actor SendScript: ShellTransport {
         if readsToHold > 0 {
             readsToHold -= 1
             await withCheckedContinuation { readsWaiting.append($0) }
+            // The network can go while a read waits.
+            if readsFail { throw URLError(.notConnectedToInternet) }
         }
         let after = Int(query.after) ?? 0
         let items = try receipts.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
@@ -837,6 +892,8 @@ private actor GatedJournal: SendJournal {
 
     init(_ base: any SendJournal) { self.base = base }
 
+    /// Saves waiting to be released.
+    var heldSaves: Int { waiting.count }
     func hold() { holding = true }
     func release() {
         holding = false

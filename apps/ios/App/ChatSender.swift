@@ -315,16 +315,23 @@ final class ChatSender {
         // The turn ended by itself while you reached for Stop: nothing runs, so nothing is stopped. What waited still
         // holds for Resume, as you asked. Only the account stream can say it ended: while it is away the Stop is sent.
         if !busy, queue.delivered == nil, liveProven() {
-            queue.stopSeen(fence: fence)
+            // Nothing else records this pause, so it shows once saved: until then the Stop reads as stopping and nothing
+            // posts, and a phone killed meanwhile never showed a pause its next launch doesn't have.
+            var paused = queue
+            paused.stopSeen(fence: fence)
             do {
-                try await persist()
+                try await persist(paused)
+                // Taken again over what changed while it saved: a message sent since the tap means "go on".
+                queue.stopSeen(fence: fence)
+                if queue != paused { try? await persist() }
                 stop = .idle
-                // Said once the pause is saved, and only while the chat is still where the tap found it: a message sent
-                // since means "go on", and a turn started since is newer, so the note would outlast either.
+                // Said only while the chat is still where the tap found it: a message sent since means "go on", and a
+                // turn started since is newer, so the note would outlast either.
                 if !busy, !queue.entries.contains(where: { !fence.contains($0.id) }) { stopNote = .alreadyFinished }
             } catch {
                 // The pause holds on this phone until Resume, but unsaved a relaunch would send what waits: the Stop
                 // is reported as not taken, not as a turn that had finished.
+                queue.stopSeen(fence: fence)
                 stop = .failed
             }
             // A message sent since the tap means "go on", as Resume would.
@@ -497,9 +504,10 @@ final class ChatSender {
 
     func invalidate() { valid = false }
 
-    /// Saves run in the order the queue changed, and each call returns once its snapshot is durable.
-    private func persist() async throws {
-        let snapshot = queue, previous = lastSave, journal = journal, key = key
+    /// Saves run in the order they were asked for, and each call returns once its snapshot is durable: `snapshot`, or
+    /// the queue as it is now.
+    private func persist(_ snapshot: ChatSendQueue? = nil) async throws {
+        let snapshot = snapshot ?? queue, previous = lastSave, journal = journal, key = key
         let save = Task {
             _ = await previous?.result
             try await journal.save(snapshot, for: key)
