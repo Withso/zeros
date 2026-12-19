@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { callHostAdmin } from "../admin-channel";
 import { hostProfileLayout } from "../profile";
 import { cleanUpHostProcesses, markFixtureProfile, REPO_ROOT, tempDir } from "./host-process-fixtures";
-import { describeDirectHost, profileRoot } from "./profile-fixtures";
+import { profileRoot } from "./profile-fixtures";
 
 const CLI = path.join(REPO_ROOT, "apps", "desktop", "src", "cli.ts");
 const RACE_CHILD = path.join(__dirname, "fixtures", "host-race-child.ts");
@@ -71,7 +71,7 @@ async function race(profile: string) {
   expect(fs.existsSync(hostProfileLayout(profile).lockFile)).toBe(false);
 }
 
-describeDirectHost("two zeros host start processes on one profile", () => {
+describe("two zeros host start processes on one profile", () => {
   it("leaves exactly one owner of a fresh profile", async () => {
     await race(path.join(tempDir("zh-race-"), "p"));
   }, 60_000);
