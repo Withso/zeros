@@ -20,6 +20,8 @@ struct ChatComposerArea: View {
     /// The agent and model sheet, which the queue card opens too when a message's agent is no longer set up.
     @State private var choosingAgent = false
     @Environment(\.scenePhase) private var scenePhase
+    /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
+    @State private var safeBottom: CGFloat = 0
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
     private var sender: ChatSender { store.sender }
@@ -84,22 +86,18 @@ struct ChatComposerArea: View {
                     }
                     stopNotice
                     if sendFailed {
-                        Label("Couldn’t save the message on this iPhone. Try again.", systemImage: "exclamationmark.triangle")
-                            .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
+                        QuietLine(text: Text("Couldn’t save the message on this iPhone. Try again."),
+                                  image: "lucide-circle-alert", tone: Color("red-text"))
                     }
                     if tooLarge {
-                        Label("The message is too large. It can carry up to 8 MB and 100 photos or files. Remove some and try again.", systemImage: "exclamationmark.triangle")
-                            .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
+                        QuietLine(text: Text("The message is too large. It can carry up to 8 MB and 100 photos or files. Remove some and try again."),
+                                  image: "lucide-triangle-alert", tone: Color("yellow-text"))
                     }
                     if let agentNotice {
-                        HStack {
-                            Label(agentNotice, systemImage: "sparkle")
-                                .font(.footnote).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Button("Check again") { Task { await workspaces.loadAgentOptions(key, again: true) } }
-                                .frame(minHeight: 44).accessibilityIdentifier("check-agents")
+                        QuietLine(text: Text(agentNotice), image: "lucide-sparkle", actionTitle: "Check again",
+                                  actionID: "check-agents") {
+                            Task { await workspaces.loadAgentOptions(key, again: true) }
                         }
-                        .padding(.horizontal, 18)
                     }
                     if let problem = voice.problem {
                         VoiceProblemNotice(problem: problem) { voice.dismissProblem() }
@@ -115,7 +113,9 @@ struct ChatComposerArea: View {
                         }
                     }
                 }
-                .padding(.horizontal, 12).padding(.bottom, 8)
+                // As on the boards: the composer 14pt from the screen's sides and 25pt from its bottom edge.
+                .padding(.horizontal, 14).padding(.bottom, BottomGap.of(safeBottom))
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
                 .animation(.snappy(duration: 0.25), value: sender.card(inChat: inChat))
                 .animation(.snappy(duration: 0.2), value: voice.active)
                 // Said once, without moving focus, as on the Accessibility board.
@@ -145,19 +145,15 @@ struct ChatComposerArea: View {
         return store.transcript.value?.read.snapshot?.rows.values.contains { $0.msgId == id } ?? false
     }
 
+    /// As on the Send board: one quiet line, with Check where the app can find out.
     @ViewBuilder private var stopNotice: some View {
         switch sender.stop {
         case .unconfirmed:
-            HStack {
-                Label("Couldn’t confirm the stop", systemImage: "exclamationmark.triangle").font(.footnote)
-                Spacer()
-                Button("Check") { Task { await sender.checkStop() } }
-                    .frame(minHeight: 44).accessibilityIdentifier("check-stop")
-            }
-            .padding(.horizontal, 18)
+            QuietLine(text: Text("Couldn’t confirm the stop."), image: "lucide-circle-alert", tone: Color("yellow-text"),
+                      actionTitle: "Check", actionID: "check-stop") { Task { await sender.checkStop() } }
         case .failed:
-            Label("Couldn’t stop. Check your connection and try again.", systemImage: "exclamationmark.triangle")
-                .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
+            QuietLine(text: Text("Couldn’t stop. Check your connection and try again."), image: "lucide-circle-alert",
+                      tone: Color("red-text"))
         case .idle, .stopping:
             EmptyView()
         }
@@ -227,6 +223,9 @@ private struct ChatComposer: View {
     private var hasText: Bool { !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Something to send: text, or a photo or file that is ready.
     private var hasContent: Bool { hasText || store.attachments.contains { $0.ready != nil } }
+    /// One field in one place, so focus survives the switch. Writing gives the text the full width, with +, the agent
+    /// and Send on the row below, as on the board.
+    private var writing: Bool { agentChoice != nil && (focused || hasContent) }
 
     /// As on the boards: a card that waits on you names what to write, a running turn queues what you write, and
     /// messages still on their way take the next one after them.
@@ -236,7 +235,9 @@ private struct ChatComposer: View {
         case .plan: return "Change the plan…"
         case nil: break
         }
-        if sender.busy { return "Queue a message…" }
+        if sender.stop == .stopping { return "Stopping…" }
+        // A turn you can stop takes what you write next into the queue.
+        if sender.canStop { return "Queue a message…" }
         // Paused after Stop the board reads "Follow up…": what you write joins the queue and resumes it, as on the Mac.
         if !sender.queue.entries.isEmpty, !sender.queue.pausedAfterStop { return "Add to queue…" }
         return "Follow up…"
@@ -245,24 +246,24 @@ private struct ChatComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !store.attachments.isEmpty { AttachmentStrip(store: store) }
-            // One field in one place, so focus survives the switch. Writing gives the text the full width, with +, the
-            // agent and Send on the row below, as on the board.
-            let writing = agentChoice != nil && (focused || hasContent)
+            // The board's 60pt pill: + and the mic in quiet discs. Writing, it grows into a card with the words on top.
             HStack(alignment: .bottom, spacing: 0) {
-                if !writing { AttachmentAddMenu(composer: store).padding(.leading, 4).padding(.bottom, 2) }
-                field.padding(.vertical, writing ? 0 : 12).padding(.leading, writing ? 14 : 0).padding(.top, writing ? 12 : 0)
-                if !writing { trailing.padding(6) }
+                if !writing { AttachmentAddMenu(composer: store).padding(.leading, 9).padding(.bottom, 8) }
+                field.padding(.leading, writing ? 16 : 8).padding(.trailing, writing ? 16 : 0)
+                    .padding(.top, writing ? 12 : 19).padding(.bottom, writing ? 0 : 19)
+                if !writing { trailing(writing: false).padding(.trailing, 7).padding(.bottom, 8) }
             }
             if writing, let agentChoice {
                 HStack(spacing: 0) {
-                    AttachmentAddMenu(composer: store).padding(.leading, 4)
+                    AttachmentAddMenu(composer: store, side: 36)
                     agentChip(agentChoice.options, agentChoice.choice)
                     Spacer(minLength: 0)
-                    trailing.padding(6)
+                    trailing(writing: true)
                 }
+                .padding(.leading, 13).padding(.trailing, 8).padding(.top, 8).padding(.bottom, 8)
             }
         }
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .glassEffect(.regular, in: .rect(cornerRadius: writing ? 28 : 30))
         .onChange(of: store.draft) { if !store.attachments.isEmpty { store.refit() } }
         .sheet(isPresented: $choosingAgent) {
             if let agentChoice {
@@ -283,53 +284,58 @@ private struct ChatComposer: View {
             .accessibilityIdentifier("composer")
     }
 
+    /// The model alone, as on the Chat board ("Opus 5.5"): a chat keeps the agent it started with.
     private func agentChip(_ options: CloudAgentOptions, _ choice: AgentChoice) -> some View {
-        let model = options.model(choice)?.label ?? choice.model
+        let label = options.model(choice)?.label ?? AgentNames.model(id: choice.model)
+        let model = AgentNames.model(label, agentName: options.agent(choice.agent)?.name ?? "")
         return Button { choosingAgent = true } label: {
-            HStack(spacing: 5) {
-                Image("lucide-sparkle").font(.footnote).foregroundStyle(Color("orange-text"))
-                Text(model).font(.subheadline).foregroundStyle(ZerosColor.secondary).fixedSize()
-                Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+            HStack(spacing: 6) {
+                Image("lucide-sparkle").font(.caption).foregroundStyle(Color("orange-text"))
+                Text(verbatim: model).font(.subheadline).foregroundStyle(ZerosColor.secondary).fixedSize()
+                Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.quiet).accessibilityHidden(true)
             }
-            .padding(.horizontal, 10).frame(minHeight: 44).contentShape(.rect)
+            .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Agent and model, \(model)"))
         .accessibilityIdentifier("agent-chip")
     }
 
-    private var mic: some View {
+    /// A quiet disc on the pill; on the writing card, a plain icon beside Send.
+    private func mic(disc: Bool) -> some View {
         Button(action: dictate) {
-            Image("lucide-mic").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
-                .accessibilityHidden(true)
-                .frame(width: 32, height: 32)
+            if disc {
+                ComposerDisc(image: "lucide-mic")
+            } else {
+                Image("lucide-mic").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    .frame(width: 44, height: 44).contentShape(.rect).accessibilityHidden(true)
+            }
         }
-        .buttonStyle(.glass).buttonBorderShape(.circle)
+        .buttonStyle(.plain)
         .accessibilityLabel("Dictate").accessibilityIdentifier("voice")
     }
 
-    @ViewBuilder private var trailing: some View {
+    /// Send while there is something to send; otherwise Stop while a turn runs, as on the Send board, or the mic.
+    @ViewBuilder private func trailing(writing: Bool) -> some View {
         if hasContent {
-            HStack(spacing: 6) {
-                mic
-                Button(action: send) {
-                    Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
-                }
-                .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-                .disabled(sender.submitting || !canSend || !store.attachments.allSatisfy(\.canSend))
-                .accessibilityLabel("Send").accessibilityIdentifier("send")
+            let disabled = sender.submitting || !canSend || !store.attachments.allSatisfy(\.canSend)
+            HStack(spacing: 0) {
+                mic(disc: false)
+                Button(action: send) { ComposerAction(kind: .send, side: writing ? 38 : 40) }
+                    .buttonStyle(.plain)
+                    .disabled(disabled).opacity(disabled ? 0.4 : 1)
+                    .accessibilityLabel("Send").accessibilityIdentifier("send")
             }
         } else if sender.stop == .stopping {
-            ProgressView().frame(width: 44, height: 44).accessibilityLabel("Stopping")
+            ComposerAction(kind: .stopping)
+                .accessibilityElement().accessibilityLabel("Stopping")
         } else if sender.canStop {
-            Button { Task { await sender.stopTurn() } } label: {
-                Image(systemName: "stop.fill").font(.footnote).frame(width: 32, height: 32)
-            }
-            .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-            .accessibilityLabel("Stop").accessibilityHint("Stops the running turn; queued messages wait.")
-            .accessibilityIdentifier("stop")
+            Button { Task { await sender.stopTurn() } } label: { ComposerAction(kind: .stop) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop").accessibilityHint("Stops the running turn; queued messages wait.")
+                .accessibilityIdentifier("stop")
         } else {
-            mic
+            mic(disc: !writing)
         }
     }
 }
@@ -366,6 +372,7 @@ private struct QueueCard: View {
     let edit: (String, [PromptAttachment]) -> Void
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
 
     private var stacked: Bool { QueueCardRow.stacks(typeSize) }
 
@@ -373,11 +380,23 @@ private struct QueueCard: View {
         VStack(spacing: 0) {
             let top = QueueCardRow.layout(stacked)
             top {
-                Button { withAnimation(.snappy) { expanded.toggle() } } label: { header }
+                Button(action: toggle) { header }
                     .buttonStyle(.plain)
                     .accessibilityHint(expanded ? "Hides queued messages" : "Shows queued messages")
                     .accessibilityIdentifier("queue-card")
-                action.padding(stacked ? .leading : .trailing, 14).padding(.bottom, stacked ? 10 : 0)
+                if hasAction {
+                    // Accent text, as the board draws the card's action, then the chevron that opens the card.
+                    HStack(spacing: 0) {
+                        action
+                        if !stacked {
+                            QueueCardStyle.chevron(open: expanded)
+                                .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
+                                .onTapGesture(perform: toggle)
+                        }
+                    }
+                    .padding(stacked ? .leading : .trailing, stacked ? QueueCardStyle.words - 4 : 8)
+                    .padding(.bottom, stacked ? 6 : 0)
+                }
             }
             // Drag the header down to close the opened card, as on the Send board. Only the header: a drag in the
             // list below scrolls it.
@@ -393,43 +412,54 @@ private struct QueueCard: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .frame(height: min(CGFloat(sender.queue.entries.count) * 56, 224))
+                .frame(height: min(CGFloat(sender.queue.entries.count) * rowHeight, 224))
             }
         }
-        // A solid surface, not glass: glass makes the footnote text vibrant and it fails the contrast audit.
-        .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 20))
+        .queueCardSurface()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued messages")
+    }
+
+    private func toggle() {
+        withAnimation(.snappy) { expanded.toggle() }
     }
 
     /// One line, as on the Send board, so the chat keeps its room. Neither part is held to one line: at larger text
     /// each wraps in its place, since a line limit fails the Dynamic Type and clipped-text audits. At accessibility
     /// sizes they stack instead.
     private var header: some View {
-        HStack(spacing: 8) {
-            lead.foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+        HStack(spacing: QueueCardStyle.gap) {
+            lead.frame(width: QueueCardStyle.icon).accessibilityHidden(true)
             let words = QueueCardRow.words(stacked)
             words {
-                Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                Text(title).boardFont(14, weight: .medium).foregroundStyle(ZerosColor.ink)
+                    .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
-                subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
+                // Secondary, not the board's quieter grey: on the card the quieter grey fails the contrast audit.
+                subtitle.boardFont(13).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Image(systemName: expanded ? "chevron.down" : "chevron.up").imageScale(.small).accessibilityHidden(true)
+            if !hasAction || stacked { QueueCardStyle.chevron(open: expanded) }
         }
-        .padding(.leading, 14).padding(.trailing, stacked ? 14 : 0).padding(.vertical, stacked ? 10 : 0)
-        .frame(minHeight: 48).contentShape(.rect)
+        .padding(.leading, QueueCardStyle.lead).padding(.trailing, hasAction && !stacked ? 0 : 14)
+        .padding(.vertical, stacked ? 10 : 0)
+        .frame(minHeight: 44).contentShape(.rect)
     }
 
+    /// The board's 13pt icons: quiet grey, with tone only where something needs you.
     @ViewBuilder private var lead: some View {
         switch status {
-        case .starting: ProgressView().controlSize(.small)
-        case .queued: Image("lucide-clock-4")
-        case .offline: Image(systemName: "wifi.slash")
-        case .pausedAfterStop: Image("lucide-circle-pause")
-        case .notSent: Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
-        case .unconfirmed: Image(systemName: "exclamationmark.circle").foregroundStyle(.yellow)
+        case .starting: ProgressView().controlSize(.small).tint(ZerosColor.secondary)
+        case .queued: icon("lucide-clock-4", ZerosColor.secondary)
+        case .offline: icon("lucide-wifi-off", ZerosColor.secondary)
+        case .pausedAfterStop: icon("lucide-circle-pause", ZerosColor.secondary)
+        case .notSent: icon("lucide-circle-alert", Color("red-text"))
+        case .unconfirmed: icon("lucide-circle-alert", Color("yellow-text"))
         }
+    }
+
+    private func icon(_ name: String, _ tone: Color) -> some View {
+        Image(name).font(.footnote).foregroundStyle(tone)
     }
 
     private var title: LocalizedStringKey {
@@ -458,75 +488,60 @@ private struct QueueCard: View {
         }
     }
 
+    /// The card has an action to show beside its words.
+    private var hasAction: Bool {
+        switch status {
+        case .pausedAfterStop, .unconfirmed: true
+        case .notSent:
+            sender.queue.entries.first { $0.state == .notSent }
+                .flatMap { Self.recovery($0.reason, canChooseAgent: canChooseAgent) } != nil
+        case .queued, .starting, .offline: false
+        }
+    }
+
     @ViewBuilder private var action: some View {
         switch status {
         case .pausedAfterStop:
-            // A quiet glass button, as the Send board and control map draw the card's action.
-            Button("Resume") { Task { await sender.resume() } }
-                .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("resume-queue")
+            QueueCardStyle.action("Resume", id: "resume-queue") { Task { await sender.resume() } }
         case .notSent:
             if let failed = sender.queue.entries.first(where: { $0.state == .notSent }) {
                 switch Self.recovery(failed.reason, canChooseAgent: canChooseAgent) {
                 case .retry:
-                    Button("Retry") { Task { await sender.retry(failed.id) } }
-                        .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("retry-send")
+                    QueueCardStyle.action("Retry", id: "retry-send") { Task { await sender.retry(failed.id) } }
                 // Without access nothing can send it: what you wrote can still be copied.
                 case .copyText:
-                    Button("Copy text") {
+                    QueueCardStyle.action("Copy text", id: "copy-unsent") {
                         // Kept on this iPhone, as the chat's own copy does.
                         UIPasteboard.general.setItems([["public.utf8-plain-text": failed.text]], options: [.localOnly: true])
                     }
-                        .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("copy-unsent")
                 // The message carries its agent: it comes back to the composer to go with the one you choose.
                 case .chooseAgent:
-                    Button("Choose agent") {
+                    QueueCardStyle.action("Choose agent", id: "choose-agent") {
                         // Only once the message is back in the composer: the agent you pick goes with what you send.
                         Task { if await editEntry(failed.id) { chooseAgent() } }
                     }
-                    .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).accessibilityIdentifier("choose-agent")
                 case nil:
                     EmptyView()
                 }
             }
         case .unconfirmed:
-            Button("Check") { Task { await sender.check() } }
-                .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44).disabled(sender.checking).accessibilityIdentifier("check-send")
+            QueueCardStyle.action("Check", id: "check-send", disabled: sender.checking) { Task { await sender.check() } }
         case .queued, .starting, .offline:
             EmptyView()
         }
     }
 
     private func row(_ entry: QueuedSend) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                if !entry.text.isEmpty { Text(entry.text).font(.subheadline) }
-                if !entry.attachments.isEmpty {
-                    Label(entry.attachments.formatted(.list(type: .and)), systemImage: "photo").font(.footnote)
-                }
-            }
-            // The row opens a context menu, so its text is a touch target: one element, at least 44 pt tall.
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(.rect)
-            .accessibilityElement(children: .combine)
+        QueueCardMessage(text: entry.text, attachments: entry.attachments) {
             if entry.state == .waiting && !entry.steer {
-                Button { Task { await sender.sendNow(entry.id) } } label: {
-                    Image("lucide-circle-arrow-up").frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Send now")
-                .accessibilityIdentifier("send-now-" + entry.id)
+                QueueCardIcon(image: "lucide-circle-arrow-up", label: "Send now") { Task { await sender.sendNow(entry.id) } }
+                    .accessibilityIdentifier("send-now-" + entry.id)
             }
             if entry.editable {
-                Button { Task { await editEntry(entry.id) } } label: {
-                    Image("lucide-pencil").frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Edit")
-                Button { Task { _ = await sender.remove(entry.id) } } label: {
-                    Image("lucide-trash-2").frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Delete")
+                QueueCardIcon(image: "lucide-pencil", label: "Edit") { Task { await editEntry(entry.id) } }
+                QueueCardIcon(image: "lucide-trash-2", label: "Delete") { Task { _ = await sender.remove(entry.id) } }
             }
         }
-        .listRowBackground(Color.clear)
         .swipeActions(edge: .trailing) {
             if entry.editable {
                 Button("Delete", systemImage: "trash", role: .destructive) { Task { _ = await sender.remove(entry.id) } }
@@ -600,33 +615,35 @@ private struct QueueCard: View {
     }
 }
 
-/// The agent's mark in a quiet tile, coloured as the Mac colours each agent.
+/// The agent's mark in a quiet 26pt tile, coloured as the Mac colours each agent, and grey for one not set up, as on
+/// the board. Hidden from VoiceOver: the name beside it says which agent it is.
 struct AgentTile: View {
     let agent: String
-    @ScaledMetric(relativeTo: .body) private var side = 28.0
+    var dimmed = false
+    @ScaledMetric(relativeTo: .body) private var side = 26.0
 
     var body: some View {
-        // At footnote size the glyph's thin strokes blur below the contrast audit's bar.
         Image("lucide-sparkle")
-            .font(.callout)
+            .font(.footnote)
             .foregroundStyle(tone)
             .frame(width: side, height: side)
-            .background(ZerosColor.ink.opacity(0.06), in: .rect(cornerRadius: 7))
+            .background(ZerosColor.ink.opacity(0.07), in: .rect(cornerRadius: 8))
             .accessibilityHidden(true)
     }
 
     private var tone: Color {
+        if dimmed { return ZerosColor.quiet }
         switch agent {
-        case "claude": Color("orange-text")
-        case "codex": Color("green-text")
-        // Ink: a thin glyph in secondary fails the contrast audit; the name beside it carries the dimming.
-        default: ZerosColor.ink
+        case "claude": return Color("orange-text")
+        case "codex": return Color("green-text")
+        default: return ZerosColor.ink
         }
     }
 }
 
-/// Agent, model, effort and mode in one short sheet. Only what the workspace offers can be picked; an agent the
-/// organization hasn't set up for this workspace is listed but can't be chosen.
+/// Agent and model in one short sheet, as on the New workspace board. Only what the workspace offers can be picked; an
+/// agent the organization hasn't set up for this workspace is listed but can't be chosen. Effort and mode aren't offered
+/// here: a message keeps those of the chat's last run, and a new workspace starts with the workspace's defaults.
 struct AgentSheet: View {
     let options: CloudAgentOptions
     @State var choice: AgentChoice
@@ -647,75 +664,67 @@ struct AgentSheet: View {
             List {
                 Section {
                     if let saved = options.agent(choice.agent), savedAgent != nil {
-                        row(saved.name, selected: true, id: "agent-\(saved.id)", agent: saved.id) {}
+                        row(Self.name(saved), selected: true, id: "agent-\(saved.id)", agent: saved.id, last: true) {}
                     } else {
+                        let unoffered = options.unofferedAgents
                         ForEach(options.offeredAgents, id: \.id) { agent in
-                            row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)", agent: agent.id) {
+                            row(Self.name(agent), selected: agent.id == choice.agent, id: "agent-\(agent.id)", agent: agent.id,
+                                last: unoffered.isEmpty && agent.id == options.offeredAgents.last?.id) {
                                 choose(AgentChoice(agent: agent.id, model: "", permissionMode: choice.permissionMode))
                             }
                         }
                         // Listed but dimmed, with why under the name, as on the board.
-                        ForEach(options.unofferedAgents, id: \.id) { agent in
-                            HStack(spacing: 12) {
-                                AgentTile(agent: agent.id)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(agent.name).foregroundStyle(ZerosColor.secondary)
-                                    Text("Not set up").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                        ForEach(unoffered, id: \.id) { agent in
+                            HStack(spacing: 14) {
+                                AgentTile(agent: agent.id, dimmed: true)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(Self.name(agent)).foregroundStyle(ZerosColor.secondary)
+                                    Text("Not set up").boardFont(14).foregroundStyle(ZerosColor.quiet)
                                 }
                                 .fixedSize(horizontal: false, vertical: true)
                             }
-                            .listRowBackground(ZerosColor.canvas)
+                            .frame(minHeight: 40)
+                            .boardRow(last: agent.id == unoffered.last?.id, vertical: 6)
                         }
                     }
                 } header: {
-                    sectionTitle("Agent")
+                    BoardSectionTitle(title: "Agent", top: 4, bottom: 2)
                 } footer: {
-                    if savedAgent != nil { Text("A session keeps the agent it started with.").foregroundStyle(.primary) }
+                    if savedAgent != nil {
+                        Text("A session keeps the agent it started with.").font(.footnote).foregroundStyle(ZerosColor.secondary)
+                            .padding(.horizontal, 20).padding(.top, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .listRowInsets(EdgeInsets())
+                    }
                 }
                 if let agent = options.agent(choice.agent) {
                     Section {
                         ForEach(agent.models, id: \.id) { model in
-                            row(model.label, selected: model.id == choice.model, id: "model-\(model.id)") {
+                            // "Opus 5.5" beside the agent, as on the board.
+                            row(AgentNames.model(model.label, agentName: agent.name), selected: model.id == choice.model,
+                                id: "model-\(model.id)", last: model.id == agent.models.last?.id) {
                                 choose(AgentChoice(agent: choice.agent, model: model.id, effort: choice.effort,
                                                    permissionMode: choice.permissionMode))
                             }
                         }
-                    } header: { sectionTitle("Model") }
-                }
-                if let model = options.model(choice), !model.effortLevels.isEmpty {
-                    Section {
-                        ForEach(model.effortLevels, id: \.self) { level in
-                            row(Self.effortLabel(level), selected: level == choice.effort, id: "effort-\(level)") {
-                                var next = choice
-                                next.effort = level
-                                choose(next)
-                            }
-                        }
-                    } header: { sectionTitle("Effort") }
-                }
-                if options.permissionModes.count > 1 {
-                    Section {
-                        ForEach(options.permissionModes, id: \.id) { mode in
-                            row(mode.label, selected: mode.id == choice.permissionMode, id: "mode-\(mode.id)") {
-                                var next = choice
-                                next.permissionMode = mode.id
-                                choose(next)
-                            }
-                        }
-                    } header: { sectionTitle("Mode") }
+                    } header: { BoardSectionTitle(title: "Model", top: 16, bottom: 2) }
                 }
             }
             .accessibilityIdentifier("agent-sheet")
             .pickerSheet("Agent") { dismiss() }
         }
-        .presentationDetents([.large])
+        // One short sheet, as on the board; it still opens fully for a long list or large text.
+        .presentationDetents([.fraction(0.7), .large])
         // A refresh while the sheet is open can retire the model shown; show what the next message will use.
         .onChange(of: options) { _, latest in
             if let next = latest.choice(preferring: choice, keepingAgent: savedAgent), next != choice { choice = next }
         }
     }
 
-    private func sectionTitle(_ title: LocalizedStringKey) -> some View { PickerHeader(title: title) }
+    /// The agent by its full name, as on the board: "Claude Code".
+    private static func name(_ agent: CloudAgentOptions.Agent) -> String {
+        AgentNames.product(agentID: agent.id, name: agent.name)
+    }
 
     private func choose(_ preferred: AgentChoice) {
         guard let next = options.choice(preferring: preferred, keepingAgent: savedAgent) else { return }
@@ -723,31 +732,22 @@ struct AgentSheet: View {
         pick(next)
     }
 
-    private func row(_ title: String, selected: Bool, id: String, agent: String? = nil,
+    /// A 52pt row, as on the board: the agent's tile, the name and the tick, with a hairline between rows.
+    private func row(_ title: String, selected: Bool, id: String, agent: String? = nil, last: Bool = false,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 if let agent { AgentTile(agent: agent) }
-                Text(title).foregroundStyle(ZerosColor.ink)
+                Text(verbatim: title).foregroundStyle(ZerosColor.ink)
                 Spacer()
                 PickerCheck(selected: selected)
             }
+            .frame(minHeight: 40)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(id)
-        .listRowBackground(ZerosColor.canvas)
-    }
-
-    static func effortLabel(_ level: String) -> String {
-        switch level {
-        case "low": String(localized: "Low")
-        case "medium": String(localized: "Medium")
-        case "high": String(localized: "High")
-        case "xhigh": String(localized: "Extra high")
-        case "max": String(localized: "Max")
-        default: level.prefix(1).uppercased() + level.dropFirst()
-        }
+        .boardRow(last: last, vertical: 6)
     }
 }

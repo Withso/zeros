@@ -501,12 +501,10 @@ struct WorkspaceCreator: View {
 
     var body: some View {
         @Bindable var draft = draft
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if presentation == .page { Spacer(minLength: 0) }
             if let failure = draft.shownFailure {
-                Label(failure.message, systemImage: "exclamationmark.triangle")
-                    .font(.footnote).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 6)
+                NoticeCapsule(icon: "lucide-triangle-alert", tone: Color("yellow-text")) { Text(failure.message) }
             }
             if draft.unsentWaits {
                 Button("Open session") {
@@ -525,14 +523,17 @@ struct WorkspaceCreator: View {
             }
         }
         .animation(.snappy(duration: 0.2), value: voice.active)
-        .padding(.horizontal, 12).padding(.bottom, 8)
-        .padding(.top, presentation == .sheet ? 20 : 0)
+        // As on the board: the card floats 10pt from the screen's sides and 12pt above the keyboard. The sheet itself is
+        // clear and already sits 8pt in from each side.
+        .padding(.horizontal, presentation == .sheet ? 2 : 10).padding(.bottom, 12)
         .fixedSize(horizontal: false, vertical: presentation == .sheet)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             if presentation == .sheet { fitted = height }
         }
         .frame(maxHeight: .infinity, alignment: presentation == .sheet ? .top : .bottom)
         .presentationDetents(detents)
+        // The card is the glass, over the dimmed screen, as on the board.
+        .presentationBackground(.clear)
         .navigationTitle("New Workspace")
         .onAppear {
             draft.presenting = screen
@@ -578,40 +579,37 @@ struct WorkspaceCreator: View {
         return [.height(fitted)]
     }
 
+    /// The board's card: the chips, the words, and + with the agent, the mic and Send, on one glass with 30pt corners.
     private var card: some View {
         @Bindable var draft = draft
         return VStack(alignment: .leading, spacing: 0) {
-            chips.disabled(draft.creating).padding(.horizontal, 8).padding(.top, 4)
+            chips.disabled(draft.creating).padding(.horizontal, 11).padding(.top, 13)
             if !draft.attachments.isEmpty { AttachmentStrip(store: draft).disabled(draft.creating) }
             TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
                 .lineLimit(1...8)
                 .focused($focused)
                 .disabled(draft.creating)
-                .padding(.horizontal, 14).padding(.vertical, 6)
+                .padding(.horizontal, 16).padding(.bottom, 10)
                 .accessibilityIdentifier("workspace-draft")
             HStack(alignment: .center, spacing: 0) {
-                AttachmentAddMenu(composer: draft).disabled(draft.creating).padding(.leading, 4)
+                AttachmentAddMenu(composer: draft).disabled(draft.creating)
                 agentChip.disabled(draft.creating)
                 Spacer(minLength: 0)
                 if !draft.creating { mic }
-                Group {
-                    if draft.creating {
-                        ProgressView().frame(width: 44, height: 44).accessibilityLabel("Creating workspace")
-                    } else {
-                        Button(action: create) {
-                            Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
-                        }
-                        .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-                        .frame(minWidth: 44, minHeight: 44)
+                if draft.creating {
+                    ProgressView().frame(width: 44, height: 44).accessibilityLabel("Creating workspace")
+                } else {
+                    Button(action: create) { ComposerAction(kind: .send) }
+                        .buttonStyle(.plain)
                         .disabled(!draft.canCreate)
+                        .opacity(draft.canCreate ? 1 : 0.4)
                         .accessibilityLabel("Send")
                         .accessibilityIdentifier("create-workspace")
-                    }
                 }
-                .padding(6)
             }
+            .padding(.leading, 15).padding(.trailing, 11).padding(.bottom, 9)
         }
-        .glassEffect(presentation == .page ? .regular : .identity, in: .rect(cornerRadius: 26))
+        .glassEffect(.regular, in: .rect(cornerRadius: 30))
         .onChange(of: draft.text) { if !draft.attachments.isEmpty { draft.refit() } }
     }
 
@@ -632,13 +630,15 @@ struct WorkspaceCreator: View {
         }
     }
 
+    /// The board's quiet mic: the glyph alone beside Send, in a 44pt target.
     private var mic: some View {
         Button { focused = false; Task { await voice.start() } } label: {
-            Image("lucide-mic").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
+            Image("lucide-mic").font(.subheadline).foregroundStyle(ZerosColor.secondary)
                 .accessibilityHidden(true)
-                .frame(width: 32, height: 32)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
         }
-        .buttonStyle(.glass).buttonBorderShape(.circle)
+        .buttonStyle(.plain)
         .disabled(draft.creating)
         .accessibilityLabel("Dictate").accessibilityIdentifier("voice")
     }
@@ -646,31 +646,37 @@ struct WorkspaceCreator: View {
     private var chips: some View {
         // One row, as on the board; at the accessibility sizes the chips stack so each can grow and wrap.
         let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 3))
         return layout { chipContent(draft.repository) }
             .buttonStyle(.plain)
     }
 
-    /// A quiet chip, as on the board: icon, value and a small chevron in secondary text.
-    private func chip<Icon: View>(_ text: String, @ViewBuilder icon: () -> Icon) -> some View {
-        HStack(spacing: 5) {
+    /// A chip, as on the board: icon, value and a small quiet chevron, the value in ink for the repository and quieter
+    /// for the branch.
+    private func chip<Icon: View>(_ text: String, tone: Color = ZerosColor.ink, @ViewBuilder icon: () -> Icon) -> some View {
+        HStack(spacing: 6) {
             icon()
             // Wraps rather than truncates: the accessibility audit counts a truncated chip as clipped text.
-            Text(verbatim: text).font(.subheadline).foregroundStyle(ZerosColor.ink)
+            Text(verbatim: text).font(.subheadline).foregroundStyle(tone)
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+            Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.quiet).accessibilityHidden(true)
         }
         .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
     }
 
+    /// "Claude · Opus 5.5", as on the board: the agent's short name and its model.
     @ViewBuilder private var agentChip: some View {
         if let agentChoice {
-            let model = agentChoice.options.model(agentChoice.choice)?.label ?? agentChoice.choice.model
+            let agent = agentChoice.options.agent(agentChoice.choice.agent)?.name ?? ""
+            let label = agentChoice.options.model(agentChoice.choice)?.label ?? AgentNames.model(id: agentChoice.choice.model)
+            let model = AgentNames.model(label, agentName: agent)
             Button { sheet = .agent } label: {
-                chip(model) { Image("lucide-sparkle").font(.footnote).foregroundStyle(Color("orange-text")) }
+                chip(AgentNames.chip(agentName: agent, modelLabel: label), tone: ZerosColor.secondary) {
+                    Image("lucide-sparkle").font(.caption).foregroundStyle(Color("orange-text"))
+                }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("Agent and model, \(model)"))
+            .accessibilityLabel(Text("Agent and model, \(agent), \(model)"))
             .accessibilityIdentifier("agent-chip")
         }
     }
@@ -678,8 +684,8 @@ struct WorkspaceCreator: View {
     @ViewBuilder private func chipContent(_ repository: RepositoryChoice?) -> some View {
         Button { sheet = .repositories } label: {
             chip(repository?.repository.repositoryName ?? String(localized: "Choose repository")) {
-                if let repository { RepositoryLogo(repository: repository.repository).scaleEffect(0.8) }
-                else { Image("lucide-folder").font(.footnote).foregroundStyle(ZerosColor.secondary) }
+                if let repository { RepositoryLogo(repository: repository.repository, side: 16) }
+                else { Image("lucide-folder").font(.caption).foregroundStyle(ZerosColor.secondary) }
             }
         }
         .accessibilityLabel(Text("Repository, \(repository?.repository ?? String(localized: "none"))"))
@@ -687,15 +693,17 @@ struct WorkspaceCreator: View {
         if let repository {
             let branch = draft.branch ?? repository.defaultBranch ?? String(localized: "Default branch")
             Button { sheet = .branches } label: {
-                chip(branch) { Image("lucide-git-branch").font(.footnote).foregroundStyle(ZerosColor.secondary) }
+                chip(branch, tone: ZerosColor.secondary) {
+                    Image("lucide-git-branch").font(.caption).foregroundStyle(ZerosColor.quiet)
+                }
             }
             .accessibilityLabel(Text("Base branch, \(branch)"))
             .accessibilityIdentifier("branch-chip")
         }
-        // Where it runs: iOS starts cloud workspaces only, so the board's third chip only says so.
-        HStack(spacing: 5) {
-            Image("lucide-cloud").font(.footnote).foregroundStyle(ZerosColor.secondary)
-            Text("Cloud").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+        // Where it runs: iOS starts cloud workspaces only, so the board's third chip only says so, quietest of the three.
+        HStack(spacing: 6) {
+            Image("lucide-cloud").font(.caption).foregroundStyle(ZerosColor.quiet)
+            Text("Cloud").font(.subheadline).foregroundStyle(ZerosColor.quiet)
         }
         .padding(.horizontal, 6).frame(minHeight: 44)
         .accessibilityElement(children: .combine)
@@ -707,7 +715,10 @@ struct WorkspaceCreator: View {
         focused = false
         // Marked as shown before its screen appears, so a try that ends at once still waits for it.
         draft.pendingShown = true
-        let agentName = agentChoice.flatMap { $0.options.agent($0.choice.agent)?.name }
+        // The waiting screen's "From main · Cloud · Claude Code" names the agent in full, as the start of a session does.
+        let agentName = agentChoice.flatMap { choice in
+            choice.options.agent(choice.choice.agent).map { AgentNames.product(agentID: $0.id, name: $0.name) }
+        }
         guard draft.send(in: scope, agentName: agentName) else {
             draft.pendingShown = false
             return
@@ -739,10 +750,12 @@ private struct RepositoryPicker: View {
                         let recent = search.isEmpty ? Self.recent(matches, used: store.repositoryGroups().map(\.repository)) : []
                         let rest = matches.filter { row in !recent.contains { $0.id == row.id } }
                         if !recent.isEmpty {
-                            Section { ForEach(recent) { repositoryRow($0) } } header: { PickerHeader(title: "Recent") }
+                            Section {
+                                ForEach(recent) { repositoryRow($0, last: $0.id == recent.last?.id) }
+                            } header: { PickerHeader(title: "Recent", first: true) }
                         }
                         Section {
-                            ForEach(rest) { repositoryRow($0) }
+                            ForEach(rest) { repositoryRow($0, last: $0.id == rest.last?.id) }
                         } header: {
                             if !recent.isEmpty && !rest.isEmpty { PickerHeader(title: "All") }
                         }
@@ -771,28 +784,29 @@ private struct RepositoryPicker: View {
         return found
     }
 
-    /// The repository's logo, its short name and its full name, as on the board.
-    private func repositoryRow(_ row: RepositoryChoice) -> some View {
+    /// The repository's logo, its short name and its full name, as on the board: a 52pt row with a hairline between rows.
+    private func repositoryRow(_ row: RepositoryChoice, last: Bool) -> some View {
         let selected = selection?.id == row.id
         return Button {
             choose(row)
             dismiss()
         } label: {
-            HStack(spacing: 12) {
-                RepositoryLogo(repository: row.repository)
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 14) {
+                RepositoryLogo(repository: row.repository, side: 24)
+                VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: row.repository.repositoryName).foregroundStyle(ZerosColor.ink)
-                    Text(verbatim: row.repository).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    Text(verbatim: row.repository).boardFont(14).foregroundStyle(ZerosColor.quiet)
                 }
                 Spacer()
                 PickerCheck(selected: selected)
             }
+            .frame(minHeight: 40)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("repo-" + row.repository)
-        .listRowBackground(ZerosColor.canvas)
+        .boardRow(last: last, vertical: 6)
     }
 }
 
@@ -822,25 +836,33 @@ private struct BranchPicker: View {
                                 selection = branch.name
                                 dismiss()
                             } label: {
-                                HStack(spacing: 12) {
-                                    Image("lucide-git-branch").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
-                                    Text(verbatim: branch.name).font(.body.monospaced()).foregroundStyle(ZerosColor.ink)
-                                    if branch.isDefault {
-                                        Text("Default").font(.caption).foregroundStyle(ZerosColor.secondary)
+                                // As on the board: the branch glyph, the name in mono, "Default" under it.
+                                HStack(spacing: 16) {
+                                    Image("lucide-git-branch").font(.subheadline).foregroundStyle(ZerosColor.quiet)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(verbatim: branch.name).font(.subheadline.monospaced()).foregroundStyle(ZerosColor.ink)
+                                        if branch.isDefault {
+                                            Text("Default").boardFont(14).foregroundStyle(ZerosColor.quiet)
+                                        }
                                     }
                                     Spacer()
                                     PickerCheck(selected: chosen)
                                 }
+                                .frame(minHeight: 40)
                                 .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(chosen ? .isSelected : [])
                             .accessibilityIdentifier("branch-" + branch.name)
-                            .listRowBackground(ZerosColor.canvas)
+                            .boardRow(last: branch.name == matches.last?.name, vertical: 6)
                         }
                     } footer: {
                         if !matches.isEmpty {
-                            Text("The agent works on a new branch from this one.").foregroundStyle(ZerosColor.secondary)
+                            Text("The agent works on a new branch from this one.").font(.footnote).foregroundStyle(ZerosColor.quiet)
+                                .padding(.horizontal, 20).padding(.vertical, 14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .listRowInsets(EdgeInsets())
                         }
                     }
                     if matches.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) }
@@ -850,22 +872,19 @@ private struct BranchPicker: View {
             }
             .pickerSheet("Base branch", search: $search, prompt: "Branches…") { dismiss() }
         }
+        // A shorter sheet, as on the board; it still opens fully for a long list.
+        .presentationDetents([.fraction(0.75), .large])
         .task { await store.loadBranches(repository.repository) }
     }
 }
 
-/// A section title that passes the contrast audit, quiet like the board's.
+/// A picker's group title, as on the board: quiet 15pt text close above its rows, with more room above a later group.
 struct PickerHeader: View {
     let title: LocalizedStringKey
+    var first = false
 
     var body: some View {
-        // A plain list pins its headers on a grey band that the secondary text fails contrast on; the board draws
-        // them on the canvas, so the header brings its own canvas edge to edge.
-        Text(title).font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
-            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ZerosColor.canvas)
-            .listRowInsets(EdgeInsets())
+        BoardSectionTitle(title: title, top: first ? 4 : 16, bottom: 2)
     }
 }
 
@@ -875,7 +894,7 @@ struct PickerCheck: View {
 
     var body: some View {
         // Ink, not secondary: the check's thin strokes in secondary fall under the contrast audit's bar.
-        if selected { Image("lucide-check").foregroundStyle(ZerosColor.ink).accessibilityHidden(true) }
+        if selected { Image("lucide-check").font(.subheadline).foregroundStyle(ZerosColor.ink).accessibilityHidden(true) }
     }
 }
 

@@ -560,22 +560,20 @@ struct StateGlyph: View {
 }
 
 /// Until the server sends the Mac's repository logo (Decision 17), rows show the repository's initial on a tile,
-/// as the Mac does for a repository without one: 22pt in rows, 26pt beside a list's title, 36pt atop a new session.
+/// as the Mac does for a repository without one: 22pt in rows, 26pt beside a list's title, 16pt in the New workspace
+/// chip, 36pt atop a new session. The letter and corners keep the board's proportions at every size.
 struct RepositoryLogo: View {
     let repository: String
     @ScaledMetric private var side: Double
-    /// The large tile at the top of a new workspace's session, as on the New workspace board.
-    private var large: Bool
 
     init(repository: String, side: Double = 22) {
         self.repository = repository
-        large = side > 28
         _side = ScaledMetric(wrappedValue: side, relativeTo: side > 28 ? .title3 : .caption)
     }
 
     var body: some View {
         Text(verbatim: repository.repositoryName.first.map { String($0).lowercased() } ?? "·")
-            .font(.system(large ? .title3 : .caption, design: .rounded, weight: .bold))
+            .font(.system(size: side * 0.55, weight: .bold, design: .rounded))
             .foregroundStyle(ZerosColor.canvas)
             .frame(width: side, height: side)
             .background(ZerosColor.ink, in: .rect(cornerRadius: side * 0.28))

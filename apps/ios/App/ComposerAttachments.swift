@@ -227,6 +227,8 @@ extension AttachmentComposer {
 /// The composer's + menu: photos, the camera and files.
 struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
     let composer: Composer
+    /// The disc's size: 40pt on the pill, 36pt on the chat's writing card.
+    var side: CGFloat = 40
     @State private var choosingPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var importingFiles = false
@@ -240,10 +242,8 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
             }
             Button("Files", systemImage: "folder") { importingFiles = true }
         } label: {
-            Image("lucide-plus").font(.body).foregroundStyle(ZerosColor.ink)
-                .frame(width: 32, height: 32)
-                .background(Color("bg3"), in: .circle)
-                .frame(width: 44, height: 44).contentShape(.rect)
+            // The boards' quiet disc, as on Home's composer.
+            ComposerDisc(image: "lucide-plus", side: side)
         }
         .accessibilityLabel("Add photos or files")
         .accessibilityIdentifier("add-attachment")

@@ -522,9 +522,15 @@ final class ScreenTourTests: XCTestCase {
     @MainActor func testNewWorkspaceWhileItIsMade() {
         for (argument, name) in [("-fixture-slow-create", "new-06-creating"), ("-fixture-create-unreachable", "new-07-not-created")] {
             let app = launch([argument])
+            // A workspace's agents are known once a list has loaded one, so the screen names the agent as on the board.
+            XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+            app.buttons["list-all"].tap()
+            _ = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 10)
+            app.navigationBars.buttons.element(boundBy: 0).tap()
             let start = app.buttons["New Workspace"]
             XCTAssertTrue(start.waitForExistence(timeout: 10))
             start.tap()
+            _ = app.buttons["agent-chip"].waitForExistence(timeout: 5)
             let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
             XCTAssertTrue(entry.waitForExistence(timeout: 5))
             app.buttons["repository-chip"].tap()

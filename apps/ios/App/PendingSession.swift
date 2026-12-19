@@ -12,17 +12,19 @@ struct PendingSession: View {
     @State private var last: PendingWorkspace?
     /// Its session couldn't open here.
     @State private var unavailable = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
 
     var body: some View {
         VStack(spacing: 0) {
             if !unavailable, let pending = draft.pending ?? last {
-                // Scrolls at the largest text sizes, where the card and composer take most of the screen.
+                // Scrolls at the largest text sizes, where the card and composer take most of the screen. A fixed
+                // distance under the bar, as on the board, so it stays put while the card opens and closes.
                 ScrollView {
-                    PendingStart(pending: pending).frame(maxWidth: .infinity).padding(.vertical, 24)
+                    PendingStart(pending: pending).frame(maxWidth: .infinity)
+                        .padding(.top, typeSize.isAccessibilitySize ? 24 : 120).padding(.bottom, 24)
                 }
-                .defaultScrollAnchor(.center, for: .alignment)
                 .scrollBounceBehavior(.basedOnSize)
                 // The card and composer take their full height first, and the top scrolls in what is left. Offered half
                 // the screen, as the stack offers each part by default, the card was squeezed at the largest text size
@@ -73,7 +75,7 @@ struct PendingSession: View {
         } label: {
             HStack(spacing: 6) {
                 Text("New session").font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1)
-                Image("lucide-chevron-down").font(.caption).foregroundStyle(ZerosColor.secondary)
+                Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.quiet)
                     .accessibilityHidden(true)
             }
             .frame(maxWidth: 220, minHeight: 44).contentShape(.rect)
@@ -112,15 +114,13 @@ private struct PendingStart: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 8) {
             RepositoryLogo(repository: pending.request.repository, side: 36)
-            VStack(spacing: 4) {
-                Text("New workspace in \(pending.request.repository.repositoryName)").font(.callout)
-                // Secondary, not the board's quieter grey: small quiet text fails the contrast audit.
-                Text(verbatim: place).font(.footnote)
-            }
-            .foregroundStyle(ZerosColor.secondary)
+            Text("New workspace in \(pending.request.repository.repositoryName)").font(.subheadline)
+            // Secondary, not the board's quieter grey: small quiet text fails the contrast audit.
+            Text(verbatim: place).font(.footnote)
         }
+        .foregroundStyle(ZerosColor.secondary)
         .multilineTextAlignment(.center)
         .padding(.horizontal, 24)
         .accessibilityElement(children: .combine)
@@ -135,6 +135,8 @@ private struct PendingComposerArea: View {
     @State private var voice = VoiceInput()
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var scenePhase
+    /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
+    @State private var safeBottom: CGFloat = 0
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
 
@@ -157,7 +159,9 @@ private struct PendingComposerArea: View {
                 composer
             }
         }
-        .padding(.horizontal, 12).padding(.bottom, 8)
+        // As on the board: the composer 14pt from the screen's sides and 25pt from its bottom edge.
+        .padding(.horizontal, 14).padding(.bottom, BottomGap.of(safeBottom))
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
         .animation(.snappy(duration: 0.25), value: pending.failure)
         .animation(.snappy(duration: 0.2), value: voice.active)
         // Said once, without moving focus, as the chat's card does.
@@ -173,40 +177,44 @@ private struct PendingComposerArea: View {
         !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.attachments.contains { $0.ready != nil }
     }
 
+    /// The board's 60pt glass pill: + and the mic in quiet discs around "Add to queue…". With words in it the mic
+    /// steps back to a plain icon beside the white Send disc.
     private var composer: some View {
         @Bindable var draft = draft
         return VStack(alignment: .leading, spacing: 0) {
             if !draft.attachments.isEmpty { AttachmentStrip(store: draft) }
             HStack(alignment: .bottom, spacing: 0) {
-                AttachmentAddMenu(composer: draft).padding(.leading, 4).padding(.bottom, 2)
+                AttachmentAddMenu(composer: draft).padding(.leading, 9).padding(.bottom, 8)
                 TextField("Add to queue…", text: $draft.text, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($focused)
-                    .padding(.vertical, 12)
+                    .padding(.leading, 8).padding(.vertical, 19)
                     .accessibilityIdentifier("pending-composer")
-                trailing.padding(6)
+                trailing.padding(.trailing, 7).padding(.bottom, 8)
             }
         }
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .glassEffect(.regular, in: .rect(cornerRadius: 30))
         .onChange(of: draft.text) { if !draft.attachments.isEmpty { draft.refit() } }
     }
 
     @ViewBuilder private var trailing: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             Button { focused = false; Task { await voice.start() } } label: {
-                Image("lucide-mic").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
-                    .accessibilityHidden(true)
-                    .frame(width: 32, height: 32)
+                if hasContent {
+                    Image("lucide-mic").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                        .frame(width: 44, height: 44).contentShape(.rect).accessibilityHidden(true)
+                } else {
+                    ComposerDisc(image: "lucide-mic")
+                }
             }
-            .buttonStyle(.glass).buttonBorderShape(.circle)
+            .buttonStyle(.plain)
             .accessibilityLabel("Dictate").accessibilityIdentifier("voice")
             if hasContent {
-                Button { draft.queue(in: scope) } label: {
-                    Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
-                }
-                .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-                .disabled(!draft.canQueue || pending.made)
-                .accessibilityLabel("Add to queue").accessibilityIdentifier("send")
+                let canQueue = draft.canQueue && !pending.made
+                Button { draft.queue(in: scope) } label: { ComposerAction(kind: .send) }
+                    .buttonStyle(.plain)
+                    .disabled(!canQueue).opacity(canQueue ? 1 : 0.4)
+                    .accessibilityLabel("Add to queue").accessibilityIdentifier("send")
             }
         }
     }
@@ -238,6 +246,7 @@ private struct PendingCard: View {
     let pending: PendingWorkspace
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
     private var canRetry: Bool { pending.failure != nil && !pending.running && !pending.made && !pending.messages.isEmpty }
@@ -247,23 +256,29 @@ private struct PendingCard: View {
         VStack(alignment: .leading, spacing: 0) {
             let top = QueueCardRow.layout(stacked)
             top {
-                Button { withAnimation(.snappy) { expanded.toggle() } } label: { header }
+                Button(action: toggle) { header }
                     .buttonStyle(.plain)
                     .accessibilityHint(expanded ? "Hides queued messages" : "Shows queued messages")
                     .accessibilityIdentifier("pending-card")
                 if canRetry {
-                    // A quiet glass button, as the Send board and control map draw the card's action.
-                    Button("Retry") { draft.retry(in: scope) }
-                        .buttonStyle(.glass).tint(ZerosColor.ink).frame(minHeight: 44)
-                        .padding(stacked ? .leading : .trailing, 14).padding(.bottom, stacked ? 10 : 0)
-                        .accessibilityIdentifier("retry-create")
+                    // Accent text, as the board draws the card's action, then the chevron that opens the card.
+                    HStack(spacing: 0) {
+                        QueueCardStyle.action("Retry", id: "retry-create") { draft.retry(in: scope) }
+                        if !stacked {
+                            QueueCardStyle.chevron(open: expanded)
+                                .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
+                                .onTapGesture(perform: toggle)
+                        }
+                    }
+                    .padding(stacked ? .leading : .trailing, stacked ? QueueCardStyle.words - 4 : 8)
+                    .padding(.bottom, stacked ? 6 : 0)
                 }
             }
             // The board's line says only that the workspace wasn't made; a refusal also says why.
             if let failure = pending.failure, failure != .unreachable {
-                Text(failure.message).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                Text(failure.message).boardFont(13).foregroundStyle(ZerosColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14).padding(.bottom, 10)
+                    .padding(.leading, QueueCardStyle.words).padding(.trailing, 14).padding(.bottom, 10)
             }
             if expanded && !pending.messages.isEmpty {
                 List {
@@ -273,40 +288,46 @@ private struct PendingCard: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .frame(height: min(CGFloat(pending.messages.count) * 56, 224))
+                .frame(height: min(CGFloat(pending.messages.count) * rowHeight, 224))
             }
         }
-        // A solid surface, not glass: glass makes the footnote text vibrant and it fails the contrast audit.
-        .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 20))
+        .queueCardSurface()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued messages")
+    }
+
+    private func toggle() {
+        withAnimation(.snappy) { expanded.toggle() }
     }
 
     /// One line, as on the board. Neither part is held to one line: at larger text each wraps in its place, since a
     /// line limit fails the Dynamic Type and clipped-text audits. At accessibility sizes they stack instead.
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: QueueCardStyle.gap) {
             Group {
                 if pending.failure == nil {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.small).tint(ZerosColor.secondary)
                 } else {
-                    Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+                    Image("lucide-circle-alert").font(.footnote).foregroundStyle(Color("red-text"))
                 }
             }
-            .foregroundStyle(ZerosColor.secondary)
+            .frame(width: QueueCardStyle.icon)
             .accessibilityHidden(true)
             let words = QueueCardRow.words(stacked)
             words {
                 Text(pending.failure == nil ? "Creating workspace" : "Not sent")
-                    .font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    .boardFont(14, weight: .medium).foregroundStyle(ZerosColor.ink)
+                    .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
-                subtitle.font(.footnote).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
+                // Secondary, not the board's quieter grey: on the card the quieter grey fails the contrast audit.
+                subtitle.boardFont(13).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Image(systemName: expanded ? "chevron.down" : "chevron.up").imageScale(.small).accessibilityHidden(true)
+            if !canRetry || stacked { QueueCardStyle.chevron(open: expanded) }
         }
-        .padding(.leading, 14).padding(.trailing, canRetry && !stacked ? 0 : 14).padding(.vertical, stacked ? 10 : 0)
-        .frame(minHeight: 48).contentShape(.rect)
+        .padding(.leading, QueueCardStyle.lead).padding(.trailing, canRetry && !stacked ? 0 : 14)
+        .padding(.vertical, stacked ? 10 : 0)
+        .frame(minHeight: 44).contentShape(.rect)
     }
 
     @ViewBuilder private var subtitle: some View {
@@ -327,35 +348,16 @@ private struct PendingCard: View {
     }
 
     private func row(_ message: PendingMessage, first: Bool) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                if !message.text.isEmpty { Text(message.text).font(.subheadline) }
-                if !message.attachments.isEmpty {
-                    Label(message.attachments.map(\.name).formatted(.list(type: .and)), systemImage: "photo").font(.footnote)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(.rect)
-            .accessibilityElement(children: .combine)
+        QueueCardMessage(text: message.text, attachments: message.attachments.map(\.name)) {
             if first && canRetry {
-                Button { draft.retry(in: scope) } label: {
-                    Image("lucide-circle-arrow-up").frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Send now")
+                QueueCardIcon(image: "lucide-circle-arrow-up", label: "Send now") { draft.retry(in: scope) }
             }
             if !pending.made {
-                Button { draft.edit(message.id) } label: {
-                    Image("lucide-pencil").frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Edit")
-                .accessibilityIdentifier("edit-pending-" + message.id)
-                Button { draft.remove(message.id) } label: {
-                    Image("lucide-trash-2").frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary).accessibilityLabel("Delete")
+                QueueCardIcon(image: "lucide-pencil", label: "Edit") { draft.edit(message.id) }
+                    .accessibilityIdentifier("edit-pending-" + message.id)
+                QueueCardIcon(image: "lucide-trash-2", label: "Delete") { draft.remove(message.id) }
             }
         }
-        .listRowBackground(Color.clear)
         .swipeActions(edge: .trailing) {
             if !pending.made {
                 Button("Delete", systemImage: "trash", role: .destructive) { draft.remove(message.id) }

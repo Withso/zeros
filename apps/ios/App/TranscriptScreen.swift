@@ -72,7 +72,7 @@ struct TranscriptScreen: View {
             Text(verbatim: message.text).font(.body).foregroundStyle(ZerosColor.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
+                .background(ZerosColor.surface, in: .rect(cornerRadius: 20))
                 .accessibilityIdentifier("outgoing-message")
             if message.sending {
                 HStack(spacing: 5) {
@@ -82,7 +82,7 @@ struct TranscriptScreen: View {
                 .transition(.opacity)
             }
         }
-        .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 58).frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.vertical, 6)
         .animation(.snappy, value: message.sending)
     }
@@ -205,7 +205,7 @@ struct TranscriptScreen: View {
                     ActivityLead(subject: .session(id: store.key.chatID), working: true)
                 }
                 Text(title).font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.tail)
-                Image("lucide-chevron-down").font(.caption).foregroundStyle(ZerosColor.secondary)
+                Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.quiet)
                     .accessibilityHidden(true)
             }
             // A principal item isn't narrowed by the bar, so a long title would run under back and ⋯: keep it between them.
@@ -585,21 +585,24 @@ struct TranscriptScreen: View {
         return (number, url)
     }
 
+    /// As on the Finished board: a glass capsule at the composer's edge, the open pull request's green glyph, and its
+    /// number where the board's line counts would need the server to send them.
     private func pullRequestBar(_ pullRequest: (number: Int, url: URL)) -> some View {
         HStack {
-            Spacer(minLength: 0)
             Link(destination: pullRequest.url) {
-                HStack(spacing: 6) {
-                    Image("lucide-git-pull-request").accessibilityHidden(true)
-                    Text("View PR")
+                HStack(spacing: 8) {
+                    Image("lucide-git-pull-request").foregroundStyle(ZerosColor.additionText).accessibilityHidden(true)
+                    Text("View PR").foregroundStyle(ZerosColor.ink)
                     Text(verbatim: "#\(pullRequest.number)").foregroundStyle(ZerosColor.secondary)
                 }
-                .font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                .font(.callout)
             }
             .buttonStyle(.glass)
+            .controlSize(.large)
             .accessibilityIdentifier("view-pr")
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 20).padding(.vertical, 6)
+        .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 6)
     }
 
     /// The chat's agent while there may be something live to answer; nil when there is nothing to listen for.
@@ -662,19 +665,19 @@ private struct TranscriptRow: View {
                     VStack(alignment: .leading) { Text(verbatim: text.visible) }.font(.body).foregroundStyle(ZerosColor.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
+                        .background(ZerosColor.surface, in: .rect(cornerRadius: 20))
                         // One stop, read as a sentence that says who wrote it, as on the Accessibility board. The
                         // words go on the bubble, a new element, not on the text: a text labelled longer than it
                         // shows fails the audit as clipped.
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(Text("You said: \(text.visible)"))
-                        .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
+                        .contentShape(.contextMenuPreview, .rect(cornerRadius: 20))
                         .contextMenu { messageMenu(text.full, formatted: false) }
                         .sheet(isPresented: $selecting) { SelectTextSheet(text: text.full) }
                     if text.truncated { truncation(text.full) }
                 }
             }
-            .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 58).frame(maxWidth: .infinity, alignment: .trailing)
         case let .assistant(text, blocks):
             TranscriptMarkdown(blocks: blocks, copy: copy).frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -1222,22 +1225,40 @@ struct FileTag: View {
     let name: String
 
     var body: some View {
-        HStack(spacing: 5) {
-            Text(verbatim: Self.letter(name)).font(.system(size: 9, weight: .bold)).foregroundStyle(ZerosColor.secondary)
+        let hue = Self.hue(name)
+        HStack(spacing: 6) {
+            Text(verbatim: Self.letter(name)).font(.system(size: 9, weight: .bold)).foregroundStyle(hue)
                 .frame(width: 14, height: 14)
-                .background(Color("bg4"), in: .rect(cornerRadius: 3))
+                .background(hue.opacity(0.133), in: .rect(cornerRadius: 4))
                 .accessibilityHidden(true)
-            Text(verbatim: name).font(.subheadline).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.middle)
+            Text(verbatim: name).boardFont(14).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.middle)
         }
-        .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(ZerosColor.surface, in: .rect(cornerRadius: 6))
-        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color("border2")) }
+        .padding(.leading, 5).padding(.trailing, 8).frame(minHeight: 26)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color("border3")) }
     }
 
     /// The extension's first letter, as the Mac's file tags show it: S for Swift, T for TypeScript.
     static func letter(_ name: String) -> String {
         guard let ext = name.split(separator: ".").last, ext.count < name.count else { return "F" }
         return String(ext.prefix(1)).uppercased()
+    }
+
+    /// The letter's colour, by kind as the Mac's file icons colour them: Swift orange, JSON and JavaScript yellow,
+    /// TypeScript, HTML and images blue, and so on; anything else grey.
+    static func hue(_ name: String) -> Color {
+        guard let ext = name.split(separator: ".").last.map({ $0.lowercased() }), ext.count < name.count else {
+            return ZerosColor.secondary
+        }
+        switch ext {
+        case "swift", "rs", "zip": return Color("orange-text")
+        case "json", "js", "jsx", "mjs", "cjs": return Color("yellow-text")
+        case "ts", "tsx", "html", "png", "jpg", "jpeg", "gif", "svg", "webp": return Color("accent-text")
+        case "css", "scss": return Color("violet-text")
+        case "sh", "zsh", "bash", "vue": return ZerosColor.additionText
+        case "yml", "yaml", "rb": return ZerosColor.deletionText
+        default: return ZerosColor.secondary
+        }
     }
 }
 
@@ -1294,67 +1315,65 @@ private func disclosure<Label: View>(_ id: String, expanded: Binding<Set<String>
     .accessibilityValue(expanded.wrappedValue.contains(id) ? "Expanded" : "Collapsed")
 }
 
-/// Under a finished answer: copy and share it, and how long the turn took.
+/// Under a finished answer, as on the Chat board: copy and share it as bare icons, and how long the turn took at the
+/// end of the line.
 private struct TurnFooterBar: View {
     let footer: TurnFooter
     let copy: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            // Icon-only glass circles: the hidden icon leaves the label empty, so each names itself.
-            Button { copy(plainText(markdown: footer.markdown)) } label: {
-                Label { Text("Copy answer") } icon: { icon("lucide-copy") }
-            }
-            .accessibilityLabel("Copy answer")
-            ShareLink(item: plainText(markdown: footer.markdown)) {
-                Label { Text("Share answer") } icon: { icon("lucide-share") }
-            }
-            .accessibilityLabel("Share answer")
+        HStack(spacing: 0) {
+            // The hidden icon leaves the label empty, so each names itself.
+            Button { copy(plainText(markdown: footer.markdown)) } label: { icon("lucide-copy") }
+                .accessibilityLabel("Copy answer")
+            ShareLink(item: plainText(markdown: footer.markdown)) { icon("lucide-share") }
+                .accessibilityLabel("Share answer")
+            Spacer(minLength: 8)
             if let summary = footer.summary {
-                Text(summary).font(ZerosType.meta).foregroundStyle(ZerosColor.secondary)
+                Text(summary).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 4)
             }
-            Spacer(minLength: 0)
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
+        .buttonStyle(.plain)
+        // The first icon lines up with the text above; its target reaches out past the margin.
+        .padding(.leading, -15)
         .padding(.top, 2).padding(.bottom, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("turn-footer")
     }
 
     private func icon(_ name: String) -> some View {
-        Image(name).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+        Image(name).font(.footnote).foregroundStyle(ZerosColor.secondary)
+            .frame(width: 44, height: 44).contentShape(.rect)
             .accessibilityHidden(true)
-            .frame(width: 30, height: 30)
     }
 }
 
-/// What the finished turn changed, as the Finished board draws it: "Changes" with a count, then each file with its tag,
-/// a letter for modified or deleted, and its lines added and removed.
+/// What the finished turn changed, as the Finished board draws it: "Changes" with a count, then each file under a
+/// hairline with a letter for modified or deleted and its lines added and removed.
 private struct FinishedChanges: View {
     let changes: [TurnChange]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text("Changes").font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+                Text("Changes").font(.callout).foregroundStyle(ZerosColor.ink)
                     .accessibilityAddTraits(.isHeader)
-                Text(verbatim: "\(changes.count)").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                Text(verbatim: "\(changes.count)").font(.callout).foregroundStyle(ZerosColor.secondary)
             }
-            .padding(.bottom, 6)
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
             ForEach(Array(changes.prefix(20).enumerated()), id: \.offset) { _, change in
-                HStack(spacing: 8) {
+                HStack(spacing: 12) {
                     Text(verbatim: change.deleted ? "D" : "M")
-                        .font(ZerosType.toolTarget.weight(.semibold))
+                        .boardFont(11, weight: .semibold, design: .monospaced, relativeTo: .caption2)
                         .foregroundStyle(change.deleted ? ZerosColor.deletionText : Color("yellow-text"))
-                        .frame(width: 14)
+                        .frame(width: 20, alignment: .leading)
                         .accessibilityLabel(change.deleted ? Text("Deleted") : Text("Modified"))
-                    FileTag(name: change.file)
-                    Spacer(minLength: 4)
-                    HStack(spacing: 4) {
+                    Text(verbatim: change.file).font(.callout).foregroundStyle(ZerosColor.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 8) {
                         Text(verbatim: "+\(change.added)").foregroundStyle(ZerosColor.additionText)
                         Text(verbatim: "−\(change.removed)").foregroundStyle(ZerosColor.deletionText)
                     }
@@ -1362,17 +1381,20 @@ private struct FinishedChanges: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text("\(change.added) lines added, \(change.removed) removed"))
                 }
-                .frame(minHeight: 32)
+                .padding(.trailing, 16).padding(.vertical, 6)
+                .frame(minHeight: 45)
+                .overlay(alignment: .top) { Rectangle().fill(ZerosColor.ink.opacity(0.08)).frame(height: 1) }
+                .padding(.leading, 16)
                 .accessibilityElement(children: .combine)
             }
             if changes.count > 20 {
-                Text("\(changes.count - 20) more files").font(.footnote).foregroundStyle(ZerosColor.secondary).padding(.top, 4)
+                Text("\(changes.count - 20) more files").font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ZerosColor.surface, in: .rect(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color("border2")) }
+        .background(Color("bg3"), in: .rect(cornerRadius: 20))
+        .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(ZerosColor.ink.opacity(0.07)) }
         .padding(.top, 4).padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("finished-changes")

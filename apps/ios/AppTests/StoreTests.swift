@@ -1363,6 +1363,13 @@ struct StoreTests {
             return
         }
         #expect(String(list.characters) == "• item")
+        // The view draws the marker in its own column, so a wrapped item hangs under its words.
+        let item = try #require(TranscriptMarkdown.listItem(list))
+        #expect(item.marker == "•" && String(item.words.characters) == "item")
+        let ordered = try #require(MarkdownBlock.parse("12. twelve").first)
+        guard case .prose(let numbered) = ordered else { Issue.record("Expected an ordered item"); return }
+        #expect(TranscriptMarkdown.listItem(numbered)?.marker == "12.")
+        #expect(TranscriptMarkdown.listItem(AttributedString("Version 2. ships")) == nil)
         #expect(table.map { $0.map { String($0.characters) } } == [["H", "X"], ["a", "b"]])
         #expect(blocks[2] == .code("*x*\n", language: nil))
     }

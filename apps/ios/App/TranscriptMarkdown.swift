@@ -96,8 +96,21 @@ struct TranscriptMarkdown: View {
             ForEach(blocks.indices, id: \.self) { index in
                 switch blocks[index] {
                 case .prose(let text):
-                    Text(Self.styled(text)).font(.body).foregroundStyle(ZerosColor.ink)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let item = Self.listItem(text) {
+                        // The marker in its own column, so a wrapped item hangs under its words, as on the Chat board;
+                        // items of one list sit closer together than paragraphs.
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            Text(verbatim: item.marker).frame(minWidth: 16, alignment: .leading)
+                            Text(Self.styled(item.words)).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.body).lineSpacing(2).foregroundStyle(ZerosColor.ink)
+                        .padding(.leading, 8)
+                        .padding(.top, index > 0 && Self.isListItem(blocks[index - 1]) ? -6 : 0)
+                        .accessibilityElement(children: .combine)
+                    } else {
+                        Text(Self.styled(text)).font(.body).lineSpacing(2).foregroundStyle(ZerosColor.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 case let .heading(level, text):
                     Text(Self.styled(text)).font(level == 1 ? .title2.bold() : level == 2 ? .title3.weight(.semibold) : .headline)
                         .foregroundStyle(ZerosColor.ink).fixedSize(horizontal: false, vertical: true)
@@ -115,6 +128,26 @@ struct TranscriptMarkdown: View {
         .environment(\.openURL, OpenURLAction { url in
             ["https", "http"].contains(url.scheme?.lowercased() ?? "") && url.host != nil ? .systemAction : .discarded
         })
+    }
+
+    /// A list item's marker ("•" or "2.") and its words, as the parser writes them at the start of the line.
+    static func listItem(_ text: AttributedString) -> (marker: String, words: AttributedString)? {
+        let characters = String(text.characters)
+        let marker: Substring
+        if characters.hasPrefix("• ") {
+            marker = characters.prefix(1)
+        } else if let dot = characters.firstIndex(of: "."), dot > characters.startIndex,
+                  characters[..<dot].allSatisfy({ $0.isASCII && $0.isNumber }), characters[characters.index(after: dot)...].hasPrefix(" ") {
+            marker = characters[...dot]
+        } else {
+            return nil
+        }
+        let start = text.characters.index(text.startIndex, offsetBy: marker.count + 1)
+        return (String(marker), AttributedString(text[start...]))
+    }
+
+    private static func isListItem(_ block: MarkdownBlock) -> Bool {
+        if case .prose(let text) = block { listItem(text) != nil } else { false }
     }
 
     /// Inline code in Geist Mono, as on the Mac; links in the accent colour. A fill behind it fails the contrast audit,
