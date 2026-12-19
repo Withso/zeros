@@ -84,7 +84,8 @@ export class SyncEngine {
     const meta = join(root, META), marker = join(meta, "root.json");
     const metaInfo = await lstat(meta).catch(() => null);
     if (metaInfo && (metaInfo.isSymbolicLink() || !metaInfo.isDirectory())) throw new SyncRootError("unsafe_root");
-    const existing = metaInfo ? await readFile(marker, "utf8").then(text => JSON.parse(text) as Partial<SyncIdentity>, () => null) : null;
+    // Unreadable metadata is an error, never a fresh root or state: that would download over the person's files.
+    const existing = metaInfo ? await readFile(marker, "utf8").then(text => JSON.parse(text) as Partial<SyncIdentity>, unlessDenied) : null;
     if (deps.archivedCleanup && (!existing || root !== folder)) throw new SyncRootError("unsafe_root");
     if (existing) {
       if (existing.workspaceId !== identity.workspaceId || existing.accountId !== identity.accountId) throw new SyncRootError("other_workspace");
@@ -114,7 +115,7 @@ export class SyncEngine {
       }
       if (!existing) await writeAtomic(meta, "root.json", JSON.stringify({ version: 1, ...identity }));
     }
-    const saved = await readFile(join(meta, "state.json"), "utf8").then(text => JSON.parse(text) as SyncState, () => null);
+    const saved = await readFile(join(meta, "state.json"), "utf8").then(text => JSON.parse(text) as SyncState, unlessDenied);
     const state: SyncState = saved?.version === 1 && saved.workspaceId === identity.workspaceId && saved.files && typeof saved.files === "object"
       ? saved : { version: 1, workspaceId: identity.workspaceId, files: {} };
     // The direct path is not paced (one read in flight per Mac instead).
@@ -421,7 +422,7 @@ export class SyncEngine {
     };
     const parent = await safeParent(this.root, entry.path, true, recordDirectory);
     if (!parent) return "unsafe_parent";
-    const previous = this.state.files[entry.path], local = await lstat(absolute).catch(() => null);
+    const previous = this.state.files[entry.path], local = await lstat(absolute).catch(unlessDenied);
     this.requireCurrent();
     if (local && !previous) return "local_file";
     if (local && local.isDirectory()) return "type_conflict";
@@ -444,7 +445,7 @@ export class SyncEngine {
       const written = await lstat(temp);
       // The parent was checked before the download; check it again just before the rename.
       if (await safeParent(this.root, entry.path, false) !== parent) return "unsafe_parent";
-      const now = await lstat(absolute).catch(() => null);
+      const now = await lstat(absolute).catch(unlessDenied);
       if (now?.isDirectory()) return "type_conflict";
       this.requireCurrent();
       if (now && !previous) return "local_file";
@@ -491,13 +492,15 @@ export class SyncEngine {
   private async remove(path: string): Promise<void> {
     this.requireCurrent();
     const previous = this.state.files[path], absolute = join(this.root, ...path.split("/"));
-    delete this.state.files[path];
-    if (!previous || !await safeParent(this.root, path)) return;
-    const local = await lstat(absolute).catch(() => null);
+    if (!previous) return;
+    // A path it may not read or delete stays owned (the error stops this pull), so it goes once permitted again.
+    const parent = await safeParent(this.root, path);
+    const local = parent ? await lstat(absolute).catch(unlessDenied) : null;
     this.requireCurrent();
-    if (!local || local.isDirectory()) return;
+    if (!parent || !local || local.isDirectory()) { delete this.state.files[path]; return; }
     if (!untouched(previous, local) && await this.edited(absolute, previous, local)) await this.keepOverwritten(path, absolute);
-    else { this.requireCurrent(); await unlink(absolute).catch(() => {}); }
+    else { this.requireCurrent(); await unlink(absolute).catch(unlessDenied); }
+    delete this.state.files[path];
     this.counts.deletes++;
     // Empty directories the mirror no longer needs go too; others stay.
     for (let directory = dirname(absolute); directory.startsWith(this.root + sep) && directory !== this.root; directory = dirname(directory)) {
@@ -589,6 +592,11 @@ const untouched = (previous: FileState, local: Stats) => local.size === previous
 const localIdentity = (info: Stats): LocalIdentity => ({ device: info.dev, inode: info.ino, birthtimeMs: info.birthtimeMs });
 const matchesIdentity = (info: Stats, identity: LocalIdentity) =>
   info.dev === identity.device && info.ino === identity.inode && info.birthtimeMs === identity.birthtimeMs;
+/** A read that fails only for lack of permission is rethrown; any other failure reads as absent, as before. */
+const unlessDenied = (error: NodeJS.ErrnoException): null => {
+  if (error.code === "EACCES" || error.code === "EPERM") throw error;
+  return null;
+};
 const missingEntry = (error: NodeJS.ErrnoException): null => {
   if (error.code === "ENOENT") return null;
   throw error;

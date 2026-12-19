@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, type BigIntStats } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
@@ -71,6 +71,18 @@ const skipText: Record<SyncResult["skipped"][number]["reason"] | SyncProblem["re
 const quoted = (path: string) => JSON.stringify(path)
   .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
 
+/** A permission refusal for the mirror folder, its metadata or an entry: only the person can grant access. */
+function denied(error: unknown, folder: string) {
+  const { code, path } = (error ?? {}) as NodeJS.ErrnoException;
+  if (code !== "EACCES" && code !== "EPERM" || typeof path !== "string" ||
+      !(path === folder || path.startsWith(folder + sep) || folder.startsWith(path + sep))) return undefined;
+  // macOS privacy protection refuses a service with EPERM in Desktop, Documents, Downloads, iCloud Drive and removable volumes.
+  return attention(process.platform === "darwin" && code === "EPERM"
+    ? `macOS blocked access to ${quoted(folder)}. Allow it under System Settings › Privacy & Security, or choose a folder ` +
+      "outside Desktop, Documents, Downloads, iCloud Drive and removable volumes."
+    : `Permission denied for ${quoted(path)}. Give this user read and write access to it, or choose another folder.`);
+}
+
 function interrupted(error: unknown) {
   if (error instanceof RetryablePull || error instanceof SyncChangedError) return true;
   return error instanceof SyncConnectError && error.kind === "unavailable" &&
@@ -114,7 +126,13 @@ function metadataDigest(folder: string, incoming?: string) {
       hash.update(String(Buffer.byteLength(incoming)) + "/").update(incoming);
       continue;
     }
-    const fd = openSync(join(meta, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let fd: number;
+    try { fd = openSync(join(meta, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+      // No state yet: the folder as it is just before the engine's first state write, which the first seal records.
+      if (name !== "state.json" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      hash.update("-/");
+      continue;
+    }
     try {
       const info = fstatSync(fd);
       if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024 * 1024) throw attention("Unsafe mirror metadata.");
@@ -363,7 +381,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (lastDigest && metadataDigest(folder) !== lastDigest) throw attention("Cloud mirror metadata changed.");
       const next = metadataDigest(folder, text);
       if (next === lastDigest) return;
-      seal(next, lastDigest);
+      // The first seal also accepts the folder without that state, so a stop before the write still resumes.
+      seal(next, lastDigest ?? metadataDigest(folder));
       pending = true;
       lastDigest = next;
     };
@@ -519,7 +538,8 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
     return await runCliAccount(["whoami", preview, lease], run,
       account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), run, persistence, lease, service),
       { service, storedUnlock, waitForZeros: command === "connect" && !options.includes("--once") });
-  } catch (error) {
+  } catch (caught) {
+    const error = folder && denied(caught, folder) || caught;
     out(error instanceof MirrorError ? error.message : "Cloud mirror unavailable. Check access, the destination and the Dev preview.");
     if (!service) return 1;
     if (error instanceof MirrorError) return error.exit;

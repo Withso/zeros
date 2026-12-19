@@ -64,7 +64,12 @@ export async function inspectSyncParent(
   let current = root;
   for (const part of parts) {
     current = join(current, part);
-    let info = await lstat(current).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "missing" as const : "unsafe" as const);
+    // A folder this user may not read (macOS privacy, permissions) is an error, never a missing or unsafe parent: the
+    // caller must not forget, replace or report the files under it.
+    let info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "EACCES" || error.code === "EPERM") throw error;
+      return error.code === "ENOENT" ? "missing" as const : "unsafe" as const;
+    });
     if (typeof info === "string" && create) {
       const created = await mkdir(current).then(() => true, error => {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;

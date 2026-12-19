@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -331,6 +331,29 @@ describe("sync engine", () => {
     expect([...c.reads].sort()).toEqual(["1.txt", "2.txt", "3.txt", "4.txt"]);
     expect(c.reads.slice(2).some(path => first.includes(path))).toBe(false);
     expect(await readFile(join(s.root, "4.txt"), "utf8")).toBe("4");
+  });
+
+  it("never reads metadata it may not open as a fresh state, nor forgets a file it may not reach", async () => {
+    const s = await sandbox(), c = cloud({ "a.txt": "a", "sub/b.txt": "b" });
+    expect((await (await open(s.root)).pull(c.source)).state).toBe("in_sync");
+    const state = join(s.root, ".zeros-sync", "state.json"), sub = join(s.root, "sub");
+    await chmod(state, 0);
+    try {
+      // With a capability that bypasses permissions (root), there is nothing to prove.
+      if (await readFile(state).then(() => true, () => false)) return;
+      // An empty state would download over every file as if they were new.
+      await expect(open(s.root)).rejects.toMatchObject({ code: "EACCES" });
+    } finally { await chmod(state, 0o600); }
+    const engine = await open(s.root);
+    c.set({ "a.txt": "a" });
+    await chmod(sub, 0);
+    try {
+      await expect(engine.pull(c.source)).rejects.toMatchObject({ code: "EACCES" });
+      expect(JSON.parse(await readFile(state, "utf8")).files).toHaveProperty(["sub/b.txt"]);
+    } finally { await chmod(sub, 0o700); }
+    // Reachable again, the file it still owns goes as the cloud asks.
+    expect((await engine.pull(c.source)).state).toBe("in_sync");
+    await expect(lstat(join(sub, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("puts nothing in place when the cloud changes mid-download or a chunk does not match its sha256", async () => {
