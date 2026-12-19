@@ -33,7 +33,8 @@ Needs a real OAuth MCP server; Linear (`https://mcp.linear.app/mcp`) works. Ask 
 3. Remove the only remaining account: inline confirm. Known gap to note: right after a second account signs in, the success message may show while status still shows the Default.
 
 ## F. Toasts above the composer (B17; PR 2362)
-1. In a chat, have the agent call a tool on the fixture, then stop the fixture (`kill`) and call again: one toast above the composer, centred in the chat column, "… is unavailable right now" with Retry. A second failure in the same chat shows no second toast.
-2. Sign out of Linear in its drawer, ask the agent to use Linear: toast "Linear needs sign-in…" with Sign in. Opening the chat later does not toast again.
-3. Remove the fixture server, ask the agent to call it: toast with Add back; Add back restores it.
+Notices are kept once per chat and server, whatever the reason: use a new chat (or a server not used yet in that chat) for each step.
+1. In a chat, have the agent call a tool on the fixture, then stop the fixture (`kill`) and call again: one toast above the composer, centred in the chat column, "<name> didn’t respond. The agent continued without it." with Retry. ("… is unavailable right now" is what the gateway tells the agent, not the toast.) A second failure in the same chat shows no second toast. Retry on a server no gateway fronts (a routed or command server) opens Customize.
+2. Signing out of Linear in its drawer takes its tools away from the agent ("Agents lose its tools until you sign in again."), so asking the agent to use it shows no toast: that is by design. To see the sign-in toast, open a chat that has Linear's tools, revoke the token at Linear (as in D.2) while the chat stays open, then have the agent call it: toast "Linear needs you to sign in. The agent continued without it." with Sign in. Opening the chat later does not toast again.
+3. Remove the fixture server, ask the agent to call it in a new chat: toast "<name> was removed in Customize, so the agent can’t use it here." with Add back; Add back restores it ("added back — New turns can use it.").
 4. Opening a chat never toasts by itself.

@@ -6,13 +6,13 @@ The safety rules in README.md still apply: scratch repos only, This computer or 
 ## A. Composer and chat (electron:local; PRs 2421, 2425, 2433, 2440, 2407)
 1. The composer's Tools button is an icon only (four squares with a plus), with no word and no count. The same icon is used for Customize in the sidebar, the tab and the command palette.
 2. Open the Tools popover in a chat in `alpha-repo`. It lists the chat's MCP servers with their status, and a server not yet started reads "Starts on first use". A server turned off for `alpha-repo` (file 1 B) shows as off for this repository.
-3. With two servers of the same name (one This computer, one Myself), each is labelled by owner, for example "Linear" and "Linear · Myself".
+3. With two servers of the same name, each is labelled by owner. `electron:local` has no account, so there are no Myself servers there: run this in `electron:alpha` with a This computer Linear and a Myself Linear, which read "Linear · This computer" and "Linear" with the owner word "yours".
 
 ## B. Drawer (electron:local; PRs 2412, 2434, 2439, 2443, 2447)
 1. Add a new http server that isn't running yet (`http://127.0.0.1:8799/mcp`). Before it connects, the drawer shows Repositories (Used in) and **no Tools card**.
 2. Start the fixture on 8799 and press Check connection. The steps read Details saved, Server reached, MCP connection, Load tools. The Tools card appears. Quit and reopen the app: the drawer still shows that last check.
 3. If a check finds the server needs sign-in (an OAuth server saved without oauth, such as Linear's URL added as a plain URL), the drawer offers Sign in.
-4. ⋯ > Change logo: pick an image. The row and the drawer use it, and it survives a restart.
+4. Edit > Change logo (in the Edit form; the drawer's ⋯ menu has no logo item): pick an image. The row and the drawer use it, and it survives a restart.
 5. A command server (`node fixture.mjs`) shows both a Repositories card and a Command card, and no Tools card until a chat starts it.
 
 ## C. Logs hardening (electron:local; PR 2444, 2401)
@@ -38,13 +38,13 @@ If no member account exists, mark the part Couldn't run.
 3. Share a Myself server that has a Used in exception: the shared copy keeps the same exception.
 
 ## G. Cloud chats (electron:alpha; PRs 2398, 2404, 2405, 2406, 2423, 2446)
-1. Sign out of a Myself OAuth server, then ask a cloud chat to use it. The ask card names the account, and the chat waits. Sign in from the card, and the call then goes through without a new message.
+1. Start a turn in a cloud chat that uses a Myself OAuth server, then sign out of it (or revoke it at the provider) while the turn runs, and have the agent call it: toast "<name> needs you to sign in again. The chat waits for it." with Sign in, and the chat waits. Sign in from the toast, and the call then goes through without a new message. Signing out before the turn instead fails at connect with an inline note (by design). Ask cards (a tool set to Ask) name the account, "· as ada@acme.example".
 2. Remove a Myself server and ask a cloud chat to call it: the toast offers Add back.
 3. A server that asks for form input (elicitation) shows the form in the chat's question card.
-4. Open logs on a Zeros server that a cloud chat used shows its cloud output.
+4. Open logs on a Zeros server that a cloud chat used shows its cloud output. Only servers the worker runs (a command or listen_url server) have output, and the cloud workspace must be connected; an HTTP server shows nothing.
 
 ## H. Accounts and grants (electron:alpha; PRs 2403, 2411)
-1. With two accounts on a server, set Use for repositories on the second account, then Remove it and Undo. The repository goes back to the second account.
+1. With two accounts on a server, set Use for repositories on the second account, then remove the server and Undo: the repository goes back to the second account. Removing an account itself has no Undo.
 2. The accounts rows, the ⋯ menu and the popover match the drawer pictures in Customize (names, Default badge, Make default).
 
 Report each step as Pass / Fail / Couldn't run with one line, as README.md says.
