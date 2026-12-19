@@ -230,11 +230,13 @@ zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute
 
 The first start enrolls the new folder, as a continuous mirror does. A stop (SIGTERM or Ctrl-C) leaves its registration open, so a reboot does not disconnect it. Each later start resumes the folder and proves the sealed registration: it may renew the registration only while it is open, never revoked and held by this CLI login. After a Disconnect from the app or `zeros disconnect --cloud`, or a replacement, the next start stops without enrolling again. Add `--stored-unlock` after storing the CLI login key so a start never asks for the phrase.
 
+Once syncing, a service mirror prints `Cloud mirror connected.` A supervisor that starts it may add `--stop-on-stdin-close` after `--service`, which requires `--stored-unlock`. The mirror then reads and discards stdin, and stops when stdin ends, closes or fails, exactly as on SIGTERM: exit 0 with its registration open. Use it where there is no SIGTERM (Windows), and so that a mirror whose supervisor died stops too. Without the flag stdin is ignored, so a service manager that gives stdin `/dev/null` is unaffected.
+
 Exit codes (shared with the host service):
 
 | Code | Meaning | Restart |
 | --- | --- | --- |
-| 0 | Stopped by a signal | No |
+| 0 | Stopped by a signal, or by the end of stdin with `--stop-on-stdin-close` | No |
 | 1 | Any other failure | With back-off |
 | 2 | Bad arguments | No |
 | 5 | Sign in again: the login was signed out, expired or ended | No, until `zeros login` |
