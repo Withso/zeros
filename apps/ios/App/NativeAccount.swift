@@ -388,13 +388,13 @@ struct SignInScreen: View {
     }
 
     /// One notice above the button: why the last try didn't finish, or that there's no connection.
-    private var toast: LocalizedStringResource? {
-        if let notice = account.notice { return notice }
-        return !online && account.phase == .signedOut ? "You’re offline" : nil
+    private var toast: AccessNotice? {
+        if let notice = account.notice { return AccessNotice(text: notice) }
+        return !online && account.phase == .signedOut ? AccessNotice(text: "You’re offline", offline: true) : nil
     }
 }
 
-/// The server refuses this version. It replaces the whole app, so nothing stale can send.
+/// The server refuses this version. It replaces the whole app, so nothing stale can send; the update is its one action.
 struct UpgradeRequiredView: View {
     let account: NativeAccount
     let minimum: String?
@@ -405,14 +405,14 @@ struct UpgradeRequiredView: View {
             title: String(localized: "Update required"),
             line: "This version can’t connect anymore.",
             detail: versionLine,
-            toast: account.notice
+            toast: account.notice.map { AccessNotice(text: $0) }
         ) {
+            // The update is the only way on, as on the board: nothing else this version could do is offered.
             if account.config?.channel == .alpha {
                 AccessButton(title: "Open TestFlight") { openURL(URL(string: "itms-beta://")!) }
             } else {
                 AccessButton(title: "Open App Store") { openURL(URL(string: "itms-apps://apps.apple.com/account/updates")!) }
             }
-            AccessSignOut(account: account)
         }
     }
 

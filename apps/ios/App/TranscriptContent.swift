@@ -472,18 +472,24 @@ nonisolated enum SessionStartText {
             ?? (try? Date.ISO8601FormatStyle().parse(text))
     }
 
-    /// "In the cloud · Claude Code · Opus 5.5": the phone only opens cloud workspaces. The agent and model use the
-    /// workspace's own names when it lists them.
+    /// "In the cloud · Claude Code · Opus 5.5", as on the Send board: the phone only opens cloud workspaces. The agent
+    /// goes by its full name and the model by the workspace's own label without the agent's name; a model the workspace
+    /// doesn't list is read from its id, never shown raw.
     static func place(_ fields: [String: CloudJSONValue], options: CloudAgentOptions?) -> String {
         func text(_ key: String) -> String? {
             guard case .string(let value) = fields[key], !value.isEmpty else { return nil }
             return value
         }
-        let agent = text("agentId").flatMap { options?.agent($0) }
-        let name = agent?.name ?? text("agentName")
+        let id = text("agentId")
+        let agent = id.flatMap { options?.agent($0) }
+        let short = agent?.name ?? text("agentName")
+        let name = id.map { AgentNames.product(agentID: $0, name: short ?? $0) } ?? short
         // "claude-opus-5-5[1m]" is "claude-opus-5-5" with a larger context: the same model to the reader.
         func base(_ id: String) -> Substring { id.prefix { $0 != "[" } }
-        let model = text("model").map { id in agent?.models.first { base($0.id) == base(id) }?.label ?? id }
+        let model = text("model").map { id in
+            agent?.models.first { base($0.id) == base(id) }.map { AgentNames.model($0.label, agentName: agent?.name ?? "") }
+                ?? AgentNames.model(id: id)
+        }
         return ([String(localized: "In the cloud")] + [name, model].compactMap { $0 }).joined(separator: " · ")
     }
 }

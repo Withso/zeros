@@ -1,7 +1,9 @@
 import XCTest
 
 final class SignInTests: XCTestCase {
-    @MainActor func testUpgradeRequiredKeepsSignOutAvailable() {
+    /// As on the Access board's Update required: the update is the only action, so nothing else this version could do
+    /// is offered, Sign out included.
+    @MainActor func testUpgradeRequiredOffersOnlyTheUpdate() {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-upgrade"]
         app.launch()
@@ -9,8 +11,7 @@ final class SignInTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Update required"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["Open TestFlight"].exists)
         XCTAssertFalse(app.buttons["continue"].exists)
-        app.buttons["Sign out"].tap()
-        XCTAssertTrue(app.buttons["continue"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Sign out"].exists)
     }
 
     @MainActor func testUnconfiguredBuildDoesNotOfferSignIn() {
