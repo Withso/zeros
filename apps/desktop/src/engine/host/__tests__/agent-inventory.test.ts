@@ -55,6 +55,13 @@ describe("host agent inventory", () => {
     expect(parseAgentVersion("codex-cli 0.176.0-alpha.2\n")).toBe("0.176.0-alpha.2");
     expect(parseAgentVersion("2025.11.06-8fe8a63")).toBe("2025.11.06-8fe8a63");
     expect(parseAgentVersion("antigravity 1.5")).toBe("1.5");
+    expect(parseAgentVersion("codex-cli 0.175.0\n")).toBe("0.175.0");
+    // OpenCode prints a leading `v`, which once left only "4.4".
+    expect(parseAgentVersion("opencode v2.4.4\n")).toBe("2.4.4");
+    expect(parseAgentVersion("v2.4.4")).toBe("2.4.4");
+    // The CLI's own version comes first; a runtime's after it is ignored.
+    expect(parseAgentVersion("opencode v2.4.4 (bun 1.2.19, node 24.1.0)")).toBe("2.4.4");
+    expect(parseAgentVersion("build x1.2")).toBeNull();
     expect(parseAgentVersion("no version here")).toBeNull();
     expect(parseAgentVersion("1.2.3-" + "a".repeat(80))).toBeNull();
   });

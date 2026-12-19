@@ -123,6 +123,15 @@ export interface ProbeCommandRunner {
   ): Promise<{ exitCode: number | null; stdout: string }>;
 }
 
+/**
+ * The first version in a CLI's `--version` output, without a leading `v`
+ * (`opencode v2.4.4` is 2.4.4, not 4.4): digits and dots not inside another
+ * word or number, with an optional `-suffix`. Null when there is none.
+ */
+export function cliVersionIn(text: string): string | null {
+  return text.match(/(?<![\w.])v?(\d+\.\d+(?:\.\d+)?(?:-[\w.]+)?)\b/)?.[1] ?? null;
+}
+
 /** Run `<bin> --version` and return the first semver-ish substring.
  *  Returns null on timeout, non-zero exit, or unparseable output.
  *  Cached for 5min and de-duped across concurrent callers. */
@@ -153,8 +162,7 @@ export async function probeCliVersion(
           };
       if (exitCode !== 0) throw new Error("version probe exited non-zero");
       const trimmed = stdout.trim();
-      const match = trimmed.match(/\b\d+\.\d+(?:\.\d+)?(?:-[\w.]+)?\b/);
-      const value = match?.[0] ?? (trimmed || null);
+      const value = cliVersionIn(trimmed) ?? (trimmed || null);
       versionCache.set(cacheKey, { value, at: Date.now() });
       return value;
     } catch {
