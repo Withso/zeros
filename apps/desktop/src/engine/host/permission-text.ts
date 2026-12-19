@@ -6,8 +6,11 @@ import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
  * wrote about it. The exact command for a command, the paths for a file
  * change, the URL for a fetch, the pattern and folder for a search, and the
  * whole input otherwise. Text the provider or model supplied comes last,
- * labeled. The checkout reads as `.` and the host account's home as `~`;
- * every other path stays as written, so a command is shown exactly.
+ * labeled. Commands, patterns, URLs and the input shown whole appear verbatim;
+ * only values known to be paths (file paths, locations, the command's folder
+ * and the search folder) show the checkout as `.` and the home folder as `~`.
+ * Every field is escaped before the lines are joined, so no value can add a
+ * line, move the cursor or reorder the text, and the result is cut last.
  */
 export function permissionText(
   request: RequestPermissionRequest,
@@ -21,22 +24,22 @@ export function permissionText(
   // A bare tool name ("Bash", "mcp__server__tool") names the tool; any other title may be the model's own words.
   const toolName = /^[A-Za-z][\w.-]{0,63}$/.test(title) ? title : null;
   const kind = actionKind(toolCall.kind ?? null, toolName);
-  const label = request.mcpTool ? `${request.mcpTool.server} · ${request.mcpTool.tool}` : toolName ?? KIND_LABEL[kind] ?? "Tool";
+  const label = visible(request.mcpTool ? `${request.mcpTool.server} · ${request.mcpTool.tool}` : toolName ?? KIND_LABEL[kind] ?? "Tool");
 
   const action = describe(kind, raw, toolCall.locations ?? [], project);
-  const first = action ? `${label}: ${action}` : raw && Object.keys(raw).length ? `${label}: ${project(stableJson(raw))}` : label;
+  const first = action ? `${label}: ${visible(action)}` : raw && Object.keys(raw).length ? `${label}: ${visible(stableJson(raw))}` : label;
 
   const details: string[] = [];
   const cwd = string(raw?.cwd);
-  if (cwd && kind === "execute") details.push(`In: ${project(cwd)}`);
+  if (cwd && kind === "execute") details.push(`In: ${visible(project(cwd))}`);
   // Built by the provider adapter from the native request: network hosts and extra file access.
-  for (const item of request.contextItems ?? []) if (item.trim()) details.push(project(item.trim()));
+  for (const item of request.contextItems ?? []) if (item.trim()) details.push(visible(item.trim()));
   const said = new Set<string>();
   for (const text of [request.title, string(raw?.description), string(raw?.reason), toolName ? undefined : title]) {
     const value = text?.trim();
     if (!value || said.has(value) || restates(value, action)) continue;
     said.add(value);
-    details.push(`Agent's description: ${project(value)}`);
+    details.push(`Agent's description: ${visible(value)}`);
   }
   const rest = bounded(details.join("\n"), Math.min(1024, Math.floor(max / 4)));
   return rest ? `${bounded(first, max - rest.length - 1)}\n${rest}` : bounded(first, max);
@@ -69,8 +72,9 @@ function actionKind(kind: string | null, toolName: string | null): Kind {
 }
 
 function describe(kind: Kind, raw: Record<string, unknown> | null, locations: Array<{ path: string }>, project: (text: string) => string): string | null {
+  // A command is shown exactly as it runs: `~` or `.` inside one would mean something else.
   const command = commandText(raw?.argv) ?? commandText(raw?.command) ?? commandText(raw?.cmd);
-  if (command) return project(command);
+  if (command) return command;
   const paths = [
     raw?.file_path, raw?.filePath, raw?.notebook_path, raw?.source, raw?.destination, raw?.old_path, raw?.new_path,
     ...(Array.isArray(raw?.filePaths) ? raw.filePaths : []), ...(kind === "search" ? [] : [raw?.path]),
@@ -112,6 +116,22 @@ function projector({ checkout, home, platform = process.platform }: { checkout: 
   return (text: string) => replacements.reduce((current, [pattern, short]) => current.replace(pattern, short), text);
 }
 
+/**
+ * Text as an approver must see it: C0 controls (line breaks and tabs
+ * included) as their Control Pictures, DEL as ␡, and C1 controls, format
+ * characters (bidi overrides, zero-width marks, BOM) and the Unicode line and
+ * paragraph separators as `<U+XXXX>`.
+ */
+export function visible(text: string): string {
+  // eslint-disable-next-line no-control-regex -- intentional: every control character is replaced with a visible form
+  return text.replace(/[\u0000-\u001F\u007F]|[\u0080-\u009F\u2028\u2029]|\p{Cf}/gu, character => {
+    const code = character.codePointAt(0)!;
+    if (code < 0x20) return String.fromCodePoint(0x2400 + code);
+    if (code === 0x7f) return "\u2421";
+    return `<U+${code.toString(16).toUpperCase().padStart(4, "0")}>`;
+  });
+}
+
 /** At most `max` UTF-16 units; a cut says how much it left out and never ends in half a surrogate pair. */
 export function bounded(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -128,8 +148,10 @@ function stableJson(value: unknown, depth = 0): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (depth > 6) return '"…"';
   if (Array.isArray(value)) return `[${value.slice(0, 64).map(item => stableJson(item, depth + 1)).join(",")}${value.length > 64 ? ',"…"' : ""}]`;
-  const entries = Object.keys(value).sort().slice(0, 64)
+  const keys = Object.keys(value).sort();
+  const entries = keys.slice(0, 64)
     .map(key => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key], depth + 1)}`);
+  if (keys.length > 64) entries.push(`"…":"<${keys.length - 64} more keys>"`);
   return `{${entries.join(",")}}`;
 }
 

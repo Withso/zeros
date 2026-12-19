@@ -1860,8 +1860,8 @@ describe("a served host runs the providers' own sessions", () => {
       });
       const permission = (await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "permission") as unknown as EventFrame)
         .event as { requestId: string; resolverEpoch: number; title: string };
-      // The approver reads the command itself, the checkout as `.`, and the model's words only after it.
-      expect(permission.title).toBe("Bash: npm test --prefix ./web\nAgent's description: Run the tests");
+      // The approver reads the command exactly as it will run, and the model's words only after it.
+      expect(permission.title).toBe(`Bash: npm test --prefix ${getWorkspaceById(native)!.path}/web\nAgent's description: Run the tests`);
       expect(await a.client.call("answer", { request: {
         principal: a.principal,
         answer: { destination: { hostId: HOST, workspaceId }, requestId: permission.requestId, resolverEpoch: permission.resolverEpoch, turnId, kind: "permission" },

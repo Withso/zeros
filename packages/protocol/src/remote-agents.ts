@@ -137,7 +137,10 @@ const OPTION_KINDS: Record<PermissionOptionKind, true> = {
 };
 export const RemotePermissionOptionKindSchema = z.enum(Object.keys(OPTION_KINDS) as [PermissionOptionKind, ...PermissionOptionKind[]]);
 
-/** The options a host offers by default: an answer that applies to this request only. */
+/**
+ * The options a host offers by default: an answer that applies to this request only.
+ * A prompt whose action was shown cut must never be answered with an "always" option: the approver didn't see all of it.
+ */
 export const REMOTE_ONCE_OPTION_KINDS: readonly PermissionOptionKind[] = Object.freeze(['allow_once', 'reject_once']);
 
 export const RemotePermissionOptionSchema = z.object({ optionId: nativeId, name: label, kind: RemotePermissionOptionKindSchema }).strict();
