@@ -24,7 +24,7 @@ export type AvatarMotion = "still" | "idle" | "waking" | "working" | "sleeping" 
 const POSE: Record<AvatarMotion, AvatarPose> = { still: "idle", idle: "idle", waking: "idle", working: "working", sleeping: "sleeping", failed: "failed" };
 const BLEND_FRAMES = 18;
 /** A gallery portrait repaints at most this often; slow states need fewer frames. */
-const GALLERY_FRAME_MS: Record<AvatarPose, number> = { idle: 50, working: 40, needs: 40, thinking: 50, sleeping: 100, done: 40, failed: 80 };
+const GALLERY_FRAME_MS: Record<AvatarPose, number> = { idle: 50, working: 40, thinking: 50, sleeping: 100, done: 40, failed: 80 };
 /** All gallery portraits together get at most 8 paints and 3ms of script per
  * animation frame, oldest first: canvas raster costs more than the script. */
 const GALLERY_PAINTS = 8, GALLERY_BUDGET_MS = 3;
@@ -43,13 +43,13 @@ const REST_MS: Partial<Record<AvatarPose, number>> = { sleeping: 1800, failed: 2
 const SLEEP_AGAIN_MS = 3500;
 const LIVELY = { idle: 0.55, working: 0.45 } as const;
 const FAILED_CHANCE = { plush: 0.025, cog: 0.008 } as const;
-/** Needs you, thinking and done each keep about this share of the shown portraits, at least one each once
- * a gallery shows six. Below their share they come first; above it they still turn up now and then. */
-const SHARE = { needs: 0.08, thinking: 0.12, done: 0.1 } as const;
-const SPARE_CHANCE = 0.04;
-const SPECIAL = ["needs", "thinking", "done"] as const;
+/** Thinking and done each keep about this share of the shown portraits, at least one each once a gallery
+ * shows six. Below their share they come first; above it they still turn up now and then. */
+const SHARE = { thinking: 0.14, done: 0.12 } as const;
+const SPARE_CHANCE = 0.05;
+const SPECIAL = ["thinking", "done"] as const;
 type Special = (typeof SPECIAL)[number];
-/** A gallery opens with needs you, thinking and done in every run of this many portraits, so a grid scrolled
+/** A gallery opens with thinking and done in every run of this many portraits, so a grid scrolled
  * down opens mixed too; the first run also holds one sleeping and one blocked plush. */
 const OPENING_BLOCK = 12;
 type Rested = "sleeping" | "failed";
@@ -294,7 +294,8 @@ const livelyPose = (): AvatarPose => (Math.random() < LIVELY.idle ? "idle" : "wo
 
 function openingBlock(first: boolean): AvatarPose[] {
   const block: AvatarPose[] = Array.from({ length: OPENING_BLOCK }, livelyPose);
-  const states: AvatarPose[] = first ? ["needs", "thinking", "done", "sleeping", "failed"] : ["needs", "thinking", "done"];
+  const extra = SPECIAL[Math.floor(Math.random() * SPECIAL.length)]!;
+  const states: AvatarPose[] = first ? ["thinking", "done", extra, "sleeping", "failed"] : ["thinking", "done", extra];
   shuffle(Array.from({ length: OPENING_BLOCK }, (_, i) => i)).slice(0, states.length).forEach((at, i) => (block[at] = states[i]!));
   return block;
 }
@@ -320,7 +321,7 @@ function startPose(slot: Slot, source: MotionSource, cog: boolean): AvatarPose {
 
 function targets(count: number): Record<Special, number> {
   const least = count >= 6 ? 1 : 0;
-  return { needs: Math.max(least, Math.round(count * SHARE.needs)), thinking: Math.max(least, Math.round(count * SHARE.thinking)), done: Math.max(least, Math.round(count * SHARE.done)) };
+  return { thinking: Math.max(least, Math.round(count * SHARE.thinking)), done: Math.max(least, Math.round(count * SHARE.done)) };
 }
 
 function countPoses(shown: Slot[]): Map<AvatarPose, number> {

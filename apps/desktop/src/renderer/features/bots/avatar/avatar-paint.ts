@@ -35,10 +35,10 @@ type Surface = OffscreenCanvas | HTMLCanvasElement;
 export type Ctx = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
 type Rgb = [number, number, number];
 
-/** Saved Bots use idle, working, sleeping and failed; the New Bot gallery also shows needs, thinking and done. */
-export type AvatarPose = "idle" | "working" | "needs" | "thinking" | "sleeping" | "done" | "failed";
+/** Saved Bots use idle, working, sleeping and failed; the New Bot gallery also shows thinking and done. */
+export type AvatarPose = "idle" | "working" | "thinking" | "sleeping" | "done" | "failed";
 /** A state's mark beside the head, drawn only for New Bot gallery portraits. */
-export type PoseMark = "alert" | "dots" | "spark" | "sweat" | "z";
+export type PoseMark = "dots" | "spark" | "sweat" | "z";
 
 /** Everything a portrait depends on: the saved appearance plus the theme. */
 export interface AvatarLook {
@@ -716,7 +716,7 @@ export interface PoseFrame {
   fxT: number;
 }
 
-const PERIOD: Record<AvatarPose, number> = { idle: 8, working: 2.4, needs: 2.4, thinking: 4, sleeping: 6, done: 3.2, failed: 4.8 };
+const PERIOD: Record<AvatarPose, number> = { idle: 8, working: 2.4, thinking: 4, sleeping: 6, done: 3.2, failed: 4.8 };
 const easeIo = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 const bump = (t: number, a: number, b: number) => (t > a && t < b ? Math.sin(((t - a) / (b - a)) * Math.PI) : 0);
@@ -775,20 +775,6 @@ export function poseAt(state: AvatarPose, t: number, type: AvatarType): PoseFram
     p.scan = u / P;
     p.bl = 0.28;
     p.bs = 0.96;
-  } else if (state === "needs") {
-    // Two eager hops, a wobble and wide eyes.
-    const a = hop(u, 0, 0.5, 5), b = hop(u, 0.5, 0.5, 3.5);
-    p.y = a.y + b.y;
-    p.sx = a.sx * b.sx;
-    p.sy = a.sy * b.sy;
-    p.roll = Math.sin((u * TAU) / 1.2) * 0.05 * smooth(1.0, 1.3, u) * (1 - smooth(2.1, 2.4, u));
-    p.open = 1.16;
-    p.gy = -0.05;
-    p.blink = blinkAt(u, 1.7, 0.18);
-    p.glow = 0.75 + 0.25 * Math.sin((u / P) * TAU * 2);
-    p.fx = "alert";
-    p.bl = 0.42 + 0.1 * (0.5 + 0.5 * w2);
-    p.bs = 1.04 + 0.04 * w2;
   } else if (state === "thinking") {
     // Ponders up-left, then up-right.
     const pc = Math.cos((u / P) * TAU), hold = Math.sign(pc) * Math.pow(Math.abs(pc), 0.45);
@@ -1092,7 +1078,7 @@ function ledPattern(ctx: Ctx): CanvasPattern | null {
 
 function drawDisplay(ctx: Ctx, look: AvatarLook, F: Family, p: PoseFrame, ppu: number, U: ToScreen, tiny: boolean, t: number): void {
   const D = F.disp!, n = D.eyes, eyeSize = EYE_SIZE.mech;
-  const col: Rgb = p.fx === "alert" ? [255, 196, 92] : p.eye === "sad" ? [255, 110, 100] : p.eye === "happy" ? [140, 255, 190] : hex(look.glowColor);
+  const col: Rgb = p.eye === "sad" ? [255, 110, 100] : p.eye === "happy" ? [140, 255, 190] : hex(look.glowColor);
   const [X, Y] = U(D.x, D.y), W = D.w * ppu, H = D.h * ppu;
   ctx.save();
   ctx.beginPath();
@@ -1175,7 +1161,7 @@ function drawDisplay(ctx: Ctx, look: AvatarLook, F: Family, p: PoseFrame, ppu: n
   ctx.restore();
   if (D.bar) {
     const [bx, by, bw, bh] = D.bar, [BX, BY] = U(bx, by);
-    const lit = p.fx === "alert" ? 0.5 + 0.5 * Math.sin(p.fxT * TAU * 4) : p.scan !== null ? 0.6 + 0.4 * Math.sin(p.scan * TAU * 6) : p.eye === "closed" ? 0.15 : 0.85;
+    const lit = p.scan !== null ? 0.6 + 0.4 * Math.sin(p.scan * TAU * 6) : p.eye === "closed" ? 0.15 : 0.85;
     ctx.save();
     ctx.fillStyle = rgbs(BLACK, 0.55);
     ctx.beginPath();
@@ -1756,7 +1742,7 @@ export interface PaintOptions {
   t: number;
   /** Keep the body's front-facing render while the face still turns. */
   steadyBody?: boolean;
-  /** Draw the pose's mark (alert, thought, sparkle, sweat, sleep) beside the head: New Bot gallery only. */
+  /** Draw the pose's mark (thought, sparkle, sweat, sleep) beside the head: New Bot gallery only. */
   effects?: boolean;
 }
 
@@ -1825,38 +1811,6 @@ function drawMarks(ctx: Ctx, look: AvatarLook, p: PoseFrame, S: number, u: numbe
     ctx.restore();
   };
   ctx.save();
-  if (p.fx === "alert") badge(() => {
-    const pop = easeOut(clamp(t * 6, 0, 1)), bob = Math.sin(t * TAU * 2) * 1.2 * u, sc = pop * (1 + 0.06 * Math.sin(t * TAU * 4));
-    if (mech) {
-      markPill(ctx, x0, y0 + 6 * u + bob, 9 * u, 5 * u);
-      const dome = new Path2D();
-      dome.arc(x0, y0 + 3.6 * u + bob, 3.2 * u * sc, Math.PI, 0);
-      dome.closePath();
-      markLed(ctx, x0, y0 + 2.4 * u + bob, 2.4 * u * sc, [255, 176, 60], 0.55 + 0.45 * Math.max(0, Math.sin(t * TAU * 4)));
-      markShade(ctx, dome, x0, y0 + 2.4 * u + bob, 3.2 * u, [255, 186, 80], false);
-    } else {
-      // A small round bubble with a round tail dot and an exclamation mark.
-      const r = 5 * u * sc, x = x0, y = y0 + bob;
-      markShade(ctx, markCircle(x - r * 0.95, y + r * 1.05, r * 0.26), x - r * 0.95, y + r * 1.05, r * 0.26, [245, 180, 74]);
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(Math.sin(t * TAU) * 0.08);
-      ctx.translate(-x, -y);
-      markShade(ctx, markCircle(x, y, r), x, y, r, [247, 184, 80]);
-      ctx.strokeStyle = "#4a3010";
-      ctx.fillStyle = "#4a3010";
-      ctx.lineCap = "round";
-      ctx.lineWidth = r * 0.25;
-      ctx.beginPath();
-      ctx.moveTo(x, y - r * 0.45);
-      ctx.lineTo(x, y + r * 0.08);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(x, y + r * 0.46, r * 0.14, 0, TAU);
-      ctx.fill();
-      ctx.restore();
-    }
-  });
   if (p.fx === "dots") badge(() => {
     if (mech) {
       const y = y0 + 4 * u;
