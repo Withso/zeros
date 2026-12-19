@@ -11,8 +11,6 @@ struct WorkspaceList: View {
 
     /// The repository chip picked, if any; "All" is nil.
     @State private var chosen: String?
-    /// The heading has scrolled under the bar, so the bar shows the title instead.
-    @State private var headingHidden = false
 
     private var store: WorkspaceStore { scope.workspaces }
     private var filter: ListFilter { list == .archived ? store.archivedFilter : store.activeFilter }
@@ -64,12 +62,6 @@ struct WorkspaceList: View {
         return false
     }
 
-    /// Needs you, Working and Idle sort the rows read so far instead of reading their own.
-    private var sortsReadRows: Bool {
-        if case .status(let status) = list { return status != .all }
-        return false
-    }
-
     var body: some View {
         let all = listRows
         let finishedAll = finishedRows
@@ -80,12 +72,18 @@ struct WorkspaceList: View {
         let finished = repository.map { picked in finishedAll.filter { $0.repository == picked } } ?? finishedAll
         let page = store.page(filter)
         let loading = page?.value == nil && page?.failed != true
-        // As on the board, an empty list keeps only its title and Back: there is nothing to group or add to here. A
-        // status sorts the rows read so far, so its list is empty once the first page is in, with Load more still
-        // below; the others wait for their last page.
-        let empty = all.isEmpty && finishedAll.isEmpty && page?.value != nil && (sortsReadRows || page?.value?.nextCursor == nil)
+        // As on the board, an empty list keeps only its title and Back: there is nothing to group or add to here. Later
+        // pages load on their own, so a list is empty only once its last page is in.
+        let empty = all.isEmpty && finishedAll.isEmpty && page?.value != nil && page?.value?.nextCursor == nil
         List {
             ListHeading(title: title, repository: isRepository ? repositoryID : nil)
+            // The board's one notice sits under the title, where the rows start.
+            if let notice = StaleNotice.of(page, online: scope.chats.online) {
+                StaleBanner(notice: notice, chats: scope.chats) { await store.load(filter: filter) }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(ZerosColor.canvas)
+            }
             if !chips.isEmpty {
                 RepositoryChips(repositories: chips, chosen: repository) { chosen = $0 }
                     .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 4, trailing: 12))
@@ -96,7 +94,8 @@ struct WorkspaceList: View {
                 LoadingRows()
             }
             if rows.isEmpty && !finished.isEmpty {
-                Text(emptyTitle).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                Text(emptyTitle).font(.subheadline).foregroundStyle(ZerosColor.quiet)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20))
                     .listRowBackground(ZerosColor.canvas)
                     .listRowSeparator(.hidden)
             }
@@ -105,23 +104,26 @@ struct WorkspaceList: View {
                     ForEach(section.rows, id: \.id) { row in
                         WorkspaceRowLink(scope: scope, row: row, leadsWithStatus: isRepository, inArchive: list == .archived)
                             .swipeActions(edge: .trailing) { stopAction(row) }
+                            .boardRow(last: row.id == section.rows.last?.id)
                     }
                 } header: {
-                    if let title = section.key.title {
-                        Text(title).font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
-                    }
+                    if let title = section.key.title { BoardSectionTitle(verbatim: title, bottom: 4) }
                 }
-                .listRowBackground(ZerosColor.canvas)
-                .listRowSeparatorTint(Color("border2"))
             }
             if !finished.isEmpty {
                 Section {
-                    ForEach(finished, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
+                    ForEach(finished, id: \.id) { row in
+                        WorkspaceRowLink(scope: scope, row: row)
+                            .boardRow(last: row.id == finished.last?.id)
+                    }
                 } header: {
-                    Text("Recently finished").font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
+                    BoardSectionTitle(title: "Recently finished", bottom: 4)
                 }
-                .listRowBackground(ZerosColor.canvas)
-                .listRowSeparatorTint(Color("border2"))
+            }
+            // The next page loads as the list's end comes into view; the boards have no button for it. A read that
+            // failed says so once, in the notice under the title, whose Retry reads the list again.
+            if let cursor = page?.value?.nextCursor, page?.failed != true {
+                NextPageRow(cursor: cursor) { await store.load(next: true, filter: filter) }
             }
         }
         .overlay {
@@ -129,7 +131,7 @@ struct WorkspaceList: View {
                 if page?.failed == true {
                     WorkspacesUnavailable(online: scope.chats.online) { await store.load(filter: filter) }
                 } else if empty {
-                    ContentUnavailableView { Label { Text(emptyTitle) } icon: { emptyIcon } }
+                    BoardEmptyState(title: emptyTitle) { emptyIcon }
                 }
             }
         }
@@ -138,34 +140,18 @@ struct WorkspaceList: View {
         .background(ZerosColor.canvas)
         .tint(ZerosColor.ink)
         .refreshable { await store.load(filter: filter) }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y + geometry.contentInsets.top > 30
-        } action: { _, hidden in
-            headingHidden = hidden
-        }
+        .headingTitle(titleText)
         // A change in the View menu made here asks for what the list now shows.
         .task(id: filter) {
             await store.viewRestored()
             if store.page(filter) == nil { await store.load(filter: filter) }
         }
-        .safeAreaInset(edge: .top) {
-            if let notice = StaleNotice.of(page, online: scope.chats.online) {
-                StaleBanner(notice: notice, chats: scope.chats) { await store.load(filter: filter) }
-            }
-        }
-        .navigationTitle(titleText)
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            // The board's heading sits under the bar in the list; the bar names the list once it scrolls away.
-            ToolbarItem(placement: .principal) {
-                Text(verbatim: titleText).font(.headline).foregroundStyle(ZerosColor.ink)
-                    .opacity(headingHidden ? 1 : 0)
-                    .accessibilityHidden(!headingHidden)
-            }
             if !empty {
                 ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
-                // As on the board: the list's own way to start a workspace, beside the View menu.
-                if list != .archived, let newWorkspace {
+                // As on the Working board: the list's own way to start a workspace, beside the View menu. A
+                // repository's own list has only the View menu, as on its board.
+                if list != .archived, !isRepository, let newWorkspace {
                     ToolbarSpacer(.fixed, placement: .topBarTrailing)
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(action: newWorkspace) { Label("New Workspace", image: "lucide-square-pen") }
@@ -174,16 +160,11 @@ struct WorkspaceList: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                if page?.value?.nextCursor != nil && page?.failed != true {
-                    LoadMoreButton { await store.load(next: true, filter: filter) }.padding(.horizontal)
-                }
-                if list == .archived {
-                    QuietBar(text: "Archived", image: "lucide-archive")
-                } else if let newWorkspace {
-                    HomeComposer(action: newWorkspace, dictate: dictate)
-                }
+        .boardBottomBar {
+            if list == .archived {
+                QuietBar(text: "Archived", image: "lucide-archive")
+            } else if let newWorkspace {
+                HomeComposer(action: newWorkspace, dictate: dictate)
             }
         }
     }
@@ -211,11 +192,12 @@ struct WorkspaceList: View {
         }
     }
 
+    /// The board's 29pt quiet icon above the line.
     @ViewBuilder private var emptyIcon: some View {
         switch list {
-        case .archived: Image("lucide-archive")
-        case .repository, .status(.all): DomainGlyph.workspaces.image
-        case .status: Image("lucide-circle-check")
+        case .archived: Image("lucide-archive").font(.system(size: 29))
+        case .repository, .status(.all): DomainGlyph.workspaces.image.resizable().scaledToFit().frame(width: 29, height: 29)
+        case .status: Image("lucide-circle-check").font(.system(size: 29))
         }
     }
 
@@ -227,7 +209,7 @@ struct WorkspaceList: View {
     }
 }
 
-/// The board's list title: a heading at the top of the list, under the bar, with the repository's logo in a
+/// The board's list title: a 22pt heading at the top of the list, under the bar, with the repository's tile in a
 /// repository's own list.
 private struct ListHeading: View {
     let title: Text
@@ -235,16 +217,35 @@ private struct ListHeading: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if let repository { RepositoryLogo(repository: repository) }
+            if let repository { RepositoryLogo(repository: repository, side: 26) }
             title.font(.title2.bold()).foregroundStyle(ZerosColor.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+        .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
         .listRowSeparator(.hidden)
         .listRowBackground(ZerosColor.canvas)
+    }
+}
+
+/// The list's end while more pages wait: it reads the next one as it comes into view.
+private struct NextPageRow: View {
+    let cursor: String
+    let load: () async -> Void
+
+    var body: some View {
+        ProgressView()
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .accessibilityLabel("Loading more")
+            .accessibilityIdentifier("load-more")
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(ZerosColor.canvas)
+            // Each page's cursor reads once as the row comes into view. The read isn't tied to the row, so scrolling
+            // away doesn't cancel it.
+            .task(id: cursor) { await Task { await load() }.value }
     }
 }
 
@@ -258,8 +259,7 @@ struct LoadingRows: View {
     var body: some View {
         ForEach(0..<count, id: \.self) { index in
             PlaceholderRow(width: [120, 96, 140][index % 3])
-                .listRowBackground(ZerosColor.canvas)
-                .listRowSeparatorTint(Color("border2"))
+                .boardRow(last: index == count - 1, vertical: 12)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Loading workspaces")
                 .accessibilityHidden(!spoken || index != 0)
@@ -271,13 +271,13 @@ private struct PlaceholderRow: View {
     let width: CGFloat
 
     var body: some View {
-        HStack(spacing: 12) {
-            PlaceholderShape().frame(width: 20, height: 20)
+        HStack(spacing: 14) {
+            PlaceholderShape().frame(width: 22, height: 22)
             PlaceholderShape().frame(width: width, height: 12)
             Spacer()
             PlaceholderShape().frame(width: 28, height: 10)
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 46)
     }
 }
 
@@ -298,7 +298,8 @@ struct PlaceholderShape: View {
     }
 }
 
-/// The board's repository chips under a list's title: All, then each repository the list shows.
+/// The board's repository chips under a list's title: All, then each repository the list shows. The chosen one sits
+/// on a light fill; each keeps a 44pt target around its 40pt chip.
 struct RepositoryChips: View {
     let repositories: [String]
     let chosen: String?
@@ -306,33 +307,31 @@ struct RepositoryChips: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer {
-                HStack(spacing: 4) {
-                    chip(String(localized: "All"), repository: nil, id: "chip-all")
-                    ForEach(repositories, id: \.self) { repository in
-                        chip(repository.repositoryName, repository: repository, id: "chip-" + repository)
-                    }
+            HStack(spacing: 4) {
+                chip(String(localized: "All"), repository: nil, id: "chip-all")
+                ForEach(repositories, id: \.self) { repository in
+                    chip(repository.repositoryName, repository: repository, id: "chip-" + repository)
                 }
             }
-            .padding(.vertical, 4)
         }
         .scrollClipDisabled()
     }
 
-    @ViewBuilder private func chip(_ title: String, repository: String?, id: String) -> some View {
+    private func chip(_ title: String, repository: String?, id: String) -> some View {
         let selected = repository == chosen
-        let button = Button { pick(repository) } label: {
-            Text(verbatim: title).font(.subheadline).lineLimit(1).fixedSize()
-                .frame(minHeight: 28)
+        return Button { pick(repository) } label: {
+            Text(verbatim: title).font(.callout).lineLimit(1).fixedSize()
+                .foregroundStyle(selected ? ZerosColor.ink : ZerosColor.secondary)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background {
+                    if selected { Capsule().fill(ZerosColor.ink.opacity(0.12)).padding(.vertical, 2) }
+                }
+                .contentShape(.capsule)
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        if selected {
-            button.buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
-        } else {
-            button.buttonStyle(.borderless).foregroundStyle(ZerosColor.secondary)
-                .padding(.horizontal, 12).frame(minHeight: 44).contentShape(.rect)
-        }
     }
 }
 
@@ -395,12 +394,12 @@ struct WorkspaceRowLink: View {
 
     private var label: some View {
         let current = state
-        return HStack(spacing: 12) {
+        return HStack(spacing: 14) {
             lead(current)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(row.title ?? row.name).font(.body).foregroundStyle(ZerosColor.ink)
                 if !view.compact {
-                    detail(current).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    detail(current).font(.subheadline).foregroundStyle(ZerosColor.quiet)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -409,28 +408,36 @@ struct WorkspaceRowLink: View {
                 // VoiceOver hears the age as words on the row instead; a label longer than the shown text is what the
                 // audit calls clipped.
                 Text(verbatim: RowAge.text(date))
-                    .font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .font(.subheadline).foregroundStyle(ZerosColor.quiet)
                     .accessibilityHidden(true)
             }
         }
-        .padding(.vertical, view.compact ? 0 : 2)
+        .padding(.vertical, view.compact ? 0 : 12)
         .contentShape(.rect)
     }
 
     @ViewBuilder private func lead(_ state: RowState) -> some View {
         if state == .working {
-            RunStream(seed: row.id)
+            // The board's Run stream: in ink on a faint tile beside other rows' logos, bare in a repository's own list.
+            if statusLead {
+                RunStream(seed: row.id, tint: ZerosColor.ink, side: 16.5).frame(width: 24, height: 22)
+            } else {
+                RunStream(seed: row.id, tint: ZerosColor.ink, side: 16.5)
+                    .frame(width: 22, height: 22)
+                    .background(ZerosColor.ink.opacity(0.06), in: .rect(cornerRadius: 6.2))
+            }
         } else if statusLead {
-            StateGlyph(state: state, shapes: withoutColour)
+            StateGlyph(state: state, shapes: withoutColour).frame(width: 24, height: 22)
         } else {
             RepositoryLogo(repository: row.repository)
-                .overlay(alignment: .topTrailing) {
+                .overlay(alignment: .bottomTrailing) {
+                    // The state's dot on the logo's corner, ringed in the canvas, as on the Working board.
                     if let tone = state.cornerTone {
                         Circle().fill(tone)
-                            .frame(width: 8, height: 8)
-                            .padding(1.5)
+                            .frame(width: 10, height: 10)
+                            .padding(2)
                             .background(ZerosColor.canvas, in: .circle)
-                            .offset(x: 3, y: -3)
+                            .offset(x: 3, y: 3)
                     }
                 }
         }
@@ -524,39 +531,43 @@ struct StateGlyph: View {
         Group {
             switch state {
             case .failed, .setupFailed:
-                if shapes { glyph(Image("lucide-circle-x"), Color("red-text")) } else { StatusDot(color: Color("red-text")) }
+                if shapes { glyph(Image("lucide-circle-x"), Color("red-text")) } else { StatusDot(color: Color("red-text"), size: 11) }
             case .needsYou:
                 if shapes { glyph(Image("lucide-circle-question-mark"), Color("orange-text")) }
-                else { StatusDot(color: Color("orange-text")) }
+                else { StatusDot(color: Color("orange-text"), size: 11) }
             case .finished:
-                if shapes { glyph(Image("lucide-circle-dot"), Color("orange-text")) } else { StatusDot(color: Color("orange-text")) }
-            case .working: RunStream()
+                if shapes { glyph(Image("lucide-circle-dot"), Color("orange-text")) }
+                else { StatusDot(color: Color("orange-text"), size: 11) }
+            case .working: RunStream(tint: ZerosColor.ink, side: 16.5)
             case .pullRequest(let pull):
                 if shapes && pull == .open { glyph(Image("lucide-circle-check"), pull.glyphTone) }
-                else { glyph(pull.glyph.image, pull.glyphTone) }
-            case .archived: glyph(Image("lucide-archive"), ZerosColor.secondary)
-            case .asleep: glyph(Image("lucide-moon"), ZerosColor.secondary)
+                else { glyph(pull.glyph.image, pull.glyphTone, large: true) }
+            case .archived: glyph(Image("lucide-archive"), ZerosColor.quiet)
+            case .asleep: glyph(Image("lucide-moon"), ZerosColor.quiet)
             case .idle:
-                if shapes { glyph(Image("lucide-circle"), ZerosColor.secondary) } else { StatusDot(color: ZerosColor.quiet) }
+                if shapes { glyph(Image("lucide-circle"), ZerosColor.secondary) } else { StatusDot(color: Color("bg5"), size: 11) }
             }
         }
         .accessibilityHidden(true)
     }
 
-    private func glyph(_ image: Image, _ tone: Color) -> some View {
-        image.font(.subheadline).foregroundStyle(tone).frame(width: 20, height: 20)
+    /// The board's glyphs: the pull request's at 18pt, the others at 15pt.
+    private func glyph(_ image: Image, _ tone: Color, large: Bool = false) -> some View {
+        image.resizable().scaledToFit().foregroundStyle(tone)
+            .frame(width: large ? 18 : 15, height: large ? 18 : 15)
+            .frame(width: 22, height: 22)
     }
 }
 
 /// Until the server sends the Mac's repository logo (Decision 17), rows show the repository's initial on a tile,
-/// as the Mac does for a repository without one.
+/// as the Mac does for a repository without one: 22pt in rows, 26pt beside a list's title, 36pt atop a new session.
 struct RepositoryLogo: View {
     let repository: String
     @ScaledMetric private var side: Double
     /// The large tile at the top of a new workspace's session, as on the New workspace board.
     private var large: Bool
 
-    init(repository: String, side: Double = 20) {
+    init(repository: String, side: Double = 22) {
         self.repository = repository
         large = side > 28
         _side = ScaledMetric(wrappedValue: side, relativeTo: side > 28 ? .title3 : .caption)
@@ -564,49 +575,55 @@ struct RepositoryLogo: View {
 
     var body: some View {
         Text(verbatim: repository.repositoryName.first.map { String($0).lowercased() } ?? "·")
-            .font(.system(large ? .title3 : .caption, design: .rounded, weight: .semibold))
+            .font(.system(large ? .title3 : .caption, design: .rounded, weight: .bold))
             .foregroundStyle(ZerosColor.canvas)
             .frame(width: side, height: side)
-            .background(ZerosColor.ink, in: .rect(cornerRadius: large ? 8 : 5))
+            .background(ZerosColor.ink, in: .rect(cornerRadius: side * 0.28))
             .accessibilityHidden(true)
     }
 }
 
+/// A state's dot, as on the boards: 10pt on Home's cards, 11pt leading a row.
 struct StatusDot: View {
     let color: Color
+    var size: CGFloat = 10
 
     var body: some View {
-        Circle().fill(color).frame(width: 8, height: 8).frame(width: 20, height: 20).accessibilityHidden(true)
+        Circle().fill(color).frame(width: size, height: size).frame(width: 20, height: 20).accessibilityHidden(true)
     }
 }
 
 /// The Mac's Run stream: an agent at work.
 struct RunStream: View {
     var seed = "working"
+    var tint: Color? = nil
+    var side: CGFloat = 20
 
     var body: some View {
-        PuzzleGlyph(seed: seed, working: true, style: .stream)
-            .frame(width: 20, height: 20)
+        PuzzleGlyph(seed: seed, working: true, style: .stream, size: side, tint: tint)
+            .frame(width: side, height: side)
             .accessibilityElement()
             .accessibilityLabel("Working")
     }
 }
 
-/// One quiet line where the composer sits when this place can't be written to.
+/// One quiet line where the composer sits when this place can't be written to, as on the Send board: a 52pt glass
+/// bar with a small quiet icon and the word.
 struct QuietBar: View {
     let text: LocalizedStringKey
     /// A Lucide icon, small and quiet like the words, as on the Send board.
     let image: String
 
     var body: some View {
-        Label { Text(text) } icon: { Image(image) }
-            .font(.subheadline)
-            .foregroundStyle(ZerosColor.secondary)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .glassEffect(.regular, in: .capsule)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 8)
-            .accessibilityElement(children: .combine)
+        HStack(spacing: 8) {
+            Image(image).font(.footnote).foregroundStyle(ZerosColor.quiet).accessibilityHidden(true)
+            Text(text).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+        }
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 14)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -627,39 +644,26 @@ nonisolated enum StaleNotice: Equatable {
     }
 }
 
-/// One line above the list, in the app's one notice style: a neutral capsule, with tone only on the icon.
+/// One line under the title, in the app's one notice style: a quiet capsule with tone only on the icon.
 struct StaleBanner: View {
     let notice: StaleNotice
     let chats: ChatRegistry
     let retry: () async -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        Group {
             switch notice {
             case .offline(let saved):
-                Label {
+                NoticeCapsule(icon: "lucide-wifi-off") {
                     Text("Offline · saved \(saved, format: .dateTime.hour().minute())")
-                } icon: {
-                    Image(systemName: "wifi.slash")
                 }
-                .foregroundStyle(ZerosColor.secondary)
             case .refreshFailed(let saved):
-                Label {
+                NoticeCapsule(icon: "lucide-triangle-alert", tone: Color("yellow-text"), actionTitle: "Retry",
+                              action: { Task { await retry() } }) {
                     Text("Couldn’t refresh · saved \(saved, format: .dateTime.hour().minute())")
-                } icon: {
-                    Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
                 }
-                Button("Retry") { Task { await retry() } }
-                    .fontWeight(.semibold)
-                    .frame(minWidth: 44, minHeight: 44)
             }
         }
-        .font(.subheadline)
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .glassEffect(.regular, in: .capsule)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("stale-notice")
         .onChange(of: notice.isOffline, initial: true) { _, offline in
@@ -678,27 +682,16 @@ struct WorkspacesUnavailable: View {
     let retry: () async -> Void
 
     var body: some View {
-        ContentUnavailableView {
-            if online {
-                Label { Text("Couldn’t load workspaces") } icon: { Image("lucide-circle-alert") }
-            } else {
-                Label { Text("You’re offline") } icon: { Image("lucide-wifi-off") }
-            }
-        } description: {
-            Text(online ? "Your work isn’t affected." : "Connect to load workspaces.")
+        BoardEmptyState(title: online ? "Couldn’t load workspaces" : "You’re offline",
+                        message: online ? "Your work isn’t affected." : "Connect to load workspaces.") {
+            Image(online ? "lucide-circle-alert" : "lucide-wifi-off").font(.system(size: 26))
         } actions: {
-            Button("Try again") { Task { await retry() } }.buttonStyle(.glass)
-        }
-    }
-}
-
-struct LoadMoreButton: View {
-    let load: () async -> Void
-
-    var body: some View {
-        Button("Load more") { Task { await load() } }
+            Button { Task { await retry() } } label: {
+                Text("Try again").fontWeight(.medium).frame(maxWidth: .infinity, minHeight: 32)
+            }
             .buttonStyle(.glass)
-            .tint(Color(uiColor: .label))
+            .tint(ZerosColor.ink)
+        }
     }
 }
 

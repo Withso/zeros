@@ -90,19 +90,15 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
-    /// A status list with nothing in it. The fixture reads two rows a page, so the shot reads the last one first, as a
-    /// phone with fewer workspaces than a page would have.
+    /// A status list with nothing in it. The fixture reads two rows a page; the list reads its later pages on its own
+    /// and says it's empty once the last one is in.
     @MainActor func testEmptyList() {
         let app = launch()
         let needsYou = app.buttons["list-needsYou"]
         XCTAssertTrue(needsYou.waitForExistence(timeout: 10))
         needsYou.tap()
-        XCTAssertTrue(app.staticTexts["All caught up"].waitForExistence(timeout: 10))
-        let more = app.buttons["Load more"]
-        if more.exists {
-            more.tap()
-            _ = more.waitForNonExistence(timeout: 10)
-        }
+        XCTAssertTrue(app.staticTexts["All caught up"].waitForExistence(timeout: 20))
+        _ = app.descendants(matching: .any)["load-more"].waitForNonExistence(timeout: 10)
         shoot(app, "home-16-empty-list")
     }
 
@@ -495,8 +491,8 @@ final class ScreenTourTests: XCTestCase {
         let app = launch()
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
         app.buttons["list-all"].tap()
-        if app.buttons["Load more"].waitForExistence(timeout: 10) { app.buttons["Load more"].tap() }
-        _ = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5)
+        // The next page loads on its own as the list's end comes into view.
+        _ = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 10)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         // Home comes back with the pop animation; on a slow runner its button isn't there yet.
         XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 10))

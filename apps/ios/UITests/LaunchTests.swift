@@ -164,10 +164,10 @@ final class LaunchTests: XCTestCase {
         app.buttons["Organization"].tap()
         app.buttons["Personal"].tap()
         XCTAssertTrue(app.staticTexts["From the latest 200 workspaces, including archived."].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Load more"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["load-more"].exists)
         openAllAgents(app)
         XCTAssertTrue(app.buttons["workspace-50000000-0000-4000-8000-000000000001"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Load more"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["load-more"].exists)
     }
 
     /// The View menu regroups and reshapes the rows already loaded: no row is lost, and the order inside a group stays.
@@ -179,8 +179,8 @@ final class LaunchTests: XCTestCase {
         let revisited = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         openAllAgents(app)
         XCTAssertTrue(earlier.waitForExistence(timeout: 5))
-        app.buttons["Load more"].tap()
-        XCTAssertTrue(revisited.waitForExistence(timeout: 5))
+        // The next page loads on its own as the list's end comes into view.
+        XCTAssertTrue(revisited.waitForExistence(timeout: 10))
         XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
         // Both fixture rows have a draft pull request: grouped by pull request they share one section, in the same order.
         XCTAssertTrue(earlier.label.contains("Draft"))
@@ -209,10 +209,7 @@ final class LaunchTests: XCTestCase {
         // Home's first fixture page holds no workspace you can send in; the next page lists one, whose agents a new
         // workspace offers too.
         openAllAgents(app)
-        let more = app.buttons["Load more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 10))
-        more.tap()
-        XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 10))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
         app.buttons["New Workspace"].tap()

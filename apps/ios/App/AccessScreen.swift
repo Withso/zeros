@@ -10,13 +10,14 @@ struct AccessScreen<Actions: View>: View {
     let title: String
     var line: LocalizedStringKey?
     var detail: String?
-    var toast: LocalizedStringResource?
+    var toast: AccessNotice?
     var footer = false
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         // The words sit in the middle and the actions at the bottom of one screen. Once the text is too large for
         // one screen it scrolls instead: held to the screen, the largest sizes cut the title short (run 50426178028).
+        // The column runs to the screen's bottom edge, so the actions sit where the board puts them, measured from it.
         GeometryReader { proxy in
             ScrollView {
                 AccessColumn(height: proxy.size.height) {
@@ -42,16 +43,20 @@ struct AccessScreen<Actions: View>: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 40)
                     VStack(spacing: 8) {
-                        if let toast { AccessToast(text: toast).padding(.bottom, 2) }
+                        // 18pt between the notice and the button; the capsule draws 2pt inside its 44pt row.
+                        if let toast { AccessToast(notice: toast).padding(.bottom, 8) }
                         actions()
-                        if footer { AccessFooter().padding(.top, 2) }
+                        // The footer's words sit 14pt under the button, their 44pt targets reaching up to it.
+                        if footer { AccessFooter().padding(.top, -8) }
                     }
                     .padding(.horizontal, 24)
-                    .padding(.bottom, 12)
+                    // As on the board: the last control ends 37pt above the screen's edge, the footer's words 38pt.
+                    .padding(.bottom, footer ? 24 : 37)
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .ignoresSafeArea(.container, edges: .bottom)
         .background(ZerosColor.canvas)
     }
 }
@@ -86,27 +91,39 @@ private struct AccessColumn: Layout {
     }
 }
 
-/// The screen's one action: a full-width light capsule, as on the board.
+/// The screen's one action: a full-width light capsule, as on the board. A screen whose action only checks again
+/// (No organization) gives it the quiet glass instead.
 struct AccessButton: View {
     let title: LocalizedStringKey
     var identifier: String?
     /// Progress shows on the button itself, as on the board's Signing in state.
     var busy = false
+    var prominent = true
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                if busy { ProgressView().tint(ZerosColor.canvas) }
-                Text(title).fontWeight(.semibold)
-            }
-            .foregroundStyle(ZerosColor.canvas)
-            .frame(maxWidth: .infinity, minHeight: 28)
+        if prominent {
+            Button(action: action) { label(ZerosColor.canvas, weight: .semibold) }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .tint(ZerosColor.ink)
+                .accessibilityIdentifier(identifier ?? "")
+        } else {
+            Button(action: action) { label(ZerosColor.ink, weight: .medium) }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .accessibilityIdentifier(identifier ?? "")
         }
-        .buttonStyle(.glassProminent)
-        .controlSize(.large)
-        .tint(ZerosColor.ink)
-        .accessibilityIdentifier(identifier ?? "")
+    }
+
+    /// The 17pt title on the board's 52pt capsule: the large control's padding around one line of text.
+    private func label(_ ink: Color, weight: Font.Weight) -> some View {
+        HStack(spacing: 10) {
+            if busy { ProgressView().tint(ink) }
+            Text(title).fontWeight(weight)
+        }
+        .foregroundStyle(ink)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -159,23 +176,23 @@ struct AccessBadge: View {
     }
 }
 
-/// One short notice above the button, in the app's notice style: a neutral capsule with tone only on the icon.
-struct AccessToast: View {
+/// What the notice above the button says: why the last try didn't finish, or that there's no connection.
+struct AccessNotice {
     let text: LocalizedStringResource
+    var offline = false
+}
+
+/// One short notice above the button, in the app's one notice style: a quiet capsule with tone only on the icon, red
+/// for a refused sign-in and grey for no connection, as on the board.
+struct AccessToast: View {
+    let notice: AccessNotice
 
     var body: some View {
-        Label {
-            Text(text).foregroundStyle(ZerosColor.ink)
-        } icon: {
-            Image("lucide-circle-alert").foregroundStyle(Color("red-text")).accessibilityHidden(true)
+        NoticeCapsule(icon: notice.offline ? "lucide-wifi-off" : "lucide-circle-alert",
+                      tone: notice.offline ? ZerosColor.secondary : Color("red-text")) {
+            Text(notice.text)
         }
-        .font(.subheadline)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-        .background(ZerosColor.ink.opacity(0.06), in: .capsule)
-        .overlay { Capsule().strokeBorder(ZerosColor.ink.opacity(0.07), lineWidth: 0.5) }
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("access-toast")
     }
 }
@@ -186,7 +203,7 @@ struct AccessFooter: View {
         HStack(spacing: 0) {
             link("Terms", "https://zeros.build/terms")
             // A drawn dot, not the "·" glyph: the glyph's few pixels fail the contrast audit at any colour.
-            Circle().fill(ZerosColor.secondary).frame(width: 3, height: 3).accessibilityHidden(true)
+            Circle().fill(ZerosColor.quiet).frame(width: 3, height: 3).accessibilityHidden(true)
             link("Privacy", "https://zeros.build/privacy")
         }
         .font(.caption)
@@ -196,7 +213,7 @@ struct AccessFooter: View {
         Link(destination: URL(string: address)!) {
             Text(title)
                 .foregroundStyle(ZerosColor.secondary)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 3)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)
         }
@@ -224,21 +241,14 @@ struct AccessAccountFrame<Content: View>: View {
     let session: SessionStore
     @ViewBuilder let content: () -> Content
     @State private var settingsOpen = false
-    @ScaledMetric(relativeTo: .subheadline) private var avatarSide = 32.0
 
     var body: some View {
         NavigationStack {
             content()
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { settingsOpen = true } label: {
-                            // The violet letter avatar, drawn as on Home: an image scales with the text size.
-                            Image(systemName: WorkspaceHome.avatarSymbol(name))
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(Color("violet-text"), Color("violet-bg"))
-                                .font(.system(size: avatarSide))
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
+                        // The violet letter avatar in the bar's glass circle, as on Home.
+                        Button { settingsOpen = true } label: { AvatarDisc(name: name) }
                         .accessibilityLabel("Account")
                         .accessibilityIdentifier("access-account")
                     }
@@ -263,7 +273,7 @@ struct AccessRemovedScreen: View {
     var body: some View {
         AccessScreen(mark: .badge("lucide-lock"), title: title, line: "Ask an owner if this is a mistake.") {
             if session.organizations.isEmpty {
-                AccessButton(title: "Check again") { Task { await session.checkAgain() } }
+                AccessButton(title: "Check again", prominent: false) { Task { await session.checkAgain() } }
                     .disabled(session.identity.loading)
             } else {
                 AccessButton(title: "Switch organization", identifier: "switch-organization") { switching = true }

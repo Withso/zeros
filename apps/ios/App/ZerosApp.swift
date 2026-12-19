@@ -56,7 +56,8 @@ private struct SessionRoot: View {
                 AccessAccountFrame(session: session) {
                     AccessScreen(mark: .badge("lucide-building-2"), title: String(localized: "No organization yet"),
                                  line: "Create one in Zeros on your Mac.") {
-                        AccessButton(title: "Check again") { Task { await session.checkAgain() } }
+                        // Only checking again: the quiet glass button, as on the board.
+                        AccessButton(title: "Check again", prominent: false) { Task { await session.checkAgain() } }
                             .disabled(session.identity.loading)
                         if let native = session.native { AccessSignOut(account: native) }
                     }
