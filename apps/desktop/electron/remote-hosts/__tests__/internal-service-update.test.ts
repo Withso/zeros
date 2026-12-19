@@ -1,0 +1,84 @@
+import { describe, expect, it } from "vitest";
+import { serviceAwareUpdate, UpdateRefused, type ServiceUpdateDeps } from "../internal-service-update";
+
+const root = "/opt/zeros";
+const unit = (profile: string, launcher = root + "/zeros.cjs") =>
+  `[Service]\nExecStart="/usr/bin/node" "--no-global-search-paths" "${launcher}" "host" "service" "run" "--profile" "${profile}"\n`;
+
+/** Three host services: two from this installation (one running), one from another. */
+function machine(options: { serves?: (profile: string, version: number) => boolean; stopFails?: boolean; removeFails?: boolean } = {}) {
+  const files: Record<string, string> = {
+    "/home/u/.config/systemd/user/build.zeros.host.a.service": unit("/srv/a"),
+    "/home/u/.config/systemd/user/build.zeros.host.b.service": unit("/srv/b"),
+    "/home/u/.config/systemd/user/build.zeros.host.c.service": unit("/srv/c", "/elsewhere/zeros.cjs"),
+  };
+  const running = new Set(["/srv/a", "/srv/c"]);
+  let version = 1;
+  const calls: string[] = [], log: string[] = [];
+  const deps: ServiceUpdateDeps = {
+    inventory: { platform: "linux", home: "/home/u", readDir: () => Object.keys(files).map(f => f.split("/").pop()!), readFile: f => files[f]! },
+    healthMs: 0, pause: () => {}, log: line => log.push(line),
+    cli: args => {
+      const profile = args.at(-1)!;
+      calls.push(args.join(" "));
+      if (args[1] === "service" && args[2] === "status") return { status: 0, output: running.has(profile) ? "Host service: enabled, running (supervisor process 9)." : "Host service: enabled, not running." };
+      if (args[1] === "service" && args[2] === "stop") {
+        if (options.stopFails) return { status: 1, output: "" };
+        running.delete(profile);
+        return { status: 0, output: "" };
+      }
+      if (args[1] === "service" && args[2] === "start") { running.add(profile); return { status: 0, output: "" }; }
+      if (args[1] === "status") return { status: running.has(profile) && (options.serves?.(profile, version) ?? true) ? 0 : 3, output: "" };
+      return { status: 2, output: "" };
+    },
+  };
+  const publish = () => ({ version: ++version, reject: () => {
+    if (options.removeFails) throw new Error("busy");
+    calls.push("reject " + version);
+    version--;
+  } });
+  return { deps, calls, log, running, publish, version: () => version };
+}
+
+describe("updating with host services", () => {
+  it("stops only the running services of this installation, updates, and starts them again on the new version", () => {
+    const m = machine();
+    expect(serviceAwareUpdate(root, m.publish, m.deps)).toBe(2);
+    expect(m.calls.filter(call => !call.includes("service status"))).toEqual([
+      "host service stop --profile /srv/a", "host service start --profile /srv/a", "host status --profile /srv/a"]);
+    expect(m.log).toEqual(["Stopped the host service for /srv/a.", "Started the host service for /srv/a on version 2."]);
+    expect([...m.running].sort()).toEqual(["/srv/a", "/srv/c"]);
+  });
+
+  it("removes a version that does not serve and starts the services again on the previous one", () => {
+    const m = machine({ serves: (_, version) => version === 1 });
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(new UpdateRefused(
+      "Version 2 did not serve for the host service for /srv/a, so it was removed and the services run the previous version again. " +
+      "A later update skips version 2 unless it is given --retry."));
+    expect(m.calls.slice(-4)).toEqual(["host status --profile /srv/a", "host service stop --profile /srv/a", "reject 2",
+      "host service start --profile /srv/a"]);
+    expect(m.version()).toBe(1);
+    expect(m.running.has("/srv/a")).toBe(true);
+  });
+
+  it("leaves the services stopped when the failed version cannot be removed, since they would run it", () => {
+    const m = machine({ serves: () => false, removeFails: true });
+    let refused: unknown;
+    try { serviceAwareUpdate(root, m.publish, m.deps); } catch (error) { refused = error; }
+    expect(refused).toBeInstanceOf(UpdateRefused);
+    expect((refused as UpdateRefused).exit).toBe(8);
+    expect((refused as UpdateRefused).message).toMatch(/^Version 2 did not serve for the host service for \/srv\/a and could not be removed\. The services stay stopped .*zeros\.cjs update --roll-back, then start each again: zeros host service start --profile \/srv\/a\.$/);
+    expect(m.calls.at(-1)).toBe("host service stop --profile /srv/a");
+    expect(m.running.has("/srv/a")).toBe(false);
+  });
+
+  it("updates nothing when a service does not stop, and restarts what it stopped when publishing fails", () => {
+    const m = machine({ stopFails: true });
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/did not stop, so nothing was updated/);
+    expect(m.version()).toBe(1);
+    const n = machine();
+    expect(() => serviceAwareUpdate(root, () => { throw new Error("bad package"); }, n.deps)).toThrow("bad package");
+    expect(n.calls.at(-1)).toBe("host service start --profile /srv/a");
+    expect(n.running.has("/srv/a")).toBe(true);
+  });
+});

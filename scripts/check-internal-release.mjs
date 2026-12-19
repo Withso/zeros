@@ -51,6 +51,15 @@ try {
   assert.equal(smoke.status, 0, "Installed host lifecycle");
   invoke(installed, ["update", a], false);
   invoke(installed, ["update", other], false);
+  // A version an update rolled back: removed on request, then skipped unless retried.
+  invoke(installed, ["update", "--roll-back"], false);
+  writeFileSync(join(root, "rejected-build"), JSON.stringify({ version: 2, at: new Date().toISOString() }));
+  run("update", "--roll-back");
+  assert.match(run("build-version"), /version 1/);
+  assert.match(invoke(installed, ["update", b], false), /Version 2 was rolled back .* Add --retry/);
+  run("update", b, "--retry");
+  assert.match(run("build-version"), /version 2/);
+  assert.throws(() => readFileSync(join(root, "rejected-build")));
   const live = join(root, "build-2", "sqlite.node"), saved = readFileSync(live);
   writeFileSync(live, "modified");
   invoke(installed, ["--help"], false);
@@ -64,7 +73,7 @@ try {
   writeFileSync(profile, "untouched");
   run("uninstall");
   assert.equal(readFileSync(profile, "utf8"), "untouched");
-  console.log("Verified install, signer, native integrity, update, downgrade refusal and uninstall on", process.platform);
+  console.log("Verified install, signer, native integrity, update, downgrade refusal, roll-back and uninstall on", process.platform);
 } finally {
   rmSync(dir, { force: true, recursive: true, maxRetries: 3 });
 }

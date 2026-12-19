@@ -21,7 +21,7 @@ node "$INSTALL/zeros.cjs" host doctor --json
 node "$INSTALL/zeros.cjs" host init --profile "$PROFILE"
 ```
 
-See the [host guide](cli.md) for operator commands and platform limitations. For an update, first stop the host and any long-running connections. Then run the installed launcher.
+See the [host guide](cli.md) for operator commands and platform limitations. For an update, first stop any host or long-running connection that runs outside a host service. Then run the installed launcher.
 
 ```sh
 node "$INSTALL/zeros.cjs" update "$NEXT_PACKAGE"
@@ -29,5 +29,13 @@ node "$INSTALL/zeros.cjs" build-version
 ```
 
 The installer verifies the platform, architecture, issuer, inventory, file sizes and digests. It stages a complete directory before making its version visible. It refuses equal and older versions. Previous versions remain on disk until uninstall. An incomplete staging directory, a damaged current version or an unknown file requires operator inspection. Never repair by deleting the newest version to force a downgrade.
+
+Zeros services that run from this installation (`zeros host service` today) are handled by `update` itself; it finds them by their label prefix and the launcher their definition runs:
+1. It stops the running ones, supervisor and host. Each supervisor exits normally, so no service manager restarts it.
+2. It publishes the new version, then starts those services again. Services that were stopped stay stopped.
+3. A service counts as serving once its host runs and `zeros host status` answers, within 120 seconds. Relay need not be reachable.
+4. If one does not serve, `update` stops them again and records the version in `rejected-build`. It then removes that version, the one this run published, under the run lock. The services start on the previous version, and the command exits 1.
+
+This automatic rollback is the only case where the newest version is deleted. If the removal fails, the services stay stopped, because the launcher would run the failed version, and `update` exits 8. Stop any host that still runs from the installation and run `node "$INSTALL/zeros.cjs" update --roll-back`, which removes only the recorded version. Then start each service again with the command the error names, such as `zeros host service start --profile <folder>`. A later `update` skips a rejected version unless you add `--retry`; a newer version clears the record. Installations made before this change keep their older launcher, which refuses to update while a service runs its host. Stop those services first.
 
 Run `node "$INSTALL/zeros.cjs" uninstall` to remove verified program files and the launcher. The installation directory, login, profiles, grants, worktrees and repositories remain. Revoke device access, stop any startup entry and log out separately if retiring a machine.
