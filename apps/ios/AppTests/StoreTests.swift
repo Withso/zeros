@@ -981,6 +981,44 @@ struct StoreTests {
         #expect(draft.unsent == nil && draft.failure == nil)
     }
 
+    /// A message edited back out of its card while the workspace is made goes into the new session's composer with the
+    /// screen that turns into it. No message created that session, so nothing lists it: the way back to those words
+    /// stays once you leave it, as it does for words it couldn't send, and words spoken there that land later bring it
+    /// back.
+    @Test func wordsEditedBackWhileTheWorkspaceIsMadeKeepAWayBack() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.pendingShown = true
+        draft.text = "Run the tests"
+        #expect(draft.send(in: scope))
+        let round = try #require(draft.pending?.round)
+        let message = try #require(draft.pending?.messages.first)
+        draft.edit(message.id)
+        #expect(draft.text == "Run the tests" && draft.pending?.messages.isEmpty == true)
+        let chat = try #require(await draft.attempt?.value)
+        let store = try #require(scope.chats.store(for: chat))
+        #expect(draft.opened == chat && store.draft == "Run the tests" && store.sender.queue.isEmpty)
+        draft.leftPending()
+        draft.pendingShown = false
+        #expect(draft.text.isEmpty && draft.unsentWaits && draft.shownFailure == .unsent)
+        #expect(draft.openUnsent(in: scope) == chat)
+        // Cleared there, nothing is left to go back for; words spoken there that land later are.
+        store.draft = ""
+        draft.settleUnsent()
+        #expect(draft.unsent == nil && !draft.unsentWaits && draft.shownFailure == nil)
+        draft.keep(spoken: "with the logs", in: scope, from: round)
+        #expect(store.draft == "with the logs" && draft.unsentWaits && draft.openUnsent(in: scope) == chat)
+    }
+
     /// A Home read cut short, as when the app goes inactive while it runs, may have skipped the Archived row's count:
     /// the next visit reads Home again instead of counting it as read.
     @Test func aHomeReadCutShortIsReadAgainOnTheNextVisit() async throws {

@@ -78,19 +78,17 @@ struct WorkspaceHome: View {
                 } else if none, store.archivedUnreadable {
                     WorkspacesUnavailable(online: scope.chats.online) { await store.load(filter: store.archivedFilter) }
                 } else if none, store.archivedCount != nil {
-                    // Words only: over the Archived row they let taps through to it, at any text size.
-                    Group {
-                        if cloud {
-                            ContentUnavailableView {
-                                Label { Text("No workspaces yet") } icon: { DomainGlyph.workspaces.image }
-                            } description: {
-                                Text("Describe a task below to start one.")
-                            }
-                        } else {
-                            CloudOff(personal: store.isPersonal)
+                    if !cloud {
+                        // Words only: over the Archived row they let taps through to it, at any text size.
+                        CloudOff(personal: store.isPersonal).allowsHitTesting(!archivedShown(store))
+                    } else if !archivedShown(store) {
+                        // Only with none archived either: with some, the Archived row is what Home holds.
+                        ContentUnavailableView {
+                            Label { Text("No workspaces yet") } icon: { DomainGlyph.workspaces.image }
+                        } description: {
+                            Text("Describe a task below to start one.")
                         }
                     }
-                    .allowsHitTesting(!archivedShown(store))
                 }
             }
         }

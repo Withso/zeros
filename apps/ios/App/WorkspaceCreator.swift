@@ -99,6 +99,8 @@ final class WorkspaceDraft: AttachmentComposer {
     /// The sessions that took a waiting screen's place, by its send: words spoken there that arrive late go to that
     /// session's composer, never to a later one's.
     @ObservationIgnored private var handedTo: [Int: ChatCacheKey] = [:]
+    /// Sessions that took a waiting screen's place before any message created them: nothing lists them yet.
+    @ObservationIgnored private var unlisted: Set<ChatCacheKey> = []
     /// Photos and files still being read when they moved to that session's composer, where they land once read.
     @ObservationIgnored private var moved: [String: ChatStore] = [:]
     private var intent = CloudCreateIntent()
@@ -289,12 +291,14 @@ final class WorkspaceDraft: AttachmentComposer {
         // An unread list would send with the fallback agent, not the one picked here.
         let options = scope.workspaces.agentOptions(workspace)?.value.flatMap { store.sendOptions($0) }
         var left: [PendingMessage] = []
+        var sent = false
         // Messages added while this ran go too, after the ones before them. After one that couldn't go, the rest wait
         // with it, so none goes ahead of it.
         while valid, let message = pending?.messages.first {
             pending?.messages.removeFirst()
             if left.isEmpty, let options,
                (try? await store.sender.send(message.text, attachments: message.attachments, options: options)) != nil {
+                sent = true
                 continue
             }
             left.append(message)
@@ -309,8 +313,7 @@ final class WorkspaceDraft: AttachmentComposer {
         if held {
             store.draft = (words + (store.draft.isEmpty ? [] : [store.draft])).joined(separator: "\n\n")
             store.restore(files)
-            unsent = (chat, store)
-            failure = .unsent
+            keepWayBack(to: chat, store: store)
         }
         // What the composer under the waiting session holds, typed, edited back out of its card or still being read,
         // goes where that composer goes: into the session while its screen shows, otherwise it stays in the New
@@ -325,6 +328,12 @@ final class WorkspaceDraft: AttachmentComposer {
             handOver(to: store)
             opened = chat
             handedTo[round] = chat
+        }
+        // No message created the session, as when the only one was edited back out of its card: nothing lists it, so
+        // what moved into its composer keeps a way back, and so do words spoken there that land later.
+        if handedTo[round] == chat, !sent {
+            unlisted.insert(chat)
+            if !store.draft.isEmpty || !store.attachments.isEmpty { keepWayBack(to: chat, store: store) }
         }
         pending?.running = false
         // The screen that shows it turns into the session, then lets it go; with no screen it goes now.
@@ -356,9 +365,17 @@ final class WorkspaceDraft: AttachmentComposer {
         guard !words.isEmpty else { return }
         if let chat = handedTo[round], let store = scope.chats.store(for: chat) {
             store.draft = VoiceText.join(store.draft, words)
+            // One way back at a time: another session's that still waits stays.
+            if unlisted.contains(chat), unsent?.chat == chat || !unsentWaits { keepWayBack(to: chat, store: store) }
         } else {
             text = VoiceText.join(text, words)
         }
+    }
+
+    /// The New workspace screen's way back to a session the server doesn't list, with words or files it hasn't taken.
+    private func keepWayBack(to chat: ChatCacheKey, store: ChatStore) {
+        unsent = (chat, store)
+        failure = .unsent
     }
 
     /// The unsent words still wait in their session: in its composer, or saved there with the server yet to take
@@ -404,6 +421,7 @@ final class WorkspaceDraft: AttachmentComposer {
         failure = nil
         unsent = nil
         handedTo = [:]
+        unlisted = []
         moved = [:]
         pending = nil
         opened = nil
