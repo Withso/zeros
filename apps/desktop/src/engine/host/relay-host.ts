@@ -15,6 +15,7 @@ import { CliLoginEnded, CliLoginPending, runCliAccount, type CliAccountDependenc
 import { hiddenLine } from "../../cli-vault";
 import { RelayChildLink } from "../transport/relay-child";
 import { deviceSigner, generateDeviceKey } from "./device-keys";
+import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { normalizeCode } from "./cli";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
 import { readHostIdentity } from "./host-db";
@@ -34,6 +35,7 @@ import type { HostUnlockStoreDeps } from "./unlock-store";
 export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
   "[--repository <id>=<folder>]... [--grant <capability,...>] [--terminal] [--stored-unlock]";
 export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]";
+export const RELAY_INVITE_USAGE = "Expected host invite --reentry --profile <folder>";
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
 export const RELAY_ROOM_GONE_EXIT = SERVICE_EXIT.relayRoomGone;
 const ROOM_FILE = "relay-room";
@@ -53,7 +55,8 @@ const reservation = z.strictObject({
 const signedRequest = z.strictObject({ request: z.strictObject({ body: z.string().max(1024), proof: z.string().length(86) }) });
 const ticketReply = z.strictObject({ ticket: z.string().max(1024), expiresAt: z.int().positive() });
 const ROOM_GONE = "This host's Relay room expired after a long time offline, or was removed. " +
-  "Start the host again with --preview <slot>/<lease> to register the same room. Devices paired before then must pair again.";
+  "Start the host again with --preview <slot>/<lease> to register the same room. Then let each device paired before " +
+  "then back in with host invite --reentry --profile <folder>.";
 /** relay-routes.ts ends an unclaimed invitation after ten minutes. */
 const INVITATION_LIFE = 10 * 60_000;
 type Offer = {
@@ -557,6 +560,33 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     roomKey?.fill(0);
     for (const name of signals) process.off(name, abort);
     deps.signal?.removeEventListener("abort", abort);
+  }
+}
+
+/**
+ * Prints a re-entry invitation from the running Relay host: a device this host
+ * already knows uses it to receive new passes for its existing grant, as after
+ * the room was registered again. It cannot pair a new device, so the host asks
+ * no one to approve it.
+ */
+export async function inviteRelayDevice(args: readonly string[], deps: Pick<RelayHostDeps, "out" | "err"> = {}): Promise<number> {
+  const out = deps.out ?? console.log, err = deps.err ?? console.error;
+  const at = args.indexOf("--profile"), root = args[at + 1];
+  if (args.length !== 3 || !args.includes("--reentry") || at < 0 || !root || !isAbsolute(root)) { err(RELAY_INVITE_USAGE); return 2; }
+  try {
+    const reply = await callHostAdmin(root, { op: "relay.invite", mode: "reentry" });
+    if (!reply.ok || !("invitation" in reply)) {
+      err(reply.ok || reply.reason !== "not-available" ? "The host did not issue an invitation. Retry once it is online."
+        : "This host does not use Relay.");
+      return 1;
+    }
+    out("Re-entry invitation for a device already paired with this host, valid for 10 minutes. Paste it into that device's pairing screen:");
+    out(JSON.stringify(reply.invitation));
+    return 0;
+  } catch (error) {
+    err(error instanceof HostNotRunningError ? "No Relay host is running for this profile. Start it with host start --relay first."
+      : "The host did not issue an invitation. Retry once it is online.");
+    return 1;
   }
 }
 

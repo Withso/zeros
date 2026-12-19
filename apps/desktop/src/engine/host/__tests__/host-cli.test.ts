@@ -471,6 +471,22 @@ posixOnly("workspace commands on the admin channel", () => {
         expect(await callHostAdmin(layout.root, op)).toEqual({ ok: false, reason: "not-available" });
     } finally { await channel.stop(); }
   });
+
+  it("asks a Relay host for a pairing invitation unless the request names a re-entry one", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const modes: string[] = [];
+    const relay = { invite: async (mode: string) => { modes.push(mode); return { mode }; } } as unknown as NonNullable<HostAdmin["relay"]>;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: { relay } as HostAdmin, status: () => ({}) as HostStatus });
+    await channel.start();
+    try {
+      expect(await callHostAdmin(layout.root, { op: "relay.invite" })).toEqual({ ok: true, invitation: { mode: "pair" } });
+      expect(await callHostAdmin(layout.root, { op: "relay.invite", mode: "reentry" })).toEqual({ ok: true, invitation: { mode: "reentry" } });
+      await expect(callHostAdmin(layout.root, { op: "relay.invite", mode: "owner" } as unknown as { op: "relay.invite" })).rejects.toThrow();
+      expect(modes).toEqual(["pair", "reentry"]);
+    } finally { await channel.stop(); }
+  });
 });
 
 posixOnly("zeros host start cleanup and status", () => {

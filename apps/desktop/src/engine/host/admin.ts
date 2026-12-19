@@ -35,8 +35,11 @@ export interface HostAdmin {
 export type RelayOffer = NonNullable<ReturnType<HostRelayAdmission["review"]>>;
 
 export interface RelayPairingAdmin {
-  /** A pairing invitation for one device, valid for 10 minutes. */
-  invite(): Promise<unknown>;
+  /**
+   * An invitation for one device, valid for 10 minutes. A `reentry` one admits
+   * only a device this host already knows, with its existing grant.
+   */
+  invite(mode: "pair" | "reentry"): Promise<unknown>;
   review(): RelayOffer | undefined;
   /** Only for the device waiting with a confirmed request. A code that does not match refuses it, as at the terminal. */
   approve(pairingId: string, code: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }):
