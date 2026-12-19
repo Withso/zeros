@@ -8,11 +8,19 @@ final class Resource<Value: Sendable> {
     private(set) var loading = false
     @ObservationIgnored private var flight: Task<Void, Never>?
     @ObservationIgnored private var valid = true
+    /// How many reads have ended with a value.
+    @ObservationIgnored private var answers = 0
 
     init(retaining value: Value? = nil) { self.value = value }
 
     func retain(_ snapshot: Value) {
         if valid && !Task.isCancelled { value = snapshot }
+    }
+
+    /// Stops showing a value that only an earlier launch's saved copy gave, once the server has answered otherwise.
+    /// The read in flight still says how it went.
+    func forget() {
+        if valid { value = nil }
     }
 
     func load(_ fetch: @escaping @MainActor () async throws -> Value) async {
@@ -23,6 +31,14 @@ final class Resource<Value: Sendable> {
     func reload(_ fetch: @escaping @MainActor () async throws -> Value) async {
         if let flight { await flight.value }
         await load(fetch)
+    }
+
+    /// Takes `answer`, read elsewhere before any read sent from here, only while no read here has ended with a value:
+    /// one that has, the one on its way included, was answered after it.
+    func settle(_ answer: Value) async {
+        if let flight { await flight.value }
+        guard answers == 0 else { return }
+        await load { answer }
     }
 
     func start(_ fetch: @escaping @MainActor () async throws -> Value) -> Task<Void, Never>? {
@@ -38,7 +54,10 @@ final class Resource<Value: Sendable> {
             guard valid, !Task.isCancelled else { return }
             do {
                 let next = try await fetch()
-                if valid && !Task.isCancelled { value = next }
+                if valid && !Task.isCancelled {
+                    value = next
+                    answers += 1
+                }
             } catch is CancellationError {
             } catch {
                 if valid && !Task.isCancelled { failed = true }

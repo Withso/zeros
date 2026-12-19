@@ -180,7 +180,7 @@ struct WorkspaceShell: View {
                                 visibleChat: nil)
                 }
             }
-            if ProcessInfo.processInfo.arguments.contains("-fixture-offline") {
+            if ProcessInfo.processInfo.arguments.contains("-fixture-offline") || OfflineLaunchTransport.enabled {
                 scope.chats.connectivity(online: false)
                 return
             }

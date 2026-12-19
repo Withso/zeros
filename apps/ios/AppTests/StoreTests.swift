@@ -350,6 +350,45 @@ struct StoreTests {
         #expect(store.scope == nil && store.removed == "Empty organization")
     }
 
+    /// What the check of the saved sign-in found gives way to an account read sent after it, whether that read is still
+    /// on its way or already answered when the check's answer lands: Home goes by the newer answer.
+    @Test(arguments: [true, false]) func anAccountReadAfterTheCheckOutlastsWhatItFound(onItsWay: Bool) async throws {
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let cache = GRDBChatCache.inMemory()
+        let first = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: Date.init, uuid: UUID.init)
+        await first.open()
+        await first.identitySaved()
+        // The next launch can't reach the server and opens on the saved copy.
+        await transport.failIdentity(true)
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        let shown = try #require(store.scope)
+        let key = shown.key
+        await transport.failIdentity(false)
+        // The check found the account outside the organization on show; a read sent after it finds it back in.
+        await transport.endAccess(to: key.organizationID)
+        let checked = try await transport.identity(for: FixtureTransport.account)
+        await transport.endAccess(to: nil)
+        if onItsWay {
+            await transport.holdNextIdentity()
+            let reading = Task { await store.accessMayHaveEnded(key) }
+            await transport.waitForHeldIdentity()
+            // This runs only once the check's answer waits for the read on its way.
+            let release = Task { await transport.releaseIdentity() }
+            await store.verified(checked)
+            await release.value
+            await reading.value
+        } else {
+            await store.accessMayHaveEnded(key)
+            await store.verified(checked)
+        }
+        #expect(store.scope === shown)
+        #expect(store.organizations.contains { $0.id == key.organizationID })
+    }
+
     /// Check again keeps the Access removed screen while the account is read, and when the read fails or still names
     /// no organization: only one to open replaces it.
     @Test func checkAgainKeepsTheRemovedScreenUntilThereIsAnOrganizationToOpen() async throws {
@@ -1537,7 +1576,7 @@ struct StoreTests {
 @MainActor private final class ReadSwitch { var on = true }
 
 /// The in-memory store, except that a send queue's saves can wait, and the next one can then fail.
-private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal {
+private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal, SavedReadJournal {
     private let base = GRDBChatCache.inMemory()
     private var holding = false
     private var failing = false
@@ -1587,6 +1626,16 @@ private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJ
     }
     func save(preference value: Data?, named name: String, account: ChatCacheKey.Account) async throws {
         try await base.save(preference: value, named: name, account: account)
+    }
+    func savedRead(_ name: String, in scope: SavedReadScope, of account: ChatCacheKey.Account) async throws -> SavedRead? {
+        try await base.savedRead(name, in: scope, of: account)
+    }
+    func savedReads(_ name: String, inWorkspacesOf organizationID: String,
+                    of account: ChatCacheKey.Account) async throws -> [String: SavedRead] {
+        try await base.savedReads(name, inWorkspacesOf: organizationID, of: account)
+    }
+    func save(_ changes: [SavedReadChange], of account: ChatCacheKey.Account, at date: Date) async throws {
+        try await base.save(changes, of: account, at: date)
     }
 }
 
