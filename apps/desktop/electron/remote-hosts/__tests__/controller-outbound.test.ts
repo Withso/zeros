@@ -3,7 +3,7 @@
 // a send that may have run stays visible, an unsuccessful admission closes
 // its run, and pairing lifecycles never cross.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -737,6 +737,25 @@ describe("what a session learns and delivers", () => {
     const workspaceId = (created.result as { workspaceId: string }).workspaceId;
     expect(await session.read("git.diff", workspaceDestination(workspaceId))).toEqual({ ok: true, result: diff });
     expect(session.closed).toBe(false);
+  });
+
+  it.each([undefined, 16])("rejects a valid binary reply beyond the requested limit %s", async maxBytes => {
+    const h = await deviceHarness();
+    const bytes = Buffer.alloc((maxBytes ?? 512 * 1024) + 1);
+    const result = { path: "logo.png", encoding: "base64", base64: bytes.toString("base64"),
+      digest: createHash("sha256").update(bytes).digest("hex") };
+    let readId: unknown;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => { if (frame.type === "read") readId = frame.id; },
+      inbound: frame => frame.type === "result" && frame.id === readId ? [{ ...frame, result: { ok: true, result } }] : "pass",
+    }));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
+    const params = { path: result.path, encoding: result.encoding, ...(maxBytes === undefined ? {} : { maxBytes }) };
+    expect(await session.read("checkout.read", dest, params)).toEqual({ ok: false, reason: "invalid-response" });
+    expect(session.closed).toBe(true);
   });
 
   it("tells a caller that joins a live connection that its options were not registered", async () => {

@@ -207,7 +207,13 @@ To review the tracked checkout, use these commands in the connected session befo
 {"op":"read","operation":"git.status","destination":{"workspace":"<workspaceId>"}}
 ```
 
-File reads and writes require a single tracked UTF-8 file of at most 96 KiB. A stale digest refuses the save. Stage and unstage take explicit paths and require Edit. Status covers tracked files. A local commit requires the separate `commit-local` grant, a configured host repository author and the reviewed status. Copy `git.status`’s `indexFingerprint` into the commit request’s `expectedIndexFingerprint`. The host stays offline.
+Text reads and writes require a single tracked UTF-8 file of at most 96 KiB. A stale digest refuses the save. For binary files, use `encoding: "base64"` and supply `base64` instead of `text` on create or write. The limit is 2 MiB before encoding. Binary reads default to 512 KiB for compatibility. Set `maxBytes` on a binary read to request a different limit. The host refuses a larger file without returning a partial copy.
+
+```json
+{"op":"read","operation":"checkout.read","destination":{"workspace":"<workspaceId>"},"params":{"path":"logo.png","encoding":"base64","maxBytes":2097152}}
+```
+
+Stage and unstage take explicit paths and require Edit. Status covers tracked files. A local commit requires the separate `commit-local` grant, a configured host repository author and the reviewed status. Copy `git.status`’s `indexFingerprint` into the commit request’s `expectedIndexFingerprint`. The host stays offline.
 
 For optional history checks, take the full commit id from `git.log`. Only commits reachable from the workspace HEAD qualify. Blame returns commit ids and line numbers. Remote branches are locally stored tracking refs. No fetch occurs.
 

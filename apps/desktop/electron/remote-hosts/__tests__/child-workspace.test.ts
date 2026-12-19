@@ -201,18 +201,23 @@ it("pairs, edits and resumes a workspace on an offline child without a local lis
   expect(await changeBranch(switchTo)).toMatchObject({ ok: true, result: { name: "review/work", sha } });
   expect(await resumed.read("workspace.get", dest)).toMatchObject({ result: { branch: "review/work" } });
   const asset = "fixture.bin";
-  const bytes = Buffer.alloc(512 * 1024, 0xff);
+  const bytes = Buffer.alloc(2 * 1024 * 1024, 0xff);
   bytes[0] = 0;
   const transfer = { path: asset, encoding: "base64", base64: bytes.toString("base64") };
   for (const invalid of [{ ...transfer, text: "also" }, { ...transfer, base64: "/x==" },
-    { ...transfer, base64: bytes.toString("base64") + "AAAA" }, { path: asset, base64: "aWQ=" }]) {
+    { ...transfer, base64: Buffer.concat([bytes, Buffer.from([1])]).toString("base64") }, { path: asset, base64: "aWQ=" }]) {
     expect((await resumed.operate("checkout.create", dest, invalid)).ok).toBe(false);
   }
   const binaryDigest = createHash("sha256").update(bytes).digest("hex");
   const upload = await resumed.operate("checkout.create", dest, transfer);
   expect(upload).toMatchObject({ ok: true, result: { path: asset, digest: binaryDigest } });
   expect((await resumed.read("checkout.read", dest, { path: asset })).ok).toBe(false);
-  const downloaded = await resumed.read("checkout.read", dest, { path: asset, encoding: "base64" });
+  const binaryRead = { path: asset, encoding: "base64" };
+  for (const maxBytes of [undefined, bytes.length - 1, bytes.length + 1]) {
+    const request = maxBytes === undefined ? binaryRead : { ...binaryRead, maxBytes };
+    expect((await resumed.read("checkout.read", dest, request)).ok).toBe(false);
+  }
+  const downloaded = await resumed.read("checkout.read", dest, { ...binaryRead, maxBytes: bytes.length });
   expect(downloaded.ok).toBe(true);
   expect(Buffer.from((downloaded.result as { base64: string }).base64, "base64").equals(bytes)).toBe(true);
   const replacement = { ...transfer, base64: "AAEC", expectedDigest: binaryDigest };

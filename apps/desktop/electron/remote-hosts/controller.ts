@@ -1,5 +1,5 @@
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
-import { checkoutReadResults, checkoutWriteResults } from "../../shared/remote-checkout-contract";
+import { checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -1534,11 +1534,14 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "checkout.create":
     case "checkout.write": {
       const file = result as { path: string; digest: string; text?: string; encoding?: string; base64?: string };
-      const wanted = params as { path: string; text?: string; encoding?: string; base64?: string };
+      const wanted = params as { path: string; text?: string; encoding?: string; base64?: string; maxBytes?: number };
       if (file.path !== wanted.path || (operation === "checkout.read" && file.encoding !== wanted.encoding)) return false;
       const content = operation === "checkout.read" ? file : wanted;
-      if (content.encoding === "base64" && content.base64 !== undefined)
-        return file.digest === createHash("sha256").update(Buffer.from(content.base64, "base64")).digest("hex");
+      if (content.encoding === "base64" && content.base64 !== undefined) {
+        const data = Buffer.from(content.base64, "base64");
+        if (operation === "checkout.read" && data.length > (wanted.maxBytes ?? DEFAULT_BINARY_READ_BYTES)) return false;
+        return file.digest === createHash("sha256").update(data).digest("hex");
+      }
       return typeof content.text === "string" && file.digest === sha256(content.text);
     }
     case "git.stage":
