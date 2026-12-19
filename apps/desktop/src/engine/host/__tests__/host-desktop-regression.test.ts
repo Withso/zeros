@@ -9,6 +9,7 @@ import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "../serve";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
 import { cleanUpHostProcesses, git, gitWorktrees, markFixtureProfile, tempDir } from "./host-process-fixtures";
+import { itDirectHost } from "./profile-fixtures";
 
 afterEach(async () => {
   setStateRootForTesting(null);
@@ -63,7 +64,7 @@ describe("the desktop outside a host profile", () => {
     expect(gitWorktrees(repo)).toHaveLength(1);
   }, 60_000);
 
-  it("is left as it was by a host that started and stopped in the same process", async () => {
+  itDirectHost("is left as it was by a host that started and stopped in the same process", async () => {
     const t = tempDir("zh-desktop-");
     const names = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME"];
     const envBefore = Object.fromEntries(names.map(name => [name, process.env[name]]));
