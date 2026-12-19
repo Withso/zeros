@@ -148,7 +148,7 @@ export default {
       const ledger = env.OWNERS.getByName(owner);
       if (pathname === "/remove" && validId(argument, 16))
         return empty(
-          (await ledger.remove(owner, roomId, argument)) ? 204 : 409,
+          (await ledger.remove(owner, roomId, argument)) === "removed" ? 204 : 409,
         );
       if (pathname !== "/reserve" || !validId(argument, 32)) return empty(400);
       if (await gate.closed()) return empty(503);

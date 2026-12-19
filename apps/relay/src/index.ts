@@ -152,10 +152,13 @@ export class OwnerRooms extends DurableObject<Bindings> {
     });
   }
 
+  /** `absent`: this owner holds no room by that ID, as after the room expired. */
   remove(owner: string, roomId: string, slot: string) {
-    return this.ctx.blockConcurrencyWhile(async () => {
+    return this.ctx.blockConcurrencyWhile(async (): Promise<"removed" | "absent" | "refused"> => {
+      if (!this.owns(owner)) return "refused";
       const current = this.lookup(roomId);
-      if (!this.owns(owner) || !current || current.slot !== slot) return false;
+      if (!current) return "absent";
+      if (current.slot !== slot) return "refused";
       // A reservation has never reached Room. Cancelling it must not
       // allocate a room or affect another owner who picked the same id.
       if (current.state !== "reserved") {
@@ -167,10 +170,10 @@ export class OwnerRooms extends DurableObject<Bindings> {
           owner,
           slot,
         );
-        if (outcome !== "absent" && outcome !== "removed") return false;
+        if (outcome !== "absent" && outcome !== "removed") return "refused";
       }
       this.ctx.storage.sql.exec("DELETE FROM slots WHERE slot=?", slot);
-      return true;
+      return "removed";
     });
   }
 }

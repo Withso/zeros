@@ -69,7 +69,8 @@ export async function issuerRequest(req: Request, env: Bindings, action: IssuerA
   const ledger = env.OWNERS.getByName(owner);
   if (action === "remove") {
     if (!validId(value, 16)) return empty(400);
-    return empty((await ledger.remove(owner, roomId, value)) ? 204 : 409);
+    const outcome = await ledger.remove(owner, roomId, value);
+    return empty(outcome === "removed" ? 204 : outcome === "absent" ? 404 : 409);
   }
   // A reservation that registration would refuse only consumes the owner's quota.
   const policy = await directory(env).policy();

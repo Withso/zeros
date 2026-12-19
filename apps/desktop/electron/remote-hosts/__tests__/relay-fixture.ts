@@ -19,7 +19,7 @@ import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrie
 
 export async function relayFixture(rotateSoon = false) {
   const dir = tempDir("zrw-");
-  const { headers, slot, pair, roomId } = await ticket();
+  const { headers, slot, pair, roomId, ledger, owner } = await ticket();
   const room = { roomId, environment: "dev" as const };
   const token = randomToken(32);
   const host = generateDeviceKey().signer;
@@ -95,5 +95,7 @@ export async function relayFixture(rotateSoon = false) {
     await ingress.publish();
     return replacement;
   }
-  return { h, port, connector, restartConnector, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct };
+  /** Removes the room as its owner would, or as Relay does when it expires. */
+  const forget = () => ledger.remove(owner, roomId, slot);
+  return { h, port, connector, restartConnector, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
 }

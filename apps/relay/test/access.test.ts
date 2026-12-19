@@ -6,6 +6,10 @@ import { signed, request, open, setup, inspect } from "./client";
 it("accepts only a fresh host proof and a published signed pass, then revokes it across restart", async () => {
   const { host, book, publish, proof, roomId } = await setup();
   expect((await request("/host", proof)).status).toBe(401);
+  // A host proof from a skewed clock is refused with the Relay's time, so the host can say why.
+  const skewed = await request("/host", { ...proof, at: Date.now() - 60_000 });
+  expect(skewed.status).toBe(401);
+  expect(Math.abs(Date.parse(skewed.headers.get("Date") ?? "") - Date.now())).toBeLessThan(5000);
   const pass = book.issue("session", Date.now());
   expect((await request("/stream", pass)).status).toBe(403);
   await publish(pass);
@@ -13,10 +17,10 @@ it("accepts only a fresh host proof and a published signed pass, then revokes it
     { ...pass, exp: pass.exp + 1 },
     { ...pass, passId: id() },
     { ...pass, extra: true },
-    { ...pass, roomId: id() },
   ]) {
     expect((await request("/stream", altered)).status).toBe(401);
   }
+  expect((await request("/stream", { ...pass, roomId: id() })).status).toBe(410);
   const cert = issueCertificate(
     signed(ed25519.keygen()),
     { roomId, environment: "dev" },
@@ -84,9 +88,14 @@ it("blocks an old host after replacement and removes all passes on owner deletio
   const next = await a.connect();
   expect(await c.json()).toMatchObject({ code: "replaced" });
   expect(await a.host.json()).toMatchObject({ code: "replaced" });
-  expect(await a.ledger.remove(a.owner, a.roomId, a.slot)).toBe(true);
+  expect(await a.ledger.remove(a.owner, a.roomId, a.slot)).toBe("removed");
   expect(await next.host.json()).toMatchObject({ code: "pass-revoked" });
-  expect((await request("/stream", pass)).status).toBe(401);
+  // A room that is gone says so, unlike a refused proof, so nobody keeps retrying it.
+  for (const [path, proof] of [["/stream", pass], ["/certificate", pass], ["/host", a.proof]] as const) {
+    const response = await request(path, proof);
+    expect([path, response.status, response.headers.get("X-Relay-Notice")]).toEqual([path, 410, "room-unknown"]);
+  }
+  expect(await a.ledger.remove(a.owner, a.roomId, a.slot)).toBe("absent");
 });
 
 it.each(["pairing", "reentry"] as const)(
