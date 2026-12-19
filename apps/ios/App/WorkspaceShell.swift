@@ -152,6 +152,7 @@ struct WorkspaceShell: View {
         }
         .onChange(of: streamTargets, initial: true) { _, targets in
             guard let native = session.native else { return }
+            scope.chats.coverage = { [weak native] in native?.stream?.coverage(of: $0) ?? .unproven }
             native.streamEffects = { [weak scope, weak native, reads] effect in
                 scope?.apply(effect, visibleChat: reads.visible)
                 if effect == .coverageChanged, let scope { reads.coverageChanged(native?.stream, in: scope) }

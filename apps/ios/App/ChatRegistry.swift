@@ -11,7 +11,11 @@ final class ChatStore {
     private(set) var readAt: Date?
     /// Where you left the chat in this launch: the id at the top of the screen, or nil when you left it at its end.
     /// Opening it again starts there.
-    var place: String?
+    var place: String? {
+        didSet { if place != oldValue { keepsPlace(place) } }
+    }
+    /// Keeps the place past this store, which the registry may let go after other chats are opened.
+    @ObservationIgnored var keepsPlace: @MainActor (String?) -> Void = { _ in }
     let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
@@ -185,6 +189,11 @@ final class ChatRegistry {
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
+    /// Where you left each chat in this launch, kept past its store: a chat opened again after many others still
+    /// starts where you left it.
+    private var places: [ChatCacheKey: String] = [:]
+    /// What the account stream proves about a workspace now; nothing without one.
+    var coverage: @MainActor (String) -> AccountStreamCoverage = { _ in .unproven }
     /// Whether the phone has a usable network path.
     private(set) var online = true
     private var valid = true
@@ -206,14 +215,26 @@ final class ChatRegistry {
         guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace else { return nil }
         entries = entries.filter { $0.value.store != nil }
         // Open windows may still own a store beyond the strong retention limit.
-        let store = entries[key]?.store ?? ChatStore(key: key, cache: cache, transport: transport, metadata: metadata,
-                                                        findSummary: findSummary, now: now)
+        let store = entries[key]?.store ?? made(key)
         if store.sender.live != live[key] { store.sender.live = live[key] }
         if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
         recent.append(store)
         if recent.count > capacity { recent.removeFirst() }
         entries[key] = WeakStore(store: store)
+        return store
+    }
+
+    private func made(_ key: ChatCacheKey) -> ChatStore {
+        let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
+                              now: now)
+        store.place = places[key]
+        // A store whose access ended, or one this registry no longer holds, keeps nothing.
+        store.keepsPlace = { [weak self, weak store] place in
+            guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
+            self.places[key] = place
+        }
+        store.sender.liveProven = { [weak self] in self?.coverage(key.workspace.workspaceID) == .proven }
         return store
     }
 
@@ -274,6 +295,7 @@ final class ChatRegistry {
         entries = entries.filter { !matches($0.key) }
         recent.removeAll { matches($0.key) }
         live = live.filter { !matches($0.key) }
+        places = places.filter { !matches($0.key) }
     }
 
     func invalidate() {
@@ -282,5 +304,6 @@ final class ChatRegistry {
         entries.removeAll()
         recent.removeAll()
         live.removeAll()
+        places.removeAll()
     }
 }

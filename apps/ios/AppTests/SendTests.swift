@@ -9,9 +9,10 @@ struct SendTests {
                                           organizationID: "22222222-2222-4222-8222-222222222222",
                                           workspaceID: "44444444-4444-4444-8444-444444444444", chatID: "chat")
 
-    private func sender(_ transport: SendScript, journal: any SendJournal, settleDelay: Duration = .zero) -> ChatSender {
+    private func sender(_ transport: SendScript, journal: any SendJournal, settleDelay: Duration = .zero,
+                        now: Date = Date(timeIntervalSince1970: 1)) -> ChatSender {
         var counter: UInt8 = 0
-        return ChatSender(key: Self.key, transport: transport, journal: journal, now: { Date(timeIntervalSince1970: 1) },
+        return ChatSender(key: Self.key, transport: transport, journal: journal, now: { now },
                           uuid: {
                               counter += 1
                               return UUID(uuid: (0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, counter))
@@ -383,6 +384,73 @@ struct SendTests {
         try await waitUntil { await transport.posts.count == 1 }
     }
 
+    /// While the account stream is away, a chat at work and an idle one look the same: the Stop is sent, instead of
+    /// saying the turn had already finished.
+    @Test func aStopWhileTheStreamIsAwayIsSent() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("next", options: SendOptions())
+        // The stream drops just as Stop is tapped: its live state is gone, not idle.
+        sender.liveProven = { false }
+        sender.live = nil
+        await sender.stopTurn()
+        #expect(await transport.stops == [CloudPromptStopRequest(chatId: "chat", throughEpoch: "0")])
+        #expect(sender.stopNote == nil && sender.stop == .idle)
+        #expect(sender.queue.stops == [Date(timeIntervalSince1970: 1)])
+        #expect(sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["next"])
+    }
+
+    /// A message sent while Stop reads the chat's epoch came after the tap, so it means "go on", as one sent while the
+    /// Stop saves does: the queue doesn't pause for it, whether the turn was stopped or had already ended.
+    @Test(arguments: [false, true]) func aMessageSentWhileStopGetsUnderWayGoesOn(turnEnded: Bool) async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("before", options: SendOptions())
+        await transport.holdNextRead()
+        let stopping = Task { await sender.stopTurn() }
+        try await waitUntil { await transport.heldReads == 1 }
+        try await sender.send("after", options: SendOptions())
+        if turnEnded { sender.live = nil }
+        await transport.releaseReads()
+        await stopping.value
+        #expect(await transport.stops.count == (turnEnded ? 0 : 1))
+        #expect(!sender.queue.pausedAfterStop)
+        // What waits goes, in order, once the turn is over.
+        sender.live = nil
+        try await waitUntil { await transport.posts.count == 1 }
+        #expect(sender.queue.entries.map(\.text) == ["after"])
+    }
+
+    /// After a relaunch, a receipt read can settle a Stop before the Stop's own check answers: "Stopped by you" still
+    /// lands where you tapped, not where the app found out.
+    @Test func aStopSettledByAReceiptReadKeepsItsTapTime() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let first = sender(transport, journal: journal)
+        try await first.send("first", options: SendOptions())
+        try await waitUntil { first.queue.delivered != nil }
+        // The server takes the Stop, and the app is killed before the answer arrives.
+        await transport.holdStops()
+        Task { await first.stopTurn() }
+        try await waitUntil { await transport.stops.count == 1 }
+        first.invalidate()
+
+        let relaunched = sender(transport, journal: journal, now: Date(timeIntervalSince1970: 100))
+        await transport.holdNextRead()
+        let loading = Task { await relaunched.load() }
+        try await waitUntil { await transport.heldReads == 1 }
+        await relaunched.receiptsChanged()
+        #expect(relaunched.queue.pendingStop == nil && relaunched.queue.delivered == nil)
+        await transport.releaseReads()
+        await loading.value
+        #expect(relaunched.queue.stops == [Date(timeIntervalSince1970: 1)] && relaunched.stop == .idle)
+        await transport.releaseStops()
+    }
+
     @Test func aStopTheServerTookBeforeTheAppClosedKeepsTheQueuePausedAfterRelaunch() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
@@ -595,6 +663,10 @@ private actor SendScript: ShellTransport {
     private var saveLost = false
     private var held: CheckedContinuation<Void, Never>?
     private var holding = false
+    private var readsToHold = 0
+    private var readsWaiting: [CheckedContinuation<Void, Never>] = []
+    /// Chat reads waiting to be released.
+    var heldReads: Int { readsWaiting.count }
 
     init(journal: GRDBChatCache, key: ChatCacheKey) {
         self.journal = journal
@@ -614,6 +686,12 @@ private actor SendScript: ShellTransport {
     /// Stops never reach the server.
     func loseStops() { stopsLost = true }
     func failReads(_ failing: Bool) { readsFail = failing }
+    /// The next chat read waits until released, then answers from the chat as it is by then.
+    func holdNextRead() { readsToHold += 1 }
+    func releaseReads() {
+        for read in readsWaiting { read.resume() }
+        readsWaiting = []
+    }
     /// Another device stops the chat's turn.
     func stopElsewhere() { otherStops += 1 }
     private var epoch: String { String(stops.count + otherStops) }
@@ -637,9 +715,13 @@ private actor SendScript: ShellTransport {
         return .accepted(receipt)
     }
 
-    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
+    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         if readsFail { throw URLError(.notConnectedToInternet) }
         listReads += 1
+        if readsToHold > 0 {
+            readsToHold -= 1
+            await withCheckedContinuation { readsWaiting.append($0) }
+        }
         let after = Int(query.after) ?? 0
         let items = try receipts.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
             ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)), "state": "queued",

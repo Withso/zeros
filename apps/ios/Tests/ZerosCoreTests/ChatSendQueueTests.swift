@@ -470,6 +470,30 @@ struct ChatSendQueueTests {
         #expect(other.pausedAfterStop)
     }
 
+    /// What waited at the tap is what a Stop covers, even when the queue gained a message while the Stop got under way:
+    /// that one means "go on", for a Stop sent and for one that found the turn already over.
+    @Test func aStopCoversWhatWaitedAtTheTap() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.enqueue(try send("b"))
+        queue.requestStop(through: "3", waiting: ["a"])
+        #expect(queue.stopFence == ["a"])
+        queue.stopped(through: "3")
+        #expect(!queue.pausedAfterStop)
+
+        var ended = ChatSendQueue()
+        ended.enqueue(try send("c"))
+        ended.stopSeen(waiting: ["c"])
+        #expect(ended.pausedAfterStop && ended.pendingStop == nil)
+        ended.enqueue(try send("d"))
+        #expect(!ended.pausedAfterStop)
+        var late = ChatSendQueue()
+        late.enqueue(try send("e"))
+        late.enqueue(try send("f"))
+        late.stopSeen(waiting: ["e"])
+        #expect(!late.pausedAfterStop)
+    }
+
     /// A send into a free chat shows in the chat at once; no card flashes "queued" or "waiting" while it goes.
     @Test func aMessageNothingHoldsShowsNoCard() throws {
         var queue = ChatSendQueue()

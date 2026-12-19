@@ -262,11 +262,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         entries.insert(entries.remove(at: index), at: 0)
     }
 
-    /// Persist this before the Stop request leaves. `at`: when you tapped Stop.
-    public mutating func requestStop(through epoch: String, at date: Date? = nil) {
+    /// Persist this before the Stop request leaves. `at`: when you tapped Stop. `waiting`: what waited at that tap, so
+    /// a message sent while the Stop got under way still means "go on"; nil takes what waits now.
+    public mutating func requestStop(through epoch: String, at date: Date? = nil, waiting: [String]? = nil) {
         pendingStop = epoch
         pendingStopAt = date
-        stopFence = entries.filter { $0.state == .waiting }.map(\.id)
+        stopFence = waiting ?? entries.filter { $0.state == .waiting }.map(\.id)
     }
 
     /// Takes back a Stop whose save failed, unless an answer has settled it since.
@@ -281,9 +282,10 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     }
 
     /// Pause what waits, unless the person sent something after asking to stop: that resumes the queue, as Resume would.
-    private mutating func pauseWaiting() {
+    /// `fence`: what waited when they asked, if not the pending Stop's.
+    private mutating func pauseWaiting(fence given: [String]? = nil) {
         let waiting = entries.filter { $0.state == .waiting }.map(\.id)
-        if let fence = stopFence, waiting.contains(where: { !fence.contains($0) }) {
+        if let fence = given ?? stopFence, waiting.contains(where: { !fence.contains($0) }) {
             pausedAfterStop = false
         } else {
             pausedAfterStop = !waiting.isEmpty
@@ -312,11 +314,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         clearPendingStop()
     }
 
-    /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume.
-    public mutating func stopSeen() {
+    /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume. `waiting`: what
+    /// waited when this phone's Stop was tapped, so one sent since goes on.
+    public mutating func stopSeen(waiting fence: [String]? = nil) {
         unsteer()
-        if pendingStop != nil {
-            pauseWaiting()
+        if pendingStop != nil || fence != nil {
+            pauseWaiting(fence: fence)
         } else if entries.contains(where: { $0.state == .waiting }) {
             pausedAfterStop = true
         }

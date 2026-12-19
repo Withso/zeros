@@ -481,6 +481,30 @@ struct StoreTests {
         #expect(registry.store(for: key) == nil && first.transcript.value == nil)
     }
 
+    /// Where you left a chat outlasts its store: opened again after other chats in the same launch, it starts there,
+    /// until access to its workspace ends.
+    @Test func aChatsPlaceOutlastsItsStore() throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
+        let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),
+                                    metadata: { _ in nil }, capacity: 1)
+        let key = ChatCacheKey(workspace: owner.workspace("one"), chatID: "kept")
+        weak var evicted: ChatStore?
+        do {
+            let first = try #require(registry.store(for: key))
+            first.place = "entry-7"
+            evicted = first
+        }
+        _ = registry.store(for: ChatCacheKey(workspace: owner.workspace("two"), chatID: "other"))
+        #expect(evicted == nil)
+        let reopened = try #require(registry.store(for: key))
+        #expect(reopened.place == "entry-7")
+
+        registry.invalidate(workspace: key.workspace)
+        // A late write from the old screen keeps nothing either.
+        reopened.place = "entry-9"
+        #expect(registry.store(for: key)?.place == nil)
+    }
+
     @Test func transcriptLoadsOnlyTailUntilAskedAndNeverDuplicatesOpening() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
         let key = ChatCacheKey(workspace: owner.workspace(FixtureTransport.refusedLinkID), chatID: "chat-2")

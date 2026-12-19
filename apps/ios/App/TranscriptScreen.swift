@@ -11,6 +11,8 @@ struct TranscriptScreen: View {
     @State private var atBottom: Bool
     /// The group you left at the top when the chat was last open, while the saved copy still has it.
     @State private var openedAt: String?
+    /// A long chat's groups are scroll targets: from the start when it opens where you left it, else once you scroll it.
+    @State private var targetsOn: Bool
     /// Where the chat is scrolled to and what is moving it there, kept outside the view's state so scrolling doesn't
     /// redraw it.
     @State private var track = ScrollTrack()
@@ -45,6 +47,7 @@ struct TranscriptScreen: View {
         _position = State(initialValue: place.map { ScrollPosition(id: $0, anchor: .top) } ?? ScrollPosition(idType: String.self))
         _atBottom = State(initialValue: place == nil)
         _openedAt = State(initialValue: place)
+        _targetsOn = State(initialValue: place != nil)
     }
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
@@ -243,10 +246,12 @@ struct TranscriptScreen: View {
     /// a chat about one screen tall, shrinking it during a pull to refresh (a sent message leaving the list) set its
     /// estimates and the scroll offset chasing each other, which froze the app. A long chat still needs the lazy stack.
     /// Each stack is itself the scroll target layout, so its groups' ids are what the chat scrolls to when it opens
-    /// where you left it, and what it reads as you scroll.
+    /// where you left it, and what it reads as you scroll. A long chat opening at its end has no targets until you
+    /// scroll it: with them from the start, one opened at the largest text size showed none of its rows (runs
+    /// 50399503420 and 50407326154).
     @ViewBuilder private func stack<Content: View>(lazy: Bool, @ViewBuilder _ content: () -> Content) -> some View {
         if lazy {
-            LazyVStack(alignment: .leading, spacing: 14, content: content).scrollTargetLayout()
+            LazyVStack(alignment: .leading, spacing: 14, content: content).scrollTargetLayout(isEnabled: targetsOn)
         } else {
             VStack(alignment: .leading, spacing: 14, content: content).scrollTargetLayout()
         }
@@ -319,7 +324,7 @@ struct TranscriptScreen: View {
                         }
                     }
                 }
-                if let note = store.sender.stopNote { StopNoteLine(note: note).id(Self.stopNoteID) }
+                if let note = store.sender.stopNote { StopNoteLine(note: note) }
                 ForEach(store.asks.asks) { ask in
                     VStack(alignment: .leading, spacing: 0) {
                         LiveAskCard(ask: ask, connection: store.asks).padding(.vertical, 6)
@@ -389,6 +394,9 @@ struct TranscriptScreen: View {
                 track.toLatest = false
             }
             track.scrolling = phase != .idle
+            // A scroll of yours, or one VoiceOver makes, reads where it takes the chat from now on. A jump to the latest
+            // goes to the end, which is no place to keep.
+            if phase != .idle, !track.toLatest, !targetsOn { targetsOn = true }
             // Read where you stop, not as the screen is taken away: by then it can report nothing on screen.
             if phase == .idle { keepPlace() }
         }
@@ -525,6 +533,8 @@ struct TranscriptScreen: View {
 
     /// Opens the chat at the group you left at the top, repeated while rows settle as at the end.
     private func settle(at place: String) {
+        // Scrolling to a group by its id needs the groups as targets. Turned on only now, a later try finds them.
+        if !targetsOn { targetsOn = true }
         position.scrollTo(id: place, anchor: .top)
         track.settling?.cancel()
         track.settling = Task {
@@ -539,35 +549,16 @@ struct TranscriptScreen: View {
     /// Opens the chat at its end. Rows lay out lazily with estimated heights, so the first jump can stop short; it is
     /// repeated while rows settle, unless you have started scrolling or asked for the latest meanwhile.
     private func settleAtEnd() {
-        scrollToNewest()
+        position.scrollTo(edge: .bottom)
         track.settling?.cancel()
         track.settling = Task {
             for _ in 0..<3 {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard !Task.isCancelled, !userScrolled else { return }
-                scrollToNewest()
+                position.scrollTo(edge: .bottom)
             }
         }
     }
-
-    /// Brings the newest view in the chat to the bottom, by its id. A lazy stack places a view it is asked for by id
-    /// even while it is off screen, where the bottom edge rests on the stack's estimated height: a long chat opened at
-    /// the largest text size that way was left showing none of its rows (run 50399503420).
-    private func scrollToNewest() {
-        let newest: String? = if let bubble = outgoing.last {
-            "outgoing-" + bubble.id
-        } else if let ask = store.asks.asks.last {
-            "ask-" + ask.id
-        } else if store.sender.stopNote != nil {
-            Self.stopNoteID
-        } else {
-            store.transcript.value?.groups.last?.id
-        }
-        if let newest { position.scrollTo(id: newest, anchor: .bottom) } else { position.scrollTo(edge: .bottom) }
-    }
-
-    /// The id of the line saying how a Stop went, the last line of the chat before its questions and messages.
-    private static let stopNoteID = "stop-note"
 
     /// Brings the chat to its newest message, because you asked or something there needs you. A jump still bringing
     /// the chat to where it opened would pull it back: it stops.
