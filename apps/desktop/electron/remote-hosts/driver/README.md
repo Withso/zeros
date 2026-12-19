@@ -213,6 +213,13 @@ Text reads and writes require a single tracked UTF-8 file of at most 96 KiB. A s
 {"op":"read","operation":"checkout.read","destination":{"workspace":"<workspaceId>"},"params":{"path":"logo.png","encoding":"base64","maxBytes":2097152}}
 ```
 
+Files up to 100 MiB move in chunks of at most 2 MiB. Add `offset` to a binary read. The reply carries that chunk, the file's `size` and the whole file's `digest`. Read on from the next offset while the digest stays the same. Check the assembled bytes against it. An upload sends `checkout.upload` chunks under one `uploadId`. Each chunk repeats the file's `path`, `size` and `digest`, and adds `expectedDigest` to replace a tracked file. The host stages chunks in the host profile and replies `receiving` with the bytes received. It places the file once the last byte arrives and the digest matches, then replies `written`. A chunk may repeat bytes already received but not skip any. After a lost reply, send the chunk again from the last confirmed offset. `restart` means the host no longer holds that upload, for example after a day without chunks. Start again under a new id. In the app, `uploadFile` and `downloadFile` in `checkout-transfer.ts` do these steps. They keep a checkpoint to continue on a new connection and stay under the Relay's rate limit, which ends a connection that sends too fast.
+
+```json
+{"op":"operate","operation":"checkout.upload","destination":{"workspace":"<workspaceId>"},"params":{"uploadId":"<new lowercase uuid>","path":"assets/video.mp4","size":5242880,"digest":"<sha256 of the whole file>","offset":0,"encoding":"base64","base64":"<first chunk>"}}
+{"op":"read","operation":"checkout.read","destination":{"workspace":"<workspaceId>"},"params":{"path":"assets/video.mp4","encoding":"base64","offset":2097152,"maxBytes":2097152}}
+```
+
 Stage and unstage take explicit paths and require Edit. Status covers tracked files. A local commit requires the separate `commit-local` grant, a configured host repository author and the reviewed status. Copy `git.status`’s `indexFingerprint` into the commit request’s `expectedIndexFingerprint`. The host stays offline.
 
 For optional history checks, take the full commit id from `git.log`. Only commits reachable from the workspace HEAD qualify. Blame returns commit ids and line numbers. Remote branches are locally stored tracking refs. No fetch occurs.

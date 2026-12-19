@@ -201,6 +201,14 @@
       "lanes": ["desktop-engine", "electron", "cloud-runtime"]
     },
     {
+      "id": "desktop-remote-host-contracts",
+      "include": [
+        "apps/desktop/shared/remote-checkout-contract.ts",
+        "apps/desktop/shared/remote-terminal-contract.ts"
+      ],
+      "lanes": ["desktop-engine", "electron", "desktop-renderer"]
+    },
+    {
       "id": "renderer-sources-imported-by-electron",
       "include": [
         "apps/desktop/src/renderer/shell/workbench/tabs/localhost-url.ts",

@@ -1,5 +1,5 @@
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
-import { checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
+import { base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -1530,12 +1530,27 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const wanted = params as { path: string; to?: string; expectedDigest: string };
       return file.path === (wanted.to ?? wanted.path) && file.digest === wanted.expectedDigest;
     }
+    case "checkout.upload": {
+      const report = result as { uploadId: string; state: string; path?: string; digest?: string; received?: number };
+      const input = params as { uploadId: string; path: string; size: number; digest: string; offset: number; base64: string };
+      const end = input.offset + base64Bytes(input.base64);
+      if (report.uploadId !== input.uploadId) return false;
+      if (report.state === "receiving") return report.received! >= end && report.received! < input.size;
+      // Only the chunk that reaches the last byte completes an upload.
+      return report.state === "restart" || (report.path === input.path && report.digest === input.digest && end === input.size);
+    }
     case "checkout.read":
     case "checkout.create":
     case "checkout.write": {
-      const file = result as { path: string; digest: string; text?: string; encoding?: string; base64?: string };
-      const wanted = params as { path: string; text?: string; encoding?: string; base64?: string; maxBytes?: number };
+      const file = result as { path: string; digest: string; text?: string; encoding?: string; base64?: string; offset?: number; size?: number };
+      const wanted = params as { path: string; text?: string; encoding?: string; base64?: string; maxBytes?: number; offset?: number };
       if (file.path !== wanted.path || (operation === "checkout.read" && file.encoding !== wanted.encoding)) return false;
+      if (operation === "checkout.read" && (wanted.offset !== undefined || file.offset !== undefined)) {
+        // One chunk of a larger file: its digest is the whole file's, which the transfer checks once every chunk arrived.
+        const { offset, size, base64 } = file;
+        if (offset === undefined || offset !== wanted.offset || size === undefined || size < offset || base64 === undefined) return false;
+        return base64Bytes(base64) === Math.min(wanted.maxBytes ?? DEFAULT_BINARY_READ_BYTES, size - offset);
+      }
       const content = operation === "checkout.read" ? file : wanted;
       if (content.encoding === "base64" && content.base64 !== undefined) {
         const data = Buffer.from(content.base64, "base64");
