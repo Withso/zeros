@@ -2,12 +2,14 @@ import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { HostControllers, IssuedController } from "./controllers";
 import type { HostPairings, PairingApproval, PairingView } from "./pairing";
 import type { HostRepositories, RepositoryState } from "./repositories";
+import type { HostWorkspaceAdmin } from "./workspace-removal";
 
 /**
- * The host administrator's API: grants, controller credentials and repository
- * approval. The controller socket carries no frame that reaches it. Other
- * processes of the same user reach only status, grant listing and revocation,
- * through the owner-only admin channel (admin-channel.ts).
+ * The host administrator's API: grants, controller credentials, repository
+ * approval and workspace retirement and removal. The controller socket carries
+ * no frame that reaches it. Other processes of the same user reach it through
+ * the owner-only admin channel (admin-channel.ts), which carries no request to
+ * issue or regrant a controller.
  */
 export interface HostAdmin {
   issueController(input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): IssuedController;
@@ -23,14 +25,17 @@ export interface HostAdmin {
   /** Effective only for a confirmed pairing; registration and the first grant commit together. */
   approvePairing(pairingId: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): PairingApproval;
   refusePairing(pairingId: string): boolean;
+  /** Absent when the host's engine cannot remove checkouts. */
+  workspaces?: Pick<HostWorkspaceAdmin, "list" | "retire" | "remove">;
 }
 
 export function createHostAdmin(stores: {
   controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list">;
   repositories: Pick<HostRepositories, "approve" | "retire" | "list">;
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
+  workspaces?: HostWorkspaceAdmin | null;
 }): HostAdmin {
-  const { controllers, repositories, pairings } = stores;
+  const { controllers, repositories, pairings, workspaces } = stores;
   return Object.freeze({
     issueController: input => controllers.issue(input),
     regrantController: (controllerId, input) => controllers.regrant(controllerId, input),
@@ -42,5 +47,6 @@ export function createHostAdmin(stores: {
     pendingPairings: () => pairings?.pending() ?? [],
     approvePairing: (pairingId, input) => pairings ? pairings.approve(pairingId, input) : { ok: false, reason: "unknown" },
     refusePairing: pairingId => pairings?.refuse(pairingId) ?? false,
+    ...(workspaces ? { workspaces } : {}),
   } satisfies HostAdmin);
 }

@@ -534,6 +534,21 @@ describe("host adapter", () => {
     expect(host.port.calls).toEqual([]);
   });
 
+  it("reports a turn in its workspace until it finishes, after the workspace was retired too", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const binding = host.bindings.get(workspaceId)!;
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const turnId = ((await host.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    expect(host.adapter.hasTurnIn(binding.nativeWorkspaceId)).toBe(true);
+    expect(host.adapter.hasTurnIn("ws_def456-elsewhere")).toBe(false);
+    expect(host.bindings.retire(binding)).toBe(true);
+    expect(host.adapter.hasTurnIn(binding.nativeWorkspaceId)).toBe(true);
+    expect(host.port.provider.cancel(chatId, turnId)).toBe(true);
+    await vi.waitFor(() => expect(host.adapter.hasTurnIn(binding.nativeWorkspaceId)).toBe(false));
+  });
+
   it("cancels a running fixture turn and refuses a session that is not this host's", async () => {
     const host = setup();
     const workspaceId = await createWorkspace(host);

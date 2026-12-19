@@ -15,6 +15,7 @@ import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
 import { openHostProfile, type OpenHostProfile } from "./start";
+import { HostWorkspaceAdmin } from "./workspace-removal";
 
 /**
  * The services a host profile runs, chosen explicitly rather than inherited
@@ -290,9 +291,13 @@ export function composeHostServices(
       },
     } : {}),
   });
+  const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
+    bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
+    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
+  }) : null;
   return {
     adapter, transport, controllers, repositories, port, pairings,
-    admin: createHostAdmin({ controllers, repositories, pairings }),
+    admin: createHostAdmin({ controllers, repositories, pairings, workspaces }),
   };
 }
 

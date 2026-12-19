@@ -41,6 +41,23 @@ it("isolates output and control by controller, grant and binding and stops on lo
   expect(pool.list(owner, {})).toEqual({ terminals: [] });
 });
 
+it("counts a shell as using its folder until its process exits, after it was closed too", async () => {
+  let ended!: () => void;
+  const pty: IsolatedPty = { write: vi.fn(), resize: vi.fn(), kill: vi.fn(), onData: () => {}, onExit: callback => { ended = callback; } };
+  const pool = new HostTerminals(() => pty);
+  onTestFinished(() => pool.stop().catch(() => {}));
+  const owner = scope();
+  const { terminalId } = await pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => true);
+  expect(pool.usesDirectory("checkout")).toBe(true);
+  expect(pool.usesDirectory("other")).toBe(false);
+  pool.control(owner, { operation: "PTY_KILL", params: { terminalId } });
+  expect(pty.kill).toHaveBeenCalled();
+  expect(pool.list(owner, {})).toEqual({ terminals: [] });
+  expect(pool.usesDirectory("checkout")).toBe(true);
+  ended();
+  expect(pool.usesDirectory("checkout")).toBe(false);
+});
+
 const binary = process.env.ZEROS_TEST_BWRAP;
 it.skipIf(!binary || process.platform !== "linux")("runs a real interactive Linux shell with only the granted checkout writable", async () => {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), "zt-"));

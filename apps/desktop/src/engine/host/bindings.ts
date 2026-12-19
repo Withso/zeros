@@ -168,7 +168,7 @@ export class HostWorkspaceBindings {
     `).run(this.now(), b.workspaceId, b.generation, b.hostId, b.profileId, b.repositoryId, b.nativeWorkspaceId).changes === 1);
   }
 
-  /** Offline owner view only. Never include native identifiers or transcript content. */
+  /** The owner's view only, never a controller's. Never include native identifiers or transcript content. */
   inventory(hostId: string, profileId: string) {
     const rows = this.db.prepare(`
       SELECT b.*, r.retired_at, m.state AS removal FROM remote_workspace_bindings b
@@ -187,7 +187,7 @@ export class HostWorkspaceBindings {
     });
   }
 
-  /** The exact retired binding, for offline administration only. Active and unreadable rows read as absent. */
+  /** The exact retired binding, for owner administration only. Active and unreadable rows read as absent. */
   retired(workspaceId: string): RemoteWorkspaceBinding | undefined {
     const row = this.db.prepare(`
       SELECT b.* FROM remote_workspace_bindings b

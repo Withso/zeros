@@ -769,6 +769,11 @@ export class HostAdapter {
     return this.editing.size;
   }
 
+  /** A turn in this native workspace has not finished, whatever became of its binding. */
+  hasTurnIn(nativeWorkspaceId: string): boolean {
+    return [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
+  }
+
   /**
    * Records one transcript entry in the same synchronous step that publishes
    * it. An entry that can't be written never stops the turn or its live
