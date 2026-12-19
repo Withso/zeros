@@ -48,12 +48,20 @@ export async function open(path: string, proof: unknown, extra: Record<string, s
     send: (v: unknown) => socket.send(JSON.stringify(v)),
   };
 }
-export async function setup(hostHeaders: Record<string, string> = {}) {
-  const registration = await ticket();
+/**
+ * `headers`: what the host sends on `/host`. `recovery`: the host asks for recovery passes, as a host
+ * that can restore them does.
+ */
+export async function setup(options: {
+  headers?: Record<string, string>;
+  recovery?: boolean;
+  registration?: Awaited<ReturnType<typeof ticket>>;
+} = {}) {
+  const registration = options.registration ?? await ticket();
   expect(await register(registration.headers)).toBe(201);
   const { pair, roomId, slot } = registration;
   const signer = signed(pair);
-  const connect = async () => {
+  const connect = async (recovery = options.recovery === true) => {
     const nonce = id(),
       at = Date.now();
     const signature = signer.sign(
@@ -62,7 +70,7 @@ export async function setup(hostHeaders: Record<string, string> = {}) {
       ),
     );
     const proof = { roomId, slot, at, nonce, signature };
-    const host = await open("/host", proof, hostHeaders);
+    const host = await open("/host", proof, recovery ? { "X-Relay-Features": "recovery" } : options.headers ?? {});
     const ready = await host.json();
     const { epoch, challenge } = ready;
     const publisher = new PassPublisher(signer, roomId, epoch, challenge);
@@ -83,7 +91,7 @@ export async function setup(hostHeaders: Record<string, string> = {}) {
       });
       return pass;
     }
-    return { host, book, publish, proof, publication, ready };
+    return { host, book, publish, proof, publication, ready, signer };
   };
   return { ...registration, connect, ...(await connect()) };
 }
@@ -94,6 +102,12 @@ export async function inspect(roomId: string) {
     impair(kind: string): Promise<void>;
     expireRun(): Promise<void>;
     age(ms: number): Promise<void>;
+    /** Stops the room's clock, so its buckets don't refill during a test. */
+    freeze(): Promise<void>;
+    /** Stores `count` recovery passes of an earlier registration, expiring a day apart from two days on. */
+    fill(count: number, revoked: boolean): Promise<void>;
+    /** Each stored pass ID and whether it is revoked. */
+    passes(): Promise<Record<string, boolean>>;
     inspect(): Promise<{
       binding?: unknown;
       passCount: number;

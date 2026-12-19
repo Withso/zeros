@@ -156,8 +156,11 @@ export function rehearsal(origin: string, keys: ReturnType<typeof provision>) {
     };
     return { ticket, remove, close, roomId, slot, counters };
   }
+  // Each synthetic room keeps its key, as a host keeps its room key: a removed room's ID binds again only to it.
+  const pairs = new Map<number, ReturnType<typeof ed25519.keygen>>();
   async function reserve(index: number) {
-    const pair = ed25519.keygen();
+    const pair = pairs.get(index) ?? ed25519.keygen();
+    pairs.set(index, pair);
     const { ticket, ...receipt } = await reserveFor(
       index,
       encode(pair.publicKey),

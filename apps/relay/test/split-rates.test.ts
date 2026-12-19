@@ -20,12 +20,28 @@ it("sends a peer that doesn't ask exactly today's messages", async () => {
   const a = await stream(s, hostCarrier(s));
   expect(Object.keys(a.opened).sort()).toEqual(["generation", "kind", "stream"]);
   expect(Object.keys(a.announced).sort()).toEqual(["generation", "kind", "passId", "scope", "stream"]);
-  const other = await setup({ "x-relay-features": "split-rates, more" });
-  expect(other.ready.rates).toBeUndefined();
+});
+
+it("reads a list of features, honouring the known ones a path allows", async () => {
+  // Unknown tokens, case, spacing and repeats don't hide a known feature.
+  const listed = await setup({ headers: { "x-relay-features": " Split-Rates , more,split-rates" } });
+  expect(listed.ready).toMatchObject({ kind: "ready", rates: "split" });
+  expect(listed.ready.features).toBeUndefined();
+  const both = await setup({ headers: { "x-relay-features": "recovery, split-rates" } });
+  expect(both.ready).toMatchObject({ kind: "ready", rates: "split", features: ["recovery"] });
+  expect((await (await inspect(both.roomId)).inspect()).features["/host"]).toBe("split-rates,recovery");
+  // Recovery belongs to the host: a client that names it is told nothing new and the room never hears it.
+  const pass = await both.publish(both.book.issue("session", Date.now()));
+  const c = await open("/stream", pass, { "x-relay-features": "recovery" });
+  expect(Object.keys(await c.json()).sort()).toEqual(["generation", "kind", "stream"]);
+  expect((await (await inspect(both.roomId)).inspect()).features["/stream"]).toBe("none");
+  const unknown = await setup({ headers: { "x-relay-features": "more, other" } });
+  expect(Object.keys(unknown.ready).sort()).toEqual(["challenge", "epoch", "kind"]);
+  expect((await (await inspect(unknown.roomId)).inspect()).features["/host"]).toBe("none");
 });
 
 it("names split rates, through the Worker, to a host and a client that ask", async () => {
-  const s = await setup(SPLIT);
+  const s = await setup({ headers: SPLIT });
   expect(s.ready).toMatchObject({ kind: "ready", rates: "split" });
   const a = await stream(s, hostCarrier(s), { headers: SPLIT });
   expect(a.opened).toMatchObject({ kind: "stream", rates: "split" });
@@ -34,7 +50,7 @@ it("names split rates, through the Worker, to a host and a client that ask", asy
 });
 
 it("carries two clients' uploads at the split share while the host replies, without a quota close", async () => {
-  const s = await setup(SPLIT);
+  const s = await setup({ headers: SPLIT });
   const host = hostCarrier(s, new RelayPace(0.8));
   const a = await stream(s, host, { headers: SPLIT, pace: new RelayPace(0.8) });
   const b = await stream(s, host, { headers: SPLIT, pace: new RelayPace(0.8) });
@@ -57,7 +73,7 @@ it("carries two clients' uploads at the split share while the host replies, with
 }, 70_000);
 
 async function daily(headers: Record<string, string>) {
-  const s = await setup(SPLIT);
+  const s = await setup({ headers: SPLIT });
   const host = hostCarrier(s);
   const a = await stream(s, host, { headers });
   const room = await inspect(s.roomId);
@@ -92,7 +108,7 @@ it("tells a client that doesn't ask plain quota for the day's allowance, and the
 });
 
 it("never passes an unknown feature to the room", async () => {
-  const s = await setup({ "x-relay-features": "anything" });
+  const s = await setup({ headers: { "x-relay-features": "anything" } });
   expect(s.ready.rates).toBeUndefined();
   const pass = await s.publish(s.book.issue("session", Date.now()));
   const c = await open("/stream", pass, { "x-relay-features": "split" });

@@ -1,9 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { decode, validId, verify, type Environment } from "./ticket";
+import { features } from "./features";
 import type { Bindings } from "./index";
 
 export const day = 86_400_000;
-const lifetime = { pairing: 45 * 60_000, session: 7 * day, reentry: 90 * day };
+const lifetime = { pairing: 45 * 60_000, session: 7 * day, reentry: 90 * day, recovery: 365 * day };
+/** How long a removed room's ID stays reserved for its own room key. */
+export const tombstoneLife = 365 * day;
 export type Pass = {
   passId: string;
   scope: keyof typeof lifetime;
@@ -20,6 +23,11 @@ type Host = {
   signature: string;
 };
 type Route = { slot: string; roomKey: string };
+/** A removed room: only the same room key may bind its ID again, so nobody else can take it while devices still hold recovery passes. */
+type Tombstone = { roomKey: string; until: number };
+const tombKey = (roomId: string) => "tomb:" + roomId;
+/** Ordered by expiry, so the oldest can be swept without reading the rest. */
+const tombTime = (until: number, roomId: string) => "tomb-at:" + String(until).padStart(16, "0") + ":" + roomId;
 export type Policy = {
   epoch: number;
   enabled: boolean;
@@ -71,12 +79,35 @@ export class Directory extends DurableObject<Bindings> {
       (existing.slot !== route.slot || existing.roomKey !== route.roomKey)
     )
       throw new Error("route conflict");
+    if (!existing) {
+      const kv = this.ctx.storage.kv;
+      const tomb = kv.get<Tombstone>(tombKey(roomId));
+      if (tomb && tomb.until > Date.now() && tomb.roomKey !== route.roomKey)
+        return "conflict" as const;
+      if (tomb) {
+        kv.delete(tombKey(roomId));
+        kv.delete(tombTime(tomb.until, roomId));
+      }
+    }
     this.ctx.storage.kv.put("route:" + roomId, route);
     return "published" as const;
   }
   remove(roomId: string, slot: string) {
-    if (this.lookup(roomId)?.slot === slot)
-      this.ctx.storage.kv.delete("route:" + roomId);
+    const kv = this.ctx.storage.kv;
+    const route = this.lookup(roomId);
+    if (route?.slot !== slot) return;
+    kv.delete("route:" + roomId);
+    const now = Date.now();
+    const previous = kv.get<Tombstone>(tombKey(roomId));
+    if (previous) kv.delete(tombTime(previous.until, roomId));
+    const until = now + tombstoneLife;
+    kv.put(tombKey(roomId), { roomKey: route.roomKey, until });
+    kv.put(tombTime(until, roomId), roomId);
+    // A bounded sweep of expired tombstones on each removal keeps the directory from growing.
+    for (const [key, id] of kv.list<string>({ prefix: "tomb-at:", end: "tomb-at:" + String(now).padStart(16, "0"), limit: 16 })) {
+      kv.delete(key);
+      if ((kv.get<Tombstone>(tombKey(id))?.until ?? 0) <= now) kv.delete(tombKey(id));
+    }
   }
 }
 
@@ -194,9 +225,9 @@ export async function routeRequest(req: Request, env: Bindings, path: string) {
     "X-Proof": JSON.stringify(proof),
   });
   if (path !== "/certificate") headers.set("Upgrade", "websocket");
-  // The one feature a room knows. Anything else is dropped, never passed on.
-  if (path !== "/certificate" && req.headers.get("X-Relay-Features") === "split-rates")
-    headers.set("X-Relay-Features", "split-rates");
+  // Only the features this path honours reach the room, as one canonical list; anything else is dropped.
+  const asked = features(req.headers.get("X-Relay-Features"), path);
+  if (asked.length) headers.set("X-Relay-Features", asked.join(","));
   return env.ROOMS.getByName(roomId).fetch("https://internal.invalid" + path, {
     headers,
   });

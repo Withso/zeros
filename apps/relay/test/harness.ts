@@ -107,6 +107,14 @@ export async function start(
         if(kind==="scope")a.scope="reentry";
         ws.serializeAttachment(a);
       }
+      freeze(){ this.clock=Date.now(); }
+      fill(count,revoked){
+        const now=Date.now();
+        for(let i=0;i<count;i++)
+          this.ctx.storage.kv.put("pass:fill"+(revoked?"R":"L")+String(i).padStart(3,"0")+"A".repeat(14),
+            {exp:now+(i+2)*86400000,scope:"recovery",epoch:1,opens:0,attempts:[],revoked});
+      }
+      passes(){ return Object.fromEntries(Array.from(this.ctx.storage.kv.list({prefix:"pass:"})).map(([k,v])=>[k.slice(5),v.revoked])); }
       async inspect(){
         return {passCount:Array.from(this.ctx.storage.kv.list({prefix:"pass:"})).length,deadline:await this.ctx.storage.getAlarm(),binding:this.ctx.storage.kv.get("binding"),connections:this.ctx.getWebSockets().length,
         usage:this.ctx.storage.kv.get("usage"),
