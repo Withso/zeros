@@ -1,11 +1,18 @@
 import { mkdirSync } from "node:fs";
-import { it } from "vitest";
+import { describe, it } from "vitest";
 import { createPrivateWindowsProfile } from "../windows-profile";
 
 export const onWindows = process.platform === "win32";
 /** POSIX mode bits, uids, FIFOs, Unix sockets or root links: Windows has none of these for a host profile. */
 export const posixOnly = it.skipIf(onWindows);
 export const windowsOnly = it.runIf(onWindows);
+/**
+ * A direct host serves a Unix controller socket and fixture device keys, which
+ * check POSIX modes. Windows has no direct hosting: only the Relay host serves
+ * there, through its inherited link (see cli.md).
+ */
+export const describeDirectHost = describe.skipIf(onWindows);
+export const itDirectHost = it.skipIf(onWindows);
 
 /**
  * A profile root as the host expects to find it. On Windows the host never
