@@ -27,7 +27,7 @@ import { CodexBackgroundWork } from "./background-work";
  * may (CLOUD_INPUT_TIMEOUT_MS) plus a tool's own two minutes, not its 60 s. */
 const GATEWAY_TOOL_APPROVAL = { default_tools_approval_mode: "approve", tool_timeout_sec: CLOUD_INPUT_TIMEOUT_MS / 1000 + 120 } as const;
 
-export const CODEX_VERSION = "0.175.0";
+export const CODEX_VERSION = "0.179.0";
 
 interface CodexOptions {
   /** Offline fixtures may replace the executable; production uses the pinned package. */
