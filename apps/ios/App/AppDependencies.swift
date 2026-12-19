@@ -214,8 +214,9 @@ final class SessionStore {
         try? await cache.purgeOrganizations(of: key.account, keeping: Set(organizations.map(\.id)))
     }
 
-    /// `fresh` reads the server even when sign-in already gave the app this account's organizations.
-    func open(fresh: Bool = false) async {
+    /// `fresh` reads the server even when sign-in already gave the app this account's organizations. `checked` is who
+    /// the check of the saved sign-in found the account is, a moment ago: it is taken as it is, with no read after it.
+    func open(fresh: Bool = false, checked: CloudMeResponse? = nil) async {
         let current: ChatCacheKey.Account
         let transport: any ShellTransport
         var bound: CloudMeResponse?
@@ -255,17 +256,22 @@ final class SessionStore {
                 throw error
             }
         }
+        // A connection lost before another read never leaves an organization on show that the check no longer named.
+        let fetch: @MainActor @Sendable () async throws -> CloudMeResponse
+        if let checked, checked.user.id == current.accountID { fetch = { checked } } else { fetch = read }
         let reading = fresh || request.value == nil
-        if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
+        if fresh { await request.reload(fetch) } else if request.value == nil { await request.load(fetch) }
         guard identity === request, account == current, request.value != nil else { return }
-        // A server's answer is kept for a launch without a connection; a copy that was only saved isn't saved again.
-        if !request.failed, native?.unverified != true, let me = request.value {
+        // Only a server's answer is kept for a launch without a connection, and only it says what goes: a copy that
+        // was only saved can be older than what was saved after it.
+        let answered = !request.failed && native?.unverified != true
+        if answered, let me = request.value {
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
         }
         // The server's complete membership list: chats, queued messages and creates of an organization it no longer
         // names go before any of this account's queues can resume, and stay refused until a later list names it.
-        if reading || scope == nil {
+        if answered, reading || scope == nil {
             try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
         }
         // After an organization's access ended, the next one waits for you to pick it.
@@ -274,12 +280,12 @@ final class SessionStore {
         select(id)
     }
 
-    /// The saved sign-in was checked after the app opened on the saved copy: who the account is now, then what
-    /// showed only that copy, is read again.
-    func verified() async {
+    /// The saved sign-in was checked after the app opened on the saved copy: Home goes by who the check found the
+    /// account is (`checked`, or a fresh read without it), then what showed only that copy is read again.
+    func verified(_ checked: CloudMeResponse? = nil) async {
         let shown = scope
         let name = shown.flatMap { shown in organizations.first { $0.id == shown.key.organizationID }?.name }
-        await open(fresh: true)
+        await open(fresh: true, checked: checked)
         // The saved copy can be of an organization you have left since: it goes as a refused read would take it.
         if let shown { await leaveIfGone(shown, name: name) }
         await scope?.workspaces.refreshSaved()

@@ -204,6 +204,67 @@ struct SavedCopyTests {
         #expect(relaunched.removed != nil)
     }
 
+    /// The check found the account no longer names the organization on show, and the connection went before anything
+    /// else was read: Home goes by what the check found, now and at the next launch without a connection.
+    @Test func whatTheCheckFoundStandsWhenTheConnectionGoesRightAfter() async throws {
+        let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()
+        let first = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: { Self.firstLaunch }, uuid: UUID.init)
+        await first.open()
+        let shown = try #require(first.scope?.key)
+        await first.identitySaved()
+
+        await transport.set(.unreachable)
+        let relaunched = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                      now: { Self.secondLaunch }, uuid: UUID.init)
+        await relaunched.open()
+        #expect(relaunched.scope?.key == shown)
+
+        await transport.set(.reachable)
+        await transport.leaveOrganizations()
+        let checked = try await transport.identity(for: FixtureTransport.account)
+        await transport.set(.unreachable)
+        await relaunched.verified(checked)
+        #expect(relaunched.scope == nil)
+        #expect(relaunched.removed != nil)
+        await relaunched.identitySaved()
+
+        let third = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: { .distantFuture }, uuid: UUID.init)
+        await third.open()
+        #expect(third.organizations.isEmpty)
+        #expect(third.scope == nil)
+    }
+
+    /// Only a server's answer says which organizations' saved data goes. An offline launch opens on who the account
+    /// was when last read, but erases nothing by it: that copy can be older than what was saved after it.
+    @Test func anOfflineLaunchErasesNothingByTheSavedCopyOfTheAccount() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: { Self.firstLaunch }, uuid: UUID.init)
+        await first.open()
+        await first.identitySaved()
+        let home = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await home.load()
+        let shown = home.documents.map(\.id)
+        try #require(!shown.isEmpty)
+        await home.savesSettled()
+
+        // The saved copy of the account names no organization: it is older than the organization's saved data.
+        await transport.leaveOrganizations()
+        let older = try await transport.identity(for: FixtureTransport.account)
+        await SavedIdentity.save(older, cache, FixtureTransport.account, at: Self.firstLaunch)
+
+        await transport.set(.unreachable)
+        let relaunched = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                      now: { Self.secondLaunch }, uuid: UUID.init)
+        await relaunched.open()
+        #expect(relaunched.organizations.isEmpty)
+        let offline = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+        await offline.load()
+        #expect(offline.documents.map(\.id) == shown)
+    }
+
     /// Who the account is was saved by the launch that read it; an offline launch opens Home on it.
     @Test func theAccountOpensOnWhoItWasWhileTheServerCantBeReached() async throws {
         let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()

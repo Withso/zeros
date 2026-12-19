@@ -80,7 +80,10 @@ private struct SessionRoot: View {
         .onChange(of: session.native?.phase) { _, _ in updateEvents() }
         .onChange(of: session.native?.unverified) { was, now in
             // The saved sign-in this launch opened on was just checked: what showed only the saved copy reads again.
-            if was == true, now == false, session.native?.phase == .signedIn { Task { await session.verified() } }
+            if was == true, now == false, session.native?.phase == .signedIn {
+                let checked = session.native?.identity
+                Task { await session.verified(checked) }
+            }
         }
         .task(id: link) {
             await session.open()
