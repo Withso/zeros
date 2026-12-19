@@ -42,9 +42,18 @@ describe("the Relay host's retry schedule", () => {
     expect(retry.next(refused(403))).toBe(9000);
     expect(retry.next(refused(403))).toBe(27000);
     expect(retry.next(refused(403))).toBe(60_000);
-    expect(retry.next({ kind: "failed" })).toBe(30_000);
     expect(retry.next({ kind: "connected" })).toBe(1000);
     expect(retry.next(refused(403))).toBe(3000);
+  });
+
+  it("keeps a refusal streak through transient failures, so a flaky link still reaches the hourly cap", () => {
+    const retry = new RelayRetry(() => 1);
+    const waits: number[] = [];
+    for (let i = 0; i < 9; i++) waits.push(retry.next(refused(401)), retry.next({ kind: "failed" }), retry.next(refused(503)));
+    // Each failure waits as long as the refusal before it; only identical refusals lengthen the wait.
+    expect(waits.slice(0, 9)).toEqual([1000, 3000, 9000, 27000, 30_000, 30_000, 60_000, 60_000, 60_000]);
+    expect(waits.slice(-3)).toEqual([3_600_000, 3_600_000, 3_600_000]);
+    expect(retry.next({ kind: "connected" })).toBe(1000);
   });
 
   // Cost guard: Workers Free allows 100k requests a day for every host and
@@ -53,6 +62,16 @@ describe("the Relay host's retry schedule", () => {
     for (const random of [() => 0, () => 1, Math.random]) {
       expect(attemptsIn(DAY, refused(401), random)).toBeLessThanOrEqual(40);
       expect(attemptsIn(8 * DAY, refused(403), random, 7 * DAY)).toBeLessThanOrEqual(30);
+    }
+    // A link that fails between refusals does not shorten the schedule.
+    for (const random of [() => 0, Math.random]) {
+      const retry = new RelayRetry(random);
+      let at = 0, attempts = 0;
+      for (let i = 0; at < DAY; i++, attempts++) at += retry.next(i % 2 ? { kind: "failed" } : refused(401));
+      expect(attempts).toBeLessThanOrEqual(45);
+      let later = 0;
+      for (let i = 0; at < 2 * DAY; i++, later++) at += retry.next(i % 2 ? { kind: "failed" } : refused(401));
+      expect(later).toBeLessThanOrEqual(30);
     }
     // Lost connections alone retry every 30 seconds, as before.
     expect(attemptsIn(DAY, { kind: "failed" }, Math.random)).toBeLessThanOrEqual(2_880 + 5);

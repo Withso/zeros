@@ -113,7 +113,7 @@ The account must hold the developer or platform owner role on that preview, and 
 
 With `--repository` the run prints a pairing invitation for one device, valid for 10 minutes. When the device asks to pair, compare the code it shows, then type that code to grant each listed repository the `--grant` capabilities (read by default). Press Enter or a different code to refuse. A new invitation follows each outcome. This terminal is the host's only admin channel. Stop with Ctrl-C.
 
-A lost connection is retried after 1, 3 and 9 seconds, then every 30 seconds. When Relay refuses the host twice in the same way, the wait grows from a minute to an hour, so a refused host costs Relay at most about 40 requests on its first day and 30 on each later one. When Relay's clock shows this computer's clock is outside what it accepts, the run says so once.
+A lost connection is retried after 1, 3 and 9 seconds, then every 30 seconds. When Relay refuses the host twice in the same way, the wait grows from a minute to an hour, and lost connections in between do not shorten it, so a refused host costs Relay at most about 45 requests on its first day and 30 on each later one. When Relay's clock shows this computer's clock is outside what it accepts, the run says so once.
 
 A room expires after 30 idle days unless a paired device's re-entry pass lasts longer. If Relay no longer has the room, the run stops with exit code 4 and makes no further requests. Start it again with `--preview <slot>/<lease>` and a current `zeros login` to register the same room ID and key. Devices paired before then must pair again.
 

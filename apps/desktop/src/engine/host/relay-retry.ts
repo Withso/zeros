@@ -23,8 +23,11 @@ export function persistentRefusal(status: number) {
 /**
  * Lost connections and transient answers retry after 1 s, 3 s, 9 s and then
  * every 30 s. After two identical persistent refusals, such as a refused
- * proof, the wait doubles from a minute to an hourly cap. The last fifth of
- * each long wait is random, so hosts refused together do not retry together.
+ * proof, the wait doubles from a minute to an hourly cap. Only a connection
+ * or a different refusal ends that streak: a transient failure between
+ * refusals waits as long as the last refusal did, so a flaky link cannot
+ * hold a refused host at 30 s. The last fifth of each long wait is random,
+ * so hosts refused together do not retry together.
  */
 export class RelayRetry {
   private delay = FIRST;
@@ -39,18 +42,14 @@ export class RelayRetry {
       this.delay = FIRST;
       this.refused = undefined;
       this.repeats = 0;
-    }
-    if (attempt.kind === "refused" && persistentRefusal(attempt.status)) {
+    } else if (attempt.kind === "refused" && persistentRefusal(attempt.status)) {
       const key = attempt.status + ":" + (attempt.notice ?? "");
       this.repeats = key === this.refused ? this.repeats + 1 : 1;
       this.refused = key;
-      if (this.repeats > REFUSALS_TOLERATED) {
-        const base = Math.min(REFUSED_FIRST * 2 ** (this.repeats - REFUSALS_TOLERATED - 1), REFUSED_CAP);
-        return Math.round(base * (0.8 + 0.2 * this.random()));
-      }
-    } else if (attempt.kind !== "connected") {
-      this.refused = undefined;
-      this.repeats = 0;
+    }
+    if (this.repeats > REFUSALS_TOLERATED) {
+      const base = Math.min(REFUSED_FIRST * 2 ** (this.repeats - REFUSALS_TOLERATED - 1), REFUSED_CAP);
+      return Math.round(base * (0.8 + 0.2 * this.random()));
     }
     const wait = this.delay;
     this.delay = Math.min(this.delay * 3, TRANSIENT_CAP);
