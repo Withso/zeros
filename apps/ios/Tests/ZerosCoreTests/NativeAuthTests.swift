@@ -671,6 +671,23 @@ struct NativeAuthTests {
         #expect(await h.script.revokes == (refused ? 2 : 1))
     }
 
+    /// A provider that turns the owed sign-out's refresh down has answered, as it would have at sign-out: the app stops
+    /// sending it instead of trying again at every launch.
+    @Test(arguments: [GrantRefusal.client, .forbidden, .garbled])
+    func anUnheardSignOutStopsOnceTheProviderTurnsItsRefreshDown(_ how: GrantRefusal) async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.all) == .owed)
+        await h.script.configure()
+        await h.script.refuseGrants(how)
+        let grants = await h.script.grants
+        #expect(try await h.launch() == nil)
+        #expect(h.vault.empty)
+        #expect(try await h.launch() == nil)
+        #expect(await h.script.grants == grants + 1, "an answer isn't asked again at the next launch")
+    }
+
     /// A server slow to answer an owed sign-out never holds the app at its opening screen: the launch ends first and the
     /// sign-out is sent after it. The refresh token it was rotated to is kept before it is sent, so a launch cut short
     /// there leaves the next one a token the provider still takes.
@@ -1222,5 +1239,32 @@ struct NativeAuthTests {
         #expect(try h.vault.read()?.pending.count == 1)
         #expect(await h.wasPurged())
         await #expect(throws: AuthFailure.signedOut) { _ = try await relaunched.verify() }
+    }
+
+    /// A sign-out the server hasn't heard yet is for a session already gone from this iPhone. It doesn't keep the next
+    /// sign-in from opening on its saved copy offline, and it is sent as soon as that sign-in is checked online.
+    @Test func anOwedSignOutLeavesTheNextSignInItsSavedCopyAndIsSentOnceOnline() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.current) == .owed)
+        await h.script.owe(h.script.rotation)
+        await h.script.configure()
+        try await h.login(s)
+        await h.script.setNetwork(false)
+        let account = h.script.account
+        let relaunched = h.actor(savedIdentity: { owner in owner.accountID == account ? h.savedMe(account) : nil })
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        await relaunched.owedSignOutsSent()
+        #expect(await relaunched.restoreSaved()?.user.id == account)
+        #expect(try h.vault.read()?.pending.count == 1, "still owed while offline")
+        let revokes = await h.script.revokes
+        await h.script.setNetwork(true)
+        #expect(try await relaunched.verify().user.id == account)
+        await relaunched.owedSignOutsSent()
+        #expect(await h.script.revokes == revokes + 1)
+        #expect(await h.script.revokeScopes.last == "current")
+        #expect(try h.vault.read()?.pending.isEmpty == true)
+        #expect(try h.vault.read()?.active != nil)
     }
 }

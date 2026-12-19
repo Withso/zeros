@@ -295,7 +295,8 @@ public actor AuthSession {
         let reply: TokenReply
         do {
             reply = try await rotate(bound, retry: false)
-        } catch let failure as AuthFailure where failure == .invalidGrant || failure == .binding {
+        } catch let failure as AuthFailure where failure == .invalidGrant || failure == .binding || failure == .refused {
+            // A refused refresh is an answer too, as it is at sign-out: asking again at the next launch hears it again.
             return true
         } catch let error as AuthHTTPError where !error.isTransient {
             return true
@@ -348,8 +349,9 @@ public actor AuthSession {
     /// an answer turning it down then ends it as it would have ended the launch.
     public func restoreSaved() async -> CloudMeResponse? {
         guard terminal == nil, !transitioning, current == nil, flight == nil,
-              let record = try? vault.read(), let bound = record.active, record.unbound == nil,
-              record.pending.isEmpty, record.cleanup.isEmpty,
+              // A sign-out still owed is for a session already gone from this iPhone. It is sent once this sign-in is
+              // checked, so it doesn't keep this one from its saved copy.
+              let record = try? vault.read(), let bound = record.active, record.unbound == nil, record.cleanup.isEmpty,
               let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID,
               // Nothing changed the sign-in while the saved copy was read.
               terminal == nil, !transitioning, current == nil,
@@ -365,11 +367,25 @@ public actor AuthSession {
     /// Answers who it belongs to now.
     public func verify() async throws -> CloudMeResponse {
         if let terminal { throw terminal }
-        if let current { return current.me }
-        guard saved != nil else { throw AuthFailure.signedOut }
-        _ = try await savedAccess()
-        guard let current else { throw AuthFailure.signedOut }
-        return current.me
+        // An owed sign-out of every session of this person would end this sign-in too once it lands: it goes first, as
+        // it does at launch, and isn't sent again after the check.
+        var sentFirst: String?
+        if current == nil, let person = (try? vault.read())?.active?.sub, owesSignOutEverywhere(of: person) {
+            await sendOwedSignOutsEverywhereNow(of: person)
+            sentFirst = person
+        }
+        let me: CloudMeResponse
+        if let current {
+            me = current.me
+        } else {
+            guard saved != nil else { throw AuthFailure.signedOut }
+            _ = try await savedAccess()
+            guard let current else { throw AuthFailure.signedOut }
+            me = current.me
+        }
+        // The launch that opened on the saved copy couldn't send the sign-outs still owed. Now the server answers.
+        sendOwedSignOutsLater(skipping: sentFirst)
+        return me
     }
 
     /// One try, without the backoff a checked sign-in's refresh waits out: offline, a read falls back to the saved
