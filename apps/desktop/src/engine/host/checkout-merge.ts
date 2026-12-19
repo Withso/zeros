@@ -1,7 +1,7 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { checkoutPath, CheckoutUncertain, MAX_ENTRIES, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
+import { checkoutPath, CheckoutRefused, CheckoutUncertain, MAX_ENTRIES, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { assertDesignCommitMetadata } from "../git/design-checkpoint";
 import { GitError } from "../git/errors";
 import { runGit, runGitRead } from "../git/git-exec";
@@ -45,26 +45,55 @@ export async function operationInProgress(root: string) {
   return kind ? { kind, target: await resolve(root, PSEUDO_REFS[kind]) } : null;
 }
 
-// A true merge writes every file the target adds even with --no-overwrite-ignore (Git 2.50 ort): find any already present.
-// The checkout is clean, so an added path is untracked here by definition.
-async function untrackedInTheWay(root: string, target: string): Promise<boolean> {
+// Bounds each command line: Windows refuses one longer than about 32K characters.
+const PATHSPECS_PER_CALL = 500;
+
+async function listFiles(root: string, options: string[], names: string[], icase: boolean) {
+  const magic = icase ? ":(icase,literal)" : ":(literal)";
+  const listed: string[] = [];
+  for (let start = 0; start < names.length; start += PATHSPECS_PER_CALL) {
+    const specs = names.slice(start, start + PATHSPECS_PER_CALL).map(name => magic + name);
+    listed.push(...(await read(root, ["ls-files", "-z", ...options, "--", ...specs])).split("\0").filter(Boolean));
+  }
+  return listed;
+}
+
+// Every file Git does not track that the merge would overwrite, ignored ones included: a true merge writes each file the
+// target adds even with --no-overwrite-ignore (Git 2.50 ort). Tracked changes were refused first. On a case-insensitive
+// checkout (core.ignorecase) an added path can find a tracked file or folder under another case, as a case-only rename
+// does, so names compare case-insensitively.
+async function untrackedInTheWay(root: string, target: string) {
   const added = (await read(root, ["diff-tree", "-r", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", target, "--"]))
     .split("\0").filter(Boolean);
-  const files = new Set<string>();
+  const icase = await read(root, ["config", "--bool", "core.ignorecase"]).then(value => value.trim() === "true", () => false);
+  const fold = (name: string) => icase ? name.toLowerCase() : name;
+  // Each prefix is examined once, however many added files share it: this runs on the host's event loop.
+  const stats = new Map<string, Stats | undefined>();
+  const stat = (prefix: string) => {
+    if (!stats.has(prefix)) stats.set(prefix, lstatSync(path.join(root, prefix), { throwIfNoEntry: false }));
+    return stats.get(prefix);
+  };
+  const found = new Set<string>(), files = new Set<string>(), folders = new Set<string>();
   for (const name of added) {
     const parts = name.split("/");
     for (let depth = 1; depth <= parts.length; depth++) {
       const prefix = parts.slice(0, depth).join("/");
-      const stat = lstatSync(path.join(root, prefix), { throwIfNoEntry: false });
-      if (!stat) break;
-      if (depth === parts.length) return true;
-      if (!stat.isDirectory()) { files.add(prefix); break; }
+      const existing = stat(prefix);
+      if (!existing) break;
+      if (depth === parts.length) (existing.isDirectory() ? folders : files).add(prefix);
+      else if (!existing.isDirectory()) { files.add(prefix); break; }
     }
   }
-  if (!files.size) return false;
-  // A tracked file where the target has a folder is an ordinary conflict.
-  const tracked = new Set((await read(root, ["ls-files", "-z", "--", ...[...files].map(name => ":(literal)" + name)])).split("\0"));
-  return [...files].some(name => !tracked.has(name));
+  if (!files.size && !folders.size) return { total: 0, paths: [], truncated: false };
+  // A tracked file in the target's way is an ordinary change or conflict.
+  const tracked = new Set((await listFiles(root, [], [...files], icase)).map(fold));
+  for (const name of files) if (!tracked.has(fold(name))) found.add(name);
+  // Git clears a folder in the target's way of its tracked files and empty folders, and refuses to lose anything else in it.
+  const inside = await listFiles(root, ["--others", "--directory", "--no-empty-directory"], [...folders].map(name => name + "/"), icase);
+  for (const name of inside) found.add(name.replace(/\/$/, ""));
+  const all = [...found].sort();
+  const paths = all.filter(name => checkoutPath.safeParse(name).success).slice(0, MAX_ENTRIES);
+  return { total: all.length, paths, truncated: paths.length < all.length };
 }
 
 async function identity(root: string): Promise<boolean> {
@@ -77,22 +106,28 @@ async function identity(root: string): Promise<boolean> {
 
 /**
  * Merges the fetched published branch into HEAD. Null when an expectation no
- * longer holds or nothing changed. Once Git started, a state that is neither
- * the merge nor its conflict stop is uncertain.
+ * longer holds or nothing changed. Untracked files block it only where it
+ * would overwrite them. Once Git started, a state that is neither the merge
+ * nor its conflict stop is uncertain.
  */
 export async function mergeIncoming(root: string, incoming: string, params: Params<"git.merge">, message: string,
   beforeSpawn: () => void) {
   const { mode, expectedHead, expectedTarget } = params;
   if (await resolve(root, "HEAD") !== expectedHead || await resolve(root, incoming) !== expectedTarget) return null;
   if (await getInProgressState(root)) return null;
-  if (await read(root, ["status", "--porcelain=v1", "--untracked-files=normal"])) return { state: "dirty" as const, sha: expectedHead };
+  if (await read(root, ["status", "--porcelain=v1", "--untracked-files=no"])) return { state: "dirty" as const, sha: expectedHead };
   const fastForward = await ancestor(root, expectedHead, expectedTarget);
   if (!fastForward) {
     if (mode === "ff-only") return { state: "diverged" as const, sha: expectedHead };
     if (await ancestor(root, expectedTarget, expectedHead)) return { state: "merged" as const, sha: expectedHead };
-    if (await untrackedInTheWay(root, expectedTarget) || !await identity(root)) return null;
   }
+  const untracked = await untrackedInTheWay(root, expectedTarget);
+  if (untracked.total) return params.includeUntracked
+    ? { state: "untracked" as const, sha: expectedHead, paths: untracked.paths, truncated: untracked.truncated }
+    : { state: "dirty" as const, sha: expectedHead };
+  if (!fastForward && !await identity(root)) throw new CheckoutRefused("git-identity-missing");
   const before = await gitIndexFingerprint(root);
+  const worktree = await read(root, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]);
   const args = fastForward ? ["merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", expectedTarget]
     : ["merge", "--no-ff", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "--no-rerere-autoupdate", "-m", message, expectedTarget];
   let spawned = false, failed = false;
@@ -113,8 +148,9 @@ export async function mergeIncoming(root: string, incoming: string, params: Para
   if (head !== expectedHead) throw new CheckoutUncertain();
   const progress = await operationInProgress(root);
   if (!progress) {
-    // Refused before changing anything, such as an ignored file in the way.
-    if (await gitIndexFingerprint(root) === before && !await read(root, ["status", "--porcelain=v1", "--untracked-files=normal"])) return null;
+    // Refused before changing anything, for a reason found only by Git itself.
+    if (await gitIndexFingerprint(root) === before && await read(root, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]) === worktree)
+      return null;
     throw new CheckoutUncertain();
   }
   const unmerged = await unmergedPaths(root);
@@ -153,7 +189,7 @@ export async function concludeMerge(root: string, params: Params<"git.continue">
     const staged = (await read(root, ["diff-index", "--cached", "--name-only", "-z", "--no-renames", head, "--"], snapshot.env))
       .split("\0").filter(Boolean);
     await assertDesignCommitMetadata(root, snapshot.env, staged);
-    if (!await identity(root)) return null;
+    if (!await identity(root)) throw new CheckoutRefused("git-identity-missing");
     const tree = (await runGit(root, ["write-tree"], { env: snapshot.env, timeoutMs: 30_000 })).stdout.trim();
     const message = await mergeMessage(root, params.expectedTarget);
     const commit = (await runGit(root, ["commit-tree", tree, "-p", head, "-p", params.expectedTarget, "-m", message],

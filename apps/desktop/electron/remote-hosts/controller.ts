@@ -1496,11 +1496,13 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
     }
     case "git.merge": {
-      const report = result as { state: string; sha: string };
-      const input = params as { mode: string; expectedHead: string; expectedTarget: string };
+      const report = result as { state: string; sha: string; paths?: string[]; truncated?: boolean };
+      const input = params as { mode: string; expectedHead: string; expectedTarget: string; includeUntracked?: true };
       // A merge may fast-forward, find nothing to merge, or record a new commit.
       if (report.state === "merged") return input.mode === "merge" || report.sha === input.expectedTarget;
-      if (report.state !== "dirty" && (report.state === "diverged") !== (input.mode === "ff-only")) return false;
+      if (report.state === "untracked") {
+        if (!input.includeUntracked || (!report.paths!.length && !report.truncated)) return false;
+      } else if (report.state !== "dirty" && (report.state === "diverged") !== (input.mode === "ff-only")) return false;
       return report.sha === input.expectedHead;
     }
     case "git.abort":

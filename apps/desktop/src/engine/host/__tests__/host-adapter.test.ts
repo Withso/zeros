@@ -17,6 +17,7 @@ import {
   HostAdapter, HOST_IMPLEMENTED_OPERATIONS, hostDiagnosticCategory,
   type HostAnswerResponse, type HostDiagnostic, type HostDiffView, type HostEnginePort, type HostChatView, type RemoteHostEvent,
 } from "../adapter";
+import { CHECKOUT_REFUSALS, CheckoutRefused } from "../../../../shared/remote-checkout-contract";
 import { HostWorkspaceBindings } from "../bindings";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixture-provider";
 import { HostFixtureEdits, HostTranscript } from "../transcript";
@@ -303,6 +304,20 @@ describe("host adapter", () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect(answer.ok).toBe(false);
     expect(JSON.stringify(answer)).not.toContain("secret");
+  });
+
+  it("records a checkout refusal the person can fix as its own failure, and replays it", async () => {
+    const host = setup();
+    host.grants[ME] = grantFor(ME, { web: [...ALL, "edit", "commit-local"] });
+    const destination = ws(await createWorkspace(host));
+    const write = vi.fn(async () => { throw new CheckoutRefused("git-identity-missing"); });
+    Object.assign(host.port, { changeCheckout: write });
+    const { input, params } = request("git.continue", destination, { kind: "merge", expectedTarget: "a".repeat(40), expectedIndexFingerprint: "b".repeat(64) });
+    const failed = { ok: false, reason: "failed", error: { code: "git-identity-missing", message: CHECKOUT_REFUSALS["git-identity-missing"] } };
+    expect(await host.adapter.operate(me, input, params)).toEqual(failed);
+    expect(host.ledger.get(input.operationId)).toMatchObject({ state: "failed" });
+    expect(await host.adapter.operate(me, input, params)).toEqual(failed);
+    expect(write).toHaveBeenCalledTimes(1);
   });
 
   it("refuses params outside each operation's whitelist before a receipt is claimed", async () => {
