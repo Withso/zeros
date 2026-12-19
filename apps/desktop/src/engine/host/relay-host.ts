@@ -402,7 +402,8 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
           if (error instanceof RelayRefusedError) attempt = { kind: "refused", status: error.status, notice: error.notice };
           if (error instanceof RelayRefusedError && error.status === 410 && error.notice === "room-unknown") {
             // The room expired or was removed. The child holds the profile while this is written.
-            writeRoom(options.root, roomKey!, profileId, { ...record, registered: false, expired: true });
+            // If the write fails, the next start meets the same answer and stops here again.
+            try { writeRoom(options.root, roomKey!, profileId, { ...record, registered: false, expired: true }); } catch { /* as above */ }
             err(ROOM_GONE);
             gone = true;
             stop.abort();
