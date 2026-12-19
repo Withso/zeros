@@ -10,7 +10,9 @@ import { runCliAccount, type VerifiedCliAccount } from "../../apps/desktop/src/c
 import { runCloudCopy } from "../../apps/desktop/src/cli-cloud-copy";
 
 vi.mock("node:fs/promises", async load => ({ ...await load<typeof import("node:fs/promises")>() }));
-vi.mock("../../apps/desktop/src/cli-account", () => ({ runCliAccount: vi.fn() }));
+vi.mock("../../apps/desktop/src/cli-account", async load => ({
+  ...await load<typeof import("../../apps/desktop/src/cli-account")>(), runCliAccount: vi.fn(),
+}));
 
 it.skipIf(process.platform !== "linux")("keeps two actual Cloud file services in sync and stops at a conflicting edit", async () => {
   const a = randomUUID(), b = randomUUID(), org = randomUUID(), accountId = randomUUID();
