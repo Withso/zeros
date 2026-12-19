@@ -34,6 +34,7 @@ struct TranscriptScreen: View {
     @State private var caughtUp = false
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
     @State private var safeBottom: CGFloat = 0
+    @State private var dictating = false
 
     init(store: ChatStore, workspaces: WorkspaceStore, showStatus: @escaping () -> Void,
          select: @escaping (ChatCacheKey) -> Void) {
@@ -124,9 +125,12 @@ struct TranscriptScreen: View {
                 ProgressView("Loading chat").frame(maxHeight: .infinity)
             }
             Spacer(minLength: 0)
-            if let pullRequest { pullRequestBar(pullRequest) }
+            // While you dictate, the live words take its place, as on the Voice board: at the largest text sizes the
+            // bar was squeezed under them and its text clipped (run 50534995437).
+            if let pullRequest, !dictating { pullRequestBar(pullRequest).transition(.opacity) }
             // In the stack, not a safe-area inset over the timeline, so the timeline ends where the composer starts.
-            ChatComposerArea(store: store, workspaces: workspaces, waitingOn: waitingOn, safeBottom: safeBottom)
+            ChatComposerArea(store: store, workspaces: workspaces, waitingOn: waitingOn, safeBottom: safeBottom,
+                             dictating: $dictating)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .readsBottomInset(into: $safeBottom)

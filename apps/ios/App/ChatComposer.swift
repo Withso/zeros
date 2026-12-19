@@ -16,6 +16,8 @@ struct ChatComposerArea: View {
     var waitingOn: ComposerWaitingOn? = nil
     /// The screen's bottom inset, read on the screen itself.
     let safeBottom: CGFloat
+    /// Dictation is on: the screen gives the live words the room above the composer.
+    @Binding var dictating: Bool
     @State private var sendFailed = false
     @State private var tooLarge = false
     @State private var voice = VoiceInput()
@@ -118,6 +120,7 @@ struct ChatComposerArea: View {
                 .padding(.horizontal, 14).padding(.bottom, BottomGap.of(safeBottom))
                 .animation(.snappy(duration: 0.25), value: sender.card(inChat: inChat))
                 .animation(.snappy(duration: 0.2), value: voice.active)
+                .onChange(of: voice.active, initial: true) { _, active in dictating = active }
                 // Said once, without moving focus, as on the Accessibility board.
                 .onChange(of: sender.card(inChat: inChat)) { old, new in
                     if let words = Self.announcement(from: old, to: new) { AccessibilityNotification.Announcement(words).post() }
