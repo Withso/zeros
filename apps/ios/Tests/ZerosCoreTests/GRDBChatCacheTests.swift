@@ -185,7 +185,7 @@ struct GRDBChatCacheTests {
         let late = try await cache.read(left)
         try await cache.purgeOrganizations(of: account, keeping: ["stayed"])
         #expect(try await cache.chatsWithSends(account) == [stayed])
-        #expect(try await cache.createIntent(account, organizationID: "left").key == nil)
+        await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.createIntent(account, organizationID: "left") }
         #expect(try await cache.read(stayed).snapshot == snapshot)
         await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.read(left) }
         await #expect(throws: ChatCacheError.workspacePurged) { try await cache.save(queue, for: left) }
@@ -198,6 +198,7 @@ struct GRDBChatCacheTests {
         // Invited back: the organization starts empty and saves again.
         try await cache.purgeOrganizations(of: account, keeping: ["stayed", "LEFT"])
         #expect(try await cache.read(left).snapshot == nil)
+        #expect(try await cache.createIntent(account, organizationID: "left").key == nil)
         try await cache.save(queue, for: left)
         #expect(Set(try await cache.chatsWithSends(account)) == [left, stayed])
     }

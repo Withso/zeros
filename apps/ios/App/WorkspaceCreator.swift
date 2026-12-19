@@ -87,9 +87,14 @@ final class WorkspaceDraft: AttachmentComposer {
     var pendingShown = false
     /// The try on its way, so a test can wait for it.
     private(set) var attempt: Task<ChatCacheKey?, Never>?
-    /// Messages that couldn't be sent, kept here until you open their session: that session isn't listed anywhere
-    /// until a message creates it, and its own store may be let go meanwhile.
-    private(set) var unsent: (chat: ChatCacheKey, message: String, attachments: [PromptAttachment])?
+    /// A session a create opened with words it couldn't send, in its composer. That session isn't listed anywhere
+    /// until a message creates it, so this is the way back to it until a message is saved there or its composer is
+    /// emptied. Its store is held, so the composer you come back to is the one you left.
+    private(set) var unsent: (chat: ChatCacheKey, store: ChatStore)?
+    /// The session that took the waiting screen's place: words spoken there that arrive late go to its composer.
+    private(set) var handedTo: ChatCacheKey?
+    /// Photos and files still being read when they moved to that session's composer, where they land once read.
+    @ObservationIgnored private var moved: [String: ChatStore] = [:]
     private var intent = CloudCreateIntent()
     /// Whether `intent` holds what was saved for this organization yet.
     private var restored = false
@@ -137,6 +142,7 @@ final class WorkspaceDraft: AttachmentComposer {
         failure = nil
         // Only this workspace's session may open the screens that wait for it.
         opened = nil
+        handedTo = nil
         pending = PendingWorkspace(request: request, branch: branch ?? repository.defaultBranch, agentName: agentName,
                                    agent: picked)
         enqueue()
@@ -192,7 +198,8 @@ final class WorkspaceDraft: AttachmentComposer {
     func leftPending() {
         guard let pending, !pending.running else { return }
         if !pending.made { giveBack(pending.messages) }
-        failure = pending.failure
+        // A made workspace's card has no failure; words its session couldn't send say so here already.
+        if let reason = pending.failure { failure = reason }
         self.pending = nil
         opened = nil
     }
@@ -289,29 +296,29 @@ final class WorkspaceDraft: AttachmentComposer {
         guard valid else { return nil }
         let showing = pendingShown
         // No agent this app can send with, or a send wasn't saved: the session shows why, with the words in its
-        // composer. What you wrote under the waiting session, or edited back out of its card, is for this workspace
-        // too. Files from that composer go with it only while its screen shows; otherwise they stay for the next one.
-        var words = left.map(\.text).filter { !$0.isEmpty }
-        var files = left.flatMap(\.attachments)
-        if !text.isEmpty { words.append(text) }
-        text = ""
-        if showing {
-            files += attachments.compactMap(\.prepared)
-            // One still being read stays here, for the next new workspace.
-            attachments.removeAll { $0.prepared != nil }
-        }
-        if !words.isEmpty || !files.isEmpty {
+        // composer.
+        let words = left.map(\.text).filter { !$0.isEmpty }
+        let files = left.flatMap(\.attachments)
+        let held = !words.isEmpty || !files.isEmpty
+        if held {
             store.draft = (words + (store.draft.isEmpty ? [] : [store.draft])).joined(separator: "\n\n")
             store.restore(files)
-        }
-        if showing {
-            opened = chat
-        } else if !words.isEmpty || !files.isEmpty {
-            unsent = (chat, words.joined(separator: "\n\n"), files)
+            unsent = (chat, store)
             failure = .unsent
-        } else if presenting != nil {
-            // You left its screen for the New workspace one, which waited for it: the session opens there instead.
+        }
+        // What the composer under the waiting session holds, typed, edited back out of its card or still being read,
+        // goes where that composer goes: into the session while its screen shows, otherwise it stays in the New
+        // workspace composer, which shows the same words.
+        if showing {
+            handOver(to: store)
             opened = chat
+            handedTo = chat
+        } else if !held, presenting != nil {
+            // You left its screen for the New workspace one, which waited for it: the session opens there instead,
+            // with what that composer holds. Words still being read from the screen you left follow them there.
+            handOver(to: store)
+            opened = chat
+            handedTo = chat
         }
         pending?.running = false
         // The screen that shows it turns into the session, then lets it go; with no screen it goes now.
@@ -319,18 +326,60 @@ final class WorkspaceDraft: AttachmentComposer {
         return chat
     }
 
-    /// The unsent message's session, with the message back in its composer. Nil once it is gone.
+    /// The composer's words and files move into the session's composer, after any words already there. A photo or
+    /// file still being read moves too, and lands there once read.
+    private func handOver(to store: ChatStore) {
+        if !text.isEmpty { store.draft = store.draft.isEmpty ? text : store.draft + "\n\n" + text }
+        text = ""
+        for attachment in attachments where attachment.state == .preparing { moved[attachment.id] = store }
+        store.attachments += attachments
+        attachments = []
+        store.refit()
+    }
+
+    func imported(_ attachment: DraftAttachment) {
+        if let store = moved.removeValue(forKey: attachment.id) { store.imported(attachment) } else { place(attachment) }
+    }
+
+    /// Words spoken under the waiting session that arrive after it turned into its session go to that session's
+    /// composer; otherwise they stay here. Neither sends them.
+    func keep(spoken words: String, in scope: OrganizationStores) {
+        guard !words.isEmpty else { return }
+        if let chat = handedTo, let store = scope.chats.store(for: chat) {
+            store.draft = VoiceText.join(store.draft, words)
+        } else {
+            text = VoiceText.join(text, words)
+        }
+    }
+
+    /// The unsent words still wait in their session. A message saved there, or a session the server lists, ends the
+    /// way back, and so does a composer you emptied.
+    var unsentWaits: Bool {
+        guard let store = unsent?.store else { return false }
+        let saved = !store.sender.queue.isEmpty || store.metadata != nil || store.transcript.value?.groups.isEmpty == false
+        return !saved && (!store.draft.isEmpty || !store.attachments.isEmpty)
+    }
+
+    /// Why the last workspace wasn't made or its words weren't sent, while that still holds.
+    var shownFailure: CreateFailure? { failure == .unsent && !unsentWaits ? nil : failure }
+
+    /// Lets the way back go once the unsent words no longer wait.
+    func settleUnsent() {
+        guard unsent != nil, !unsentWaits else { return }
+        unsent = nil
+        if failure == .unsent { failure = nil }
+    }
+
+    /// The unsent words' session, as you left it. Nil once there is nothing to go back for.
     func openUnsent(in scope: OrganizationStores) -> ChatCacheKey? {
-        guard let unsent, let store = scope.chats.store(for: unsent.chat) else {
+        settleUnsent()
+        guard let unsent else { return nil }
+        guard scope.chats.store(for: unsent.chat) === unsent.store else {
+            // Its workspace's access ended meanwhile: the session can't open.
             self.unsent = nil
             if failure == .unsent { failure = nil }
             return nil
         }
-        if store.draft.isEmpty && store.attachments.isEmpty {
-            store.draft = unsent.message
-            store.restore(unsent.attachments)
-        }
-        shown(unsent.chat)
         return unsent.chat
     }
 
@@ -343,6 +392,8 @@ final class WorkspaceDraft: AttachmentComposer {
         picked = nil
         failure = nil
         unsent = nil
+        handedTo = nil
+        moved = [:]
         pending = nil
         opened = nil
         pendingShown = false
@@ -355,12 +406,6 @@ final class WorkspaceDraft: AttachmentComposer {
     /// The creator screen on display, so a create finishing after you left doesn't move a later one.
     var presenting: UUID?
 
-    /// The session opened, with the message in its composer.
-    func shown(_ chat: ChatCacheKey) {
-        guard unsent?.chat == chat else { return }
-        unsent = nil
-        if failure == .unsent { failure = nil }
-    }
 }
 
 /// Home's composer for a new cloud workspace: a repository, its base branch, the agent, and the first message.
@@ -401,12 +446,12 @@ struct WorkspaceCreator: View {
         @Bindable var draft = draft
         VStack(alignment: .leading, spacing: 10) {
             if presentation == .page { Spacer(minLength: 0) }
-            if let failure = draft.failure {
+            if let failure = draft.shownFailure {
                 Label(failure.message, systemImage: "exclamationmark.triangle")
                     .font(.footnote).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 6)
             }
-            if draft.unsent != nil {
+            if draft.unsentWaits {
                 Button("Open session") {
                     if let chat = draft.openUnsent(in: scope) { _ = opened(.chat(chat)) }
                 }
@@ -434,6 +479,7 @@ struct WorkspaceCreator: View {
         .navigationTitle("New Workspace")
         .onAppear {
             draft.presenting = screen
+            draft.settleUnsent()
             // The board opens the sheet with the keyboard up, or listening when it came from a mic.
             if listening { Task { await voice.start() } } else if presentation == .sheet { focused = true }
         }

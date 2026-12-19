@@ -133,6 +133,8 @@ nonisolated enum AttachmentImport {
     var attachments: [DraftAttachment] { get set }
     /// The text the attachments must fit beside in one message.
     var composedText: String { get }
+    /// Where a photo or file this composer started reading lands once it is read: here, unless it moved on.
+    func imported(_ attachment: DraftAttachment)
 }
 
 extension ChatStore: AttachmentComposer {
@@ -140,6 +142,8 @@ extension ChatStore: AttachmentComposer {
 }
 
 extension AttachmentComposer {
+    func imported(_ attachment: DraftAttachment) { place(attachment) }
+
     /// Puts a prepared attachment in its place, then rechecks what fits.
     func place(_ attachment: DraftAttachment) {
         guard let index = attachments.firstIndex(where: { $0.id == attachment.id }) else { return }
@@ -170,15 +174,15 @@ extension AttachmentComposer {
             attachments.append(DraftAttachment(id: id, name: String(localized: "Photo"), state: .preparing))
             Task {
                 guard let data = try? await item.loadTransferable(type: Data.self) else {
-                    place(DraftAttachment(id: id, name: String(localized: "Photo"), state: .failed))
+                    imported(DraftAttachment(id: id, name: String(localized: "Photo"), state: .failed))
                     return
                 }
                 let prepared = await Task.detached(priority: .userInitiated) { AttachmentImport.image(data, name: "Photo", id: id) }.value
                 guard case let (attachment, preview)? = prepared else {
-                    place(DraftAttachment(id: id, name: String(localized: "Photo"), state: .unsupported))
+                    imported(DraftAttachment(id: id, name: String(localized: "Photo"), state: .unsupported))
                     return
                 }
-                place(DraftAttachment(id: id, name: attachment.name, state: .ready(attachment), preview: preview))
+                imported(DraftAttachment(id: id, name: attachment.name, state: .ready(attachment), preview: preview))
             }
         }
     }
@@ -189,10 +193,10 @@ extension AttachmentComposer {
         Task {
             let prepared = await Task.detached(priority: .userInitiated) { AttachmentImport.image(data, name: "Photo", id: id) }.value
             guard case let (attachment, preview)? = prepared else {
-                place(DraftAttachment(id: id, name: String(localized: "Photo"), state: .failed))
+                imported(DraftAttachment(id: id, name: String(localized: "Photo"), state: .failed))
                 return
             }
-            place(DraftAttachment(id: id, name: attachment.name, state: .ready(attachment), preview: preview))
+            imported(DraftAttachment(id: id, name: attachment.name, state: .ready(attachment), preview: preview))
         }
     }
 
@@ -202,7 +206,7 @@ extension AttachmentComposer {
             attachments.append(DraftAttachment(id: id, name: url.lastPathComponent, state: .preparing))
             Task {
                 let prepared = await Task.detached(priority: .userInitiated) { AttachmentImport.file(url, id: id) }.value
-                place(prepared)
+                imported(prepared)
             }
         }
     }

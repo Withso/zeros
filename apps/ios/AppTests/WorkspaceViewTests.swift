@@ -133,6 +133,10 @@ struct WorkspaceViewTests {
         #expect(state(status: .working, pull: .open) == .working)
         #expect(state(status: .needsYou, pull: .open) == .finished)
         #expect(state(pull: .open, archived: true, asleep: true) == .archived)
+        // Archive is its own flag, as on the Mac: a failed or stopped workspace with it is archived, not failed.
+        #expect(state(failed: true, archived: true) == .archived)
+        #expect(state(setup: true, archived: true, asleep: true) == .archived)
+        #expect(state(setup: true, archived: true) == .archived)
         #expect(state(pull: .merged, asleep: true) == .pullRequest(.merged))
         #expect(state(asleep: true) == .asleep)
         #expect(state() == .idle)

@@ -5,10 +5,11 @@ public struct AuthAccess: Sendable, Equatable {
     public let bearer: String
 }
 
-/// How a sign-out ended on the server's side. This device is signed out at once in every case.
+/// How a sign-out ended on the server's side. This device ends up signed out in every case, even when the server
+/// couldn't be reached.
 public enum AuthSignOut: Sendable, Equatable {
     case revoked
-    /// The server couldn't be reached: the app sends it again at the next launch.
+    /// The server couldn't be reached: the app sends it again at each launch until the server answers.
     case owed
     case refused
 
@@ -140,21 +141,33 @@ public actor AuthSession {
             try await cache.purge(owner)
         }
         record.cleanup.removeAll()
-        let pending = record.pending
-        record.pending.removeAll()
-        // Claim the one retry durably before contacting the provider; never restore a pending login.
         try vault.write(record.empty ? nil : record)
-        for item in pending {
-            if let reply = try? await rotate(item.bound, retry: false), let hints = try? reply.hints(config: wire.config),
-               hints.sub == item.bound.sub, hints.sid == item.bound.sid {
-                try? await wire.revoke(reply.access_token, scope: item.scope)
+        // A sign-out the server didn't hear is sent at each launch until the server answers, so "other devices sign
+        // out when you're online" holds. It never restores a login.
+        var index = 0
+        while index < record.pending.count {
+            let item = record.pending[index]
+            if let refresh = await retryRevoke(.bound(item.bound), scope: item.scope) {
+                var bound = item.bound
+                bound.refresh = refresh
+                record.pending[index] = PendingRevoke(bound: bound, scope: item.scope)
+                index += 1
+            } else {
+                record.pending.remove(at: index)
             }
+            try vault.write(record.empty ? nil : record)
         }
         if let unbound = record.unbound {
             if let scope = unbound.revoke {
-                record.unbound = nil
+                if let refresh = await retryRevoke(.unbound(unbound), scope: scope) {
+                    var owed = UnboundRefresh(sub: unbound.sub, sid: unbound.sid, refresh: refresh, method: unbound.method,
+                                              since: unbound.since)
+                    owed.revoke = scope
+                    record.unbound = owed
+                } else {
+                    record.unbound = nil
+                }
                 try vault.write(record.empty ? nil : record)
-                if let reply = try? await rotateUnbound(unbound) { try? await wire.revoke(reply.access_token, scope: scope) }
                 return nil
             }
             let reply: TokenReply
@@ -178,6 +191,38 @@ public actor AuthSession {
         guard record.active != nil else { return nil }
         do { return try await refresh().me }
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
+    }
+
+    private enum OwedSignOut {
+        case bound(BoundRefresh), unbound(UnboundRefresh)
+    }
+
+    /// One more try at a sign-out the server didn't hear. Nil once it is settled: the server answered either way, or
+    /// the session is already gone. Otherwise the refresh token to try with at the next launch.
+    private func retryRevoke(_ owed: OwedSignOut, scope: AuthScope) async -> String? {
+        let refresh: String
+        switch owed {
+        case .bound(let bound): refresh = bound.refresh
+        case .unbound(let unbound): refresh = unbound.refresh
+        }
+        let reply: TokenReply
+        do {
+            switch owed {
+            case .bound(let bound):
+                reply = try await rotate(bound, retry: false)
+                guard let hints = try? reply.hints(config: wire.config), hints.sub == bound.sub,
+                      hints.sid == bound.sid else { return nil }
+            case .unbound(let unbound):
+                reply = try await rotateUnbound(unbound)
+            }
+        } catch let failure as AuthFailure where failure == .invalidGrant || failure == .binding {
+            return nil
+        } catch let error as AuthHTTPError where !error.isTransient {
+            return nil
+        } catch {
+            return refresh
+        }
+        return await revoke(reply.access_token, scope: scope) == .transient ? reply.refresh_token : nil
     }
 
     private func saveActive(_ bound: BoundRefresh) throws {
@@ -431,8 +476,9 @@ public actor AuthSession {
     /// Whether the server heard the sign-out.
     public func signOut(_ scope: AuthScope) async throws -> Bool { try await signOutOutcome(scope) == .revoked }
 
-    /// Signs this device out at once and says how the server's side ended: heard, owed (sent again at the next
-    /// launch) or refused.
+    /// Signs this device out and says how the server's side ended: heard, owed (sent again at each launch until the
+    /// server answers) or refused. It waits for a refresh already on its way and for the server's answer, and this
+    /// device is signed out even when that answer never comes.
     public func signOutOutcome(_ scope: AuthScope) async throws -> AuthSignOut {
         guard !transitioning else { throw AuthFailure.busy }
         transitioning = true

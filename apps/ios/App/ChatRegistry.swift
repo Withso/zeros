@@ -173,6 +173,11 @@ final class ChatStore {
     }
 }
 
+@MainActor @Observable
+private final class NetworkPathState {
+    var online = true
+}
+
 @MainActor
 final class ChatRegistry {
     private struct WeakStore {
@@ -194,8 +199,10 @@ final class ChatRegistry {
     private var places: [ChatCacheKey: String] = [:]
     /// Whether the account stream proves a workspace's live states now; nothing without one.
     var provesLive: @MainActor (String) -> Bool = { _ in false }
-    /// Whether the phone has a usable network path.
-    private(set) var online = true
+    /// Whether the phone has a usable network path. Observed, so Home's offline notice and its spoken line follow the
+    /// path even while no chat is open.
+    var online: Bool { path.online }
+    private let path = NetworkPathState()
     /// The offline toast was spoken since the path went down.
     private var offlineSpoken = false
     private var valid = true
@@ -279,7 +286,7 @@ final class ChatRegistry {
     }
 
     func connectivity(online: Bool) {
-        self.online = online
+        if path.online != online { path.online = online }
         if online { offlineSpoken = false }
         for entry in entries.values {
             guard let sender = entry.store?.sender else { continue }

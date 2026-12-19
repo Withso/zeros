@@ -325,6 +325,55 @@ struct StoreTests {
         #expect(store.scope?.key.organizationID == other.id && store.removed == nil)
     }
 
+    /// A refusal for the organization you switched to while another one's check reads the account waits for that
+    /// read, then gets a read of its own: a confirmed loss still ends it.
+    @Test func aRefusalDuringAnotherOrganizationsCheckIsCheckedAfterIt() async throws {
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        let first = try #require(store.scope).key
+        let other = try #require(store.organizations.first { $0.name == "Empty organization" })
+        await transport.holdNextIdentity()
+        let checking = Task { await store.accessMayHaveEnded(first) }
+        await transport.waitForHeldIdentity()
+        store.select(other.id)
+        let second = try #require(store.scope)
+        await transport.endAccess(to: other.id)
+        let reads = await transport.identityReads
+        await store.accessMayHaveEnded(second.key)
+        #expect(store.scope === second)
+        await transport.releaseIdentity()
+        await checking.value
+        #expect(await transport.identityReads == reads + 1)
+        #expect(store.scope == nil && store.removed == "Empty organization")
+    }
+
+    /// Check again keeps the Access removed screen while the account is read, and when the read fails or still names
+    /// no organization: only one to open replaces it.
+    @Test func checkAgainKeepsTheRemovedScreenUntilThereIsAnOrganizationToOpen() async throws {
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        let lost = try #require(store.scope).key
+        await transport.endAccess(to: lost.organizationID)
+        await store.accessMayHaveEnded(lost)
+        #expect(store.scope == nil && store.removed == "Example organization")
+        await transport.failIdentity(true)
+        await store.checkAgain()
+        #expect(store.identity.failed && store.scope == nil && store.removed == "Example organization")
+        await transport.failIdentity(false)
+        await transport.hideOrganizations(true)
+        await store.checkAgain()
+        #expect(store.organizations.isEmpty && store.scope == nil && store.removed == "Example organization")
+        await transport.hideOrganizations(false)
+        await store.checkAgain()
+        #expect(store.removed == nil && store.scope?.key.organizationID == store.organizations.first?.id)
+    }
+
     private func queued(_ id: String) throws -> ChatSendQueue {
         let request = CloudPromptRequest(chatId: "chat-1", userMessageId: id, agentId: .claude,
                                          prompt: [.text(text: "hello", annotations: nil)], startedAt: 1_790_000_000_000)
@@ -417,6 +466,74 @@ struct StoreTests {
         await other.settled()
         let saved = try await cache.preference(WorkspaceView.preferenceName, account: owner.account)
         #expect(WorkspaceView.decoded(saved) == early.view)
+
+        // Switching organizations before the saved copy is read keeps the change for the account.
+        let third = ViewPreferences(journal: cache, account: owner.account)
+        var leaving: WorkspaceStore? = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: third)
+        leaving?.change { $0.compact = false }
+        leaving?.invalidate()
+        leaving = nil
+        let next = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: third)
+        await next.viewRestored()
+        #expect(!next.view.compact && next.view.grouping == .status && next.view.showArchived)
+        await third.settled()
+        let kept = try await cache.preference(WorkspaceView.preferenceName, account: owner.account)
+        #expect(WorkspaceView.decoded(kept) == next.view)
+    }
+
+    /// A saved View menu that couldn't be read is read again as soon as the menu changes, so the change lands on the
+    /// choices saved earlier instead of waiting for another list to read the copy.
+    @Test func aChangeAfterAnUnreadableViewMenuReadsTheSavedCopyAgain() async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "organization")
+        var earlier = WorkspaceView()
+        earlier.grouping = .status
+        let journal = UnreadableOnce(WorkspaceView.preferenceName, try JSONEncoder().encode(earlier))
+        let views = ViewPreferences(journal: journal, account: owner.account)
+        let store = WorkspaceStore(owner: owner, transport: FixtureTransport(), now: { .now }, views: views)
+        await store.viewRestored()
+        // Unreadable for now: the defaults stand in.
+        #expect(store.view == WorkspaceView())
+        store.change { $0.compact = true }
+        #expect(store.view.compact)
+        var saved: WorkspaceView?
+        for _ in 0..<500 {
+            saved = WorkspaceView.decoded(await journal.saved)
+            if saved != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        var expected = earlier
+        expected.compact = true
+        #expect(saved == expected)
+        #expect(views.current == expected)
+        #expect(await journal.reads == 2)
+    }
+
+    /// Every list shares one copy of each row: a row the archived list reads as archived leaves the active list at
+    /// once, though the active list's page still names it until it is read again.
+    @Test func aRowArchivedElsewhereLeavesTheActiveListAtOnce() async throws {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let transport = ListTransport { owner, query in
+            guard query.archived == .only else { return try await fixture.workspaces(owner, query: query) }
+            // Another device archived the first active workspace since Home read it.
+            let active = try await fixture.workspaces(owner, query: CloudWorkspaceListQuery(
+                organizationId: owner.organizationID, archived: .exclude, cursor: nil, mine: query.mine))
+            guard var body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(active)) as? [String: Any],
+                  var rows = body["workspaces"] as? [[String: Any]], !rows.isEmpty else { throw ShellError.missingFixture }
+            rows[0]["archivedAt"] = "2026-03-02T00:00:00.000Z"
+            body["workspaces"] = [rows[0]]
+            body["nextCursor"] = NSNull()
+            return try JSONDecoder().decode(CloudWorkspaceListResponse.self, from: JSONSerialization.data(withJSONObject: body))
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: { .now })
+        await store.load()
+        let active = Set(store.documents(store.activeFilter).map(\.id))
+        await store.load(filter: store.archivedFilter)
+        let archived = try #require(store.documents(store.archivedFilter).first)
+        #expect(active.contains(archived.id))
+        #expect(!store.documents(store.activeFilter).contains { $0.id == archived.id })
+        #expect(!store.repositoryGroups().contains { group in group.rows.contains { $0.id == archived.id } })
     }
 
     @Test func emptyPageAdvancesOpaqueCursorWithoutLosingDocumentsOrMixingFilters() async throws {
@@ -674,6 +791,94 @@ struct StoreTests {
         draft.leftPending()
         #expect(draft.pending == nil && draft.text == "Tidy the notes\n\nAlso the README")
         #expect(draft.failure == .refused("github_authorization_changed"))
+    }
+
+    /// What the composer under the waiting session holds goes where that composer goes: into the session that takes
+    /// its screen's place, a photo still being read included, or, once you went back, it stays in the New workspace
+    /// composer, words and files together. Words spoken there that land late follow it, unsent.
+    @Test func theWaitingComposerGoesWhereItsScreenGoes() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let notes = DraftAttachment(id: "notes", name: "notes.txt",
+                                    state: .ready(PromptAttachment(id: "notes", name: "notes.txt", content: .text("notes"))))
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.pendingShown = true
+        draft.text = "Run the tests"
+        #expect(draft.send(in: scope))
+        // Under the waiting card, not added to its queue: a caption, a file and a photo still being read.
+        draft.text = "And the README"
+        draft.attachments = [notes, DraftAttachment(id: "photo", name: "Photo", state: .preparing)]
+        let chat = try #require(await draft.attempt?.value)
+        let store = try #require(scope.chats.store(for: chat))
+        #expect(draft.opened == chat && store.draft == "And the README" && store.attachments.map(\.id) == ["notes", "photo"])
+        #expect(draft.text.isEmpty && draft.attachments.isEmpty)
+        let photo = PromptAttachment(id: "photo", name: "Photo.jpg", content: .text("photo"))
+        draft.imported(DraftAttachment(id: "photo", name: "Photo.jpg", state: .ready(photo)))
+        #expect(store.attachments.last?.ready == photo && draft.attachments.isEmpty)
+        draft.keep(spoken: "with the logs", in: scope)
+        #expect(store.draft == "And the README with the logs" && draft.text.isEmpty)
+        draft.leftPending()
+
+        // Gone back while the next one was made: its composer's words and file stay together, here.
+        draft.pendingShown = true
+        draft.text = "Tidy the docs"
+        #expect(draft.send(in: scope))
+        draft.text = "Caption"
+        draft.attachments = [notes]
+        draft.pendingShown = false
+        draft.leftPending()
+        let next = try #require(await draft.attempt?.value)
+        let nextStore = try #require(scope.chats.store(for: next))
+        #expect(draft.text == "Caption" && draft.attachments.map(\.id) == ["notes"])
+        #expect(nextStore.draft.isEmpty && nextStore.attachments.isEmpty)
+        draft.keep(spoken: "later", in: scope)
+        #expect(draft.text == "Caption later" && nextStore.draft.isEmpty)
+    }
+
+    /// Words a new workspace's session couldn't send wait in its composer. That session isn't listed anywhere until a
+    /// message creates it, so the New workspace composer keeps a way back to it until they are sent there or cleared,
+    /// even after its screen took the waiting one's place.
+    @Test func unsentWordsKeepAWayBackUntilTheyAreSentOrCleared() async throws {
+        let app = AppDependencies(transport: UnreadableAgents(), credentials: { FixtureTransport.account },
+                                  cache: GRDBChatCache.inMemory(), now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.pendingShown = true
+        draft.text = "Run the tests"
+        #expect(draft.send(in: scope))
+        let chat = try #require(await draft.attempt?.value)
+        let store = try #require(scope.chats.store(for: chat))
+        #expect(draft.opened == chat && store.draft == "Run the tests" && store.sender.queue.isEmpty)
+        draft.pendingShown = false
+        draft.leftPending()
+        #expect(draft.unsentWaits && draft.shownFailure == .unsent)
+        #expect(draft.openUnsent(in: scope) == chat && draft.unsentWaits)
+        // Cleared there, nothing is left to go back for; written again, it is.
+        store.draft = ""
+        #expect(!draft.unsentWaits && draft.shownFailure == nil)
+        store.draft = "Run the tests"
+        #expect(draft.unsentWaits)
+        // Sent from there: the session is on its way to being listed.
+        try await store.sender.send(store.draft, attachments: [], options: SendOptions(continuing: nil))
+        #expect(!draft.unsentWaits && draft.shownFailure == nil)
+        draft.settleUnsent()
+        #expect(draft.unsent == nil && draft.failure == nil)
     }
 
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
@@ -1014,9 +1219,26 @@ private actor ListTransport: ShellTransport {
     private var refused: String?
     func refuseList(of organizationID: String?) { refused = organizationID }
     var identityReads = 0
+    private var identityFails = false
+    func failIdentity(_ fails: Bool) { identityFails = fails }
+    private var holdingIdentity = false
+    private var heldIdentity: CheckedContinuation<Void, Never>?, identityStarted: CheckedContinuation<Void, Never>?
+    /// The next account read waits for `releaseIdentity`, and answers with the account as it is then.
+    func holdNextIdentity() { holdingIdentity = true }
+    func waitForHeldIdentity() async { if heldIdentity == nil { await withCheckedContinuation { identityStarted = $0 } } }
+    func releaseIdentity() { heldIdentity?.resume(); heldIdentity = nil }
 
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse {
         identityReads += 1
+        if identityFails { throw CloudReadFailure.transient }
+        if holdingIdentity {
+            holdingIdentity = false
+            await withCheckedContinuation {
+                heldIdentity = $0
+                identityStarted?.resume()
+                identityStarted = nil
+            }
+        }
         let me = try await FixtureTransport().identity(for: account)
         guard withoutOrganizations || ended != nil else { return me }
         var fields = try JSONDecoder().decode([String: CloudJSONValue].self, from: JSONEncoder().encode(me))
@@ -1083,4 +1305,62 @@ private final class Gate {
     }
 
     func finish(_ value: Int) { continuation?.resume(returning: value) }
+}
+
+/// The fixture, except that no workspace's agent options can be read.
+private actor UnreadableAgents: ShellTransport {
+    private let fixture = FixtureTransport()
+
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+        try await fixture.range(key, request: request)
+    }
+    func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        try await fixture.since(key, revision: revision)
+    }
+    func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await fixture.detail(key) }
+    func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing { try await fixture.repositories(owner) }
+    func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse { try await fixture.identity(for: account) }
+    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
+        try await fixture.workspaces(owner, query: query)
+    }
+    func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        try await fixture.sessions(workspace)
+    }
+    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
+        try await fixture.prompts(key, query: query)
+    }
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { await fixture.send(key, body: body) }
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+        try await fixture.stop(key, stop)
+    }
+    func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? { throw CloudReadFailure.transient }
+    func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
+        try await fixture.branches(owner, repository: repository)
+    }
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply {
+        try await fixture.createWorkspace(owner, request, key: key)
+    }
+}
+
+/// A preference store whose first read fails, as one that can't be opened for a moment does.
+private actor UnreadableOnce: PreferenceJournal {
+    private var values: [String: Data]
+    private(set) var reads = 0
+    private(set) var saved: Data?
+
+    init(_ name: String, _ value: Data) {
+        values = [name: value]
+    }
+
+    func preference(_ name: String, account: ChatCacheKey.Account) async throws -> Data? {
+        reads += 1
+        if reads == 1 { throw CocoaError(.fileReadUnknown) }
+        return values[name]
+    }
+
+    func save(preference value: Data?, named name: String, account: ChatCacheKey.Account) async throws {
+        values[name] = value
+        saved = value
+    }
 }

@@ -33,7 +33,7 @@ struct WorkspaceHome: View {
                     HomeLoading(wide: typeSize.isAccessibilitySize)
                 }
                 // Archived workspaces stay reachable while nothing else is left.
-                if (store.archivedCount ?? 0) > 0 || store.archivedCountIsPartial { archivedRow(store) }
+                if archivedShown(store) { archivedRow(store) }
             } else {
                 Section { smartLists(store) }
                     .listRowInsets(EdgeInsets())
@@ -70,15 +70,19 @@ struct WorkspaceHome: View {
                 if page.failed {
                     WorkspacesUnavailable(online: scope.chats.online) { await store.load() }
                 } else if page.value != nil && page.value?.nextCursor == nil {
-                    if cloud {
-                        ContentUnavailableView {
-                            Label { Text("No workspaces yet") } icon: { DomainGlyph.workspaces.image }
-                        } description: {
-                            Text("Describe a task below to start one.")
+                    // Words only: over the Archived row they let taps through to it, at any text size.
+                    Group {
+                        if cloud {
+                            ContentUnavailableView {
+                                Label { Text("No workspaces yet") } icon: { DomainGlyph.workspaces.image }
+                            } description: {
+                                Text("Describe a task below to start one.")
+                            }
+                        } else {
+                            CloudOff(personal: store.isPersonal)
                         }
-                    } else {
-                        CloudOff(personal: store.isPersonal)
                     }
+                    .allowsHitTesting(!archivedShown(store))
                 }
             }
         }
@@ -139,6 +143,11 @@ struct WorkspaceHome: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 4)
+    }
+
+    /// With nothing active, the Archived row shows only while there are archived workspaces.
+    private func archivedShown(_ store: WorkspaceStore) -> Bool {
+        (store.archivedCount ?? 0) > 0 || store.archivedCountIsPartial
     }
 
     private func archivedRow(_ store: WorkspaceStore) -> some View {

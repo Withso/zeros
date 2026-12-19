@@ -142,6 +142,8 @@ final class SessionStore {
     /// until you switch to another organization.
     private(set) var removed: String?
     @ObservationIgnored private var checkingAccess = false
+    /// A refusal that came while another check read the account, with the organization's name from before that read.
+    @ObservationIgnored private var checkAfter: (key: OrganizationKey, name: String?)?
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any AppCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
@@ -158,30 +160,47 @@ final class SessionStore {
         uuid = UUID.init
     }
 
-    /// Reads the account's organizations again, as on the no-organization screen after one was made elsewhere.
+    /// Reads the account's organizations again, as on the no-organization and Access removed screens.
     func checkAgain() async {
-        // The answer on screen stays while the new one is read, and stays if that read fails.
+        // The screen on show stays while the account is read, and stays if that read fails or still names no
+        // organization: only one to open replaces it.
         guard scope == nil, identity.value != nil else { return }
-        removed = nil
+        let request = identity
         await open(fresh: true)
+        guard identity === request, !request.failed, scope == nil, let id = organizations.first?.id else { return }
+        select(id)
     }
 
     /// A read of the organization on screen was refused as if it didn't exist. The account is read again: when the
     /// server no longer names the organization, its saved data goes and the Access removed screen replaces the app.
     /// Losing one organization doesn't sign you out.
     func accessMayHaveEnded(_ key: OrganizationKey) async {
-        guard let scope, scope.key == key, account == key.account, !checkingAccess else { return }
+        await checkAccess(key, name: nil)
+    }
+
+    private func checkAccess(_ key: OrganizationKey, name known: String?) async {
+        guard let scope, scope.key == key, account == key.account else { return }
+        let name = known ?? organizations.first { $0.id == key.organizationID }?.name
+        // One account read at a time. A refusal that comes meanwhile, for the organization you switched to or this
+        // one again, is checked with a read sent after it once this one ends.
+        guard !checkingAccess else {
+            checkAfter = (key, name)
+            return
+        }
         checkingAccess = true
-        defer { checkingAccess = false }
-        let name = organizations.first { $0.id == key.organizationID }?.name
         await open(fresh: true)
-        guard self.scope === scope, account == key.account, identity.value != nil, !identity.failed,
-              !organizations.contains(where: { $0.id == key.organizationID }) else { return }
-        // The fresh read already erased it; this one follows the stores' end, so nothing they still save stays.
-        scope.invalidate()
-        self.scope = nil
-        removed = name ?? ""
-        try? await cache.purgeOrganizations(of: key.account, keeping: Set(organizations.map(\.id)))
+        checkingAccess = false
+        if self.scope === scope, account == key.account, identity.value != nil, !identity.failed,
+           !organizations.contains(where: { $0.id == key.organizationID }) {
+            // The fresh read already erased it; this one follows the stores' end, so nothing they still save stays.
+            scope.invalidate()
+            self.scope = nil
+            removed = name ?? ""
+            try? await cache.purgeOrganizations(of: key.account, keeping: Set(organizations.map(\.id)))
+        }
+        guard let next = checkAfter else { return }
+        checkAfter = nil
+        await checkAccess(next.key, name: next.name)
     }
 
     /// `fresh` reads the server even when sign-in already gave the app this account's organizations.

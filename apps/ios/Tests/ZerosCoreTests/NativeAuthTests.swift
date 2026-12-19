@@ -489,7 +489,9 @@ struct NativeAuthTests {
         #expect(await h.wasPurged())
     }
 
-    @Test func failedRevokeRetriesOnlyOnceAtLaunchThenDiscards() async throws {
+    /// "Other devices sign out when you're online": a wider sign-out the server didn't hear is sent at each launch,
+    /// with the refresh token each try rotated to, until the server answers. It never signs this device back in.
+    @Test func anUnheardSignOutIsSentAtEachLaunchUntilTheServerAnswers() async throws {
         let h = Harness(), s = h.actor()
         try await h.login(s)
         try await s.revokeOthers()
@@ -497,11 +499,38 @@ struct NativeAuthTests {
         await h.script.configure(offline: true)
         #expect(try await s.signOutOutcome(.all) == .owed)
         #expect(await h.wasPurged())
-        #expect(try await h.actor().restore() == nil)
+        // Still unreachable at the next launch: it stays owed.
         #expect(try await h.actor().restore() == nil)
         #expect(await h.script.revokes == 2)
-        #expect(await h.script.revokeScopes == ["all", "all"])
+        #expect(!h.vault.empty)
+        // The provider can't be reached either: the same token waits for the launch after.
+        await h.script.setLimit(1)
+        #expect(try await h.actor().restore() == nil)
+        #expect(await h.script.revokes == 2)
+        #expect(!h.vault.empty)
+        // Online again: the server hears it, and nothing is left to send.
+        await h.script.configure()
+        #expect(try await h.actor().restore() == nil)
+        #expect(try await h.actor().restore() == nil)
+        #expect(await h.script.revokes == 3)
+        #expect(await h.script.revokeScopes == ["all", "all", "all"])
+        #expect(await !h.script.staleRevoke)
         #expect(h.vault.empty)
+    }
+
+    /// A refusal or a session that is already gone settles it: the app stops sending it.
+    @Test(arguments: [true, false])
+    func anUnheardSignOutStopsOnceTheServerRefusesItOrTheSessionIsGone(_ refused: Bool) async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.all) == .owed)
+        await h.script.configure(invalid: !refused)
+        if refused { await h.script.setRevokeReplies([403]) }
+        #expect(try await h.actor().restore() == nil)
+        #expect(h.vault.empty)
+        #expect(try await h.actor().restore() == nil)
+        #expect(await h.script.revokes == (refused ? 2 : 1))
     }
 
     @Test(arguments: [3_570.0, 3_650.0])

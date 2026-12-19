@@ -166,6 +166,9 @@ nonisolated enum RowState: Equatable, Sendable {
     /// row is.
     static func of(machineFailed: Bool, setupFailed: Bool, waiting: Bool, status: WorkspaceAgentStatus,
                    pullRequest: PullRequestState?, archived: Bool, asleep: Bool) -> Self {
+        // As on the Mac, archive is its own flag: a stopped or failed workspace with it shows as archived, whether its
+        // machine or its setup failed.
+        if archived && (machineFailed || setupFailed || asleep) { return .archived }
         if machineFailed { return .failed }
         if setupFailed { return .setupFailed }
         if waiting { return .needsYou }

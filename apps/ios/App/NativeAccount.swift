@@ -153,8 +153,8 @@ final class NativeAccount {
             leaving = false
         }
         do {
-            // This iPhone is signed out at once, even offline. A wider sign-out the server didn't hear is still owed:
-            // the app finishes it by itself at the next launch, and Welcome says so (Settings board).
+            // This iPhone ends up signed out even offline. A wider sign-out the server didn't hear is still owed: the
+            // app sends it at each launch until the server answers, and Welcome says so (Settings board).
             let outcome = try await auth.signOutOutcome(scope)
             switch (outcome, scope) {
             case (.owed, .all): notice = "Other devices sign out when you’re online"

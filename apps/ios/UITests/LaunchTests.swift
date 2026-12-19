@@ -259,7 +259,7 @@ final class LaunchTests: XCTestCase {
         let place = app.descendants(matching: .any)["pending-start"].firstMatch
         XCTAssertTrue(place.waitForExistence(timeout: 10))
         XCTAssertTrue(place.label.contains("New workspace in project"), place.label)
-        expect(app.buttons["pending-title"], label: "Untitled session")
+        expect(app.buttons["pending-title"], label: "New session")
         let card = app.buttons["pending-card"]
         expect(card, label: "Workspace not created", timeout: 10)
         let retry = app.buttons["retry-create"]

@@ -70,9 +70,6 @@ final class WorkspaceStore {
     private let views: ViewPreferences?
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
-    /// View menu changes made while the saved copy is still being read. They land on it once it's read, so the
-    /// choices saved earlier stay.
-    @ObservationIgnored private var earlyEdits: [(inout WorkspaceView) -> Void]?
     /// Known once the archived list (or a personal organization's single list) has loaded.
     var archivedCount: Int? { page(archivedFilter)?.value == nil ? nil : documents(archivedFilter).count }
     /// The archived list has more pages than were read, so its count is only where it starts.
@@ -83,8 +80,10 @@ final class WorkspaceStore {
     func page(_ filter: ListFilter) -> Resource<WorkspacePage>? { pages[readFilter(filter)] }
 
     func documents(_ filter: ListFilter) -> [CloudWorkspaceDocument] {
+        // Rows are shared by every list's pages, so a later read of one list can archive or restore a row another
+        // list's page still names: each list keeps only what it asks for.
         let rows = (pages[readFilter(filter)]?.value?.ids ?? []).filter { revoked[$0.lowercased()] == nil }.compactMap { confirmed[$0] }.filter {
-            !isPersonal || filter.archived == .include || ($0.document.archivedAt != nil) == (filter.archived == .only)
+            filter.archived == .include || ($0.document.archivedAt != nil) == (filter.archived == .only)
         }
         let time: KeyPath<Record, Date> = sort == .activity ? \.activity : \.creation
         return rows.sorted { left, right in
@@ -104,36 +103,32 @@ final class WorkspaceStore {
         if let saved = views?.current {
             apply(saved)
         } else if let views {
-            earlyEdits = []
             viewRead = Task { [weak self] in
                 let saved = await views.read()
-                self?.restore(saved)
+                // A change made since the read ended is already in the account's copy.
+                guard let self, self.valid else { return }
+                self.apply(views.current ?? saved)
             }
         }
     }
 
-    /// Changes the View menu and saves it for the account.
+    /// Changes the View menu and saves it for the account. The account keeps the change even when the saved copy is
+    /// still being read, or you switch organizations before it is.
     func change(_ edit: @escaping (inout WorkspaceView) -> Void) {
+        guard valid else { return }
         var next = view
         edit(&next)
-        guard valid, next != view else { return }
+        // Until the saved copy is read the screen shows the defaults, so an edit that matches them can still change
+        // the saved copy: it goes to the account either way.
+        let reading = views != nil && views?.current == nil
+        guard next != view || reading else { return }
         apply(next)
-        if earlyEdits != nil { earlyEdits?.append(edit) } else { views?.save(next) }
+        views?.change(edit)
     }
 
     private func apply(_ next: WorkspaceView) {
         view = next
         filter.archived = next.showArchived ? .include : .exclude
-    }
-
-    private func restore(_ saved: WorkspaceView) {
-        let edits = earlyEdits ?? []
-        earlyEdits = nil
-        guard valid else { return }
-        var next = saved
-        for edit in edits { edit(&next) }
-        apply(next)
-        if !edits.isEmpty, next != saved { views?.save(next) }
     }
 
     /// Finishes once the account's saved View menu is applied.
@@ -474,6 +469,9 @@ nonisolated enum AgentOptionsRead: Sendable, Equatable {
     private(set) var current: WorkspaceView?
     private var reading: Task<WorkspaceView?, Never>?
     private var saving: Task<Void, Never>?
+    /// Changes made while the saved copy is still being read. They land on it once it's read, so the choices saved
+    /// earlier stay.
+    private var early: [(inout WorkspaceView) -> Void] = []
 
     init(journal: any PreferenceJournal, account: ChatCacheKey.Account) {
         self.journal = journal
@@ -496,7 +494,25 @@ nonisolated enum AgentOptionsRead: Sendable, Equatable {
         if saved == nil, reading == task { reading = nil }
         // A change saved while the copy was read wins.
         if current == nil, let saved { current = saved }
+        if !early.isEmpty {
+            var next = current ?? saved ?? WorkspaceView()
+            for edit in early { edit(&next) }
+            early = []
+            save(next)
+        }
         return current ?? saved ?? WorkspaceView()
+    }
+
+    /// One View menu change, on the saved copy once it is read.
+    func change(_ edit: @escaping (inout WorkspaceView) -> Void) {
+        guard var next = current else {
+            early.append(edit)
+            // A copy that couldn't be read is read again, so the change is saved once it is.
+            if reading == nil { Task { _ = await read() } }
+            return
+        }
+        edit(&next)
+        if next != current { save(next) }
     }
 
     /// Finishes once every change asked for so far is saved.

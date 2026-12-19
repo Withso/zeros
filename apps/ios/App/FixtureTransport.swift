@@ -79,7 +79,8 @@ actor FixtureTransport: ShellTransport {
     /// waits for you, one has a pull request open, one sleeps, one failed and one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
-    /// `-fixture-slow-create`: a new workspace takes 20 s to make, as on the New workspace board's Creating frame.
+    /// `-fixture-slow-create`: a new workspace stays on its way until the app ends, as on the New workspace board's
+    /// Creating frame, so that frame can't finish before it is drawn.
     static let slowCreate = ProcessInfo.processInfo.arguments.contains("-fixture-slow-create")
     /// `-fixture-create-unreachable`: the first try to make a workspace gets no answer, as on the board's Couldn't
     /// create frame; Retry makes it.
@@ -142,7 +143,7 @@ actor FixtureTransport: ShellTransport {
         guard owner.account == Self.account, owner.organizationID == organizationID,
               request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
         createTries += 1
-        if Self.slowCreate { try await Task.sleep(for: .seconds(20)) }
+        if Self.slowCreate { while true { try await Task.sleep(for: .seconds(3_600)) } }
         if Self.createUnreachable && createTries == 1 { throw URLError(.notConnectedToInternet) }
         if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
             return try decode(["workspace": row])

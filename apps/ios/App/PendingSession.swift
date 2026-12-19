@@ -36,7 +36,7 @@ struct PendingSession: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ZerosColor.canvas)
-        .navigationTitle("Untitled session")
+        .navigationTitle("New session")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) { title }
@@ -57,23 +57,23 @@ struct PendingSession: View {
         }
     }
 
-    /// The session's title, as in any session: the name it has until the server gives it one, so it doesn't change
-    /// when the session takes this screen's place. The workspace has no other sessions to switch to yet.
+    /// The session's title, as a session started here has it until the server names it, so it doesn't change when the
+    /// session takes this screen's place. The workspace has no other sessions to switch to yet.
     private var title: some View {
         Menu {
-            Picker("Sessions", selection: .constant(0)) { Text("Untitled session").tag(0) }
+            Picker("Sessions", selection: .constant(0)) { Text("New session").tag(0) }
                 .pickerStyle(.inline)
         } label: {
             HStack(spacing: 6) {
-                Text("Untitled session").font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1)
+                Text("New session").font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1)
                 Image("lucide-chevron-down").font(.caption).foregroundStyle(ZerosColor.secondary)
                     .accessibilityHidden(true)
             }
             .frame(maxWidth: 220, minHeight: 44).contentShape(.rect)
-            .accessibilityShowsLargeContentViewer { Text("Untitled session") }
+            .accessibilityShowsLargeContentViewer { Text("New session") }
         }
         .menuOrder(.fixed)
-        .accessibilityLabel("Untitled session")
+        .accessibilityLabel("New session")
         .accessibilityIdentifier("pending-title")
     }
 
@@ -200,20 +200,22 @@ private struct PendingComposerArea: View {
         }
     }
 
-    /// The tick: the words join anything already typed and join the queue as one message.
+    /// The tick: the words join anything already typed and join the queue as one message. Words that land once the
+    /// screen has gone, or turned into its session, wait unsent: in that session, or in the New workspace composer.
     private func sendSpoken(_ words: String) {
         guard !words.isEmpty else { return }
+        guard !voice.leftWhileFinishing, draft.handedTo == nil else {
+            draft.keep(spoken: words, in: scope)
+            return
+        }
         draft.text = VoiceText.join(draft.text, words)
-        if !voice.leftWhileFinishing { draft.queue(in: scope) }
+        draft.queue(in: scope)
     }
 
     private func keepSpoken() {
         guard let leaving = voice.leave() else { return }
-        let draft = draft
-        Task {
-            let words = await leaving.value
-            if !words.isEmpty { draft.text = VoiceText.join(draft.text, words) }
-        }
+        let draft = draft, scope = scope
+        Task { draft.keep(spoken: await leaving.value, in: scope) }
     }
 }
 

@@ -316,6 +316,8 @@ private struct SendQueueRecord: Codable, Sendable, FetchableRecord, PersistableR
 extension GRDBChatCache: CreateJournal {
     public func createIntent(_ account: ChatCacheKey.Account, organizationID: String) throws -> CloudCreateIntent {
         let writer = try database(for: account)
+        // Refused like its save while the membership list leaves the organization out, rather than read as empty.
+        guard admits(account, organizationID) else { throw ChatCacheError.workspacePurged }
         guard let record = try writer.read({ db in try CreateIntentRecord.lookup(organizationID).fetchOne(db) }) else {
             return CloudCreateIntent()
         }
