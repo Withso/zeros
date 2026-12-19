@@ -100,6 +100,21 @@ zeros host start --profile <absolute-folder>
 
 In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. The standalone host refuses agent turns without a configured provider. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
 
+### Host through Relay with a Zeros account
+
+A Relay host needs no inbound port. The first run uses the CLI login for a Dev preview to reserve a room for that account, then seals the room key in the profile under the unlock phrase. Later runs reconnect with the phrase alone.
+
+```sh
+zeros login --preview <slot>/<lease>
+zeros host start --relay <origin> --profile <absolute-folder> --preview <slot>/<lease> --repository <id>=<absolute-folder> --grant read,edit
+```
+
+The account must hold the developer or platform owner role on that preview, and the Relay must bind the preview's issuer keys. A staff session reads them from `GET /v1/remote-hosts/relay/issuer`. Each account holds at most three rooms and ten reservations an hour. `http://127.0.0.1:<port>` reaches a local Dev Relay.
+
+With `--repository` the run prints a pairing invitation for one device, valid for 10 minutes. When the device asks to pair, compare the code it shows, then type that code to grant each listed repository the `--grant` capabilities (read by default). Press Enter or a different code to refuse. A new invitation follows each outcome. This terminal is the host's only admin channel. Stop with Ctrl-C. If Relay no longer has the room, the run keeps retrying; start over with a new profile.
+
+To free one of the account's rooms, stop the host and run `zeros host remove-room --relay <origin> --profile <absolute-folder> --preview <slot>/<lease>`. Devices paired through that room can no longer reach the host. A later start with `--preview` reserves a new room and needs new pairings.
+
 To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_PORT=<port> pnpm electron:compile`. The endpoint is loopback only. The normal account, window, role and feature gates still apply. Release builds reject this option.
 
 ## Resume a verified Dev Cloud mirror

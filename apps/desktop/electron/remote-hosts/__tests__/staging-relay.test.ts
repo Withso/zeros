@@ -12,7 +12,7 @@ import { RelayIngress } from "../../../src/engine/transport/relay-ingress";
 import { RemoteHostController } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
-import { relayEndpoint } from "../relay-target";
+import { relayEndpoint, relayHeaders } from "../relay-target";
 import { testController } from "./controller-fixtures";
 
 it("pairs and re-admits through a staging Worker with separate keys for each Mac", async () => {
@@ -88,5 +88,11 @@ it("requires an explicit, unambiguous staging destination even with a signer", (
   for (const invalid of [origin + ".invalid", origin + "?token=x", "http://localhost:9000", "http://127.0.0.1:0",
     origin.replace("https:", "http:"), origin.replace("-staging", "-production")]) {
     expect(() => relayEndpoint({ staging: { origin: invalid, signer } })).toThrow();
+    expect(() => relayEndpoint({ account: { origin: invalid } })).toThrow();
   }
+  expect(relayEndpoint({ account: { origin } })).toEqual({ origin, environment: "staging" });
+  expect(relayHeaders({ account: { origin } }, "/host", { Authorization: "Bearer x" })).toEqual({ Authorization: "Bearer x" });
+  for (const mixed of [{ account: { origin }, port: 12345 }, { account: { origin }, staging: { origin, signer } },
+    { account: { origin: "http://127.0.0.1:9000" } }])
+    expect(() => relayEndpoint(mixed)).toThrow();
 });

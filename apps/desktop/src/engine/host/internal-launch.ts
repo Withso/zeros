@@ -19,7 +19,8 @@ import { createPrivateWindowsProfile } from "./windows-profile";
 
 type Options = HostCliDeps & { secret?: typeof hiddenLine };
 
-function derive(phrase: string, profileId: string) {
+/** The profile's unlock key: the direct host and the Relay parent both derive it from the owner's phrase. */
+export function hostUnlockKey(phrase: string, profileId: string) {
   return scryptSync(phrase, "zeros.host.unlock.v1/" + profileId, 32, { N: 65536, r: 8, p: 1, maxmem: 96 * 1024 * 1024 });
 }
 
@@ -179,7 +180,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       const profile = openHostProfile({ root }, { expectRoot: created });
       try {
         const { profileId } = ensureHostIdentity(profile.hostDb);
-        const unlock = derive(phrase, profileId);
+        const unlock = hostUnlockKey(phrase, profileId);
         try { protectedHostKeys(profile.hostDb, unlock, "provision").invitationKey.fill(0); }
         finally { unlock.fill(0); }
       } finally { profile.release(); }
@@ -202,7 +203,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
         deviceAdmission(_, db) {
           const id = readHostIdentity(db);
           if (!id) throw new Error();
-          const unlock = derive(phrase, id.profileId);
+          const unlock = hostUnlockKey(phrase, id.profileId);
           try {
             const keys = protectedHostKeys(db, unlock, "resume");
             keys.invitationKey.fill(0);

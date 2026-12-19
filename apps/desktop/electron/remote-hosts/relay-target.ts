@@ -5,11 +5,19 @@ import { proofBytes, stagingTarget } from "../../../relay/src/staging-proof";
 export interface TestRelayTarget {
   port?: number;
   staging?: { origin: string; signer: RemoteDeviceSigner };
+  /** The staging Worker's ordinary entry: rooms come from the account issuer, with no run proofs. */
+  account?: { origin: string };
 }
 
 const invalid = () => new Error("relay-unavailable");
 
-export function relayEndpoint({ port, staging }: TestRelayTarget) {
+export function relayEndpoint({ port, staging, account }: TestRelayTarget) {
+  if (account !== undefined) {
+    if (port !== undefined || staging !== undefined) throw invalid();
+    const origin = stagingTarget(account.origin);
+    if (!origin.startsWith("https://")) throw invalid();
+    return { environment: "staging" as const, origin };
+  }
   if (staging === undefined) {
     if (!port || !Number.isInteger(port) || port < 1 || port > 65535) throw invalid();
     return { environment: "dev" as const, origin: "http://127.0.0.1:" + port };
