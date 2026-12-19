@@ -419,6 +419,30 @@ describe("MCP gateway explicit SSE", () => {
     ]);
   }, 1_500);
 
+  it("connects backends at once, so two silent servers hold startup for one timeout, not two", async () => {
+    const first = await sseBackend();
+    const second = await sseBackend();
+    first.hold();
+    second.hold();
+    const vault = new OAuthVault();
+    for (const backend of [first, second]) vault.setTokens(canonicalResourceUri(backend.url), { access_token: "fixture", token_type: "Bearer" });
+    const gw = gateway(vault);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const started = gw.start([
+      { name: "reports", transport: "sse", url: first.url, auth: "oauth", source: "user" },
+      { name: "billing", transport: "sse", url: second.url, auth: "oauth", source: "user" },
+    ]);
+    // Both are asked before either times out.
+    await vi.waitFor(() => expect(Math.min(first.requests.length, second.requests.length)).toBeGreaterThan(0));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await started;
+    // Statuses keep the configured order.
+    expect(gw.getStatuses()).toMatchObject([
+      { name: "reports", state: "error", detail: expect.stringMatching(/timed out/i) },
+      { name: "billing", state: "error", detail: expect.stringMatching(/timed out/i) },
+    ]);
+  }, 1_500);
+
   it.each(["headless", "browser"])(
     "keeps SSE throughout %s OAuth authorization and reconnect",
     async (mode) => {
