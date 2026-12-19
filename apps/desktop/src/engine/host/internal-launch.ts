@@ -13,7 +13,7 @@ import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceShell } from "./mac-workspace-shell";
-import { assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
+import { assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPath, assertNoDesktopOverlap, HostProfileRealPathError,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
 import { protectedHostKeys } from "./protected-host";
@@ -138,12 +138,12 @@ async function manageWorkspaces(args: readonly string[], deps: Options): Promise
     const layout = hostProfileLayout(root);
     assertHostProfileIsolated(layout);
     assertNoDesktopOverlap(layout, captureDesktopRoots());
-    if (canonicalHostPath(root) !== root) throw new Error();
+    assertHostRealPath(root);
     assertHostProfilePathsSafe(layout);
     if (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()) throw new Error();
     answer = await askRunningHost(command) ?? await answerOffline(command);
   } catch (error) {
-    err(error instanceof HostProfileBusyError
+    err(error instanceof HostProfileRealPathError ? error.message : error instanceof HostProfileBusyError
       ? "Another host process holds this profile without an admin channel, such as an older Relay host. Stop it, then rerun this command."
       : error instanceof HostAdminChannelError
         ? "The running host did not accept this command. Update it, or stop it and rerun this command."
@@ -187,7 +187,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     const layout = hostProfileLayout(root);
     assertHostProfileIsolated(layout);
     assertNoDesktopOverlap(layout, captureDesktopRoots());
-    if (canonicalHostPath(root) !== root) throw new Error();
+    assertHostRealPath(root);
     const ask = deps.secret ?? hiddenLine;
     if (action === "init") {
       const phrase = await ask("New host unlock phrase (at least 12 characters): ");
@@ -238,8 +238,8 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
         },
       },
     });
-  } catch {
-    err("Host unavailable. Check the private profile, platform and unlock phrase.");
+  } catch (error) {
+    err(error instanceof HostProfileRealPathError ? error.message : "Host unavailable. Check the private profile, platform and unlock phrase.");
     return 1;
   }
 }

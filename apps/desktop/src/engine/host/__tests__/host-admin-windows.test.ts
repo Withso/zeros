@@ -17,7 +17,8 @@ describe.runIf(process.platform === "win32")("the admin channel on Windows", () 
   });
 
   test("answers its owner over a private per-run pipe and refuses a token sent in the clear", async () => {
-    const base = realpathSync(mkdtempSync(path.join(tmpdir(), "ha-")));
+    // TEMP may hold an 8.3 short name, which a profile path may not use.
+    const base = realpathSync.native(mkdtempSync(path.join(realpathSync.native(tmpdir()), "ha-")));
     folders.push(base);
     const root = path.join(base, "profile");
     createPrivateWindowsProfile(root);
