@@ -4,6 +4,8 @@ export const MAX_TEXT_BYTES = 96 * 1024;
 // Older controllers reject binary replies above 512 KiB. Larger reads require an explicit limit.
 export const DEFAULT_BINARY_READ_BYTES = 512 * 1024;
 export const MAX_TRANSFER_BYTES = 2 * 1024 * 1024;
+/** The largest file a resumable transfer moves, in chunks of at most MAX_TRANSFER_BYTES each. */
+export const MAX_RESUMABLE_BYTES = 100 * 1024 * 1024;
 const encoding = z.literal("base64");
 // Reject ambiguous encodings, including nonzero unused bits, before claiming a receipt.
 const base64 = z.string().refine(value => {
@@ -13,6 +15,8 @@ const base64 = z.string().refine(value => {
   if (pad === 2) return /[AQgw]==$/.test(value);
   return pad === 0 || /[AEIMQUYcgkosw048]=$/.test(value);
 });
+/** Decoded length of canonical base64. */
+export const base64Bytes = (value: string) => value.length / 4 * 3 - (value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0);
 export const MAX_ENTRIES = 200;
 const empty = z.strictObject({});
 const oid = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
@@ -52,9 +56,11 @@ export const checkoutReads = {
   "git.remoteBranches": empty,
   "git.listAllBranches": empty,
   "checkout.list": page,
+  // With an offset, a binary read returns one chunk of a file up to MAX_RESUMABLE_BYTES and the whole file's digest.
   "checkout.read": z.strictObject({
     path: checkoutPath, encoding: encoding.optional(), maxBytes: z.int().positive().max(MAX_TRANSFER_BYTES).optional(),
-  }).refine(params => params.maxBytes === undefined || params.encoding === "base64"),
+    offset: z.int().min(0).max(MAX_RESUMABLE_BYTES).optional(),
+  }).refine(params => (params.maxBytes === undefined && params.offset === undefined) || params.encoding === "base64"),
   "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional() }),
   "git.hasChanges": empty,
   "git.log": page,
@@ -82,6 +88,13 @@ export const checkoutWrites = {
     z.strictObject({ path: checkoutPath, text: utf8, expectedDigest: digest }),
     z.strictObject({ path: checkoutPath, encoding, base64, expectedDigest: digest }),
   ]),
+  // One chunk of a file of `size` bytes and `digest`. The host stages chunks privately and places the file only once
+  // every byte arrived and matches: a new file, or with `expectedDigest` a replacement of that tracked file.
+  // A chunk may repeat bytes already received but never leave a gap, so resending after a lost reply is safe.
+  "checkout.upload": z.strictObject({
+    uploadId: z.uuid().lowercase(), path: checkoutPath, size: z.int().min(1).max(MAX_RESUMABLE_BYTES), digest,
+    expectedDigest: digest.optional(), offset: z.int().min(0).max(MAX_RESUMABLE_BYTES - 1), encoding, base64,
+  }).refine(params => params.base64.length > 0 && params.offset + base64Bytes(params.base64) <= params.size),
   "git.stage": indexPaths,
   "git.unstage": indexPaths,
   "git.commit": z.strictObject({
@@ -100,7 +113,10 @@ export const checkoutReadResults = {
   "git.remoteBranches": names,
   "git.listAllBranches": z.strictObject({ local: names, remote: names }),
   "checkout.list": z.strictObject({ paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
-  "checkout.read": z.union([file.extend({ text: utf8 }), file.extend({ encoding, base64 })]),
+  "checkout.read": z.union([
+    file.extend({ text: utf8 }), file.extend({ encoding, base64 }),
+    file.extend({ encoding, base64, offset: count, size: z.int().min(0).max(MAX_RESUMABLE_BYTES) }),
+  ]),
   "git.status": z.strictObject({
     indexFingerprint: digest, truncated: z.boolean(),
     files: z.array(z.strictObject({ path: checkoutPath, index: z.string().length(1), worktree: z.string().length(1) })).max(MAX_ENTRIES),
@@ -132,6 +148,12 @@ export const checkoutWriteResults = {
   "checkout.rename": file,
   "checkout.delete": file,
   "checkout.write": file,
+  // `restart`: the host holds no staged upload under this id (it expired, or the bytes did not match), so start again.
+  "checkout.upload": z.union([
+    z.strictObject({ uploadId: z.uuid(), state: z.literal("receiving"), received: z.int().min(1).max(MAX_RESUMABLE_BYTES) }),
+    file.extend({ uploadId: z.uuid(), state: z.literal("written") }),
+    z.strictObject({ uploadId: z.uuid(), state: z.literal("restart") }),
+  ]),
   "git.stage": indexPaths,
   "git.unstage": indexPaths,
   "git.commit": z.strictObject({ sha: oid, branch: ref }),

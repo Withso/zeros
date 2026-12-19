@@ -1,14 +1,12 @@
-import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, realpathSync, unlinkSync, writeFileSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, realpathSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { GitError } from "../git/errors";
 import { runGit, runGitRead } from "../git/git-exec";
 import { checkoutPath, CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
-import { createHash } from "node:crypto";
-import { regularPath, bytesAt, trackedFiles } from "./checkout";
+import { regularPath, digestAt, fileContent, trackedFiles, type CheckoutContent } from "./checkout";
 
-type FileChange = Extract<CheckoutWrite, { operation: "checkout.create" | "checkout.delete" | "checkout.rename" }>;
+type FileChange = Extract<CheckoutWrite, { operation: "checkout.delete" | "checkout.rename" }>
+  | { operation: "checkout.create"; params: { path: string }; content: CheckoutContent };
 
 function vacant(root: string, name: string): boolean {
   if (!checkoutPath.safeParse(name).success) return false;
@@ -26,7 +24,7 @@ export async function changeFile(
   root: string, change: FileChange, current: () => boolean, indexIdentity: () => string | null,
   opened: (fd: number, name: string) => boolean,
 ) {
-  const digestOf = (fd: number) => createHash("sha256").update(bytesAt(fd)).digest("hex");
+  const digestOf = (fd: number) => digestAt(fd);
   const from = change.operation === "checkout.create" ? undefined : change.params;
   const to = change.operation === "checkout.rename" ? change.params.to :
     change.operation === "checkout.create" ? change.params.path : undefined;
@@ -77,16 +75,16 @@ export async function changeFile(
     };
     if (to) {
       const name = path.join(root, to);
-      const contents = change.operation !== "checkout.create" ? bytesAt(source!)
-        : "text" in change.params ? Buffer.from(change.params.text) : Buffer.from(change.params.base64, "base64");
+      const content = change.operation === "checkout.create" ? change.content
+        : fileContent(source!, fstatSync(source!).size, from!.expectedDigest);
       const mode = source !== undefined && (fstatSync(source).mode & 0o100) ? 0o700 : 0o600;
       if (!vacant(root, to) || !current()) return null;
       const fd = destination = openSync(name, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
       changed = true;
       if (!opened(fd, name) || !current()) throw new CheckoutUncertain();
-      writeFileSync(fd, contents);
+      content.writeTo(fd);
       fsyncSync(fd);
-      const validCopy = () => opened(fd, name) && bytesAt(fd).equals(contents);
+      const validCopy = () => opened(fd, name) && digestAt(fd) === content.digest;
       await runGit(root, ["add", "--intent-to-add", "--", ":(literal)" + to], {
         timeoutMs: 15_000,
         beforeSpawn: () => {
