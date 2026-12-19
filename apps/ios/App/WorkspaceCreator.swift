@@ -13,6 +13,9 @@ nonisolated enum CreateFailure: Equatable {
     case noSession
     /// The workspace and its session exist, but the message waits in the session's composer.
     case unsent
+    /// The workspace and its session exist, but the phone couldn't confirm the message arrived: Check in the session
+    /// finds out, and never sends it twice.
+    case unconfirmed
 
     var message: LocalizedStringKey {
         switch self {
@@ -20,6 +23,8 @@ nonisolated enum CreateFailure: Equatable {
         case .notSaved: return "Couldn’t use this iPhone’s storage, so nothing was sent. Try again."
         case .noSession: return "The workspace was created, but your message wasn’t sent. Open it from Home."
         case .unsent: return "The workspace was created, but your message wasn’t sent yet. Open the session to send it."
+        case .unconfirmed:
+            return "The workspace was created, but your message’s delivery is unconfirmed. Open the session to check it."
         case .refused(let code): return Self.refusal(code)
         }
     }
@@ -89,18 +94,19 @@ final class WorkspaceDraft: AttachmentComposer {
     var pendingShown = false
     /// The try on its way, so a test can wait for it.
     private(set) var attempt: Task<ChatCacheKey?, Never>?
-    /// A session a create opened with words it couldn't send, in its composer. That session isn't listed anywhere
-    /// until a message creates it, so this is the way back to it until the server lists it or nothing waits there:
-    /// its composer is empty and the server took every message saved there. Its store is held, so the composer you
-    /// come back to is the one you left.
-    private(set) var unsent: (chat: ChatCacheKey, store: ChatStore)?
+    /// Sessions creates opened with words or files the server hasn't taken, the one whose words came last at the end.
+    /// Such a session isn't listed anywhere until a message creates it, so each keeps a way back here until the server
+    /// lists it or nothing waits there: its composer is empty and the server took every message saved there. Their
+    /// stores are held, so the composer you come back to is the one you left.
+    private(set) var unsent: [(chat: ChatCacheKey, store: ChatStore)] = []
+    /// The session the New workspace screen gave its place to: its way back shows once that screen shows again, not
+    /// while it gives way.
+    private var opening: ChatCacheKey?
     /// Sends so far: each one's waiting screen is its own, however late its words land.
     private var rounds = 0
     /// The sessions that took a waiting screen's place, by its send: words spoken there that arrive late go to that
     /// session's composer, never to a later one's.
     @ObservationIgnored private var handedTo: [Int: ChatCacheKey] = [:]
-    /// Sessions that took a waiting screen's place before any message created them: nothing lists them yet.
-    @ObservationIgnored private var unlisted: Set<ChatCacheKey> = []
     /// Photos and files still being read when they moved to that session's composer, where they land once read.
     @ObservationIgnored private var moved: [String: ChatStore] = [:]
     private var intent = CloudCreateIntent()
@@ -150,6 +156,7 @@ final class WorkspaceDraft: AttachmentComposer {
         failure = nil
         // Only this workspace's session may open the screens that wait for it.
         opened = nil
+        opening = nil
         rounds += 1
         pending = PendingWorkspace(round: rounds, request: request, branch: branch ?? repository.defaultBranch,
                                    agentName: agentName, agent: picked)
@@ -291,14 +298,12 @@ final class WorkspaceDraft: AttachmentComposer {
         // An unread list would send with the fallback agent, not the one picked here.
         let options = scope.workspaces.agentOptions(workspace)?.value.flatMap { store.sendOptions($0) }
         var left: [PendingMessage] = []
-        var sent = false
         // Messages added while this ran go too, after the ones before them. After one that couldn't go, the rest wait
         // with it, so none goes ahead of it.
         while valid, let message = pending?.messages.first {
             pending?.messages.removeFirst()
             if left.isEmpty, let options,
                (try? await store.sender.send(message.text, attachments: message.attachments, options: options)) != nil {
-                sent = true
                 continue
             }
             left.append(message)
@@ -313,7 +318,6 @@ final class WorkspaceDraft: AttachmentComposer {
         if held {
             store.draft = (words + (store.draft.isEmpty ? [] : [store.draft])).joined(separator: "\n\n")
             store.restore(files)
-            keepWayBack(to: chat, store: store)
         }
         // What the composer under the waiting session holds, typed, edited back out of its card or still being read,
         // goes where that composer goes: into the session while its screen shows, otherwise it stays in the New
@@ -328,13 +332,12 @@ final class WorkspaceDraft: AttachmentComposer {
             handOver(to: store)
             opened = chat
             handedTo[round] = chat
+            opening = chat
         }
-        // No message created the session, as when the only one was edited back out of its card: nothing lists it, so
-        // what moved into its composer keeps a way back, and so do words spoken there that land later.
-        if handedTo[round] == chat, !sent {
-            unlisted.insert(chat)
-            if !store.draft.isEmpty || !store.attachments.isEmpty { keepWayBack(to: chat, store: store) }
-        }
+        // Nothing lists the session until the server takes a message there, and one only saved on this iPhone may
+        // never leave it. Until then what waits there, in its composer or saved for the server, keeps a way back, and
+        // so do words spoken there that land later.
+        if Self.waits(in: store) { keepWayBack(to: chat, store: store) }
         pending?.running = false
         // The screen that shows it turns into the session, then lets it go; with no screen it goes now.
         if !showing { pending = nil }
@@ -365,51 +368,75 @@ final class WorkspaceDraft: AttachmentComposer {
         guard !words.isEmpty else { return }
         if let chat = handedTo[round], let store = scope.chats.store(for: chat) {
             store.draft = VoiceText.join(store.draft, words)
-            // One way back at a time: another session's that still waits stays.
-            if unlisted.contains(chat), unsent?.chat == chat || !unsentWaits { keepWayBack(to: chat, store: store) }
+            if Self.waits(in: store) { keepWayBack(to: chat, store: store) }
         } else {
             text = VoiceText.join(text, words)
         }
     }
 
-    /// The New workspace screen's way back to a session the server doesn't list, with words or files it hasn't taken.
-    /// Why a later try failed, shown since, stays.
+    /// The New workspace screen's way back to a session the server doesn't list, with words or files it hasn't taken,
+    /// beside any other session's that still waits. Words that land in a session move its way back to the end: Open
+    /// session goes first to the session whose words came last.
     private func keepWayBack(to chat: ChatCacheKey, store: ChatStore) {
-        unsent = (chat, store)
-        if failure == nil { failure = .unsent }
+        unsent.removeAll { $0.chat == chat }
+        unsent.append((chat: chat, store: store))
     }
 
-    /// The unsent words still wait in their session: in its composer, or saved there with the server yet to take
-    /// them. A message on its way proves nothing about what is still in the composer, and one being saved can come
-    /// back to it. A session the server lists ends the way back, and so does a session with nothing left to send.
-    var unsentWaits: Bool {
-        guard let store = unsent?.store else { return false }
+    /// A session's unsent words still wait there: in its composer, or saved there with the server yet to take them. A
+    /// message on its way proves nothing about what is still in the composer, and one being saved can come back to it.
+    /// A session the server lists needs no way back, and nor does a session with nothing left to send.
+    private static func waits(in store: ChatStore) -> Bool {
         let listed = store.metadata != nil || store.transcript.value?.groups.isEmpty == false
         let held = !store.draft.isEmpty || !store.attachments.isEmpty || !store.sender.queue.entries.isEmpty
         return !listed && held
     }
 
-    /// Why the last workspace wasn't made or its words weren't sent, while that still holds.
-    var shownFailure: CreateFailure? { failure == .unsent && !unsentWaits ? nil : failure }
+    /// What the New workspace screen shows a way back for: words still waiting in a session, but not a session that
+    /// holds only messages on their way, nor the one that screen is giving its place to.
+    var unsentWaits: Bool { shownWayBack != nil }
 
-    /// Lets the way back go once the unsent words no longer wait.
-    func settleUnsent() {
-        guard unsent != nil, !unsentWaits else { return }
-        unsent = nil
-        if failure == .unsent { failure = nil }
+    /// The latest session the New workspace screen shows a way back for.
+    private var shownWayBack: ChatStore? { unsent.last { $0.chat != opening && Self.shows($0.store) }?.store }
+
+    /// A session's unsent words wait, and not only as messages on their way: the first posted with no answer yet,
+    /// while the phone still finds out whether it arrived, and the rest queued behind it. One that comes back unsent,
+    /// or that the phone couldn't confirm, shows again, as its way back stays meanwhile.
+    private static func shows(_ store: ChatStore) -> Bool {
+        let sender = store.sender
+        let first = sender.queue.entries.first?.state
+        let onTheirWay = first == nil || first == .sending || (first == .unconfirmed && sender.confirming)
+        return waits(in: store) && (!store.draft.isEmpty || !store.attachments.isEmpty || !onTheirWay)
     }
 
-    /// The unsent words' session, as you left it. Nil once there is nothing to go back for.
+    /// Why the last workspace wasn't made, or else that a session's words weren't sent while they still wait, or that
+    /// the phone couldn't confirm the message there arrived. Why a later try failed, shown since, stays.
+    var shownFailure: CreateFailure? {
+        if let failure { return failure }
+        guard let store = shownWayBack else { return nil }
+        let onlyUnconfirmed = store.draft.isEmpty && store.attachments.isEmpty
+            && store.sender.queue.entries.first?.state == .unconfirmed
+        return onlyUnconfirmed ? .unconfirmed : .unsent
+    }
+
+    /// The New workspace screen shows: each way back whose words no longer wait goes, and the one to the session that
+    /// screen gave its place to shows again.
+    func settleUnsent() {
+        opening = nil
+        unsent.removeAll { !Self.waits(in: $0.store) }
+    }
+
+    /// The latest session the screen shows a way back for, as you left it; the others' ways back stay for their turn,
+    /// and a later one holding only messages on their way is never opened in its place. Nil once there is nothing to
+    /// go back for.
     func openUnsent(in scope: OrganizationStores) -> ChatCacheKey? {
         settleUnsent()
-        guard let unsent else { return nil }
-        guard scope.chats.store(for: unsent.chat) === unsent.store else {
+        while let index = unsent.lastIndex(where: { Self.shows($0.store) }) {
+            let latest = unsent[index]
+            if scope.chats.store(for: latest.chat) === latest.store { return latest.chat }
             // Its workspace's access ended meanwhile: the session can't open.
-            self.unsent = nil
-            if failure == .unsent { failure = nil }
-            return nil
+            unsent.remove(at: index)
         }
-        return unsent.chat
+        return nil
     }
 
     /// The account or organization changed: nothing here belongs to the next one.
@@ -420,9 +447,9 @@ final class WorkspaceDraft: AttachmentComposer {
         attachments = []
         picked = nil
         failure = nil
-        unsent = nil
+        unsent = []
+        opening = nil
         handedTo = [:]
-        unlisted = []
         moved = [:]
         pending = nil
         opened = nil
@@ -521,7 +548,8 @@ struct WorkspaceCreator: View {
         .onChange(of: draft.opened) { _, chat in
             guard let chat, draft.presenting == screen, !draft.pendingShown else { return }
             draft.opened = nil
-            _ = opened(.chat(chat))
+            // It couldn't open in this screen's place: the way back to it shows here instead.
+            if !opened(.chat(chat)) { draft.settleUnsent() }
         }
         .task {
             async let repositories: Void = store.loadRepositories()

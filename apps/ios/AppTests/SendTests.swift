@@ -110,6 +110,25 @@ struct SendTests {
         #expect(unread.card(inChat: false) == .unconfirmed)
     }
 
+    /// From the moment an answer is lost the message shows as sending, also while that is saved: nothing shows it as
+    /// unconfirmed, here or on the New workspace screen, before the read that settles it fails.
+    @Test func aLostAnswerShowsAsSendingWhileItIsSaved() async throws {
+        let base = GRDBChatCache.inMemory()
+        let journal = GatedJournal(base)
+        let transport = SendScript(journal: base, key: Self.key)
+        await transport.answer(.lost)
+        await transport.hold()
+        let sender = sender(transport, journal: journal, settleDelay: .seconds(600))
+        try await sender.send("hello", options: SendOptions())
+        try await waitUntil { await transport.posts.count == 1 }
+        await journal.hold()
+        await transport.release()
+        try await waitUntil { await journal.heldSaves == 1 }
+        #expect(sender.queue.entries.first?.state == .unconfirmed)
+        #expect(sender.confirming && sender.card(inChat: false) == nil)
+        await journal.release()
+    }
+
     @Test func aLostAnswerThatArrivedBecomesTheDeliveredTurn() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
