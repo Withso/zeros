@@ -51,10 +51,11 @@ async function race(profile: string) {
   markFixtureProfile(profile);
   const racers = [startRacer(profile), startRacer(profile)];
   const outcomes = await Promise.all(racers.map(racer => racer.outcome));
-  expect(outcomes.filter(outcome => outcome === "ready")).toHaveLength(1);
+  const report = racers.map((racer, i) => `racer ${i} ${outcomes[i] === "ready" ? "ready" : `exited ${outcomes[i]}`}: ${racer.stderr().trim().slice(-2000)}`).join("\n");
+  expect(outcomes.filter(outcome => outcome === "ready"), report).toHaveLength(1);
   const winner = racers[outcomes.indexOf("ready")];
   const loser = racers[outcomes.findIndex(outcome => outcome !== "ready")];
-  expect(await loser.exited).toBe(1);
+  expect(await loser.exited, report).toBe(1);
   expect(loser.stderr()).toMatch(/in use by another host process|already running|recovering|changed/);
   expect(loser.stdout()).not.toContain(READY);
 
