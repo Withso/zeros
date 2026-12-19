@@ -103,16 +103,44 @@ describe("the sync folder as a real Git clone", () => {
     expect((await c.local("for-each-ref", "--format=%(refname)", "refs/heads/")).trim()).toBe("refs/heads/workspace/other");
   });
 
-  it("leaves the clone as it was and records nothing when a bundle download fails, then finishes next cycle", async () => {
+  it("leaves the clone as it was and records nothing when a bundle download fails, then finishes at the next retry", async () => {
     const c = await cloud();
-    const engine = await open(c.mirror);
+    let clock = 0;
+    const engine = await SyncEngine.open(c.mirror, identity, { sleep: async () => {}, commitEvery: 1, now: () => clock });
     c.failReads(true);
-    expect(await engine.pull(c.source)).toMatchObject({ state: "in_sync", git: "failed" });
+    expect(await engine.pull(c.source)).toMatchObject({ state: "in_sync", git: "failed", gitRetryAt: 60_000 });
     const state = JSON.parse(await readFile(join(c.mirror, ".zeros-sync", "state.json"), "utf8"));
     expect(state.git).toBeUndefined();
     c.failReads(false);
+    clock = 60_000;
     expect((await engine.pull(c.source)).git).toBe("ok");
     expect((await c.local("rev-parse", "HEAD")).trim()).toBe(await c.git("rev-parse", "HEAD"));
+  });
+
+  it("backs off a failing Git update while files keep syncing, retries early once per new HEAD, and resets on success", async () => {
+    const c = await cloud();
+    let clock = 0, bootstraps = 0;
+    const bootstrap = c.source.bootstrap!.bind(c.source);
+    const source: SyncSource = { ...c.source, bootstrap: async have => { bootstraps++; return bootstrap(have); } };
+    const engine = await SyncEngine.open(c.mirror, identity, { sleep: async () => {}, commitEvery: 1, now: () => clock });
+    const commit = async (text: string) => { await writeFile(join(c.repo, "a.txt"), text); await c.git("commit", "-qam", text); };
+    const pull = async (at: number) => { clock = at; const result = await engine.pull(source); return [result.git, result.gitRetryAt, bootstraps]; };
+    c.failReads(true);
+    expect(await pull(0)).toEqual(["failed", 60_000, 1]);
+    await writeFile(join(c.repo, "a.txt"), "files still sync\n");
+    expect(await pull(30_000)).toEqual(["failed", 60_000, 1]);
+    expect(await readFile(join(c.mirror, "a.txt"), "utf8")).toBe("files still sync\n");
+    expect(await pull(60_000)).toEqual(["failed", 360_000, 2]);
+    await commit("two\n");
+    expect(await pull(61_000)).toEqual(["failed", 961_000, 3]);
+    expect(await pull(62_000)).toEqual(["failed", 961_000, 3]);
+    expect(await pull(961_000)).toEqual(["failed", 961_000 + 3_600_000, 4]);
+    expect(await pull(961_000 + 3_600_000)).toEqual(["failed", 961_000 + 7_200_000, 5]);
+    c.failReads(false);
+    expect(await pull(961_000 + 7_200_000)).toEqual(["ok", undefined, 6]);
+    c.failReads(true);
+    await commit("three\n");
+    expect(await pull(10_000_000)).toEqual(["failed", 10_060_000, 7]);
   });
 });
 
