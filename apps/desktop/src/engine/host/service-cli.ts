@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import { acquireExclusiveLock, LockBusyError, ownerAlive, readRegularFile } from "../../../../../scripts/exclusive-file-lock.mjs";
+import { acquireExclusiveLock, LockBusyError, ownerAlive, pidAlive, readRegularFile } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { readHostIdentity } from "./host-db";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
@@ -54,6 +54,8 @@ export interface ServiceCliDeps {
   tempRoots?: readonly string[];
   stopHost?: (root: string) => Promise<boolean>;
   wait?: (ms: number) => Promise<void>;
+  /** Whether a process still runs; a stopped supervisor must have exited, not only released its lock. */
+  alive?: (pid: number) => boolean;
   run?: RunDeps;
 }
 
@@ -165,7 +167,8 @@ async function stopSupervisor(root: string, deps: ServiceCliDeps): Promise<boole
   await (deps.stopHost ?? defaultStopHost)(root).catch(() => false);
   const wait = deps.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
   for (let waited = 0; waited < 60_000; waited += 500) {
-    if (serviceSupervisor(root)?.token !== running.token) return true;
+    // Released, and exited: a service manager that still saw it running would take a start for a running service.
+    if (serviceSupervisor(root)?.token !== running.token && (running.pid === process.pid || !(deps.alive ?? pidAlive)(running.pid))) return true;
     await wait(500);
   }
   throw new Error("The host service did not stop within a minute. Check host service status.");

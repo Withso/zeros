@@ -8,7 +8,7 @@ import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { launchdPlist, systemdUnit, windowsTaskXml, type ServiceSpec } from "./service-definition";
 
-export type ServiceRunner = (file: string, args: readonly string[]) => { status: number | null; stdout: string };
+export type ServiceRunner = (file: string, args: readonly string[]) => { status: number | null; stdout: string; stderr?: string };
 
 export interface ServiceInstallDeps {
   platform?: NodeJS.Platform;
@@ -20,6 +20,9 @@ export interface ServiceInstallDeps {
   writeFile?: (file: string, data: string | Buffer) => void;
   removeFile?: (file: string) => void;
   sleep?: (ms: number) => void;
+  now?: () => number;
+  /** Each launchctl call a start makes, with its result; stderr by default, so a caller that captures it can report why. */
+  trace?: (line: string) => void;
 }
 
 export class ServiceInstallError extends Error {}
@@ -36,7 +39,8 @@ const LOGINCTL = "/usr/bin/loginctl";
 const systemRun: ServiceRunner = (file, args) => {
   const run = spawnSync(file, [...args], { encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true,
     env: { ...process.env, LC_ALL: "C" } });
-  return { status: run.error ? null : run.status, stdout: typeof run.stdout === "string" ? run.stdout : "" };
+  return { status: run.error ? null : run.status, stdout: typeof run.stdout === "string" ? run.stdout : "",
+    stderr: typeof run.stderr === "string" ? run.stderr : "" };
 };
 
 function context(deps: ServiceInstallDeps) {
@@ -56,6 +60,8 @@ function context(deps: ServiceInstallDeps) {
       try { unlinkSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }),
     sleep: deps.sleep ?? ((ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }),
+    now: deps.now ?? Date.now,
+    trace: deps.trace ?? ((line: string) => { process.stderr.write(line + "\n"); }),
     schtasks: path.win32.join(env.SystemRoot ?? "C:\\Windows", "System32", "schtasks.exe"),
   };
 }
@@ -134,22 +140,55 @@ export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {})
   throw new ServiceInstallError("Services need macOS, Windows or Linux.");
 }
 
-const KICKSTART_ATTEMPTS = 10;
-const KICKSTART_RETRY_MS = 1000;
+/** How long a LaunchAgent start may keep trying, well inside an update's health budget. */
+const LAUNCHD_START_MS = 60_000;
+const LAUNCHD_RETRY_MS = 2000;
+/** Refused starts of a loaded job before it is unloaded and loaded again, which starts it (RunAtLoad). */
+const LAUNCHD_RELOAD_AFTER = 5;
+const firstLines = (text: string) => text.trim().split(/\r?\n/).slice(0, 3).join(" | ").slice(0, 300);
+
+/**
+ * Starts a loaded LaunchAgent once. It never uses `kickstart -k`, which
+ * would kill an instance an earlier attempt started: a running or
+ * scheduled job counts as started. A job launchd keeps refusing is
+ * unloaded and loaded again; one it no longer has is loaded.
+ */
+function startLaunchAgent(label: string, deps: ServiceInstallDeps, c: ReturnType<typeof context>): boolean {
+  const target = `gui/${c.uid}/${label}`, domain = `gui/${c.uid}`, file = serviceDefinitionFile(label, deps)!;
+  const call = (args: string[]) => {
+    const result = c.run(LAUNCHCTL, args);
+    c.trace(`launchctl ${args.join(" ")}: exit ${result.status ?? "none"}${result.stderr?.trim() ? ": " + firstLines(result.stderr) : ""}`);
+    return result;
+  };
+  const loaded = () => {
+    const printed = call(["print", target]);
+    if (printed.status !== 0) return "absent" as const;
+    return /^\s*state = (?:running|spawn scheduled)$/m.test(printed.stdout) ? "running" as const : "loaded" as const;
+  };
+  const deadline = c.now() + LAUNCHD_START_MS;
+  for (let refused = 0, attempt = 0; attempt * LAUNCHD_RETRY_MS < LAUNCHD_START_MS && c.now() < deadline; attempt++) {
+    if (attempt) c.sleep(LAUNCHD_RETRY_MS);
+    const state = loaded();
+    if (state === "running") return true;
+    if (state === "absent") {
+      call(["bootstrap", domain, file]);
+      continue;
+    }
+    if (call(["kickstart", target]).status === 0) return true;
+    if (++refused < LAUNCHD_RELOAD_AFTER) continue;
+    refused = 0;
+    call(["bootout", target]);
+    for (let wait = 0; wait < 20 && loaded() !== "absent"; wait++) c.sleep(500);
+  }
+  return false;
+}
 
 /** Starts it again, also after a permanent stop or too many crashes. */
 export function startService(label: string, deps: ServiceInstallDeps = {}): void {
   const c = context(deps);
   let status: number | null;
   if (c.platform === "darwin") {
-    const target = `gui/${c.uid}/${label}`;
-    for (let attempt = 1; ; attempt++) {
-      status = c.run(LAUNCHCTL, ["kickstart", "-k", target]).status;
-      if (status === 0 || attempt >= KICKSTART_ATTEMPTS) break;
-      // launchd refuses while the last run is still ending, as just after a stop, and for a job it no longer has loaded.
-      if (c.run(LAUNCHCTL, ["print", target]).status !== 0) c.run(LAUNCHCTL, ["bootstrap", `gui/${c.uid}`, serviceDefinitionFile(label, deps)!]);
-      c.sleep(KICKSTART_RETRY_MS);
-    }
+    status = startLaunchAgent(label, deps, c) ? 0 : 1;
   } else if (c.platform === "linux") {
     c.run(SYSTEMCTL, ["--user", "reset-failed", label + ".service"]);
     status = c.run(SYSTEMCTL, ["--user", "restart", label + ".service"]).status;
