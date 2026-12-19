@@ -67,6 +67,10 @@ export const ticketMessage = (body: string) =>
   new TextEncoder().encode("zeros.relay.v1/create-ticket\0" + body);
 export const registrationMessage = (ticket: string) =>
   new TextEncoder().encode("zeros.relay.v1/host-register\0" + ticket);
+// The issuer signs the exact request body bytes, so neither side canonicalizes JSON.
+export const issuerMessage = (body: string) =>
+  new TextEncoder().encode("zeros.relay.v1/issuer\0" + body);
+export const issuerRequestLife = 30_000;
 
 export function verify(key: string, signature: string, message: Uint8Array) {
   try {

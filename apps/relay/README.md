@@ -1,18 +1,20 @@
 # Remote workspace Relay
 
 The ordinary entry point runs locally in workerd. The separate staging entry
-point accepts disposable synthetic traffic only. Neither entry point integrates
-with live accounts. Run `pnpm test:git apps/relay` from the repository root.
+point accepts disposable synthetic traffic only. A Dev preview control plane
+issues tickets to signed-in staff accounts; no deployment binds its keys yet.
+Run `pnpm test:git apps/relay` from the repository root.
 
 ## Who owns the room
 
 The machine enabling Relay needs an authenticated Zeros host session.
-The private account adapter in `src/host-account.ts` derives a stable 32-byte
-owner reference from the account and environment with a dedicated HMAC key.
-Keep that key separate from the ticket signing key. Replacing it changes
-owner identities and requires migration of existing room ownership.
-The adapter checks the session and entitlement again after reservation.
-It is unmounted. Tests inject a synthetic session and ephemeral keys.
+The issuer derives a stable 32-byte owner reference from the account and
+environment with a dedicated HMAC key, kept separate from the ticket and
+request signing keys. Replacing it changes owner identities and requires
+migration of existing room ownership. The control plane's issuer
+(`apps/control-plane/src/remote-hosts/`) derives all three keys from one
+deployment secret. `src/host-account.ts` is the reference adapter that tests
+compare it with.
 
 Room usage counts against the host owner’s limits. Controller access stays subject to
 device pairing and repository grants. SSH works independently. Desktop feature
@@ -20,9 +22,12 @@ entitlement is a separate check.
 
 ## Registration
 
-1. The private issuer checks the host session, reserves a slot in that owner's
-   Durable Object, and checks the session again before signing. It allows three
-   slots across all of an owner's profiles and ten reservations per rolling hour.
+1. The private issuer checks the host session and signs a reservation request
+   for that owner. The host posts it unchanged to `/issuer/reserve`, which
+   reserves a slot in the owner's Durable Object. The host returns the
+   reservation, and the issuer checks the session again before signing a
+   ticket for it. Three slots are allowed across all of an owner's profiles
+   and ten reservations per rolling hour.
 2. The host posts to `/register` with a ten-minute ticket in the Authorization
    header and a room-key signature in `X-Zeros-Room-Proof`. The Worker requires
    explicit enablement and verifies both signatures before contacting storage.
@@ -32,6 +37,19 @@ entitlement is a separate check.
    expires after ten minutes. Once binding starts, the slot counts until the
    room confirms a conflict or deletion. Retries carry the original slot ID so
    delayed cleanup cannot erase a newer binding.
+
+## Issuer requests
+
+`/issuer/reserve` and `/issuer/remove` exist only when the Worker binds
+`ISSUER_KEY`, the issuer's request public key, distinct from
+`TICKET_PUBLIC_KEY`. Each takes a JSON body of at most 1 KiB with the
+version, action, environment, time, a random nonce, the owner and room, and
+the room key or slot. `X-Zeros-Issuer-Proof` signs the exact body bytes. The
+Worker accepts a request for 30 seconds and requires explicit enablement.
+Reservation also requires the operator and budget switches; removal does
+not. The owner object remembers reservation nonces for two minutes, so a
+replay cannot replace the slot the issuer is ticketing. No route accepts an
+account identifier.
 
 ## Connecting
 

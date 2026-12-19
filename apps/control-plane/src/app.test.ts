@@ -847,3 +847,19 @@ it("keeps remote model access behind preview routing and the owner's login", asy
     expect(response.status).toBe(401);
   }
 });
+
+it("mounts the Relay issuer only in a preview with its router proof, behind sign-in", async () => {
+  const development = { kind: "preview" as const, lease: "12345678abcd", id: "dev", slot: "zd-1", commit: "a".repeat(40) };
+  const relay = (app: ReturnType<typeof createApp>) => app.routes.some(route => route.path.startsWith("/v1/remote-hosts/relay/"));
+  expect(relay(createApp({ ...config(null), previewRouterProof: "b".repeat(64) }, pool, emailConfig as never))).toBe(false);
+  expect(relay(createApp({ ...config(null), development }, pool, emailConfig as never))).toBe(false);
+  const app = createApp({ ...config(null), development, previewRouterProof: "b".repeat(64) }, pool, emailConfig as never);
+  expect(relay(app)).toBe(true);
+  for (const path of ["reserve", "ticket", "remove"]) {
+    const response = await app.request("/v1/remote-hosts/relay/" + path, {
+      method: "POST", headers: { "x-zeros-preview-lease": development.lease, "content-type": "application/json" }, body: "{}",
+    });
+    expect(response.status).toBe(401);
+  }
+  expect((await app.request("/v1/remote-hosts/relay/issuer", { headers: { "x-zeros-preview-lease": development.lease } })).status).toBe(401);
+});
