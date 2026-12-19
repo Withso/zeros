@@ -233,7 +233,7 @@ interface CommitIndexSnapshot {
   env: { GIT_INDEX_FILE: string };
 }
 
-async function createCommitIndexSnapshot(
+export async function createCommitIndexSnapshot(
   cwd: string,
   expectedHead: string | null,
   files?: readonly string[],

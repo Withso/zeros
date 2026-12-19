@@ -52,6 +52,9 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     mkdirSync(repo);
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, stdio: "ignore" });
     git("init", "-b", "main");
+    // Host Git reads no global config: commits and merges take the repository's own identity.
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
     writeFileSync(join(repo, "README.md"), "initial");
     git("add", "README.md");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "seed");
@@ -219,6 +222,38 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       expect(await session.read("checkout.read", dest, { path: "README.md" })).toMatchObject({
         result: { text: "other writer" },
       });
+      // Both writers change the same line: merge, resolve on the host, continue and publish the result.
+      const readme = async () => (await session.read("checkout.read", dest, { path: "README.md" })).result as { text: string; digest: string };
+      const status = async (params = {}) => (await session.read("git.status", dest, params)).result as { indexFingerprint: string; operation?: unknown };
+      const save = async (text: string) => {
+        expect(await session.operate("checkout.write", dest, { path: "README.md", text, expectedDigest: (await readme()).digest }))
+          .toMatchObject({ ok: true });
+        expect(await session.operate("git.stage", dest, { paths: ["README.md"] })).toMatchObject({ ok: true });
+      };
+      await save("host writer");
+      const committed = await session.operate("git.commit", dest, { message: "host", expectedIndexFingerprint: (await status()).indexFingerprint });
+      const ours = (committed.result as { sha: string }).sha;
+      writeFileSync(join(other, "README.md"), "other again");
+      invoke("-C", other, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", "again");
+      invoke("-C", other, "push", "origin", branch);
+      const theirs = invoke("-C", other, "rev-parse", "HEAD");
+      expect(await session.operate("git.fetch", dest, {})).toMatchObject({ ok: true, result: { state: "fetched", sha: theirs } });
+      const integrate = { mode: "merge", expectedHead: ours, expectedTarget: theirs };
+      expect(await session.operate("git.merge", dest, { ...integrate, mode: "ff-only" })).toMatchObject({ result: { state: "diverged" } });
+      expect(await session.operate("git.merge", dest, integrate)).toMatchObject({ ok: true,
+        result: { state: "conflicted", sha: ours, conflicts: ["README.md"] } });
+      expect((await status({ includeOperation: true })).operation).toEqual({ kind: "merge", target: theirs });
+      expect(await session.read("git.show", dest, { stage: 3, path: "README.md" })).toMatchObject({ result: { text: "other again" } });
+      await save("both writers");
+      const concluded = await session.operate("git.continue", dest, { kind: "merge", expectedTarget: theirs,
+        expectedIndexFingerprint: (await status()).indexFingerprint });
+      expect(concluded).toMatchObject({ ok: true, result: { state: "merged" } });
+      const joined = (concluded.result as { sha: string }).sha;
+      expect(invoke("-C", repo, "rev-list", "--parents", "-n", "1", joined).split(" ").slice(1)).toEqual([ours, theirs]);
+      expect(await session.operate("git.push", dest, { ...push, expectedHead: joined, expectedRemote: theirs })).toMatchObject({
+        ok: true, result: { state: "published", branch, sha: joined },
+      });
+      expect(invoke("--git-dir", bare, "show", branch + ":README.md")).toBe("both writers");
       expect(await session.operate("checkout.create", dest, { path: "sample.txt", text: "from peer" })).toMatchObject({ ok: true });
     }
     const createTerminal = await restored.session.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });

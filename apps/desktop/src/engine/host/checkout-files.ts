@@ -44,7 +44,7 @@ export async function changeFile(
       }
     }
     if (from) {
-      if (!(await trackedFiles(root, [from.path])).includes(from.path) || !current() || !regularPath(root, from.path)) return null;
+      if (!(await trackedFiles(root, [from.path], true)).includes(from.path) || !current() || !regularPath(root, from.path)) return null;
       source = openSync(path.join(root, from.path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     }
     const validSource = () => !from || (source !== undefined && opened(source, path.join(root, from.path)) &&
@@ -58,7 +58,8 @@ export async function changeFile(
       if (!safe()) throw new CheckoutUncertain();
       // A new, unstaged file has an intent-to-add placeholder. Remove only that
       // placeholder. Keep any real staged entry when deleting the working copy.
-      const { stdout } = await runGitRead(root, ["diff", "--no-renames", "--ita-invisible-in-index",
+      // Plumbing: porcelain diff rewrites a stat-dirty index even with optional locks off.
+      const { stdout } = await runGitRead(root, ["diff-files", "--no-renames", "--ita-invisible-in-index",
         "--name-only", "--diff-filter=A", "-z", "--", name]);
       if (stdout === from.path + "\0") {
         await runGit(root, ["update-index", "--force-remove", "--", from.path], {

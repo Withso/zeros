@@ -235,6 +235,23 @@ For optional history checks, take the full commit id from `git.log`. Only commit
 
 With `commit-local` on a disposable repository, `git.createBranch` and `git.tagCreate` each take `{"name":"<new-name>","expectedHead":"<full-current-sha>"}`. They create a new local reference only when HEAD still matches. They leave the workspace on its existing branch.
 
+With publishing enabled, `git.merge` brings in the branch `git.fetch` last fetched. It needs Edit as well as `commit-local`, and a clean checkout, otherwise it replies `dirty`. Mode `ff-only` only fast-forwards and replies `diverged` otherwise. Mode `merge` also joins diverged histories with a merge commit. When both sides changed the same lines it stops, replies `conflicted` with the unmerged paths, and leaves HEAD unchanged. While it is stopped:
+
+- `git.status` with `"includeOperation":true` names the operation and its target.
+- `git.show` with `stage` 1, 2 or 3 reads the common ancestor, this branch's side or the incoming side of a conflicted text file.
+- `checkout.read`, `checkout.write` and `checkout.delete` work on conflicted files. `git.stage` records a resolution: the file as it is, or its deletion.
+- `git.continue` commits the merge from exactly the reviewed index. It takes the target and `indexFingerprint` from the latest status, and replies `conflicted` while any path is still unmerged.
+- `git.abort` takes the same values and returns to the state before the merge. It also ends a cherry-pick or revert an agent left stopped.
+
+A commit cannot conclude a merge, unstaging cannot drop a conflict, and a merge is refused when it would overwrite a file Git does not track here, such as an ignored `.env`.
+
+```jsonl
+{"op":"operate","operation":"git.merge","destination":{"workspace":"<workspaceId>"},"params":{"mode":"merge","expectedHead":"<sha>","expectedTarget":"<sha from git.fetch>"}}
+{"op":"read","operation":"git.status","destination":{"workspace":"<workspaceId>"},"params":{"includeOperation":true}}
+{"op":"read","operation":"git.show","destination":{"workspace":"<workspaceId>"},"params":{"stage":3,"path":"README.md"}}
+{"op":"operate","operation":"git.continue","destination":{"workspace":"<workspaceId>"},"params":{"kind":"merge","expectedTarget":"<target>","expectedIndexFingerprint":"<indexFingerprint>"}}
+```
+
 To close this session, send `{"op":"quit"}`. After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
 
 To prove refusal without Edit:
