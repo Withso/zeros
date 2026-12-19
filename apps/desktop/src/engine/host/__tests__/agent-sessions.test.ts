@@ -199,7 +199,7 @@ describe("host agent sessions", () => {
       if (file.executable === interpreter.executable) throw new Error("Changed agent executable");
     } });
     const { turnId } = h.start();
-    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
     expect(checked).toEqual([RUNTIME.executable, interpreter.executable]);
     expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
     expect(h.gateway.sessions).toEqual([]);
