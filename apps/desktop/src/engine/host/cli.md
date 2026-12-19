@@ -122,7 +122,22 @@ zeros host unlock-key remove --profile <absolute-folder>
 - **systemd-creds-host** (Linux, systemd 256 or later without a TPM): sealed by the machine's systemd host key. A copy of your files cannot start the host, but a full copy of the machine's disk can.
 - **user-file** (any other Linux): kept in a file only your account can read. Any program running as you, an administrator, or anyone with a copy of the disk or a backup can start this host. The command says so when it stores the key.
 
-The key never leaves the machine and is never printed. A stored key the profile refuses is removed, and the profile needs `unlock-key store` again. `host start` still asks for the phrase until it reads the stored key in a following change. Run `unlock-key remove` before deleting a profile folder: on macOS the Keychain item stays behind otherwise. Changing the phrase means storing the key again.
+The key never leaves the machine and is never printed. A stored key the profile refuses is removed, and the profile needs `unlock-key store` again. Run `unlock-key remove` before deleting a profile folder: on macOS the Keychain item stays behind otherwise. Changing the phrase means storing the key again.
+
+Add `--stored-unlock` to `host start` (direct or `--relay`) to start from the stored key. That start never asks for anything, so a startup service can run it, and its exit code says whether starting it again can help:
+
+| Exit | Meaning | Restarted |
+| --- | --- | --- |
+| 0 | Stopped as asked | No |
+| 1 | Failed | Yes |
+| 2 | The command is wrong, or direct hosting on Windows | No |
+| 4 | Relay no longer has this host's room | No |
+| 5 | The CLI login ended; run `zeros login` again | No |
+| 7 | No usable stored key; store it again | No |
+| 8 | Needs the owner, for example a Relay room to reserve | No |
+| 75 | Try again later: another process holds the profile, the Keychain is locked, or the login could not renew yet | Yes |
+
+A Relay start reserves a room only in a terminal: reserving signs in with the CLI login, which asks for its own phrase, so an unattended first start exits 8. `host start --relay` and `host remove-room` use the same exit codes without `--stored-unlock`. `remove-room --stored-unlock` reads the stored key instead of the host phrase but still asks for the CLI login's phrase.
 
 ### Host through Relay with a Zeros account
 

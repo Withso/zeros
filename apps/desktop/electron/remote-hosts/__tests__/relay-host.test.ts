@@ -11,6 +11,10 @@ import { accountVault } from "../../../src/cli-vault";
 import { callHostAdmin, HostNotRunningError } from "../../../src/engine/host/admin-channel";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
 import { RELAY_HOST_USAGE, RELAY_REMOVE_USAGE, RELAY_ROOM_GONE_EXIT, removeRelayRoom, runRelayHost } from "../../../src/engine/host/relay-host";
+import { SERVICE_EXIT } from "../../../src/engine/host/service-exit";
+import { manageUnlockKey } from "../../../src/engine/host/unlock-cli";
+import type { HostUnlockStoreDeps } from "../../../src/engine/host/unlock-store";
+import type { CliAccountDependencies } from "../../../src/cli-account";
 import { internalController } from "../internal-controller";
 import type { TestRelayTarget } from "../relay-target";
 import { fixtureSealing } from "./controller-fixtures";
@@ -19,6 +23,9 @@ const LEASE = "zd-1/0123456789ab";
 const HOST_PHRASE = "host phrase for tests";
 const CLI_PHRASE = "cli phrase for tests";
 const source = join(__dirname, "../../../src/internal-host-entry.ts");
+// A Linux machine without systemd-creds: a stored unlock key goes to the user-only file.
+const STORE: HostUnlockStoreDeps = { platform: "linux", exists: () => false };
+const never = async (): Promise<string> => { throw new Error("asked for a phrase"); };
 
 /** The typed lines a person enters at the host terminal. */
 function terminal() {
@@ -90,21 +97,33 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }) {
     return new Response(null, { status: 404 });
   };
   const errors: string[] = [], output: string[] = [];
-  function run(args: string[], options: { phrase?: string; lines?: AsyncIterable<string>; file?: string } = {}) {
+  // With --stored-unlock nothing may ask for a phrase.
+  const phrases = (args: string[], phrase: string) => args.includes("--stored-unlock") ? never : async () => phrase;
+  function run(args: string[], options: { phrase?: string; lines?: AsyncIterable<string>; file?: string;
+    client?: CliAccountDependencies["client"] } = {}) {
     const stop = new AbortController();
     const done = runRelayHost(args, {
-      secret: async () => options.phrase ?? HOST_PHRASE, out: line => output.push(line), err: line => errors.push(line),
-      lines: options.lines ?? terminal().lines, signal: stop.signal,
-      account: { home, secret: async () => CLI_PHRASE, send },
+      secret: phrases(args, options.phrase ?? HOST_PHRASE), out: line => output.push(line), err: line => errors.push(line),
+      lines: options.lines ?? terminal().lines, signal: stop.signal, unlockStore: STORE,
+      account: { home, secret: async () => CLI_PHRASE, send, ...(options.client && { client: options.client }) },
       launch: { file: options.file ?? source, execArgv: ["--import", "tsx"] },
     });
     return { done, stop: () => { stop.abort(); return done; } };
   }
   const base = ["--relay", origin!, "--profile", root];
   const remove = (args: string[]) => removeRelayRoom(args, {
-    secret: async () => HOST_PHRASE, out: line => output.push(line), err: line => errors.push(line),
+    secret: phrases(args, HOST_PHRASE), out: line => output.push(line), err: line => errors.push(line), unlockStore: STORE,
     account: { home, secret: async () => CLI_PHRASE, send },
   });
+  const storeUnlock = async () => expect(await manageUnlockKey(["store", "--profile", root], {
+    io: { out: () => {}, err: line => errors.push(line) }, secret: async () => HOST_PHRASE, store: STORE })).toBe(0);
+  // A login whose access token is about to lapse, so the first Relay request renews it.
+  const expiring = () => {
+    const vault = accountVault(home, LEASE.replace("/", "-"));
+    vault.save(CLI_PHRASE, { account: accountId, session: { accessToken: "access", refreshToken: "refresh",
+      providerSubject: "subject", sessionId: "session", expiresAt: Date.now() + 30_000 } });
+    vault.release();
+  };
   // Fills the account's other room slots directly, as another of its hosts would.
   const reserveElsewhere = async () => {
     const request = issuer.request("reserve", issuer.owner(accountId), randomBytes(16).toString("base64url"),
@@ -113,7 +132,7 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }) {
       headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": request.proof } });
     expect(await reply.json()).toMatchObject({ status: "issued" });
   };
-  return { origin: origin!, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output,
+  return { origin: origin!, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output, storeUnlock, expiring,
     setStaff: (value: boolean) => { staff = value; }, signAs: (id: string) => { signer = id; }, accountId };
 }
 
@@ -215,10 +234,10 @@ it("needs host init, the profile's phrase, a preview login and a staff account b
     expect(await w.run([...w.base, ...args]).done).toBe(2);
   expect(await w.run([...w.base.slice(0, 2), "--profile", join(w.dir, "missing")]).done).toBe(1);
   expect(await w.run(w.base, { phrase: "not the host phrase" }).done).toBe(1);
-  expect(await w.run(w.base).done).toBe(1);
+  expect(await w.run(w.base).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toContain("--preview");
   w.setStaff(false);
-  expect(await w.run([...w.base, "--preview", LEASE]).done).toBe(1);
+  expect(await w.run([...w.base, "--preview", LEASE]).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("This Zeros login cannot reserve a Relay room.");
   expect(w.calls.filter(path => path === "/v1/remote-hosts/relay/ticket")).toEqual([]);
 }, 60_000);
@@ -229,9 +248,9 @@ it("frees the account's room only while the host is stopped", async () => {
   onTestFinished(async () => { await first.stop(); });
   await expect.poll(() => w.output.some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
   // The running host holds its profile: neither a second run nor a removal can use the room.
-  expect(await w.run(w.base).done).toBe(1);
+  expect(await w.run(w.base).done).toBe(SERVICE_EXIT.retryLater);
   expect(w.errors.pop()).toBe("This host is already running. Stop it first.");
-  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(1);
+  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(SERVICE_EXIT.retryLater);
   expect(w.errors.pop()).toBe("This host is already running. Stop it first.");
   expect(await first.stop()).toBe(0);
   // A child that exits before it answers ends the run instead of leaving it waiting.
@@ -245,7 +264,7 @@ it("frees the account's room only while the host is stopped", async () => {
   const otherBase = ["--relay", w.origin, "--profile", other, "--preview", LEASE];
   await w.reserveElsewhere();
   await w.reserveElsewhere();
-  expect(await w.run(otherBase).done).toBe(1);
+  expect(await w.run(otherBase).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("This account already has three Relay rooms.");
 
   expect(await w.remove(w.base)).toBe(2);
@@ -253,9 +272,9 @@ it("frees the account's room only while the host is stopped", async () => {
   expect(await w.remove([...w.base, "--preview", LEASE])).toBe(0);
   expect(w.output.pop()).toBe("Removed this host's Relay room. Devices paired through it can no longer reach this host.");
   expect(w.calls).toContain("/v1/remote-hosts/relay/remove");
-  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(1);
+  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("This profile has no Relay room.");
-  expect(await w.run(w.base).done).toBe(1);
+  expect(await w.run(w.base).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toContain("--preview");
 
   const freed = w.run(otherBase);
@@ -289,7 +308,11 @@ it("registers the same room again after Relay forgets it, and frees a room Relay
   expect(await w.run(w.base).done).toBe(RELAY_ROOM_GONE_EXIT);
   expect(w.errors.pop()).toMatch(/^This host's Relay room expired after a long time offline, or was removed\. Start the host again with --preview/);
   expect(w.output.slice(lines)).toEqual([]);
-  expect(await w.run(w.base).done).toBe(1);
+  expect(await w.run(w.base).done).toBe(RELAY_ROOM_GONE_EXIT);
+  expect(w.errors.pop()).toMatch(/^This host's Relay room expired/);
+  // Unattended, even a --preview does not reserve the room again: that asks for the login's phrase.
+  await w.storeUnlock();
+  expect(await w.run([...w.base, "--preview", LEASE, "--stored-unlock"]).done).toBe(RELAY_ROOM_GONE_EXIT);
   expect(w.errors.pop()).toMatch(/^This host's Relay room expired/);
   expect(w.calls.length).toBe(calls);
 
@@ -304,14 +327,62 @@ it("registers the same room again after Relay forgets it, and frees a room Relay
 
   // Another login holds no such room, but Relay still knows it: the record is kept.
   w.signAs(randomUUID());
-  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(1);
+  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("Relay keeps this room for another Zeros login. Sign in with the account that reserved it.");
   expect(existsSync(join(w.root, "relay-room"))).toBe(true);
   w.signAs(w.accountId);
   await forget();
-  expect(await w.remove([...w.base, "--preview", LEASE])).toBe(0);
+  expect(await w.remove([...w.base, "--preview", LEASE, "--stored-unlock"])).toBe(0);
   expect(w.output.pop()).toBe("Relay no longer had this host's room, so this profile no longer records it.");
   expect(existsSync(join(w.root, "relay-room"))).toBe(false);
+}, 120_000);
+
+it("starts unattended from the stored unlock key, and gives an ended or lapsed login its service code", async () => {
+  const w = await setup();
+  const online = () => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length;
+  expect(await w.run([...w.base, "--stored-unlock", "--stored-unlock"]).done).toBe(2);
+  expect(w.errors.pop()).toBe(RELAY_HOST_USAGE);
+  // Nothing stored yet: a permanent refusal, and nothing is asked.
+  expect(await w.run([...w.base, "--stored-unlock"]).done).toBe(SERVICE_EXIT.unlockUnavailable);
+  expect(w.errors.pop()).toMatch(/^No unlock key is stored/);
+  await w.storeUnlock();
+  // No room yet: reserving one asks for the login's phrase, so an unattended start waits for the owner.
+  expect(await w.run([...w.base, "--preview", LEASE, "--stored-unlock"]).done).toBe(SERVICE_EXIT.needsAttention);
+  expect(w.errors.pop()).toMatch(/^This host has no Relay room yet\. Start it once in a terminal/);
+  expect(w.calls).toEqual([]);
+
+  // The login renews as it opens, then again before the first Relay request.
+  const session = (ms: number) => ({ accessToken: "access", refreshToken: "refresh", providerSubject: "subject",
+    sessionId: "session", expiresAt: Date.now() + ms });
+  const client = (then: unknown) => {
+    let calls = 0;
+    return { verifyIssuedSession: never, refresh: async () => calls++ ? then : { status: "active", session: session(5_000) } } as
+      unknown as NonNullable<CliAccountDependencies["client"]>;
+  };
+  const reserving = [...w.base, "--preview", LEASE];
+  // Signed out elsewhere: only a new zeros login continues.
+  w.expiring();
+  expect(await w.run(reserving, { client: client({ status: "terminal", reason: "invalid_grant" }) }).done)
+    .toBe(SERVICE_EXIT.needsSignIn);
+  expect(w.errors.pop()).toBe("Login expired. Run zeros login again.");
+  // The token lapsed before renewal answered: retried later, never given up.
+  w.expiring();
+  expect(await w.run(reserving, { client: client({ status: "transient", reason: "network" }) }).done)
+    .toBe(SERVICE_EXIT.retryLater);
+  expect(w.errors.pop()).toBe("The Zeros login could not be renewed yet. Retry later.");
+  expect(w.calls.filter(path => path.startsWith("/v1/remote-hosts/relay/"))).toEqual([]);
+
+  const renewed = { status: "active", session: session(3_600_000) };
+  const first = w.run(reserving, { client: client(renewed) });
+  onTestFinished(async () => { await first.stop(); });
+  await expect.poll(online, { timeout: 30_000 }).toBe(1);
+  expect(await first.stop()).toBe(0);
+  const calls = w.calls.length;
+  const unattended = w.run([...w.base, "--stored-unlock"]);
+  onTestFinished(async () => { await unattended.stop(); });
+  await expect.poll(online, { timeout: 30_000 }).toBe(2);
+  expect(await unattended.stop()).toBe(0);
+  expect(w.calls.length).toBe(calls);
 }, 120_000);
 
 it("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
