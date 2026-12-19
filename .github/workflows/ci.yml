@@ -718,6 +718,19 @@ jobs:
         # coexist exactly as they do in the unified Pages deployment.
         run: npm --prefix apps/web run build:standalone
 
+      - name: Setup Node 24 (packaged internal host)
+        # Last in the job so the steps above keep Node 22. The host's build script
+        # refuses any other major; its native modules use Node-API, so the
+        # Node 22 install loads unchanged.
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Build and start the packaged internal host
+        run: |
+          set -euo pipefail
+          node scripts/build-internal-host.mjs "$RUNNER_TEMP/internal-host"
+          node scripts/check-internal-host.mjs "$RUNNER_TEMP/internal-host"
+
   source-sync-workload:
     name: source-sync workload (macOS)
     needs: scope
