@@ -7,7 +7,8 @@ import { z } from "zod";
 import { LOCAL_COMMAND_DEVICE_HEADERS as headers } from "@zeros/protocol/local-commands";
 import { SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
 import { DirectSyncConnection, SyncConnectError, type DirectDeps, type SyncSocket } from "../electron/workspace-sync/connection";
-import { SyncEngine, SyncChangedError } from "../electron/workspace-sync/engine";
+import { SyncEngine, SyncChangedError, type SyncResult } from "../electron/workspace-sync/engine";
+import type { SyncProblem } from "../electron/workspace-sync/paths";
 import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
 import { CliLoginEnded, CliLoginPending, runCliAccount, type VerifiedCliAccount } from "./cli-account";
 import {
@@ -33,6 +34,17 @@ class RetryablePull extends Error {
   constructor(readonly after?: number, readonly asleep = false) { super(); }
 }
 const retryMs = [1_000, 3_000, 10_000, 30_000, 60_000];
+const skipText: Record<SyncResult["skipped"][number]["reason"] | SyncProblem["reason"], string> = {
+  too_large: "over the file size limit", symlink_outside: "a link outside the workspace", unsupported: "not a file, folder or link",
+  context_limit: "over the .context size limit", invalid_path: "not a valid name on this computer", not_nfc: "a name that is not NFC Unicode",
+  case_collision: "differs from another path only in case", unsafe_parent: "inside a folder that is not safe to write",
+  local_file: "a local file is in the way", type_conflict: "a local file or folder is in the way", changed: "changed while downloading",
+};
+
+/** A workspace file name for the terminal: JSON-quoted, with every control, format (bidi override) and line or paragraph
+ * separator character escaped, so a name can neither drive the terminal nor read as another path. */
+const quoted = (path: string) => JSON.stringify(path)
+  .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
 
 function interrupted(error: unknown) {
   if (error instanceof RetryablePull || error instanceof SyncChangedError) return true;
@@ -272,6 +284,20 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       lastDigest = next;
     };
     const wait = (ms: number) => deps.wait ? deps.wait(ms) : sleep(ms, undefined, { signal });
+    // Each path the mirror lacks, and the Git state, is printed when it first appears or its reason changes.
+    const reported = new Map<string, string>();
+    let gitState: SyncResult["git"] = "ok";
+    const notice = (result: SyncResult) => {
+      const fresh = [...result.skipped, ...result.problems].filter(({ path, reason }) => reported.get(path) !== reason);
+      for (const { path, reason } of fresh) if (reported.size < 10_000 || reported.has(path)) reported.set(path, reason);
+      for (const { path, reason } of fresh.slice(0, 20)) out(`Not mirrored: ${quoted(path)}, ${skipText[reason]}.`);
+      if (fresh.length > 20) out(`Not mirrored: ${fresh.length - 20} more paths.`);
+      if ((result.git ?? "ok") === gitState) return;
+      gitState = result.git ?? "ok";
+      if (gitState === "missing") out("Git is not installed here. Files keep syncing without the Git checkout.");
+      else if (gitState === "failed") out("Could not update the Git checkout. Files keep syncing, and Git is retried on the next pull.");
+      else out("Git checkout recovered.");
+    };
     const pull = async () => {
       // One engine across pulls. A late renewal belongs only to the socket
       // that asked for it, never to a later connection.
@@ -311,7 +337,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         const result = await engine.pull(connection);
         if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.");
         if (result.state === "retry") throw new RetryablePull();
-        if (result.state !== "in_sync" || result.problems.length || result.skipped.length || (result.git && result.git !== "ok"))
+        if (result.state === "in_sync") notice(result);
+        // A continuous mirror keeps every file it can, as the desktop does. A snapshot reports what it lacks by exit status.
+        if (result.state !== "in_sync" || once && (result.problems.length || result.skipped.length || (result.git && result.git !== "ok")))
           throw new MirrorError("Cloud mirror incomplete. Check workspace limits, Git and unsupported files.");
         if (storage) {
           if (!lastDigest || metadataDigest(folder) !== lastDigest) throw new MirrorError("Cloud mirror metadata changed.");
