@@ -81,14 +81,18 @@ it("offers to store the key once init has made the profile", async () => {
   const out: string[] = [];
   const io = { out: (line: string) => out.push(line), err: (line: string) => out.push(line) };
   for (const [name, answer] of [["declined", "n"], ["stored", "y"]] as const) {
-    const answers = [phrase, phrase, answer];
+    const answers = [phrase, phrase];
     const root = join(dir, name);
-    expect(await runInternalHost(["init", "--profile", root], { io, secret: async () => answers.shift()!, unlockStore: store })).toBe(0);
+    const asked: string[] = [];
+    const prompt = async (question: string) => { asked.push(question); return answer; };
+    expect(await runInternalHost(["init", "--profile", root], { io, secret: async () => answers.shift()!, prompt, unlockStore: store })).toBe(0);
+    expect(asked).toEqual(["Store the unlock key so this host can start without the phrase? [y/N] "]);
     expect(existsSync(join(root, HOST_UNLOCK_FILE))).toBe(answer === "y");
   }
   expect(out.filter(line => line === "Protected host initialized.")).toHaveLength(2);
   expect(out.at(-1)).toBe("Stored the unlock key: user-file. " + HOST_UNLOCK_PROTECTION["user-file"]);
-  // A caller that answers nothing still gets an initialized profile.
+  // Without a terminal to ask, init stores nothing and still makes the profile.
   const answers = [phrase, phrase];
   expect(await runInternalHost(["init", "--profile", join(dir, "quiet")], { io, secret: async () => answers.shift()!, unlockStore: store })).toBe(0);
+  expect(existsSync(join(dir, "quiet", HOST_UNLOCK_FILE))).toBe(false);
 });

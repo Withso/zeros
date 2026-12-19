@@ -15,7 +15,7 @@ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, open
 import path from "node:path";
 import { z } from "zod";
 import {
-  createKeychainKey, deleteKeychainKey, dpapi, DpapiTimeoutError, keychainKeyDigest, newKeychainKey, PlatformSecretError,
+  createKeychainKey, deleteKeychainKey, dpapi, DpapiRefusedError, DpapiTimeoutError, keychainKeyDigest, newKeychainKey, PlatformSecretError,
   readOwnKeychainKey, systemSecurity, type KeychainOwner, type SecurityRunner,
 } from "./platform-secrets";
 import type { HostProfileLayout } from "./profile";
@@ -50,7 +50,7 @@ export const HOST_UNLOCK_PROTECTION: Readonly<Record<HostUnlockStorage, string>>
  */
 export type HostUnlockRefusal =
   | { kind: "permanent"; reason: "none" | "other-profile" | "damaged" | "missing-item" | "rejected"; message: string }
-  | { kind: "transient"; reason: "keychain-locked" | "credentials-service" | "dpapi-timeout"; message: string };
+  | { kind: "transient"; reason: "keychain-locked" | "credentials-service" | "dpapi-timeout" | "dpapi-unavailable"; message: string };
 export type HostUnlockLoad = { ok: true; key: Buffer; storage: HostUnlockStorage } | ({ ok: false } & HostUnlockRefusal);
 
 /** For a caller whose profile refused the stored key: it is removed, and reported as this. */
@@ -207,6 +207,13 @@ function writeEntry(root: string, value: Entry, deps: HostUnlockStoreDeps) {
     if (error instanceof HostUnlockStoreError) throw error;
     throw new HostUnlockStoreError("unavailable", "The unlock key could not be saved in the profile.");
   }
+  // The rename is durable once the folder is; Windows has no folder handle to flush.
+  if ((deps.platform ?? process.platform) !== "win32") {
+    try {
+      const dir = openSync(root, constants.O_RDONLY);
+      try { fsyncSync(dir); } finally { closeSync(dir); }
+    } catch { /* stored; only durability across a power loss is weaker */ }
+  }
 }
 
 /** Which storage holds this profile's unlock key, or `null` when none is stored. */
@@ -275,7 +282,7 @@ export async function storeHostUnlock(
 
 const permanent = (reason: "none" | "other-profile" | "damaged" | "missing-item", message: string): HostUnlockLoad =>
   ({ ok: false, kind: "permanent", reason, message });
-const transient = (reason: "keychain-locked" | "credentials-service" | "dpapi-timeout", message: string): HostUnlockLoad =>
+const transient = (reason: "keychain-locked" | "credentials-service" | "dpapi-timeout" | "dpapi-unavailable", message: string): HostUnlockLoad =>
   ({ ok: false, kind: "transient", reason, message });
 
 /** This profile's stored unlock key, or why there is none to use. Never prompts. */
@@ -296,9 +303,10 @@ export async function loadHostUnlock(root: string, profileId: string, deps: Host
   if (entry.kind === "dpapi") {
     if (platform !== "win32") return damaged;
     try { return done((deps.dpapi ?? dpapi)("Unprotect", bytes)); } catch (error) {
+      if (error instanceof DpapiRefusedError) return damaged;
       return error instanceof DpapiTimeoutError
         ? transient("dpapi-timeout", "Windows did not answer in time while opening the stored unlock key. Retry shortly.")
-        : damaged;
+        : transient("dpapi-unavailable", "Windows could not open the stored unlock key right now. Retry shortly.");
     }
   }
   if (entry.kind === "systemd-creds-tpm2" || entry.kind === "systemd-creds-host") {

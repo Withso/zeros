@@ -150,11 +150,15 @@ export function deleteKeychainKey(
 /** DPAPI did not answer in time, as PowerShell can be slow right after logon. Retrying may work. */
 export class DpapiTimeoutError extends Error {}
 
+/** DPAPI refused the data itself: it was not sealed for this user, or is damaged. Retrying cannot help. */
+export class DpapiRefusedError extends Error {}
+
 /**
  * Protects or unprotects bytes for the current Windows user. The only
  * variable input to PowerShell is a bounded byte string on stdin. Throws
- * `DpapiTimeoutError` when PowerShell did not finish, otherwise a plain
- * error that does not include its diagnostics.
+ * `DpapiRefusedError` only for DPAPI's own CryptographicException;
+ * `DpapiTimeoutError` when PowerShell did not finish; and otherwise, as
+ * when PowerShell could not run, a plain error. None includes diagnostics.
  */
 export function dpapi(method: "Protect" | "Unprotect", data: Buffer): Buffer {
   const root = process.env.SystemRoot;
@@ -162,7 +166,9 @@ export function dpapi(method: "Protect" | "Unprotect", data: Buffer): Buffer {
   const bin = path.join(root, "System32");
   const script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Security;" +
     "$bytes=[Convert]::FromBase64String([Console]::In.ReadToEnd());" +
-    "$result=[Security.Cryptography.ProtectedData]::" + method + "($bytes,$null,'CurrentUser');" +
+    "try { $result=[Security.Cryptography.ProtectedData]::" + method + "($bytes,$null,'CurrentUser') }" +
+    // PowerShell wraps a method's exception, so look through the chain.
+    " catch { $e=$_.Exception; while ($e) { if ($e -is [Security.Cryptography.CryptographicException]) { exit 3 }; $e=$e.InnerException }; throw };" +
     "[Console]::Write([Convert]::ToBase64String($result))";
   const run = spawnSync(path.join(bin, "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command", script], {
@@ -171,6 +177,7 @@ export function dpapi(method: "Protect" | "Unprotect", data: Buffer): Buffer {
       stdio: ["pipe", "pipe", "pipe"],
     });
   if (run.error && (run.error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new DpapiTimeoutError("dpapi-timeout");
+  if (!run.error && run.status === 3) throw new DpapiRefusedError("dpapi-refused");
   const out = typeof run.stdout === "string" ? run.stdout : "";
   if (run.status !== 0 || !/^[A-Za-z0-9+/]+=*$/.test(out) || out.length > 5462) throw new Error("dpapi-failed");
   return Buffer.from(out, "base64");

@@ -17,7 +17,7 @@ import { HostProfileBusyError } from "./profile-lock";
 import { protectedHostKeys } from "./protected-host";
 import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
-import { manageUnlockKey, offerToStoreUnlock } from "./unlock-cli";
+import { manageUnlockKey, offerToStoreUnlock, visibleLine } from "./unlock-cli";
 import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
 import { createPrivateWindowsProfile } from "./windows-profile";
 import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-removal";
@@ -202,7 +202,8 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
           protectedHostKeys(profile.hostDb, unlock, "provision").invitationKey.fill(0);
           (deps.io?.out ?? console.log)("Protected host initialized.");
           // Still held: storing the key is optional, and its failure leaves the profile initialized.
-          await offerToStoreUnlock(profile, profileId, unlock, ask, { out: deps.io?.out ?? console.log, err }, deps.unlockStore);
+          const visible = deps.prompt ?? (process.stdin.isTTY ? visibleLine : undefined);
+          await offerToStoreUnlock(profile, profileId, unlock, visible, { out: deps.io?.out ?? console.log, err }, deps.unlockStore);
         } finally { unlock.fill(0); }
       } finally { profile.release(); }
       return 0;

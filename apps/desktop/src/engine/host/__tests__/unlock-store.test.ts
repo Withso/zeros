@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DpapiTimeoutError, type SecurityRunner } from "../platform-secrets";
+import { DpapiRefusedError, DpapiTimeoutError, type SecurityRunner } from "../platform-secrets";
 import {
   HOST_UNLOCK_FILE, HOST_UNLOCK_KEYCHAIN, HOST_UNLOCK_PROTECTION, hostUnlockStorage, loadHostUnlock, removeHostUnlock,
   storedHostUnlock, storeHostUnlock, SYSTEMD_CREDENTIALS_SOCKET, SYSTEMD_CREDS_PATH, type CommandRunner, type HostUnlockStoreDeps,
@@ -114,8 +114,12 @@ describe("the stored unlock key on Windows", () => {
     const timeout = () => { throw new DpapiTimeoutError("dpapi-timeout"); };
     expect(await loadHostUnlock(p.layout.root, profileId, { ...deps, dpapi: timeout }))
       .toMatchObject({ ok: false, kind: "transient", reason: "dpapi-timeout" });
-    const broken = () => { throw new Error("dpapi-failed"); };
-    expect(await loadHostUnlock(p.layout.root, profileId, { ...deps, dpapi: broken })).toMatchObject({ ok: false, kind: "permanent", reason: "damaged" });
+    // Only DPAPI's own refusal is permanent; PowerShell failing to run is not.
+    const notRun = () => { throw new Error("dpapi-failed"); };
+    expect(await loadHostUnlock(p.layout.root, profileId, { ...deps, dpapi: notRun }))
+      .toMatchObject({ ok: false, kind: "transient", reason: "dpapi-unavailable" });
+    const refused = () => { throw new DpapiRefusedError("dpapi-refused"); };
+    expect(await loadHostUnlock(p.layout.root, profileId, { ...deps, dpapi: refused })).toMatchObject({ ok: false, kind: "permanent", reason: "damaged" });
     // An entry whose access list is not private is never read.
     const open = { ...deps, windowsStorage: () => { throw new Error("not private"); } };
     expect(await loadHostUnlock(p.layout.root, profileId, open)).toMatchObject({ ok: false, kind: "permanent", reason: "damaged" });

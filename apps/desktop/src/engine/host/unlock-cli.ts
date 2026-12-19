@@ -62,9 +62,21 @@ export function unlockExitCode(refusal: HostUnlockRefusal): number {
   return refusal.kind === "permanent" ? SERVICE_EXIT.unlockUnavailable : SERVICE_EXIT.retryLater;
 }
 
-/** Offers to store the key once `host init` has made the profile. Answers other than "y" leave it unstored. */
-export async function offerToStoreUnlock(profile: OpenHostProfile, profileId: string, unlock: Buffer, ask: typeof hiddenLine,
+/** One visible line from the owner's terminal. */
+export async function visibleLine(question: string): Promise<string> {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 });
+  try { return await rl.question(question); } finally { rl.close(); }
+}
+
+/**
+ * Offers to store the key once `host init` has made the profile. Without a
+ * prompt (no terminal) nothing is asked; answers other than "y" leave it unstored.
+ */
+export async function offerToStoreUnlock(profile: OpenHostProfile, profileId: string, unlock: Buffer,
+  ask: ((question: string) => Promise<string>) | undefined,
   io: { out(line: string): void; err(line: string): void }, deps: HostUnlockStoreDeps = {}) {
+  if (!ask) return;
   let answer = "";
   try { answer = String(await ask("Store the unlock key so this host can start without the phrase? [y/N] ") ?? "").trim().toLowerCase(); }
   catch { return; }
