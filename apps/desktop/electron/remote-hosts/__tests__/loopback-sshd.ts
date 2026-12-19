@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { acquireExclusiveLock, LockBusyError, pidAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
+import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { ATTACH_ENTRY, REPO_ROOT } from "./fake-ssh";
 
 const BINARIES = {
@@ -78,7 +78,7 @@ export async function holdLoopbackSshd(waitMs = 15 * 60_000): Promise<() => void
         file,
         record: { kind: "zeros-loopback-sshd" },
         classify: ({ owner }: { owner: Record<string, unknown> | null }) =>
-          owner && Number.isSafeInteger(owner.pid) && pidAlive(owner.pid as number) ? "live" : "stale",
+          owner && ownerAlive(owner) ? "live" : "stale",
       });
     } catch (error) {
       if (!(error instanceof LockBusyError) || Date.now() > deadline) throw error;
