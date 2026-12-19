@@ -33,14 +33,11 @@ final class Resource<Value: Sendable> {
         await load(fetch)
     }
 
-    /// Takes `answer`, read elsewhere, unless the read already on its way ends with a value of its own: that read is
-    /// answered after it, so its value is the newer one.
+    /// Takes `answer`, read elsewhere before any read sent from here, only while no read here has ended with a value:
+    /// one that has, the one on its way included, was answered after it.
     func settle(_ answer: Value) async {
-        let before = answers
-        if let flight {
-            await flight.value
-            if answers != before { return }
-        }
+        if let flight { await flight.value }
+        guard answers == 0 else { return }
         await load { answer }
     }
 

@@ -215,8 +215,9 @@ final class SessionStore {
     }
 
     /// `fresh` reads the server even when sign-in already gave the app this account's organizations. `checked` is who
-    /// the check of the saved sign-in found the account is, a moment ago: it stands with no read after it, unless a
-    /// read already on its way answers, later and so newer.
+    /// the check of the saved sign-in found the account is, a moment ago. It replaces only the saved copy, with no
+    /// read after it: every account read sent while that copy shows waits for a check, so one answered, or on its way,
+    /// is newer.
     func open(fresh: Bool = false, checked: CloudMeResponse? = nil) async {
         let current: ChatCacheKey.Account
         let transport: any ShellTransport

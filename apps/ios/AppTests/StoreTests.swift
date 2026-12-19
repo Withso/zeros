@@ -350,28 +350,41 @@ struct StoreTests {
         #expect(store.scope == nil && store.removed == "Empty organization")
     }
 
-    /// What the check of the saved sign-in found gives way to an account read still on its way: that read is answered
-    /// after the check, so it is the newer answer and Home goes by it.
-    @Test func anAccountReadOnItsWayOutlastsWhatTheCheckFound() async throws {
+    /// What the check of the saved sign-in found gives way to an account read sent after it, whether that read is still
+    /// on its way or already answered when the check's answer lands: Home goes by the newer answer.
+    @Test(arguments: [true, false]) func anAccountReadAfterTheCheckOutlastsWhatItFound(onItsWay: Bool) async throws {
         let fixture = FixtureTransport()
         let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
-        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+        let cache = GRDBChatCache.inMemory()
+        let first = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: Date.init, uuid: UUID.init)
+        await first.open()
+        await first.identitySaved()
+        // The next launch can't reach the server and opens on the saved copy.
+        await transport.failIdentity(true)
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
                                  now: Date.init, uuid: UUID.init)
         await store.open()
         let shown = try #require(store.scope)
         let key = shown.key
+        await transport.failIdentity(false)
         // The check found the account outside the organization on show; a read sent after it finds it back in.
         await transport.endAccess(to: key.organizationID)
         let checked = try await transport.identity(for: FixtureTransport.account)
         await transport.endAccess(to: nil)
-        await transport.holdNextIdentity()
-        let reading = Task { await store.accessMayHaveEnded(key) }
-        await transport.waitForHeldIdentity()
-        // This runs only once the check's answer waits for the read on its way.
-        let release = Task { await transport.releaseIdentity() }
-        await store.verified(checked)
-        await release.value
-        await reading.value
+        if onItsWay {
+            await transport.holdNextIdentity()
+            let reading = Task { await store.accessMayHaveEnded(key) }
+            await transport.waitForHeldIdentity()
+            // This runs only once the check's answer waits for the read on its way.
+            let release = Task { await transport.releaseIdentity() }
+            await store.verified(checked)
+            await release.value
+            await reading.value
+        } else {
+            await store.accessMayHaveEnded(key)
+            await store.verified(checked)
+        }
         #expect(store.scope === shown)
         #expect(store.organizations.contains { $0.id == key.organizationID })
     }
