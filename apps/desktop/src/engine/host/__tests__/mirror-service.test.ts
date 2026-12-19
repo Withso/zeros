@@ -1,0 +1,459 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import { expect, it, onTestFinished } from "vitest";
+import { MIRROR_CONNECTED, STOP_ON_STDIN_CLOSE } from "../../../cli-cloud";
+import {
+  manageMirrorService, MIRROR_NOT_CONNECTED, MIRROR_READY_FILE, MIRROR_SERVICE_USAGE, MIRROR_SERVING, MIRROR_SERVING_MS, mirrorServiceFolder,
+  mirrorServiceLabel, mirrorServiceSpec, runMirrorService, type MirrorServiceDeps,
+} from "../mirror-service";
+import { systemdUnit, windowsTaskXml } from "../service-definition";
+import { SERVICE_EXIT } from "../service-exit";
+import type { ServiceInstallDeps } from "../service-install";
+import { SERVICE_MARKER_FILE } from "../service-marker";
+import { runningSupervisor, SERVICE_LOCK_FILE, SERVICE_STOP_FILE } from "../service-runner";
+
+const LEASE = "zd-1/0123456789ab", OTHER_LEASE = "zd-2/0123456789ab";
+
+/** A Linux user session whose systemctl and loginctl calls are recorded and succeed. */
+function systemd() {
+  const calls: string[] = [], files = new Map<string, string | Buffer>();
+  const install: ServiceInstallDeps = {
+    platform: "linux", home: "/home/u", uid: 1000, user: "u", env: { XDG_RUNTIME_DIR: "/run/user/1000" },
+    run(file, args) {
+      calls.push([file.split("/").pop(), ...args].join(" "));
+      return { status: 0, stdout: args.includes("--property=Linger") ? "no\n" : "" };
+    },
+    writeFile: (file, data) => { files.set(file, data); },
+    removeFile: file => { files.delete(file); },
+  };
+  return { install, calls, files };
+}
+
+function setup() {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "ms-")));
+  onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, "home"), parent = join(base, "mirrors"), vault = join(home, ".zeros-cli-dev");
+  mkdirSync(home, { mode: 0o700 });
+  mkdirSync(vault, { mode: 0o700 });
+  mkdirSync(parent);
+  const workspaceId = randomUUID(), accountId = randomUUID(), folder = join(parent, "web");
+  /** What a foreground `connect` leaves: the folder's metadata and the login's sealed record of it. */
+  const mirrored = (at: string, lease = LEASE) => {
+    mkdirSync(join(at, ".zeros-sync"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(at, ".zeros-sync", "root.json"), JSON.stringify({ version: 1, workspaceId, accountId }));
+    const key = createHash("sha256").update(JSON.stringify([accountId, workspaceId, at])).digest("hex");
+    writeFileSync(join(vault, `${lease.replace("/", "-")}.mirror-${key}.sealed`), "sealed", { mode: 0o600 });
+  };
+  mirrored(folder);
+  const lines: string[] = [], removedKeys: string[] = [];
+  const io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(line) };
+  const s = systemd();
+  let stored: () => boolean = () => true;
+  const deps: MirrorServiceDeps = {
+    io, install: s.install, home, node: process.execPath, launcher: __filename, tempRoots: [],
+    storedKey: () => stored(), removeKey: async (_home, name) => { removedKeys.push(name); return true; },
+    wait: ms => new Promise(resolve => setTimeout(resolve, ms / 50)),
+  };
+  const label = mirrorServiceLabel(workspaceId, folder), dir = mirrorServiceFolder(home, label);
+  const run = (verb: string, ...extra: string[]) => manageMirrorService([verb, "--cloud", workspaceId, ...extra, "--folder", folder], deps);
+  return {
+    base, home, parent, folder, workspaceId, lines, s, deps, label, dir, run, mirrored, removedKeys,
+    setStored: (value: boolean | (() => boolean)) => { stored = typeof value === "function" ? value : () => value; },
+  };
+}
+
+it.skipIf(process.platform === "win32")("refuses a mirror whose metadata is a link or not a small file", async () => {
+  const m = setup();
+  const marker = join(m.folder, ".zeros-sync", "root.json"), real = join(m.base, "root.json");
+  renameSync(marker, real);
+  symlinkSync(real, marker);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  expect(m.lines.pop()).toMatch(/is not a Cloud mirror of this workspace for this CLI login/);
+  rmSync(marker);
+  writeFileSync(marker, " ".repeat(65_537));
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  rmSync(marker);
+  renameSync(real, marker);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
+});
+
+/** A mirror child that runs until its stdin closes, as `connect --service` does with the stop flag, or it is told to exit. */
+function fakeChild() {
+  const child = Object.assign(new EventEmitter(), {
+    pid: process.pid, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), signals: [] as (string | undefined)[],
+    kill(signal?: string) { child.signals.push(signal); child.emit("exit", null, signal ?? "SIGTERM"); return true; },
+    unref() {},
+  });
+  child.stdin.on("finish", () => child.emit("exit", 0, null));
+  return child;
+}
+
+it.skipIf(process.platform === "win32")("enables, reports and disables a mirror service, keeping its registration and removing an unused key", async () => {
+  const m = setup();
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId, "--folder", m.folder], m.deps)).toBe(SERVICE_EXIT.usage);
+  expect(m.lines.pop()).toBe(MIRROR_SERVICE_USAGE);
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", "relative"], m.deps)).toBe(SERVICE_EXIT.usage);
+  // Never a folder the mirror has not connected once: the service only resumes.
+  const fresh = join(m.parent, "new");
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", fresh], m.deps)).toBe(1);
+  expect(m.lines.pop()).toBe(`${fresh} is not a Cloud mirror of this workspace for this CLI login. ` +
+    `Connect it once first: zeros connect --cloud ${m.workspaceId} --preview ${LEASE} --folder ${fresh}`);
+  mkdirSync(fresh);
+  expect(await manageMirrorService(["enable", "--cloud", randomUUID(), "--preview", LEASE, "--folder", m.folder], m.deps)).toBe(1);
+  expect(m.lines.pop()).toMatch(/is not a Cloud mirror of this workspace for this CLI login\. Connect it once first/);
+  expect(await m.run("enable", "--preview", OTHER_LEASE)).toBe(1);
+  expect(m.lines.pop()).toMatch(/is not a Cloud mirror of this workspace for this CLI login/);
+  m.setStored(false);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  expect(m.lines.pop()).toBe(`Store the CLI login key first: zeros login unlock-key store --preview ${LEASE}`);
+  // A disable that removes the key between the first check and the write leaves nothing enabled.
+  let checks = 0;
+  m.setStored(() => ++checks === 1);
+  expect(await m.run("enable", "--preview", LEASE)).toBe(1);
+  expect(m.lines.pop()).toBe(`Store the CLI login key first: zeros login unlock-key store --preview ${LEASE}`);
+  expect(existsSync(join(m.dir, "service.json"))).toBe(false);
+  m.setStored(true);
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", m.folder],
+    { ...m.deps, tempRoots: [m.base] })).toBe(1);
+  // A mirror folder that a cleaned temporary folder could take away.
+  expect(m.lines.pop()).toMatch(/^Choose a mirror folder outside the temporary folder/);
+
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
+  expect(m.lines.slice(-2)).toEqual(["Mirror service enabled. It keeps this Cloud mirror running now and whenever you sign in.",
+    "It starts when you sign in. To start it at boot, run: sudo loginctl enable-linger <your user>"]);
+  expect(m.label).toMatch(/^build\.zeros\.mirror\.[0-9a-f]{32}$/);
+  const [[unitFile, unit]] = [...m.s.files];
+  expect(unitFile).toBe(`/home/u/.config/systemd/user/${m.label}.service`);
+  expect(String(unit)).toContain(`"mirror" "service" "run" "--label" "${m.label}"\n`);
+  expect(String(unit)).toContain(`RequiresMountsFor="${m.folder}"\n`);
+  expect(String(unit)).toContain(`WorkingDirectory=${m.dir}\n`);
+  const config = JSON.parse(readFileSync(join(m.dir, "service.json"), "utf8"));
+  expect(config).toMatchObject({ version: 1, workspaceId: m.workspaceId, folder: m.folder, lease: LEASE });
+  expect(statSync(m.dir).mode & 0o077).toBe(0);
+
+  // Another Dev preview for the same mirror replaces the definition, not the service.
+  m.mirrored(m.folder, OTHER_LEASE);
+  expect(await m.run("enable", "--preview", OTHER_LEASE)).toBe(0);
+  expect(JSON.parse(readFileSync(join(m.dir, "service.json"), "utf8"))).toMatchObject({ id: config.id, lease: OTHER_LEASE });
+
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toBe("Mirror service: enabled, not running, not connected.");
+
+  // A second mirror of the same login keeps the key until the last service that uses it is disabled.
+  const second = join(m.parent, "docs");
+  m.mirrored(second, OTHER_LEASE);
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", OTHER_LEASE, "--folder", second], m.deps)).toBe(0);
+  expect(await m.run("disable")).toBe(0);
+  expect(m.lines.slice(-2)).toEqual(["Kept the stored CLI login key: another service uses it.",
+    "Mirror service disabled. The mirror stays registered and its folder is kept. " +
+    `To end it: zeros disconnect --cloud ${m.workspaceId} --preview ${OTHER_LEASE}`]);
+  expect(m.removedKeys).toEqual([]);
+  expect(existsSync(join(m.dir, "service.json"))).toBe(false);
+  expect(await manageMirrorService(["disable", "--cloud", m.workspaceId, "--folder", second], m.deps)).toBe(0);
+  expect(m.lines.at(-2)).toBe("Removed the stored CLI login key, since no other service uses it. " +
+    `Store it again with zeros login unlock-key store --preview ${OTHER_LEASE} if something else needs it.`);
+  expect(m.removedKeys).toEqual([OTHER_LEASE.replace("/", "-")]);
+  expect(m.s.files.size).toBe(0);
+  expect(m.s.calls.some(call => call.includes("disconnect"))).toBe(false);
+});
+
+it.skipIf(process.platform === "win32")("names one service for every spelling of the folder, also while the folder is missing", async () => {
+  const m = setup();
+  const link = join(m.base, "link");
+  symlinkSync(m.parent, link);
+  // A linked parent and a trailing separator name the folder the mirror recorded.
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId.toUpperCase(), "--preview", LEASE, "--folder", join(link, "web") + "/"], m.deps)).toBe(0);
+  expect(JSON.parse(readFileSync(join(m.dir, "service.json"), "utf8"))).toMatchObject({ folder: m.folder });
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toBe("Mirror service: enabled, not running, not connected.");
+  renameSync(m.folder, m.folder + ".away");
+  expect(await manageMirrorService(["status", "--cloud", m.workspaceId, "--folder", join(link, "web")], m.deps)).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.slice(-2)).toEqual(["Mirror service: enabled, not running, not connected.",
+    `The mirror folder ${m.folder} is not available. If its disk is not mounted yet, the service waits for it.`]);
+  // The update and the service's own definition select it by label.
+  expect(await manageMirrorService(["status", "--label", m.label], m.deps)).toBe(MIRROR_NOT_CONNECTED);
+});
+
+it.skipIf(process.platform === "win32")("supervises one mirror, reports it connected only from its live child, stops it in order and stays stopped after a permanent exit", async () => {
+  const m = setup();
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
+  const children: ReturnType<typeof fakeChild>[] = [], spawned: { argv: string[]; stdio: unknown }[] = [], log: string[] = [], waits: number[] = [];
+  const supervise = () => runMirrorService(m.dir, {
+    platform: "linux", pollMs: 20, drainMs: 1000, log: line => log.push(line),
+    sleep: async ms => { waits.push(ms); },
+    spawn: (file, args, options) => {
+      spawned.push({ argv: [file, ...args], stdio: (options as { stdio: unknown }).stdio });
+      const child = fakeChild();
+      children.push(child);
+      return child as unknown as ChildProcess;
+    },
+  });
+
+  // A file left by the run before a power loss names another supervisor's child.
+  writeFileSync(join(m.dir, MIRROR_READY_FILE), JSON.stringify({ token: "earlier", pid: process.pid, spawn: randomUUID() }), { mode: 0o600 });
+  const first = supervise();
+  await expect.poll(() => children.length).toBe(1);
+  expect(existsSync(join(m.dir, MIRROR_READY_FILE))).toBe(false);
+  expect(spawned[0]).toEqual({ argv: [process.execPath, "--no-global-search-paths", __filename, "connect", "--cloud", m.workspaceId,
+    "--preview", LEASE, "--folder", m.folder, "--service", STOP_ON_STDIN_CLOSE, "--stored-unlock"], stdio: ["pipe", "pipe", "pipe"] });
+  expect(runningSupervisor(m.dir, "zeros-mirror-service")).toMatchObject({ pid: process.pid });
+  expect(await supervise()).toBe(SERVICE_EXIT.stopped);
+  expect(log).toContain("stopped: another supervisor is already running this mirror");
+
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toBe(`Mirror service: enabled, running (supervisor process ${process.pid}), not connected.`);
+  // Only the exact line counts.
+  children[0]!.stdout.write(MIRROR_CONNECTED + " Press Ctrl+C to stop.\n");
+  await expect.poll(() => log.includes("mirror: " + MIRROR_CONNECTED + " Press Ctrl+C to stop.")).toBe(true);
+  expect(existsSync(join(m.dir, MIRROR_READY_FILE))).toBe(false);
+  children[0]!.stdout.write(MIRROR_CONNECTED + "\n");
+  await expect.poll(() => existsSync(join(m.dir, MIRROR_READY_FILE))).toBe(true);
+  expect(await m.run("status")).toBe(0);
+  expect(m.lines.pop()).toBe(`Mirror service: enabled, running (supervisor process ${process.pid}), connected.`);
+  expect(log).toContain("mirror: Cloud mirror connected.");
+
+  // The stop reaches the supervisor, which closes the child's stdin: it stops in order and stays registered, on every platform.
+  expect(await m.run("stop")).toBe(0);
+  expect(m.lines.pop()).toMatch(/^Mirror service stopped\. The mirror stays registered/);
+  expect(await first).toBe(SERVICE_EXIT.stopped);
+  expect(children[0]!.signals).toEqual([]);
+  for (const file of [SERVICE_STOP_FILE, SERVICE_LOCK_FILE, MIRROR_READY_FILE]) expect(existsSync(join(m.dir, file))).toBe(false);
+
+  // Ended, signed out, an unusable key or a folder that needs the person: recorded, and the next start stays stopped.
+  for (const code of [SERVICE_EXIT.ended, SERVICE_EXIT.needsAttention, SERVICE_EXIT.needsSignIn, SERVICE_EXIT.unlockUnavailable]) {
+    expect(await m.run("start")).toBe(0);
+    const before = children.length;
+    const run = supervise();
+    await expect.poll(() => children.length).toBe(before + 1);
+    children.at(-1)!.emit("exit", code, null);
+    expect(await run).toBe(code);
+    expect(JSON.parse(readFileSync(join(m.dir, SERVICE_MARKER_FILE), "utf8"))).toMatchObject({ code });
+    expect(await supervise()).toBe(code);
+    expect(children).toHaveLength(before + 1);
+    if (code === SERVICE_EXIT.ended) {
+      const disable = `zeros mirror service disable --cloud ${m.workspaceId} --folder ${m.folder}`;
+      expect(log).toContain(`stop reason: This mirror was disconnected, replaced or lost access to the workspace; remove its service with ${disable}`);
+      expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+      expect(m.lines.pop()).toMatch(new RegExp(`^Stopped at .*: This mirror was disconnected.*; remove its service with ${disable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+    }
+    if (code === SERVICE_EXIT.needsSignIn) {
+      expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+      expect(m.lines.pop()).toMatch(/: The CLI login's session ended\. Run zeros login --preview zd-1\/0123456789ab, then zeros mirror service start --cloud /);
+    }
+  }
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+  expect(m.lines.pop()).toMatch(/^Stopped at .*: The stored CLI login key cannot be used\. Run zeros login unlock-key store --preview zd-1\/0123456789ab, then zeros mirror service start --cloud /);
+
+  // Retry later and failures restart it after a growing wait, without a marker.
+  expect(await m.run("start")).toBe(0);
+  waits.length = 0;
+  const before = children.length;
+  const retrying = supervise();
+  for (const [i, code] of [SERVICE_EXIT.retryLater, SERVICE_EXIT.failed, SERVICE_EXIT.retryLater].entries()) {
+    await expect.poll(() => children.length).toBe(before + i + 1);
+    children.at(-1)!.emit("exit", code, null);
+  }
+  await expect.poll(() => children.length).toBe(before + 4);
+  expect(waits).toEqual([30_000, 60_000, 120_000]);
+  expect(existsSync(join(m.dir, SERVICE_MARKER_FILE))).toBe(false);
+  children.at(-1)!.emit("exit", 0, null);
+  expect(await retrying).toBe(SERVICE_EXIT.stopped);
+});
+
+it.skipIf(process.platform === "win32")("serves again for an update once connected, or once one child has run 30 s, never in a crash loop", async () => {
+  const m = setup();
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
+  const children: ReturnType<typeof fakeChild>[] = [];
+  const backoffs: (() => void)[] = [];
+  /** Ends the supervisor's back-off once it has begun one. */
+  const restart = async () => {
+    await expect.poll(() => backoffs.length).toBe(1);
+    backoffs.shift()!();
+  };
+  const supervise = () => runMirrorService(m.dir, {
+    platform: "linux", pollMs: 20, drainMs: 1000, log: () => {},
+    // A restart waits until the test lets it, as a back-off would.
+    sleep: () => new Promise(resolve => { backoffs.push(() => resolve()); }),
+    spawn: () => {
+      const child = fakeChild();
+      children.push(child);
+      return child as unknown as ChildProcess;
+    },
+  });
+  // A clock the check's own waits move, and a hook to act during the window.
+  let clock = Date.now(), during: (() => void) | undefined;
+  const check = async () => {
+    const lines: string[] = [];
+    const code = await manageMirrorService(["status", "--label", m.label, "--serving"], {
+      ...m.deps, io: { out: line => lines.push(line), err: line => lines.push(line) }, now: () => clock,
+      wait: async ms => { clock += ms; const act = during; during = undefined; act?.(); await new Promise(r => setTimeout(r, 30)); },
+    });
+    return { code, said: lines.join("\n") };
+  };
+  expect(await check()).toEqual({ code: MIRROR_NOT_CONNECTED, said: "The mirror service is not running." });
+  // Not in the usage a person sees.
+  expect(MIRROR_SERVICE_USAGE).not.toContain("--serving");
+
+  const run = supervise();
+  await expect.poll(() => children.length).toBe(1);
+  // Running, not connected: it serves once the same child has run for the whole window.
+  let begin = clock = Date.now();
+  expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.running });
+  // It waited out the window, less the moment the child had already run.
+  expect(clock - begin).toBeGreaterThan(MIRROR_SERVING_MS - 5000);
+
+  // Any exit in the window fails it, even retry-later, and so does the next child until it has run the window itself.
+  clock = Date.now();
+  during = () => children[0]!.emit("exit", SERVICE_EXIT.retryLater, null);
+  expect(await check()).toEqual({ code: MIRROR_NOT_CONNECTED, said: "The mirror restarted while it was checked." });
+  expect(await check()).toEqual({ code: MIRROR_NOT_CONNECTED, said: "The mirror service is starting its mirror." });
+  await restart();
+  await expect.poll(() => children.length).toBe(2);
+  clock = Date.now();
+  during = () => children[1]!.emit("exit", SERVICE_EXIT.failed, null);
+  expect(await check()).toEqual({ code: MIRROR_NOT_CONNECTED, said: "The mirror restarted while it was checked." });
+  await restart();
+  await expect.poll(() => children.length).toBe(3);
+
+  // Connected: it serves at once, without waiting out the window.
+  clock = Date.now();
+  children[2]!.stdout.write(MIRROR_CONNECTED + "\n");
+  await expect.poll(() => existsSync(join(m.dir, MIRROR_READY_FILE))).toBe(true);
+  const at = clock;
+  expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.connected });
+  expect(clock).toBe(at);
+  // Connecting during the window ends it early as well.
+  children[2]!.emit("exit", SERVICE_EXIT.retryLater, null);
+  await restart();
+  await expect.poll(() => children.length).toBe(4);
+  begin = clock = Date.now();
+  during = () => children[3]!.stdout.write(MIRROR_CONNECTED + "\n");
+  expect(await check()).toEqual({ code: 0, said: MIRROR_SERVING.connected });
+  expect(clock - begin).toBeLessThanOrEqual(1000);
+
+  expect(await m.run("stop")).toBe(0);
+  expect(await run).toBe(SERVICE_EXIT.stopped);
+  expect(await check()).toEqual({ code: MIRROR_NOT_CONNECTED, said: "The mirror service is not running." });
+});
+
+/**
+ * A stand-in for `connect --service --stop-on-stdin-close`: it reports
+ * itself connected, and when its stdin ends it says so and exits 0, as the
+ * real one does. It records its argv, pid and how it stopped beside itself.
+ */
+function pipeMirror(dir: string) {
+  const script = join(dir, "mirror.cjs");
+  writeFileSync(script, `const fs = require("node:fs"), path = require("node:path");
+const at = name => path.join(__dirname, name);
+fs.writeFileSync(at("argv"), JSON.stringify(process.argv.slice(2)));
+fs.writeFileSync(at("pid"), String(process.pid));
+console.log(${JSON.stringify(MIRROR_CONNECTED)});
+process.on("SIGTERM", () => { fs.writeFileSync(at("stopped"), "SIGTERM"); process.exit(0); });
+process.stdin.on("end", () => {
+  console.log("Cloud mirror stopped. It stays connected for its next start.");
+  fs.writeFileSync(at("stopped"), "stdin");
+  process.exit(0);
+});
+process.stdin.resume();
+`);
+  return { script, read: (name: string) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : null };
+}
+
+const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+it.skipIf(process.platform === "win32")("stops a real mirror child by ending its stdin, never by a signal", async () => {
+  const m = setup();
+  const child = pipeMirror(m.base);
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", m.folder],
+    { ...m.deps, launcher: child.script })).toBe(0);
+  const log: string[] = [];
+  const supervisor = runMirrorService(m.dir, { platform: "linux", pollMs: 20, log: line => log.push(line) });
+  await expect.poll(() => existsSync(join(m.dir, MIRROR_READY_FILE)), { timeout: 10_000 }).toBe(true);
+  expect(JSON.parse(child.read("argv")!)).toEqual(["connect", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", m.folder,
+    "--service", STOP_ON_STDIN_CLOSE, "--stored-unlock"]);
+  expect(await m.run("status")).toBe(0);
+  expect(await m.run("stop")).toBe(0);
+  expect(await supervisor).toBe(SERVICE_EXIT.stopped);
+  expect(child.read("stopped")).toBe("stdin");
+  expect(log).toContain("mirror: Cloud mirror stopped. It stays connected for its next start.");
+  expect(running(Number(child.read("pid")))).toBe(false);
+});
+
+it.skipIf(process.platform === "win32")("leaves no mirror running when its supervisor is killed outright: the pipe closes and the child exits", async () => {
+  const m = setup();
+  const child = pipeMirror(m.base);
+  expect(await manageMirrorService(["enable", "--cloud", m.workspaceId, "--preview", LEASE, "--folder", m.folder],
+    { ...m.deps, launcher: child.script })).toBe(0);
+  const entry = resolve(__dirname, "../../../internal-host-entry.ts");
+  const supervisor = spawn(process.execPath, ["--import", "tsx", entry, "mirror", "service", "run", "--label", m.label],
+    { cwd: resolve(__dirname, "../../../../../.."), env: { ...process.env, HOME: m.home }, stdio: "ignore" });
+  onTestFinished(() => { supervisor.kill("SIGKILL"); });
+  await expect.poll(() => existsSync(join(m.dir, MIRROR_READY_FILE)), { timeout: 30_000, interval: 100 }).toBe(true);
+  const pid = Number(child.read("pid"));
+  expect(running(pid)).toBe(true);
+  const gone = new Promise(done => supervisor.once("exit", done));
+  supervisor.kill("SIGKILL");
+  await gone;
+  await expect.poll(() => child.read("stopped"), { timeout: 10_000 }).toBe("stdin");
+  await expect.poll(() => running(pid), { timeout: 10_000 }).toBe(false);
+  // The next supervisor clears what the killed one left before its child connects.
+  expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+}, 60_000);
+
+it.skipIf(process.platform === "win32")("waits for a missing mirror folder instead of starting a new mirror in its place", async () => {
+  const m = setup();
+  expect(await m.run("enable", "--preview", LEASE)).toBe(0);
+  // As a disk not mounted yet at boot: the mount point is there, the mirror's folder is not.
+  renameSync(m.folder, m.folder + ".away");
+  const waits: number[] = [], children: ReturnType<typeof fakeChild>[] = [];
+  const running = runMirrorService(m.dir, {
+    platform: "linux", pollMs: 20, log: () => {},
+    sleep: async ms => {
+      waits.push(ms);
+      if (waits.length === 2) renameSync(m.folder + ".away", m.folder);
+    },
+    spawn: () => {
+      const child = fakeChild();
+      children.push(child);
+      return child as unknown as ChildProcess;
+    },
+  });
+  await expect.poll(() => children.length).toBe(1);
+  expect(waits.length).toBe(2);
+  children[0]!.emit("exit", 0, null);
+  expect(await running).toBe(SERVICE_EXIT.stopped);
+});
+
+it("keeps an unusual folder name out of every definition's command line", () => {
+  const config = { version: 1 as const, id: randomUUID(), workspaceId: randomUUID(), lease: LEASE, node: "/usr/bin/node", launcher: "/opt/zeros/zeros.cjs" };
+  const label = mirrorServiceLabel(config.workspaceId, "/media/a b%c$d");
+  const unit = systemdUnit(mirrorServiceSpec("/home/u/.zeros-cli-dev/services/" + label, label, { ...config, folder: "/media/a b%c$d" }));
+  expect(unit).toContain('\nRequiresMountsFor="/media/a b%%c$d"\n');
+  expect(unit).toContain(`\nWorkingDirectory=/home/u/.zeros-cli-dev/services/${label}\n`);
+  expect(unit).toContain(`\nExecStart="/usr/bin/node" "--no-global-search-paths" "/opt/zeros/zeros.cjs" "mirror" "service" "run" "--label" "${label}"\n`);
+  const task = windowsTaskXml(mirrorServiceSpec(`C:\\Users\\u\\.zeros-cli-dev\\services\\${label}`, label,
+    { ...config, node: "C:\\Program Files\\nodejs\\node.exe", launcher: "C:\\zeros\\zeros.cjs", folder: "C:\\Users\\u\\a b%c$d" }), "HOST\\u");
+  expect(task).toContain(`<Arguments>--no-global-search-paths C:\\zeros\\zeros.cjs mirror service run --label ${label}</Arguments>`);
+  expect(task).toContain(`<WorkingDirectory>C:\\Users\\u\\.zeros-cli-dev\\services\\${label}</WorkingDirectory>`);
+  expect(task).not.toContain("a b%c$d");
+});
+
+it("hands over from the Windows logon task to a detached supervisor without a window", async () => {
+  const spawned: { args: string[]; options: unknown }[] = [];
+  const label = mirrorServiceLabel(randomUUID(), "C:\\Users\\u\\web");
+  const code = await runMirrorService(mirrorServiceFolder("/home/u", label), {
+    platform: "win32", log: () => {},
+    spawn: (_file, args, options) => {
+      spawned.push({ args, options });
+      return { unref() {} } as unknown as ChildProcess;
+    },
+  });
+  expect(code).toBe(SERVICE_EXIT.stopped);
+  expect(spawned[0]!.args.slice(-6)).toEqual(["mirror", "service", "run", "--label", label, "--detached"]);
+  expect(spawned[0]!.options).toMatchObject({ detached: true, stdio: "ignore", windowsHide: true });
+});

@@ -62,6 +62,10 @@ describe("service definitions", () => {
     // Waits for a disk mounted after boot instead of failing on its empty mount point.
     expect(systemdUnit({ ...posix, mounts: ["/media/disk/host 1"] })).toContain('After=network-online.target\nRequiresMountsFor="/media/disk/host 1"\n');
     expect(unit).not.toContain("RequiresMountsFor");
+    // Path settings expand specifiers but not variables: only `%` is doubled there.
+    const odd = systemdUnit({ ...posix, workingDirectory: "/srv/a b%c$d", mounts: ["/media/a b%c$d"] });
+    expect(odd).toContain("\nWorkingDirectory=/srv/a b%%c$d\n");
+    expect(odd).toContain('\nRequiresMountsFor="/media/a b%%c$d"\n');
   });
 
   it("starts a Windows task at logon with limited rights and no saved password", () => {

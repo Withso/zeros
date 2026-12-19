@@ -5,6 +5,7 @@ import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
 import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
+import { manageMirrorService } from "./engine/host/mirror-service";
 import { inviteRelayDevice, removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
 
 async function main(args: string[]) {
@@ -19,6 +20,7 @@ async function main(args: string[]) {
     return runInternalHost(options);
   }
   if (action === "agents") return agentCli(options);
+  if (action === "mirror" && options[0] === "service") return manageMirrorService(options.slice(1));
   if (action === "login" || action === "logout" || action === "whoami") return runCliAccount(args);
   if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
   if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
@@ -27,7 +29,8 @@ async function main(args: string[]) {
     "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
     "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
     "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +
-    "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.");
+    "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.\n" +
+    "To keep a Cloud mirror running across sign-ins and reboots, use mirror service enable|status|start|stop|disable --cloud <id> --folder <folder>.");
   return action === "--help" ? 0 : 2;
 }
 

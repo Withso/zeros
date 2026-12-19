@@ -2,13 +2,10 @@
 // platform's service manager. Internal builds only. The supervisor
 // (`host service run`) starts `host start --stored-unlock` as a child, which
 // loads the stored unlock key itself; the supervisor never handles the key.
-import { spawn, type ChildProcess } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { z } from "zod";
-import { acquireExclusiveLock, LockBusyError, ownerAlive, pidAlive, readRegularFile } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { readHostIdentity } from "./host-db";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
@@ -18,9 +15,11 @@ import { SERVICE_EXIT } from "./service-exit";
 import {
   installService, lingering, serviceState, startService, uninstallService, type ServiceInstallDeps,
 } from "./service-install";
-import { serviceLog } from "./service-log";
-import { clearServiceMarker, readServiceMarker, serviceStopReason, writeServiceMarker } from "./service-marker";
-import { superviseService, type ServiceChild } from "./service-supervisor";
+import { clearServiceMarker, readServiceMarker, serviceStopReason } from "./service-marker";
+import {
+  folderPresent, runningSupervisor, runSupervisor, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, stopRunningSupervisor,
+  type SupervisorOwner, type SupervisorRunDeps,
+} from "./service-runner";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { checkedProfileRoot } from "./unlock-cli";
 import { removeHostUnlock, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
@@ -28,10 +27,7 @@ import { removeHostUnlock, storedHostUnlock, type HostUnlockStoreDeps } from "./
 export const SERVICE_USAGE = "Expected host service enable --profile <folder> [--relay <origin>] [--terminal], " +
   "or host service disable|start|stop|status --profile <folder>.";
 export const SERVICE_CONFIG_FILE = "service.json";
-/** Held by the running supervisor, so a second logon or a manual run cannot start a second one. */
-export const SERVICE_LOCK_FILE = "service.lock";
-/** Asks the supervisor whose lock token it names to stop; Windows gives no other way to reach a detached one. */
-export const SERVICE_STOP_FILE = "service-stop";
+export { SERVICE_LOCK_FILE, SERVICE_STOP_FILE };
 const SERVICE_LOCK_KIND = "zeros-host-service";
 
 const Config = z.strictObject({
@@ -122,56 +118,17 @@ const defaultStopHost = async (root: string) => {
   }
 };
 
-type WrapperOwner = { pid: number; token: string };
-
 /** The running supervisor of this profile's service, from its lock, or `null`. */
-export function serviceSupervisor(root: string): WrapperOwner | null {
-  let owner: Record<string, unknown> | null;
-  try { owner = JSON.parse(readRegularFile(path.join(root, SERVICE_LOCK_FILE)) ?? "null"); } catch { return null; }
-  if (!owner || owner.kind !== SERVICE_LOCK_KIND || owner.profileRoot !== root || typeof owner.token !== "string" ||
-      !Number.isSafeInteger(owner.pid)) return null;
-  return ownerAlive(owner) ? { pid: owner.pid as number, token: owner.token } : null;
-}
-
-/** Takes the supervisor lock, or `null` while another supervisor holds it. */
-function holdSupervisor(root: string): { token: string; release(): void } | null {
-  let release: () => void;
-  try {
-    release = acquireExclusiveLock({
-      file: path.join(root, SERVICE_LOCK_FILE),
-      record: { kind: SERVICE_LOCK_KIND, profileRoot: root },
-      classify: ({ owner }) => {
-        // Only a record of this profile's supervisor is retired when its run has ended.
-        if (!owner || owner.kind !== SERVICE_LOCK_KIND || owner.profileRoot !== root) return "live";
-        return ownerAlive(owner) ? "live" : "stale";
-      },
-    });
-  } catch (error) {
-    if (error instanceof LockBusyError) return null;
-    throw error;
-  }
-  const owner = serviceSupervisor(root);
-  if (!owner || owner.pid !== process.pid) {
-    release();
-    return null;
-  }
-  return { token: owner.token, release };
+export function serviceSupervisor(root: string): SupervisorOwner | null {
+  return runningSupervisor(root, SERVICE_LOCK_KIND);
 }
 
 /** Asks the running supervisor to stop, and waits until it has; `false` when none runs. */
-async function stopSupervisor(root: string, deps: ServiceCliDeps): Promise<boolean> {
-  const running = serviceSupervisor(root);
-  if (!running) return false;
-  writePrivateFile(root, SERVICE_STOP_FILE, running.token, { exclusive: false });
+function stopSupervisor(root: string, deps: ServiceCliDeps): Promise<boolean> {
   // The host drains first, as `zeros host stop` would; the supervisor then exits without restarting it.
-  await (deps.stopHost ?? defaultStopHost)(root).catch(() => false);
-  const wait = deps.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
-  for (let waited = 0; waited < 60_000; waited += 500) {
-    // Released, and exited: a service manager that still saw it running would take a start for a running service.
-    if (serviceSupervisor(root)?.token !== running.token && (running.pid === process.pid || !(deps.alive ?? pidAlive)(running.pid))) return true;
-    await wait(500);
-  }
-  throw new Error("The host service did not stop within a minute. Check host service status.");
+  return stopRunningSupervisor(root, SERVICE_LOCK_KIND, {
+    drain: () => (deps.stopHost ?? defaultStopHost)(root), wait: deps.wait, alive: deps.alive, what: "host service",
+  });
 }
 
 export async function manageHostService(args: readonly string[], deps: ServiceCliDeps = {}): Promise<number> {
@@ -297,123 +254,21 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
   }
 }
 
-export interface RunDeps {
-  /** Set on the supervisor Windows relaunches; the task's own process hands over to it. */
-  detached?: boolean;
-  platform?: NodeJS.Platform;
-  spawn?: (file: string, args: string[], options: Parameters<typeof spawn>[2]) => ChildProcess;
-  log?: (line: string) => void;
-  /** How often the supervisor looks for a stop request. */
-  pollMs?: number;
-  /** How long a host may drain after a stop before it is ended. */
-  drainMs?: number;
+export interface RunDeps extends SupervisorRunDeps {
   stopHost?: (root: string) => Promise<boolean>;
-  /** Waits between restarts; resolves early once `signal` aborts. */
-  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
-/**
- * The supervisor the service manager runs. Never prompts. On Windows the
- * task's process starts a detached copy without a window and exits: a
- * logon task always has a console, and closing it would end the host.
- */
-export async function runHostService(root: string, deps: RunDeps = {}): Promise<number> {
-  const log = deps.log ?? serviceLog(logDirectory(root), "zeros-host");
-  const launch = deps.spawn ?? spawn;
-  const platform = deps.platform ?? process.platform;
-  if (platform === "win32" && !deps.detached) {
-    try {
-      const child = launch(process.execPath, [...process.execArgv, process.argv[1] ?? "", "host", "service", "run", "--profile", root, "--detached"],
-        { detached: true, stdio: "ignore", windowsHide: true });
-      child.unref();
-      return SERVICE_EXIT.stopped;
-    } catch (error) {
-      log("supervisor could not start: " + (error instanceof Error ? error.name : "error"));
-      return SERVICE_EXIT.failed;
-    }
-  }
-  let held: ReturnType<typeof holdSupervisor> = null;
-  const stop = new AbortController();
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
-  const abort = () => stop.abort();
-  let poll: ReturnType<typeof setInterval> | undefined;
-  try {
-    const folderReady = () => {
-      try { return lstatSync(root).isDirectory(); } catch { return false; }
-    };
-    for (const signal of signals) process.once(signal, abort);
-    let config: Config | null = null;
-    const load = () => {
-      try { config = readConfig(root); } catch { config = null; }
-      return config;
-    };
-    return await superviseService({
-      folderReady,
-      readMarker() {
-        if (!load()) return folderReady() ? SERVICE_EXIT.usage : null;
-        return readServiceMarker(root, config!.profileId)?.code ?? null;
-      },
-      writeMarker(code) { if (config) writeServiceMarker(root, config.profileId, code); },
-      start(): ServiceChild {
-        if (!held) {
-          // Taken once the folder is there: the lock lives in the profile.
-          held = holdSupervisor(root);
-          if (!held) {
-            log("stopped: another supervisor is already running this host");
-            return { exit: Promise.resolve({ code: SERVICE_EXIT.stopped, signal: null }), stop() {} };
-          }
-          const token = held.token;
-          // A request left for an earlier supervisor is not for this one.
-          try { if (readPrivateFile(root, SERVICE_STOP_FILE, 256) !== token) removePrivateFile(root, SERVICE_STOP_FILE); } catch { /* checked again below */ }
-          poll = setInterval(() => {
-            try {
-              if (readPrivateFile(root, SERVICE_STOP_FILE, 256) === token) {
-                removePrivateFile(root, SERVICE_STOP_FILE);
-                log("stop requested");
-                stop.abort();
-              }
-            } catch { /* a damaged request is not one */ }
-          }, deps.pollMs ?? 2000);
-          poll.unref?.();
-        }
-        if (!config && !load()) return { exit: Promise.resolve({ code: SERVICE_EXIT.usage, signal: null }), stop() {} };
-        const child = launch(config!.node, hostServiceChildArgs(root, config!), { cwd: root, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-        for (const stream of [child.stdout, child.stderr]) if (stream) createInterface({ input: stream }).on("line", line => log("host: " + line));
-        log("started");
-        const exit = new Promise<{ code: number | null; signal: string | null }>(resolve => {
-          child.once("error", () => resolve({ code: SERVICE_EXIT.failed, signal: null }));
-          child.once("exit", (code, signal) => resolve({ code, signal }));
-        });
-        return {
-          exit,
-          stop: () => {
-            // Through the admin channel, so the host drains as `zeros host stop` does; Windows has no SIGTERM.
-            void (deps.stopHost ?? defaultStopHost)(root).catch(() => false);
-            const end = setTimeout(() => child.kill(), deps.drainMs ?? 30_000);
-            void exit.then(() => clearTimeout(end));
-          },
-        };
-      },
-      log,
-      sleep: deps.sleep ?? ((ms, signal) => new Promise(resolve => {
-        const timer = setTimeout(resolve, ms);
-        signal.addEventListener("abort", () => { clearTimeout(timer); resolve(undefined); }, { once: true });
-      })),
-      now: Date.now,
-      stop: stop.signal,
-      permanentExit: platform === "linux" ? "code" : "zero",
-    });
-  } catch (error) {
-    log("supervisor failed: " + (error instanceof Error ? error.name : "error"));
-    return SERVICE_EXIT.failed;
-  } finally {
-    if (poll) clearInterval(poll);
-    for (const signal of signals) process.off(signal, abort);
-    const owned = held as ReturnType<typeof holdSupervisor>;
-    if (owned) {
-      // A stop that ended the host before the poll saw its request leaves it behind.
-      try { if (readPrivateFile(root, SERVICE_STOP_FILE, 256) === owned.token) removePrivateFile(root, SERVICE_STOP_FILE); } catch { /* the next supervisor ignores it */ }
-      owned.release();
-    }
-  }
+/** The supervisor the service manager runs for a host profile. */
+export function runHostService(root: string, deps: RunDeps = {}): Promise<number> {
+  return runSupervisor({
+    dir: root, kind: SERVICE_LOCK_KIND, prefix: "host: ", tag: "zeros-host", what: "host",
+    relaunch: ["host", "service", "run", "--profile", root],
+    folderReady: () => folderPresent(root),
+    load() {
+      const config = readConfig(root);
+      return config && { id: config.profileId, node: config.node, args: hostServiceChildArgs(root, config), cwd: root };
+    },
+    // Through the admin channel, so the host drains as `zeros host stop` does; Windows has no SIGTERM.
+    drain: () => { void (deps.stopHost ?? defaultStopHost)(root).catch(() => false); },
+  }, deps);
 }

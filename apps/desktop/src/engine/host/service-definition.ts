@@ -76,6 +76,10 @@ ${[spec.program, ...spec.args].map(arg => "    " + string(arg)).join("\n")}
 /** One systemd value: `%` and `$` are specifiers and variables there, so both are doubled. */
 const systemdText = (value: string) => value.replaceAll("%", "%%").replaceAll("$", "$$$$");
 const systemdArg = (value: string) => `"${systemdText(value).replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
+/** A path setting (WorkingDirectory=, RequiresMountsFor=) expands specifiers but no variables, so only `%` is doubled. */
+const systemdPath = (value: string) => value.replaceAll("%", "%%");
+/** One path of a space-separated list setting, quoted. */
+const systemdPathArg = (value: string) => `"${systemdPath(value).replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
 
 /**
  * `~/.config/systemd/user/<label>.service`. A permanent exit is never
@@ -87,12 +91,12 @@ export function systemdUnit(spec: ServiceSpec): string {
   return `[Unit]
 Description=${systemdText(spec.description)}
 After=network-online.target
-${(spec.mounts ?? []).map(folder => `RequiresMountsFor=${systemdArg(folder)}\n`).join("")}StartLimitIntervalSec=600
+${(spec.mounts ?? []).map(folder => `RequiresMountsFor=${systemdPathArg(folder)}\n`).join("")}StartLimitIntervalSec=600
 StartLimitBurst=10
 
 [Service]
 Type=exec
-WorkingDirectory=${systemdText(spec.workingDirectory)}
+WorkingDirectory=${systemdPath(spec.workingDirectory)}
 ExecStart=${[spec.program, ...spec.args].map(systemdArg).join(" ")}
 Restart=on-failure
 RestartSec=30
