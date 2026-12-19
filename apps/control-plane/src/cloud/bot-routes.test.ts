@@ -26,16 +26,16 @@ const bot: CloudBot = { ...input, lifecycle: "active", activity: "idle", id, org
 const agents = botAgentChoices({ agentLogins: { claude: true, cursor: true },
   agentModels: { claude: [input.model, "claude-sonnet-5-5[1m]"], cursor: ["default", "claude-opus-5-5"] } });
 
-function setup(enabled = true) {
+function setup(enabled = true, access: { internalOnly?: boolean; staffRole?: string | null } = {}) {
   const store = { create: vi.fn(async () => bot), list: vi.fn(async () => [bot]), get: vi.fn(async () => bot),
     update: vi.fn(async () => ({ ...bot, revision: 2 })) };
   const getProject = vi.fn(async () => project);
   const authorize = vi.fn(async () => {});
   const options = vi.fn(async () => agents);
   const app = new Hono();
-  app.use("*", async (c, next) => { c.set("user", { id: user } as never); await next(); });
+  app.use("*", async (c, next) => { c.set("user", { id: user, staffRole: access.staffRole ?? null } as never); await next(); });
   app.onError((err, c) => err instanceof HttpError ? c.json({ code: err.code }, err.status) : c.json({ error: true }, 500));
-  app.route("/", createCloudV2Routes({ store: {}, ...(enabled ? { bots: { store, getProject, authorize, options } } : {}) } as unknown as CloudV2RouteDeps));
+  app.route("/", createCloudV2Routes({ store: {}, ...(enabled ? { bots: { store, getProject, authorize, options, ...(access.internalOnly ? { internalOnly: true } : {}) } } : {}) } as unknown as CloudV2RouteDeps));
   const request = (url: string, method = "GET", value?: unknown, key?: string) => app.request(url, {
     method, headers: { "content-type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
     ...(value !== undefined ? { body: JSON.stringify(value) } : {}),
@@ -50,6 +50,27 @@ describe("private Cloud Bot routes", () => {
     const api = setup(false);
     expect((await api.request(base)).status).toBe(404);
     expect((await api.create(input, "create")).status).toBe(404);
+  });
+
+  it("answers like a deployment without Bots unless an internal-only deployment's caller is an engineer", async () => {
+    const { projectId: _id, ...settings } = input;
+    for (const staffRole of [null, "support_admin"]) {
+      const api = setup(true, { internalOnly: true, staffRole });
+      const absent = await setup(false).request(base);
+      for (const response of [await api.request(base), await api.request(base + "/options"), await api.create(settings, "home"),
+        await api.request(base + "/" + id), await api.request(base + "/" + id, "PATCH", { expectedRevision: 1, name: "Atlas" })]) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ code: "not_found" });
+      }
+      expect(absent.status).toBe(404);
+      for (const call of [api.store.list, api.store.create, api.store.get, api.store.update, api.options]) expect(call).not.toHaveBeenCalled();
+    }
+    for (const staffRole of ["developer", "platform_owner"]) {
+      const api = setup(true, { internalOnly: true, staffRole });
+      expect((await api.request(base)).status).toBe(200);
+      expect((await api.create(settings, "home")).status).toBe(201);
+    }
+    expect((await setup(true, { staffRole: null }).request(base)).status).toBe(200);
   });
 
   it("offers models and creates without selecting or authorizing a project", async () => {

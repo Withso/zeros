@@ -53,6 +53,21 @@ database("Cloud Bot identity before compute", () => {
     expect(await (await f.call(path)).json()).toMatchObject({ messages: promptDelivery ? [{ role: "user", text: "Hello" }] : [] });
   });
 
+  it("answers only engineers outside hosted previews", async () => {
+    f = await executionFixture(pool, { readyCopies: true, botsEnabled: true });
+    const base = `/v1/cloud-v2/organizations/${f.organizationId}/bots`;
+    expect((await f.call(base)).status).toBe(200);
+    for (const staffRole of [null, "support_admin"] as const) {
+      f.creator.staffRole = staffRole;
+      for (const path of [base, base + "/options", `${base}/${randomUUID()}/events`]) expect((await f.call(path)).status).toBe(404);
+      expect((await f.call(base, "POST", { name: "Scout", agent: "cursor", model: "default",
+        avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" } }, f.creator, { "Idempotency-Key": randomUUID() })).status).toBe(404);
+    }
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bots WHERE org_id=$1", [f.organizationId])).rowCount).toBe(0);
+    f.creator.staffRole = "platform_owner";
+    expect((await f.call(base)).status).toBe(200);
+  });
+
   it("accepts a first message in an organization with no projects", async () => {
     f = await executionFixture(pool, { readyCopies: true, botsEnabled: true });
     const { creator, organizationId: org } = f;
