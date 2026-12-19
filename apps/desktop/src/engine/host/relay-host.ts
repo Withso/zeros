@@ -21,7 +21,7 @@ import { readHostIdentity } from "./host-db";
 import { HostProfileBusyError } from "./profile-lock";
 import { hostUnlockKey } from "./internal-launch";
 import {
-  assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
+  assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPath, assertNoDesktopOverlap, HostProfileRealPathError,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
 import { protectedHostKeys } from "./protected-host";
@@ -159,7 +159,7 @@ function unlockProfile(root: string, phrase: string) {
   const layout = hostProfileLayout(root);
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
-  if (canonicalHostPath(root) !== root) throw new Error();
+  assertHostRealPath(root);
   assertHostProfilePathsSafe(layout);
   if (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()) throw new Error();
   const profile = openHostProfile({ root }, { expectRoot: lstatSync(root, { bigint: true }) });
@@ -181,7 +181,8 @@ function unlockProfile(root: string, phrase: string) {
 function unlocked(root: string, phrase: string) {
   if (phrase.length < 12 || phrase.length > 1024) throw new Refused("Host unavailable. Check the profile and unlock phrase.");
   try { return unlockProfile(root, phrase); } catch (error) {
-    throw new Refused(error instanceof HostProfileBusyError ? "This host is already running. Stop it first."
+    throw new Refused(error instanceof HostProfileRealPathError ? error.message
+      : error instanceof HostProfileBusyError ? "This host is already running. Stop it first."
       : "Host unavailable. Run host init first, and check the profile and unlock phrase.");
   }
 }

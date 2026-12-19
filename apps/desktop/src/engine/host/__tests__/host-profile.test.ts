@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 function temp(prefix = "zeros-host-profile-") {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   dirs.push(dir);
   return dir;
 }
@@ -186,6 +186,15 @@ describe("paths inside a host profile", () => {
     const root = path.join(temp(), "profile");
     fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
     expect(() => assertHostProfilePathsSafe(hostProfileLayout(root), { uid: (process.getuid?.() ?? 0) + 1 })).toThrow(/another user/);
+  });
+
+  it("names the real path when the profile is checked under another name", () => {
+    const real = path.join(temp(), "profile");
+    fs.mkdirSync(real, { mode: 0o700 });
+    const link = path.join(temp(), "alias");
+    fs.symlinkSync(real, link, "junction");
+    expect(() => assertHostProfilePathsSafe(hostProfileLayout(link)))
+      .toThrow(`The host profile path ${link} must be given by its real path: use ${real}.`);
   });
 
   it("follows a link only at the root and owns the real folder", () => {

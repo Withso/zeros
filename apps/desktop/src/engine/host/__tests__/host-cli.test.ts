@@ -29,6 +29,10 @@ import {
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../device-keys";
 import { readHostDeviceKey } from "../device-key-store";
 
+// POSIX paths, /dev/null, FIFOs and profiles without a private Windows access
+// list: Windows covers the admin channel in host-admin-windows.test.ts.
+const posixOnly = describe.skipIf(process.platform === "win32");
+
 const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR", "ZEROS_HOST_DEVICE_ADMISSION"];
 const savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
 const dirs: string[] = [];
@@ -131,7 +135,7 @@ async function adminExchange(socketPath: string, frames: unknown[]): Promise<{ r
   return { results, closed };
 }
 
-describe("zeros host arguments", () => {
+posixOnly("zeros host arguments", () => {
   it("accepts only its own grammar", () => {
     expect(parseHostArgs(["start", "--profile", "/tmp/p"])).toEqual({ kind: "start", profile: "/tmp/p" });
     expect(parseHostArgs(["status", "--profile", "/tmp/p", "--json"])).toEqual({ kind: "status", profile: "/tmp/p", json: true });
@@ -157,7 +161,7 @@ describe("zeros host arguments", () => {
   });
 });
 
-describe("zeros host start and the admin channel", () => {
+posixOnly("zeros host start and the admin channel", () => {
   it("keeps the same host and profile ids across restarts, with a new boot id each run", async () => {
     const profile = markFixtureProfile(tempProfile());
     const first = await startHost(profile);
@@ -283,7 +287,7 @@ describe("zeros host start and the admin channel", () => {
   });
 });
 
-describe("zeros host administers only the profile it names", () => {
+posixOnly("zeros host administers only the profile it names", () => {
   async function grantsOf(profile: string): Promise<RemoteGrant[]> {
     const listed = await callHostAdmin(profile, { op: "grants.list" });
     if (!listed.ok || !("grants" in listed)) throw new Error("no grants");
@@ -361,7 +365,7 @@ describe("zeros host administers only the profile it names", () => {
   });
 });
 
-describe("workspace commands on the admin channel", () => {
+posixOnly("workspace commands on the admin channel", () => {
   it("answers a removal however long it takes, and finishes it before the channel stops", async () => {
     const profile = tempProfile();
     provision(profile);
@@ -469,7 +473,7 @@ describe("workspace commands on the admin channel", () => {
   });
 });
 
-describe("zeros host start cleanup and status", () => {
+posixOnly("zeros host start cleanup and status", () => {
   it("drains controllers and releases the profile even when closing the admin channel fails", async () => {
     const profile = tempProfile();
     const { identity, issued } = provision(profile);
@@ -531,7 +535,7 @@ function downgradeToVersion3(profile: string): void {
   }
 }
 
-describe("host identity across the schema 4 upgrade", () => {
+posixOnly("host identity across the schema 4 upgrade", () => {
   it("keeps a populated schema 3 profile's ids, so its grants still authenticate and its receipts replay", async () => {
     const { profile, identity, issued } = provisioned();
     const first = await startHost(profile);
@@ -585,7 +589,7 @@ describe("host identity across the schema 4 upgrade", () => {
   });
 });
 
-describe("host identity", () => {
+posixOnly("host identity", () => {
   it("is recorded once, never changes, and refuses a different seed", () => {
     const profile = tempProfile();
     const opened = openHostProfile({ root: profile });
@@ -605,7 +609,7 @@ describe("host identity", () => {
   });
 });
 
-describe("host controllers across the schema 5 rebuild", () => {
+posixOnly("host controllers across the schema 5 rebuild", () => {
   it("keeps a populated schema 4 profile's credentials, epochs, revocation and receipts through real startup", async () => {
     const { profile, identity, issued } = provisioned();
     const opened = openHostProfile({ root: profile });
@@ -652,7 +656,7 @@ describe("host controllers across the schema 5 rebuild", () => {
   });
 });
 
-describe("zeros host pairing review and repositories", () => {
+posixOnly("zeros host pairing review and repositories", () => {
   async function review(profile: string, answers: string[]) {
     const out: string[] = [];
     const err: string[] = [];
