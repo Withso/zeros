@@ -6,6 +6,7 @@ import { HostWorkspaceBindings } from "./bindings";
 import { hiddenLine } from "../../cli-vault";
 import { runHostCli, type HostCliDeps } from "./cli";
 import { RealHostEnginePort } from "./engine-port";
+import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceShell } from "./mac-workspace-shell";
@@ -22,21 +23,63 @@ function derive(phrase: string, profileId: string) {
   return scryptSync(phrase, "zeros.host.unlock.v1/" + profileId, 32, { N: 65536, r: 8, p: 1, maxmem: 96 * 1024 * 1024 });
 }
 
-function manageWorkspaces(args: readonly string[], deps: Options): number {
+const WORKSPACES_USAGE = "Expected host workspaces list --profile <folder>, host workspaces retire <id> --generation <number> --profile <folder> " +
+  "or host workspaces remove <id> --generation <number> [--delete-branch] [--discard-changes] --profile <folder>.";
+
+type WorkspaceCommand =
+  | { verb: "list"; root: string }
+  | { verb: "retire"; root: string; workspaceId: string; generation: number }
+  | { verb: "remove"; root: string; workspaceId: string; generation: number; deleteBranch: boolean; discardChanges: boolean };
+
+function parseWorkspaces(args: readonly string[]): WorkspaceCommand | null {
+  const folder = z.string().min(1).refine(isAbsolute);
+  const generation = z.string().regex(/^[1-9][0-9]*$/).refine(value => Number.isSafeInteger(Number(value))).transform(Number);
+  const id = z.uuid().lowercase();
+  const [verb, ...rest] = args;
+  const profile = rest.length >= 2 && rest.at(-2) === "--profile" ? folder.safeParse(rest.at(-1)) : null;
+  if (!profile?.success) return null;
+  const root = profile.data;
+  if (verb === "list") return rest.length === 2 ? { verb, root } : null;
+  if (verb !== "retire" && verb !== "remove") return null;
+  const [workspace, flag, value, ...options] = rest.slice(0, -2);
+  const parsed = z.tuple([id, z.literal("--generation"), generation]).safeParse([workspace, flag, value]);
+  if (!parsed.success) return null;
+  const [workspaceId, , number] = parsed.data;
+  if (verb === "retire") return options.length ? null : { verb, root, workspaceId, generation: number };
+  if (new Set(options).size !== options.length || options.some(option => option !== "--delete-branch" && option !== "--discard-changes"))
+    return null;
+  return {
+    verb, root, workspaceId, generation: number,
+    deleteBranch: options.includes("--delete-branch"), discardChanges: options.includes("--discard-changes"),
+  };
+}
+
+const REMOVAL_REFUSALS = {
+  dirty: "The checkout has uncommitted or untracked changes. Nothing was removed. Copy or commit them, or rerun with --discard-changes.",
+  unmerged: "The workspace branch has commits that no other branch, tag or remote-tracking branch contains. Nothing was removed. " +
+    "Keep the branch by omitting --delete-branch, or merge it first.",
+  unproven: "The checkout could not be verified as this workspace's managed checkout. Nothing was removed.",
+  incomplete: "Removal started but could not be confirmed. Rerun the same command to finish it.",
+} as const;
+
+/** The engine's lifecycle logs name native workspace ids and paths, which this owner command never prints. */
+async function withoutEngineLogs<T>(work: () => Promise<T>): Promise<T> {
+  const { log, info, warn, debug } = console;
+  const quiet = () => {};
+  Object.assign(console, { log: quiet, info: quiet, warn: quiet, debug: quiet });
+  try { return await work(); }
+  finally { Object.assign(console, { log, info, warn, debug }); }
+}
+
+async function manageWorkspaces(args: readonly string[], deps: Options): Promise<number> {
   const out = deps.io?.out ?? console.log;
   const err = deps.io?.err ?? console.error;
-  const folder = z.string().min(1).refine(isAbsolute);
-  const parsed = z.union([
-    z.tuple([z.literal("list"), z.literal("--profile"), folder]),
-    z.tuple([z.literal("retire"), z.uuid().lowercase(), z.literal("--generation"),
-      z.string().regex(/^[1-9][0-9]*$/).refine(value => Number.isSafeInteger(Number(value))), z.literal("--profile"), folder]),
-  ]).safeParse(args);
-  if (!parsed.success) {
-    err("Expected host workspaces list --profile <folder> or host workspaces retire <id> --generation <number> --profile <folder>.");
+  const command = parseWorkspaces(args);
+  if (!command) {
+    err(WORKSPACES_USAGE);
     return 2;
   }
-  const command = parsed.data;
-  const root = command[0] === "list" ? command[2] : command[5];
+  const { root } = command;
   try {
     const layout = hostProfileLayout(root);
     assertHostProfileIsolated(layout);
@@ -50,17 +93,57 @@ function manageWorkspaces(args: readonly string[], deps: Options): number {
       const id = readHostIdentity(profile.hostDb);
       if (!id) throw new Error();
       const bindings = new HostWorkspaceBindings(profile.hostDb);
-      if (command[0] === "list") {
+      if (command.verb === "list") {
         out(JSON.stringify({ workspaces: bindings.inventory(id.hostId, id.profileId) }));
-      } else {
-        const binding = bindings.get(command[1]);
+        return 0;
+      }
+      if (command.verb === "retire") {
+        const binding = bindings.get(command.workspaceId);
         if (!binding || binding.hostId !== id.hostId || binding.profileId !== id.profileId ||
-            binding.generation !== Number(command[3]) || !bindings.retire(binding)) {
+            binding.generation !== command.generation || !bindings.retire(binding)) {
           err("No matching active workspace. Check the profile, workspace ID and generation.");
           return 1;
         }
         out("Remote access permanently retired. The checkout, branch and history are retained.");
+        return 0;
       }
+      const binding = bindings.retired(command.workspaceId);
+      if (!binding || binding.hostId !== id.hostId || binding.profileId !== id.profileId || binding.generation !== command.generation) {
+        err("No matching retired workspace. Retire it first, then check the profile, workspace ID and generation.");
+        return 1;
+      }
+      const options = { deleteBranch: command.deleteBranch, discardChanges: command.discardChanges };
+      const earlier = bindings.removal(binding.workspaceId);
+      if (earlier?.state === "removed") {
+        err("This workspace's checkout was already removed.");
+        return 1;
+      }
+      if (earlier && (earlier.deleteBranch !== options.deleteBranch || earlier.discardChanges !== options.discardChanges)) {
+        err("An earlier removal of this workspace is unfinished. Rerun it with the same options.");
+        return 1;
+      }
+      let recorded = !!earlier;
+      const begin = () => recorded ||= bindings.beginRemoval(binding, options);
+      const repositories = new HostRepositories(profile.hostDb, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots });
+      const port = new RealHostEnginePort(repositories, () => {}, Date.now, null);
+      const outcome = await withoutEngineLogs(() => port.removeRetiredCheckout(binding.nativeWorkspaceId, binding.repositoryId, options, begin));
+      if (outcome.state === "absent") {
+        // Only this command's own recorded intent explains a missing engine record.
+        if (!earlier) {
+          err("This host no longer records a checkout for this workspace. Nothing was removed.");
+          return 1;
+        }
+        if (!(await withoutEngineLogs(() => port.reclaimStagedCheckouts()))) {
+          err(REMOVAL_REFUSALS.incomplete);
+          return 1;
+        }
+      } else if (outcome.state !== "removed") {
+        err(REMOVAL_REFUSALS[outcome.state]);
+        return 1;
+      }
+      if (!begin() || !bindings.finishRemoval(binding.workspaceId, outcome.state === "removed" ? outcome.branchRemoved : null)) throw new Error();
+      const branch = outcome.state === "removed" ? ` The branch was ${outcome.branchRemoved ? "deleted" : "kept"}.` : "";
+      out(`Checkout removed.${branch} Receipts, transcripts and the retired workspace ID remain on this host.`);
       return 0;
     } finally { profile.release(); }
   } catch {

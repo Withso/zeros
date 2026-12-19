@@ -23,6 +23,7 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
   if (refused.n) throw new Error("A schema 7 host.db holds no transcript refusals.");
   db.exec(`
     BEGIN IMMEDIATE;
+    DROP TABLE IF EXISTS remote_workspace_removals;
     DROP VIEW IF EXISTS active_remote_workspace_bindings;
     DROP TRIGGER IF EXISTS retired_binding_fixed;
     DROP TRIGGER IF EXISTS retired_binding_kept;
