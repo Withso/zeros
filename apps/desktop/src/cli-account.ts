@@ -4,6 +4,7 @@ import { z } from "zod";
 import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../electron/workos-desktop-client";
 import { PREVIEW_DESKTOP_CLIENT_ID as clientId, PREVIEW_WEB_CLIENT_ID, previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
 import { accountVault, hiddenLine } from "./cli-vault";
+import { HostProfileBusyError } from "./engine/host/profile-lock";
 
 const workos = "https://api.workos.com/user_management";
 const audience = "https://dev-api.zeros.build";
@@ -19,6 +20,7 @@ const session = z.object({
   providerSubject: z.string().min(1), sessionId: z.string().min(1), expiresAt: z.int().positive(),
 });
 const saved = z.strictObject({ account: z.string().uuid(), session });
+const errorCode = z.object({ error: z.object({ code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/) }) });
 export type CliAccountDependencies = {
   home?: string; secret?: typeof hiddenLine; out?: (line: string) => void;
   send?: (url: string, init: RequestInit) => Promise<Response>;
@@ -26,6 +28,11 @@ export type CliAccountDependencies = {
   wait?: (ms: number) => Promise<void>; now?: () => number;
 };
 class Refused extends Error {}
+/** The login was signed out, replaced or refused. Only a new login continues. */
+export class CliLoginEnded extends Error {}
+/** The access token lapsed before renewal succeeded. A later request renews it again. */
+export class CliLoginPending extends Error {}
+const RENEW_AHEAD_MS = 60_000;
 
 async function json(response: Response): Promise<unknown> {
   const reader = response.body?.getReader();
@@ -50,8 +57,9 @@ export type VerifiedCliAccount = {
   agentRequest?(action: "approve" | "turn" | "revoke", input: unknown, signal?: AbortSignal): Promise<unknown>;
   editor(workspaceId: string, connect: boolean, signal?: AbortSignal): Promise<unknown>;
   mirrorRecord(key: string): { exists(): boolean; read(): unknown; write(record: unknown): void; release(): void };
-  expiresAt: number;
-  post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown }>;
+  /** The current access token's expiry. Each request renews the login shortly before it. */
+  readonly expiresAt: number;
+  post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; data: unknown; code?: string }>;
   relay(action: "reserve" | "ticket" | "remove", body: unknown): Promise<{ status: number; data: unknown }>;
 };
 
@@ -146,7 +154,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       if (!vault.exists()) throw new Refused("Signed out. Run zeros login first.");
       const phrase = await secret("CLI unlock phrase: ");
       const record = saved.parse(vault.open(phrase));
-      if (record.session.expiresAt <= now() + 30_000) {
+      if (record.session.expiresAt <= now() + RENEW_AHEAD_MS) {
         const prior = record.session;
         const next = await client.refresh({ refreshToken: prior.refreshToken, expectedSubject: prior.providerSubject,
           expectedSessionId: prior.sessionId });
@@ -175,31 +183,81 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       const id = await identify(record.session.accessToken);
       if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.");
       if (onVerified) {
-        const { accessToken, expiresAt } = record.session;
+        // A long-running command renews its own login. Each renewal takes the
+        // vault lock again, so a rotated refresh token is saved before another
+        // process can present the old one.
+        let live = record.session;
+        let ended: CliLoginEnded | undefined;
+        let renewing: Promise<void> | undefined;
+        const end = (message: string) => (ended = new CliLoginEnded(message));
+        const renew = async () => {
+          let store: ReturnType<typeof accountVault>;
+          try { store = accountVault(deps.home ?? homedir(), lease.replace("/", "-")); } catch (error) {
+            if (error instanceof HostProfileBusyError) throw new CliLoginPending();
+            throw end("CLI login unavailable. Run zeros login again.");
+          }
+          try {
+            if (!store.exists()) throw end("Signed out. Run zeros login again.");
+            let latest: z.infer<typeof saved>;
+            try { latest = saved.parse(store.open(phrase)); } catch { throw end("CLI login changed. Run zeros login again."); }
+            if (latest.account !== id || latest.session.sessionId !== live.sessionId ||
+                latest.session.providerSubject !== live.providerSubject) throw end("CLI login changed. Run zeros login again.");
+            if (latest.session.expiresAt <= now() + RENEW_AHEAD_MS) {
+              const next = await client.refresh({ refreshToken: latest.session.refreshToken,
+                expectedSubject: live.providerSubject, expectedSessionId: live.sessionId });
+              if (next.status === "terminal") {
+                store.remove();
+                throw end("Login expired. Run zeros login again.");
+              }
+              if (next.status !== "active") {
+                if (next.replacementRefreshToken) {
+                  latest.session.refreshToken = next.replacementRefreshToken;
+                  store.save(phrase, saved.parse(latest));
+                }
+                throw new CliLoginPending();
+              }
+              latest.session = session.parse(next.session);
+              store.save(phrase, latest);
+            }
+            live = latest.session;
+          } finally { store.release(); }
+        };
+        const access = async () => {
+          if (!ended && now() >= live.expiresAt - RENEW_AHEAD_MS) {
+            renewing ??= renew().finally(() => { renewing = undefined; });
+            // A failed renewal is retried by a later request while the token lasts.
+            await renewing.catch(() => {});
+          }
+          if (ended) throw ended;
+          if (now() >= live.expiresAt - 10_000) throw new CliLoginPending();
+          return live.accessToken;
+        };
         // Release the login lock before the caller starts a long-lived mirror.
         // A disconnect or logout in another process needs the same vault.
         return onVerified({
           accountId: id,
-          expiresAt,
+          get expiresAt() { return live.expiresAt; },
           base,
           async agentRequest(action, input, signal) {
-            if (!["approve", "turn", "revoke"].includes(action) || now() >= expiresAt - 10_000) throw new Error("Unavailable");
+            if (!["approve", "turn", "revoke"].includes(action)) throw new Error("Unavailable");
+            const token = await access();
             const timeout = AbortSignal.timeout(action === "turn" ? 85_000 : 15_000);
             const reply = await request(base + "/v1/remote-agent/" + action, {
               method: "POST", body: JSON.stringify(input),
-              headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
+              headers: { authorization: "Bearer " + token, "content-type": "application/json" },
               signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
             });
             if (!reply.ok || reply.redirected) { await reply.body?.cancel(); throw new Error("Unavailable"); }
             return json(reply);
           },
           async editor(workspaceId, connect, signal) {
-            if (!z.uuid().safeParse(workspaceId).success || now() >= expiresAt - 10_000) throw new Error("Unavailable");
+            if (!z.uuid().safeParse(workspaceId).success) throw new Error("Unavailable");
+            const token = await access();
             const path = "/v1/cloud-v2/workspaces/" + workspaceId;
             const reply = await request(base + path + (connect ? "/connect?wakePolicy=explicit" : ""), {
               ...(signal && { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }),
               ...(connect ? { method: "POST", body: JSON.stringify({ wake: false }) } : { method: "GET" }),
-              headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
+              headers: { authorization: "Bearer " + token, "content-type": "application/json" },
             });
             if (!reply.ok) { await reply.body?.cancel(); throw new Error("Unavailable"); }
             return json(reply);
@@ -214,25 +272,27 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
             };
           },
           async post(path, body, headers) {
-            if (now() >= expiresAt || !/^\/v1\/cloud-v2\/workspaces\/[a-f0-9-]{36}\/sync\/(?:grant|device(?:\/disconnect)?)$/.test(path))
+            if (!/^\/v1\/cloud-v2\/workspaces\/[a-f0-9-]{36}\/sync\/(?:grant|device(?:\/disconnect)?)$/.test(path))
               throw new Error("Invalid Cloud request");
+            const token = await access();
             const reply = await request(base + path, {
               method: "POST", body: JSON.stringify(body),
-              headers: { ...headers, authorization: "Bearer " + accessToken, "content-type": "application/json" },
+              headers: { ...headers, authorization: "Bearer " + token, "content-type": "application/json" },
             });
-            // Only success payloads are JSON contracts. Preserve proxy and
-            // authorization status even when the error body is HTML or empty.
+            // Only success payloads are JSON contracts. An error keeps its
+            // status, and its route code when present, even if the body is HTML or empty.
             if (reply.status !== 200) {
-              await reply.body?.cancel().catch(() => {});
-              return { status: reply.status, data: null };
+              const code = errorCode.safeParse(await json(reply).catch(() => null));
+              return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }) };
             }
             return { status: reply.status, data: await json(reply) };
           },
           async relay(action, body) {
-            if (!["reserve", "ticket", "remove"].includes(action) || now() >= expiresAt - 10_000) throw new Error("Unavailable");
+            if (!["reserve", "ticket", "remove"].includes(action)) throw new Error("Unavailable");
+            const token = await access();
             const reply = await request(base + "/v1/remote-hosts/relay/" + action, {
               method: "POST", body: JSON.stringify(body),
-              headers: { authorization: "Bearer " + accessToken, "content-type": "application/json" },
+              headers: { authorization: "Bearer " + token, "content-type": "application/json" },
             });
             if (reply.status !== 200 || reply.redirected) {
               await reply.body?.cancel().catch(() => {});

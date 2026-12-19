@@ -25,9 +25,9 @@ zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>
 
 Connect creates a passive device tied to this CLI session and workspace. The initial copy includes supported files and available Git history. While the command runs, it checks for changes every 30 seconds. Cloud is authoritative. Local edits do not sync back. The device cannot accept Cloud commands or request terminal access through this registration.
 
-Add `--once` for one snapshot. Press Ctrl+C to stop the running command, or use disconnect from another terminal with the same CLI login. A disconnected process stops at its next access check. Access also ends when the login needs renewal. Disconnection preserves the files on disk. A new invocation needs a new folder. If an interrupted process left a registration behind, run disconnect before reconnecting.
+Add `--once` for one snapshot. Press Ctrl+C to stop the running command, or use disconnect from another terminal with the same CLI login. A disconnected process stops at its next access check. The command renews its CLI login before each access token expires and runs until stopped. Signing out, or a login that can no longer be renewed, stops it. Disconnection preserves the files on disk. A new invocation needs a new folder. If an interrupted process left a registration behind, run disconnect before reconnecting.
 
-During continuous sync, a temporary network interruption or a change during a download can trigger three retries after 1, 3 and 10 seconds. Each attempt needs a fresh grant for the original device. A successful pull resets the retry count. An access refusal stops the mirror. If the computer slept through login expiry or the network was down during cleanup, run `zeros disconnect --cloud` with the original workspace ID and preview when the network is back. One-time snapshots do not retry.
+During continuous sync, a network interruption, sleep, a lapsed login or a change during a download is retried after 1, 3, 10 and 30 seconds, then every minute, while the command runs. A stopped workspace is checked every minute and never woken. The mirror resumes when it runs again. Each attempt needs a fresh grant for the original device. A successful pull resets the delay. An access refusal or divergence stops the mirror. If the login ended or the network was down during cleanup, sign in if needed and run `zeros disconnect --cloud` with the original workspace ID and preview. One-time snapshots do not retry. The mirror does not start by itself after a restart. To keep it running after closing the terminal, start it inside a terminal multiplexer such as tmux.
 
 ## Review an existing pairing
 
@@ -121,7 +121,7 @@ To compile an internal Mac controller against a local Dev Relay, use `ZEROS_CHAN
 
 Add `--remember` to the original Cloud connect command to seal a checkpoint under the current CLI login's unlock phrase. On a subsequent invocation replace `--remember` with `--resume`, keeping the same preview, account, workspace and physical directory. Either option can accompany `--once`. A successful resume still requires fresh server authorization. It never restores a saved access grant.
 
-Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground and stops at login expiry.
+Existing folders without a checkpoint are refused. If the folder was copied, the metadata changed unexpectedly, or the phrase changed, start again in a new folder. Keep local changes separately. This command runs in the foreground until stopped and asks for the unlock phrase on every start.
 
 ## Synchronize selected Cloud files to another workspace
 
