@@ -60,6 +60,16 @@ full lease generation from `zeros_dev_status` and call it within 15 minutes.
 Copies wait while signed out and sign in once their challenge is registered.
 Proofs are single-use; relaunch for new ones.
 
+A copy launched with `ZEROS_DEV_ACCEPTANCE_DIR` blocks external links. To
+connect its cloud GitHub, assign a tester with `zeros_dev_github_assign` and
+select Connect under Settings → Integrations → GitHub → Cloud. The hook holds
+the preview broker's latest GitHub OAuth start for `github-authorize`. Open it
+in a separate browser profile signed in as the tester from
+`github_dev_tester_credential`, decrypting only in memory, and choose Continue
+on GitHub's account picker. The preview completes the connection itself; its
+page then reads "GitHub access updated". A relaunched copy replaces the socket
+a killed copy left behind.
+
 Exit 0 means every requested check passed, 1 means a check failed, and 2 means
 evidence was unavailable. After confirmed deletion, the runner asks the same
 Dev gateway connection for fresh inventory counts for that preview and lease.
