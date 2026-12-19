@@ -19,6 +19,12 @@ function profile() {
   return { layout: { root }, file: path.join(root, HOST_UNLOCK_FILE) };
 }
 
+/** The entry's mode and text, read through one descriptor. */
+function readEntryFile(file: string) {
+  const fd = fs.openSync(file, "r");
+  try { return { mode: fs.fstatSync(fd).mode & 0o777, text: fs.readFileSync(fd, "utf8") }; } finally { fs.closeSync(fd); }
+}
+
 /** A login Keychain: generic passwords by service and account, or locked. */
 function keychain() {
   const items = new Map<string, string>();
@@ -71,8 +77,9 @@ describe("the stored unlock key on macOS", () => {
     const deps: HostUnlockStoreDeps = { platform: "darwin", security: kc.run };
     expect(await storeHostUnlock(p, profileId, unlock, deps)).toBe("keychain");
     expect([...kc.items.keys()].every(item => item.startsWith(HOST_UNLOCK_KEYCHAIN.service + "/"))).toBe(true);
-    expect(fs.statSync(p.file).mode & 0o777).toBe(0o600);
-    expect(fs.readFileSync(p.file, "utf8")).not.toContain(unlock.toString("hex"));
+    const stored = readEntryFile(p.file);
+    expect(stored.mode).toBe(0o600);
+    expect(stored.text).not.toContain(unlock.toString("hex"));
     expect(storedHostUnlock(p.layout.root, deps)).toBe("keychain");
     expect(await loadHostUnlock(p.layout.root, profileId, deps)).toEqual({ ok: true, key: unlock, storage: "keychain" });
     await expect(storeHostUnlock(p, profileId, key(), deps)).rejects.toMatchObject({ code: "exists" });
@@ -162,7 +169,7 @@ describe("the stored unlock key on Linux", () => {
     ]) {
       const p = profile(), unlock = key();
       expect(await storeHostUnlock(p, profileId, unlock, deps)).toBe("user-file");
-      expect(fs.statSync(p.file).mode & 0o777).toBe(0o600);
+      expect(readEntryFile(p.file).mode).toBe(0o600);
       expect(await loadHostUnlock(p.layout.root, profileId, deps)).toEqual({ ok: true, key: unlock, storage: "user-file" });
     }
     expect(HOST_UNLOCK_PROTECTION["user-file"]).toMatch(/copy of the disk or a backup can start this host/);

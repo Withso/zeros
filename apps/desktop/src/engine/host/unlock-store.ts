@@ -11,7 +11,7 @@
 // caller still confirms the key against the profile before trusting it.
 import { spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -159,24 +159,19 @@ export function hostUnlockStorage(deps: HostUnlockStoreDeps = {}): HostUnlockSto
 function readEntry(root: string, deps: HostUnlockStoreDeps): Entry | null {
   const file = entryFile(root);
   const damaged = () => new HostUnlockStoreError("unreadable", "The stored unlock key is damaged or not a private file. Remove it and store it again.");
-  try {
-    if (!lstatSync(file).isFile()) throw damaged();
-  } catch (error) {
+  // Everything is checked through the one descriptor: a link is refused by O_NOFOLLOW, anything else by fstat.
+  let fd: number;
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    if (error instanceof HostUnlockStoreError) throw error;
     throw damaged();
   }
-  const platform = deps.platform ?? process.platform;
-  if (platform === "win32") {
-    try { (deps.windowsStorage ?? assertWindowsStorage)(root, [file]); } catch { throw damaged(); }
-  }
-  let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch { throw damaged(); }
   try {
+    const platform = deps.platform ?? process.platform;
     const stat = fstatSync(fd);
     const uid = deps.uid ?? process.getuid?.();
     if (!stat.isFile() || stat.size > 16_384 || stat.nlink !== 1 ||
         (platform !== "win32" && ((stat.mode & 0o077) !== 0 || (uid !== undefined && stat.uid !== uid)))) throw damaged();
+    if (platform === "win32") (deps.windowsStorage ?? assertWindowsStorage)(root, [file]);
     const parsed = Entry.safeParse(JSON.parse(readFileSync(fd, "utf8")));
     if (!parsed.success) throw damaged();
     return parsed.data;
@@ -200,14 +195,16 @@ function writeEntry(root: string, value: Entry, deps: HostUnlockStoreDeps) {
   }
   try {
     if ((deps.platform ?? process.platform) === "win32") (deps.windowsStorage ?? assertWindowsStorage)(root, [temp]);
-    if (existsSync(file)) throw new HostUnlockStoreError("exists", "An unlock key is already stored for this profile. Remove it first.");
-    renameSync(temp, file);
+    // link(2) publishes the complete file and refuses one already there, in one step.
+    linkSync(temp, file);
   } catch (error) {
-    try { unlinkSync(temp); } catch { /* the rename failed first */ }
-    if (error instanceof HostUnlockStoreError) throw error;
+    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+      throw new HostUnlockStoreError("exists", "An unlock key is already stored for this profile. Remove it first.");
     throw new HostUnlockStoreError("unavailable", "The unlock key could not be saved in the profile.");
+  } finally {
+    try { unlinkSync(temp); } catch { /* already gone */ }
   }
-  // The rename is durable once the folder is; Windows has no folder handle to flush.
+  // The new name is durable once the folder is; Windows has no folder handle to flush.
   if ((deps.platform ?? process.platform) !== "win32") {
     try {
       const dir = openSync(root, constants.O_RDONLY);

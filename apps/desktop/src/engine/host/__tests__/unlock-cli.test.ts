@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
@@ -33,7 +33,8 @@ it.skipIf(process.platform === "win32")("stores, reports and removes the unlock 
   expect(existsSync(join(root, HOST_UNLOCK_FILE))).toBe(false);
   expect(await run(["store", "--profile", root])).toBe(0);
   expect(lines.pop()).toBe("Stored the unlock key: user-file. " + HOST_UNLOCK_PROTECTION["user-file"]);
-  expect(statSync(join(root, HOST_UNLOCK_FILE)).mode & 0o777).toBe(0o600);
+  const fd = openSync(join(root, HOST_UNLOCK_FILE), "r");
+  try { expect(fstatSync(fd).mode & 0o777).toBe(0o600); } finally { closeSync(fd); }
   expect(await run(["store", "--profile", root])).toBe(1);
   expect(lines.pop()).toMatch(/already stored/);
   expect(await run(["status", "--profile", root])).toBe(0);
