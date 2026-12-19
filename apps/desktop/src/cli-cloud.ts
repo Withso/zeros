@@ -9,7 +9,7 @@ import { SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
 import { DirectSyncConnection, SyncConnectError, type DirectDeps, type SyncSocket } from "../electron/workspace-sync/connection";
 import { SyncEngine, SyncChangedError } from "../electron/workspace-sync/engine";
 import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
-import { runCliAccount, type VerifiedCliAccount } from "./cli-account";
+import { CliLoginEnded, CliLoginPending, runCliAccount, type VerifiedCliAccount } from "./cli-account";
 import {
   assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
 } from "./engine/host/profile";
@@ -28,8 +28,11 @@ const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, pro
 }) as unknown as SyncSocket;
 
 class MirrorError extends Error {}
-class RetryablePull extends Error {}
-const retryMs = [1_000, 3_000, 10_000];
+class LoginEnded extends MirrorError {}
+class RetryablePull extends Error {
+  constructor(readonly after?: number, readonly asleep = false) { super(); }
+}
+const retryMs = [1_000, 3_000, 10_000, 30_000, 60_000];
 
 function interrupted(error: unknown) {
   if (error instanceof RetryablePull || error instanceof SyncChangedError) return true;
@@ -92,7 +95,10 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   const out = deps.out ?? console.log;
   const now = deps.now ?? Date.now;
   const end = async (requestId?: string) => {
-    const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {}).catch(() => null);
+    const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {}).catch((error: unknown) => {
+      if (error instanceof CliLoginEnded) throw new MirrorError(error.message + " Then run zeros disconnect --cloud for this workspace.");
+      return null;
+    });
     if (response?.status !== 204) throw new MirrorError("Could not confirm disconnection. Run zeros disconnect --cloud with the same CLI login.");
   };
   if (!folder) {
@@ -118,10 +124,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   process.on("SIGINT", interrupt);
   let active: DirectSyncConnection | undefined;
   let release = false;
-  let expired = false;
   const close = () => active?.close();
   signal.addEventListener("abort", close, { once: true });
-  const timeout = setTimeout(() => { expired = true; interrupt(); }, Math.max(0, account.expiresAt - now() - 10_000));
   try {
     signal.throwIfAborted();
     // The server may commit before its reply is lost. A cleanup request
@@ -132,18 +136,21 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     if (enrolled.status === 409) throw new MirrorError("Another mirror may be running. Disconnect it before reconnecting.");
     if (enrolled.status !== 200) throw new MirrorError("Cloud workspace enrollment refused.");
     const device = binding.parse(enrolled.data);
-    const current = () => {
-      if (signal.aborted || now() >= account.expiresAt || !root) return false;
+    const sameFolder = () => {
+      if (!root) return false;
       const live = lstatSync(folder, { bigint: true, throwIfNoEntry: false });
       return !!live?.isDirectory() && live.dev === root.dev && live.ino === root.ino && realpathSync(folder) === folder;
     };
+    // Writes stop while the login is lapsed. A renewed login resumes them.
+    const current = () => !signal.aborted && now() < account.expiresAt && sameFolder();
     const grant = async () => {
       signal.throwIfAborted();
-      if (now() >= account.expiresAt - 10_000) throw new MirrorError("Login needs renewal. Run connect again.");
-      if (root && !current()) throw new MirrorError("Cloud mirror folder changed.");
+      if (root && !sameFolder()) throw new MirrorError("Cloud mirror folder changed.");
       const response = await account.post(path + "grant", {}, {
         [headers.deviceId]: device.deviceId, [headers.registrationId]: device.registrationId, [headers.instanceId]: device.instanceId,
       }).catch((error: unknown) => {
+        if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
+        if (error instanceof CliLoginPending) throw new RetryablePull();
         const code = (error as { cause?: { code?: string } })?.cause?.code;
         if (error instanceof Error && error.name === "TimeoutError" ||
             error instanceof TypeError && code && /^(?:EAI_AGAIN|ENETUNREACH|ECONNRESET|ETIMEDOUT|EHOSTUNREACH)$/.test(code))
@@ -152,6 +159,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       });
       signal.throwIfAborted();
       if ([502, 503, 504].includes(response.status)) throw new RetryablePull();
+      if (response.status === 429) throw new RetryablePull(60_000);
+      // The mirror never wakes a stopped workspace. Its next start resumes the sync.
+      if (response.status === 409 && response.code === "cloud_workspace_not_running") throw new RetryablePull(60_000, true);
       if (response.status !== 200) throw new MirrorError("Cloud sync access unavailable. Check workspace status and access.");
       const value = SyncGrantReplySchema.parse(response.data);
       if (Date.parse(value.expiresAt) <= now()) throw new MirrorError("Cloud sync grant expired.");
@@ -234,20 +244,26 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         active = undefined;
       }
     };
-    let ready = false, retries = 0;
+    let ready = false, retries = 0, waiting = false;
     for (;;) {
       try { await pull(); }
       catch (error) {
         signal.throwIfAborted();
-        if (once || !interrupted(error)) throw error;
-        const delay = retryMs[retries++];
-        if (!delay) throw new MirrorError("Cloud mirror stopped after three retries. Run connect again.");
-        if (retries === 1) out("Cloud mirror interrupted. Retrying.");
+        // A pull cut short by a lapsed login resumes after renewal.
+        const lapsed = !(error instanceof LoginEnded) && now() >= account.expiresAt;
+        if (once || !interrupted(error) && !lapsed) throw error;
+        const asleep = error instanceof RetryablePull && error.asleep;
+        if (asleep ? !waiting : !retries)
+          out(asleep ? "Cloud workspace is not running. Waiting for it to start." : "Cloud mirror interrupted. Retrying.");
+        waiting ||= asleep;
+        const delay = error instanceof RetryablePull && error.after || retryMs[Math.min(retries, retryMs.length - 1)]!;
+        retries++;
         await wait(delay);
         continue;
       }
       if (retries && ready) out("Cloud mirror resumed.");
       retries = 0;
+      waiting = false;
       if (!ready) {
         out(once ? "Cloud snapshot saved." : "Cloud mirror connected. Press Ctrl+C to stop.");
         ready = true;
@@ -257,11 +273,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     }
     return 0;
   } catch (error) {
-    if (expired) throw new MirrorError("Login needs renewal. Run connect again.");
     if (signal.aborted) { out("Cloud mirror stopped."); return 0; }
     throw error;
   } finally {
-    clearTimeout(timeout);
     process.off("SIGTERM", interrupt);
     process.off("SIGINT", interrupt);
     signal.removeEventListener("abort", close);

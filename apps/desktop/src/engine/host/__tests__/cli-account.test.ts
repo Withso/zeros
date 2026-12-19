@@ -225,7 +225,8 @@ it("never adopts an existing folder or guesses another signed-in user's workspac
   expect(deps.send.mock.calls.every(([url]) => url.endsWith("/v1/me"))).toBe(true);
 });
 
-it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "replace", "stop", "exhaust", "once", "policy", "change", "offline", "sleep", "expired-asleep"])(
+it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "replace", "stop", "exhaust", "once", "policy", "change", "offline",
+  "sleep", "expired-asleep", "asleep", "throttled"])(
   "keeps a passive registration bounded across a failed pull (%s)", async scenario => {
     const { run, deps, home, account, setTime, lines } = setup();
     expect(await run("login")).toBe(0);
@@ -248,15 +249,18 @@ it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "r
       if (scenario === "revoke" && issued > 1) return Response.json({}, { status: 403 });
       if (scenario === "proxy" && issued === 1) return new Response("<html>temporarily down</html>", { status: 503 });
       if (scenario === "offline" && issued === 1) throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
+      if (scenario === "asleep" && issued === 1)
+        return Response.json({ error: { code: "cloud_workspace_not_running", message: "The cloud workspace is not running" } }, { status: 409 });
+      if (scenario === "throttled" && issued === 1) return Response.json({ error: { code: "rate_limited", message: "Slow down" } }, { status: 429 });
       return Response.json({ url: "https://worker.example.test/", portAuth: "synthetic-auth-value",
-        grant: "v1.payload" + issued + ".signature", expiresAt: new Date(60000).toISOString() });
+        grant: "v1.payload" + issued + ".signature", expiresAt: new Date(1_000_000).toISOString() });
     });
     const result = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", folder,
       ...(scenario === "once" ? ["--once"] : [])], {
       ...deps, signal: stop.signal,
       wait: async ms => {
         delays.push(ms);
-        if (ms === 30000 || scenario === "stop" || delays.length > 4) stop.abort();
+        if (scenario === "exhaust" ? delays.length === 7 : ms === 30000 || scenario === "stop" || delays.length > 4) stop.abort();
         if (scenario === "sleep") setTime(295000);
         if (scenario === "expired-asleep") setTime(400000);
         if (scenario === "replace") { renameSync(folder, folder + "-aside"); mkdirSync(folder); }
@@ -292,25 +296,143 @@ it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "r
         });
       },
     });
-    const recovered = ["recover", "mid-read", "two-files", "proxy", "git-change", "change", "offline"].includes(scenario);
-    const retries = scenario === "exhaust" ? [1000, 3000, 10000] : ["once", "policy"].includes(scenario) ? [] : [1000];
+    const recovered = ["recover", "mid-read", "two-files", "proxy", "git-change", "change", "offline", "sleep", "expired-asleep", "asleep", "throttled"]
+      .includes(scenario);
+    const retries = scenario === "exhaust" ? [1000, 3000, 10000, 30000, 60000, 60000, 60000]
+      : ["asleep", "throttled"].includes(scenario) ? [60000] : ["once", "policy"].includes(scenario) ? [] : [1000];
     expect(delays).toEqual(recovered ? [...retries, 30000] : retries);
-    expect(result).toBe(recovered || scenario === "stop" ? 0 : 1);
+    expect(result).toBe(recovered || scenario === "stop" || scenario === "exhaust" ? 0 : 1);
     expect(calls.filter(op => op === "device")).toHaveLength(1);
-    if (scenario === "expired-asleep") {
-      expect(calls).toEqual(["me", "device", "grant"]);
-      expect(lines.at(-1)).toContain("zeros disconnect --cloud");
-    } else {
-      expect(calls.filter(op => op === "disconnect")).toHaveLength(1);
-      expect(calls.at(-1)).toBe("disconnect");
-    }
-    expect(issued).toBe(scenario === "exhaust" ? 4 : recovered || scenario === "revoke" ? 2 : 1);
+    expect(calls.filter(op => op === "disconnect")).toHaveLength(1);
+    expect(calls.at(-1)).toBe("disconnect");
+    // A lapsed login renews in place. The fixture refresh keeps the same token.
+    expect(deps.client.refresh).toHaveBeenCalledTimes(["sleep", "expired-asleep"].includes(scenario) ? 1 : 0);
+    const notice = scenario === "asleep" ? "Cloud workspace is not running. Waiting for it to start." : "Cloud mirror interrupted. Retrying.";
+    expect(lines.filter(line => line === notice)).toHaveLength(["once", "policy"].includes(scenario) ? 0 : 1);
+    expect(issued).toBe(scenario === "exhaust" ? 7 : recovered || scenario === "revoke" ? 2 : 1);
     expect(grants).toEqual(Array.from({ length: issued }, (_, i) => "v1.payload" + (i + 1) + ".signature")
-      .filter((_, i) => !(["offline", "proxy"].includes(scenario) && !i || scenario === "revoke" && i)));
+      .filter((_, i) => !(["offline", "proxy", "asleep", "throttled"].includes(scenario) && !i || scenario === "revoke" && i)));
     if (scenario === "replace") expect(readdirSync(folder)).toEqual([]);
     if (scenario === "two-files") expect(readFileSync(join(folder, "next"), "utf8")).toBe("a");
     if (scenario === "mid-read" || scenario === "two-files") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
   });
+
+it.each(["renew", "adopt", "ended", "logout"])("renews a continuous mirror's login under the vault lock (%s)", async kind => {
+  const { run, deps, home, account, session, setTime, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { accountVault } = await import("../../../cli-vault");
+  const { EventEmitter } = await import("node:events");
+  const phrase = "synthetic phrase for tests";
+  const vault = () => accountVault(home, preview.replace("/", "-"));
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockImplementation((async () => kind === "ended" ? { status: "terminal", reason: "invalid_grant" }
+    : { status: "active", session: renewed }) as never);
+  const calls: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    const op = url.split("/").at(-1)!;
+    calls.push(op + " " + new Headers(init.headers).get("authorization"));
+    if (op === "me") return Response.json({ user: { id: account } });
+    if (op === "end-current" || op === "disconnect") return new Response(null, { status: 204 });
+    if (op === "device") return Response.json({ deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() });
+    return Response.json({ url: "https://worker.example.test/", portAuth: "synthetic-auth-value", grant: "v1.payload.signature",
+      expiresAt: new Date(1_000_000).toISOString() });
+  });
+  const stop = new AbortController();
+  const delays: number[] = [];
+  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", join(home, "receiver")], {
+    ...deps, signal: stop.signal,
+    wait: async ms => {
+      delays.push(ms);
+      if (delays.length > 1) return stop.abort();
+      if (kind === "adopt") {
+        const store = vault();
+        try { store.save(phrase, { account, session: renewed }); } finally { store.release(); }
+      }
+      if (kind === "logout") expect(await run("logout")).toBe(0);
+      // Renewal starts a minute early. An ended login must not retry after the token lapsed.
+      setTime(kind === "renew" || kind === "adopt" ? 280000 : 400000);
+    },
+    dial: () => {
+      const events = new EventEmitter();
+      queueMicrotask(() => events.emit("open"));
+      return Object.assign(events, {
+        readyState: 1, close() { events.emit("close", 1000); }, terminate() { events.emit("close", 1006); },
+        send(raw: string) {
+          events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: JSON.parse(raw).id,
+            result: { full: [], seq: 1, epoch: randomUUID() } }), false);
+        },
+      });
+    },
+  });
+  const first = "Bearer " + session.accessToken, next = "Bearer " + renewed.accessToken;
+  if (kind === "renew" || kind === "adopt") {
+    expect(code).toBe(0);
+    expect(delays).toEqual([30000, 30000]);
+    expect(calls).toEqual(["me " + first, "device " + first, "grant " + first, "grant " + next, "disconnect " + next]);
+    const store = vault();
+    try { expect(store.open(phrase)).toMatchObject({ account, session: { refreshToken: renewed.refreshToken } }); } finally { store.release(); }
+  } else {
+    expect(code).toBe(1);
+    expect(delays).toEqual([30000]);
+    expect(calls.filter(call => !call.startsWith("end-current"))).toEqual(["me " + first, "device " + first, "grant " + first]);
+    expect(lines.at(-1)).toBe((kind === "ended" ? "Login expired." : "Signed out.") +
+      " Run zeros login again. Then run zeros disconnect --cloud for this workspace.");
+    expect(await run("whoami")).toBe(1);
+    expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
+  }
+  if (kind === "renew" || kind === "ended")
+    expect(deps.client.refresh).toHaveBeenCalledExactlyOnceWith({ refreshToken: session.refreshToken, expectedSubject: "fixture",
+      expectedSessionId: "synthetic" });
+  else expect(deps.client.refresh).not.toHaveBeenCalled();
+  expect(lines.join(" ")).not.toContain(renewed.accessToken);
+});
+
+it("resumes a pull cut short by a lapsed login once renewal succeeds", async () => {
+  const { run, deps, home, account, session, setTime, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockResolvedValueOnce({ status: "transient", reason: "network" } as never)
+    .mockResolvedValueOnce({ status: "active", session: renewed } as never);
+  const calls: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    const op = url.split("/").at(-1)!;
+    calls.push(op + " " + new Headers(init.headers).get("authorization"));
+    if (op === "me") return Response.json({ user: { id: account } });
+    if (op === "disconnect") return new Response(null, { status: 204 });
+    if (op === "device") return Response.json({ deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() });
+    return Response.json({ url: "https://worker.example.test/", portAuth: "synthetic-auth-value", grant: "v1.payload.signature",
+      expiresAt: new Date(1_000_000).toISOString() });
+  });
+  const stop = new AbortController();
+  const delays: number[] = [];
+  let lapsed = false;
+  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", join(home, "receiver")], {
+    ...deps, signal: stop.signal,
+    wait: async ms => { delays.push(ms); if (ms === 30000) stop.abort(); },
+    dial: () => {
+      const events = new EventEmitter();
+      queueMicrotask(() => events.emit("open"));
+      return Object.assign(events, {
+        readyState: 1, close() { events.emit("close", 1000); }, terminate() { events.emit("close", 1006); },
+        send(raw: string) {
+          if (!lapsed) { lapsed = true; setTime(400000); }
+          events.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: JSON.parse(raw).id,
+            result: { full: [], seq: 1, epoch: randomUUID() } }), false);
+        },
+      });
+    },
+  });
+  expect(code).toBe(0);
+  expect(delays).toEqual([1000, 3000, 30000]);
+  expect(deps.client.refresh).toHaveBeenCalledTimes(2);
+  const first = "Bearer " + session.accessToken, next = "Bearer " + renewed.accessToken;
+  expect(calls).toEqual(["me " + first, "device " + first, "grant " + first, "grant " + next, "disconnect " + next]);
+  expect(lines.filter(line => line.startsWith("Cloud mirror"))).toEqual(["Cloud mirror interrupted. Retrying.",
+    "Cloud mirror connected. Press Ctrl+C to stop.", "Cloud mirror stopped."]);
+});
 
 it("mirrors only matching Cloud text files and stops on another writer or change of owner", async () => {
   const { deps, run, account, lines } = setup();
@@ -414,6 +536,137 @@ it("mirrors only matching Cloud text files and stops on another writer or change
   expect(openEditor).not.toHaveBeenCalled();
   expect(lines.join(" ")).not.toContain("private file content");
 }, process.platform === "win32" ? 240_000 : 60_000);
+
+it("keeps a continuous Cloud file copy signed in past the first access token", async () => {
+  const { deps, run, account, session, setTime, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const { runCloudCli } = await import("../../../cli-cloud");
+  const { EventEmitter } = await import("node:events");
+  const org = randomUUID(), a = randomUUID(), b = randomUUID();
+  const renewed = { ...session, accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 900000 };
+  deps.client.refresh.mockResolvedValue({ status: "active", session: renewed } as never);
+  let source = "first", destination = "first";
+  const tokens: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    tokens.push(new Headers(init.headers).get("authorization")!);
+    if (url.endsWith("/me")) return Response.json({ user: { id: account } });
+    const item = url.includes(a) ? a : b;
+    if (url.endsWith(item)) return Response.json({ workspace: { id: item, creatorUserId: account, organizationId: org,
+      state: "running", archivedAt: null, repository: "org/repository" } });
+    return Response.json({ url: "wss://dev-api.zeros.build/p/" + preview + "/v2/cloud/workspaces/" + item + "/bridge",
+      protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(1_000_000).toISOString() });
+  });
+  const openEditor = vi.fn((url: string) => {
+    const events = new EventEmitter();
+    const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
+    reply({ type: "ENGINE_READY", protocolVersion: 1 });
+    return Object.assign(events, {
+      terminate: () => events.emit("close"),
+      send: (text: string) => {
+        const frame = JSON.parse(text);
+        if (frame.type === "CONNECTED") return;
+        if (frame.op === "file.write") {
+          destination = frame.params.mirrorText;
+          return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result: { kind: "success", path: frame.params.path, bytes: destination.length } });
+        }
+        const content = url.includes(a) ? source : destination;
+        reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id,
+          result: { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) } });
+      },
+    });
+  });
+  const stop = new AbortController();
+  let cycles = 0;
+  const code = await runCloudCli(["connect", "--cloud", a, "--preview", preview, "--to-cloud", b, "--file", "src/test.txt"], {
+    ...deps, openEditor, signal: stop.signal,
+    wait: async () => {
+      if (++cycles === 2) return stop.abort();
+      source = "second";
+      setTime(400000);
+    },
+  });
+  expect(code).toBe(0);
+  expect(destination).toBe("second");
+  expect(openEditor).toHaveBeenCalledTimes(2);
+  expect(deps.client.refresh).toHaveBeenCalledOnce();
+  expect(tokens.at(-1)).toBe("Bearer " + renewed.accessToken);
+  expect(lines).toContain("Cloud file synchronized. Watching for changes until Ctrl+C.");
+});
+
+it.each(["drop", "asleep", "unavailable", "throttled", "lost", "owner", "archived", "conflict", "worker-error"])(
+  "reconnects a continuous Cloud file copy only after a transient failure (%s)", async scenario => {
+    const { deps, run, account, lines } = setup();
+    expect(await run("login")).toBe(0);
+    const { runCloudCli } = await import("../../../cli-cloud");
+    const { EventEmitter } = await import("node:events");
+    const org = randomUUID(), a = randomUUID(), b = randomUUID();
+    let source = "first", destination = "first", writes = 0, phase = 1, injected = false;
+    const inject = () => phase === 2 && !injected && (injected = true);
+    deps.send.mockImplementation(async url => {
+      if (url.endsWith("/me")) return Response.json({ user: { id: account } });
+      const item = url.includes(a) ? a : b;
+      if (url.endsWith(item)) {
+        if (item === a && ["unavailable", "throttled"].includes(scenario) && inject())
+          return Response.json({ error: { code: "unavailable", message: "Try again" } }, { status: scenario === "throttled" ? 429 : 503 });
+        const changed = item === b && ["asleep", "owner", "archived"].includes(scenario) && inject();
+        return Response.json({ workspace: { id: item, creatorUserId: account, organizationId: changed && scenario === "owner" ? randomUUID() : org,
+          state: changed && scenario === "asleep" ? "stopped" : "running", archivedAt: changed && scenario === "archived" ? new Date(0).toISOString() : null,
+          repository: "org/repository" } });
+      }
+      return Response.json({ url: "wss://dev-api.zeros.build/p/" + preview + "/v2/cloud/workspaces/" + item + "/bridge",
+        protocols: ["zeros.cloud.v2", "ticket.synthetic"], expiresAt: new Date(1_000_000).toISOString() });
+    });
+    const openEditor = vi.fn((url: string) => {
+      const events = new EventEmitter();
+      const reply = (frame: unknown) => queueMicrotask(() => events.emit("message", JSON.stringify(frame), false));
+      reply({ type: "ENGINE_READY", protocolVersion: 1 });
+      return Object.assign(events, {
+        terminate: () => events.emit("close"),
+        send: (text: string) => {
+          const frame = JSON.parse(text);
+          if (frame.type === "CONNECTED") return;
+          if (frame.op === "file.write") {
+            destination = frame.params.mirrorText;
+            writes++;
+            if (scenario === "lost" && inject()) return queueMicrotask(() => events.emit("close"));
+            return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, result: { kind: "success", path: frame.params.path, bytes: destination.length } });
+          }
+          if (url.includes(a) && scenario === "worker-error" && inject())
+            return reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, error: { code: "NOT_FOUND" } });
+          if (url.includes(a) && scenario === "drop" && inject()) queueMicrotask(() => queueMicrotask(() => events.emit("close")));
+          const content = url.includes(a) ? source : destination;
+          reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id,
+            result: { kind: "text", exactUtf8: true, path: frame.params.path, content, bytes: Buffer.byteLength(content) } });
+        },
+      });
+    });
+    const stop = new AbortController();
+    const delays: number[] = [];
+    const code = await runCloudCli(["connect", "--cloud", a, "--preview", preview, "--to-cloud", b, "--file", "src/test.txt"], {
+      ...deps, openEditor, signal: stop.signal,
+      wait: async ms => {
+        delays.push(ms);
+        if (ms !== 30000) return;
+        if (++phase === 3) return stop.abort();
+        source = "next";
+        if (scenario === "conflict") destination = "edited separately";
+      },
+    });
+    const recovers = ["drop", "asleep", "unavailable", "throttled", "lost"].includes(scenario);
+    expect(code).toBe(recovers ? 0 : 1);
+    expect(delays).toEqual(recovers ? [30000, ["asleep", "throttled"].includes(scenario) ? 60000 : 1000, 30000] : [30000]);
+    expect(writes).toBe(recovers ? 1 : 0);
+    expect(destination).toBe(recovers ? "next" : scenario === "conflict" ? "edited separately" : "first");
+    expect(openEditor).toHaveBeenCalledTimes(recovers ? 4 : 2);
+    if (recovers) {
+      expect(lines).toContain(scenario === "asleep" ? "A Cloud workspace is not running. Waiting for it to start." : "Cloud file sync interrupted. Retrying.");
+      expect(lines.at(-2)).toBe("Cloud file sync resumed.");
+      expect(lines.at(-1)).toBe("Cloud file sync stopped.");
+    } else {
+      expect(lines.at(-1)).toBe(scenario === "conflict" ? "Cloud file differs on the destination. Resolve it before continuing."
+        : "Cloud file sync interrupted. Check both workspaces and access before reconnecting.");
+    }
+  });
 
 it.each(["resume", "copied", "metadata", "unregistered"])("validates a saved mirror before connecting (%s)", async scenario => {
   const { cpSync, renameSync, writeFileSync } = await import("node:fs");
