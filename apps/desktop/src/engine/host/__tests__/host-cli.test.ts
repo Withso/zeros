@@ -159,6 +159,19 @@ posixOnly("zeros host arguments", () => {
     // Asking never creates a profile.
     expect(fs.existsSync(profile)).toBe(false);
   });
+
+  it("refuses to serve a direct host on Windows before it touches the profile", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const profile = tempProfile();
+      const started = await cli("start", "--profile", profile);
+      expect(started).toEqual({ code: HOST_CLI_EXIT.failed, out: "", err: "Direct SSH hosting requires macOS or Linux." });
+      expect(fs.existsSync(profile)).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
 });
 
 posixOnly("zeros host start and the admin channel", () => {
