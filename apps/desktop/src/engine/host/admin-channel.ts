@@ -143,6 +143,8 @@ const IDLE_MS = 10_000;
 const PIPE = /^\\\\\.\\pipe\\zeros-host-[0-9a-f]{32}$/;
 const WindowsEndpoint = z.strictObject({ pipe: z.string().regex(PIPE), token: z.string().regex(TOKEN) });
 
+// The request MAC covers JSON.stringify of the frame in its exact key order: the client signs the object it sends
+// minus `mac`, and the host signs the frame as it arrived minus `mac`. Reordering keys on either side breaks it.
 const requestMac = (token: string, body: string) =>
   createHmac("sha256", token).update("zeros.host-admin.v1/request\0" + body).digest("hex");
 const replyProof = (token: string, nonce: string, id: string, result: string) =>

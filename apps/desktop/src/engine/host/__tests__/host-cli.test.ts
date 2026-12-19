@@ -20,7 +20,7 @@ import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
 import { cleanUpHostProcesses, connectController, createRequest, markFixtureProfile, provisioned, remoteRequest } from "./host-process-fixtures";
 import { openSqlite } from "../../db/sqlite";
 import { hostStateDbFile } from "../profile";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
 import {
   remoteComparisonCode, signRemotePairConfirm, signRemotePairRequest, verifyRemotePairOffer, verifyRemotePairVerdict,
@@ -424,6 +424,12 @@ describe("workspace commands on the admin channel", () => {
         { type: "admin", id: "a", nonce, profileRoot: layout.root, op: "status", mac: "0".repeat(64) },
         { type: "admin", id: "a", token, nonce, profileRoot: layout.root, op: "status" },
       ]) expect(await adminExchange(paths.socketPath, [frame])).toEqual({ results: [], closed: true });
+      // The MAC covers the frame in the order it was signed: the same keys in another order are refused.
+      const signed = { type: "admin", id: "b", nonce, profileRoot: layout.root, op: "status" };
+      const mac = createHmac("sha256", token).update("zeros.host-admin.v1/request\0" + JSON.stringify(signed)).digest("hex");
+      expect((await adminExchange(paths.socketPath, [{ ...signed, mac }])).results).toHaveLength(1);
+      const reordered = { op: "status", profileRoot: layout.root, nonce, id: "b", type: "admin", mac };
+      expect(await adminExchange(paths.socketPath, [reordered])).toEqual({ results: [], closed: true });
       // A connection that sends nothing receives nothing and is closed when idle.
       const idle = net.createConnection(paths.socketPath);
       const received: Buffer[] = [];
