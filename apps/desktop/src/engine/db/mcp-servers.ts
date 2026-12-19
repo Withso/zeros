@@ -24,7 +24,7 @@ export type McpServerSource =
   /** Imported from another tool's configuration, by the tool's name. */
   | `imported:tool:${string}`
   | "plugin";
-export type McpChatNoticeReason = "sign-in-expired" | "sign-in-needed" | "key-rejected" | "failed" | "removed";
+export type McpChatNoticeReason = "sign-in-expired" | "sign-in-needed" | "key-rejected" | "failed" | "removed" | "account-changed";
 
 const permission = z.enum(["off", "ask", "allow"]);
 const toolPermissionsSchema = z

@@ -112,6 +112,8 @@ function isBackendMcpRequest(backend: GatewayBackend, endpoint: string, input: s
 const API_KEY_REJECTED = "API key was rejected. Edit the server to update its credentials.";
 /** What the agent hears when a header server refuses its key: not a sign-in. */
 const apiKeyRejectedMessage = (name: string) => `${name}'s API key was rejected. Update it in Zeros, then try again.`;
+/** A server that left with the account or organization (D91). */
+export const accountChangedMessage = (name: string) => `${name} stopped because your account or organization changed. Start a new chat to use it.`;
 
 function isUnauthorizedTransport(error: unknown): boolean {
   return error instanceof UnauthorizedError ||
@@ -242,6 +244,9 @@ export class McpGateway {
   private readonly catalogGeneration = randomUUID();
   private catalogVersion = 0;
   private statuses: GatewayBackendStatus[] = [];
+  /** Servers that left this gateway when the account or organization changed
+   * (D91), by their tools' prefix: a chat that still calls one is told why. */
+  private readonly withdrawn = new Map<string, string>();
 
   constructor(opts: McpGatewayOptions) {
     this.clientMetadataOrigin = opts.clientMetadataOrigin;
@@ -413,6 +418,11 @@ export class McpGateway {
   }
   get backends(): readonly GatewayBackend[] {
     return this.backendList;
+  }
+  /** These servers left because the account or organization changed: until
+   * one comes back under its name, a call to it says so. */
+  withdrawForAccountChange(names: Iterable<string>): void {
+    for (const name of names) this.withdrawn.set(sanitizeServerName(name), name);
   }
 
   /** Changes only with a committed tool/schema change, including withdrawal.
@@ -1092,7 +1102,11 @@ export class McpGateway {
    * name no backend has is "unknown tool", that is, a removed server. */
   private unroutedToolMessage(name: string): string {
     const backend = this.backendList.find((row) => name.startsWith(`${sanitizeServerName(row.name)}${NS_DELIM}`));
-    if (!backend) return `unknown tool: ${name}`;
+    if (!backend) {
+      const left = [...this.withdrawn].find(([prefix]) => name.startsWith(`${prefix}${NS_DELIM}`));
+      // The chat's notice reads this (mcp-chat-notices.ts, D91).
+      return left ? accountChangedMessage(left[1]) : `unknown tool: ${name}`;
+    }
     const status = this.statuses.find((row) => row.name === backend.name);
     if (status?.state === "needs-auth") return `${backend.name} needs sign-in. Sign in to it in Zeros, then try again.`;
     if (status?.state === "error" && status.detail === API_KEY_REJECTED) return apiKeyRejectedMessage(backend.name);

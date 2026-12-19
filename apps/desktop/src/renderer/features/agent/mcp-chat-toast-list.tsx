@@ -31,7 +31,7 @@ export function McpChatToastList({ toasts, canAct, onAction, onDismiss, classNam
             )}>
             <TriangleAlert className="text-yellow-text size-4 shrink-0" aria-hidden="true" />
             <span className="min-w-0 py-1 break-words">{text}</span>
-            {canAct(toast) && (
+            {action && canAct(toast) && (
               <Button type="button" variant="ghost" size="compact" className="text-fg1 shrink-0 font-medium" onClick={() => onAction(toast)}>
                 {action}
               </Button>
