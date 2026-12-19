@@ -200,6 +200,34 @@ suite("Dev CLI mirror enrollment", () => {
     expect(await withSystemTx(pool, tx => f.devices.commandTargets(tx, f.owner.id, f.workspaceId))).toEqual([]);
   });
 
+  it("lists a lapsed mirror no longer than it counts toward the cap, so old mirrors never push a Mac off the list", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const mac = await f.register(randomUUID(), f.owner, randomUUID(), "Zed Mac");
+    const { rows: [session] } = await pool.query("SELECT provider_session_id FROM auth_sessions WHERE user_id=$1 AND status='active' LIMIT 1", [f.owner.id]);
+    await pool.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,
+      registration_hash,name,cli_mirror_workspace_id,updated_at)
+      SELECT $1,gen_random_uuid(),$2,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),decode(repeat('ab',32),'hex'),'Linux CLI',$3,
+        clock_timestamp()-interval '8 days' FROM generate_series(1,25)`, [f.owner.id, session.provider_session_id, f.workspaceId]);
+    await pool.query(`INSERT INTO cloud_v2_connected_macs(workspace_id,user_id,device_id,registration_id,connected_at,last_used_at,syncing,sync_wanted)
+      SELECT $1,user_id,device_id,registration_id,clock_timestamp()-interval '8 days',clock_timestamp()-interval '8 days',true,true
+      FROM local_command_devices WHERE user_id=$2 AND cli_mirror_workspace_id IS NOT NULL`, [f.workspaceId, f.owner.id]);
+    const recent = await bound(await enroll({}));
+    const listed = (await (await f.call(`${f.path}/macs`, "GET", undefined, { "x-zeros-sync": "1" })).json()).macs
+      .map((row: { deviceId: string }) => row.deviceId);
+    expect(listed.sort()).toEqual([mac.device.deviceId, recent.device.deviceId].sort());
+  });
+
+  it("does not disconnect a mirror through another workspace", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const mac = await f.register();
+    const mirror = await bound(await enroll({}));
+    const other = await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId: f.owner.id, name: "Other",
+      repository: "example/project", branch: "other", baseBranch: "main", computerBuildId: null });
+    const response = await f.call(`/v1/cloud-v2/workspaces/${other.id}/macs/${mirror.device.deviceId}/disconnect`, "POST", {},
+      { ...mac.headers, "x-zeros-sync": "1" });
+    expect(response.status).toBe(404);
+  });
+
   it.each(["lapsed", "recent", "syncing"] as const)("counts a mirror toward the device cap only while live or recent (%s)", async kind => {
     f = await syncFixture(pool, { preview: true });
     const { rows: [session] } = await pool.query("SELECT provider_session_id FROM auth_sessions WHERE user_id=$1 AND status='active' LIMIT 1", [f.owner.id]);
