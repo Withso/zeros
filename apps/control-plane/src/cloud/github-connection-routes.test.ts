@@ -151,6 +151,36 @@ describe("Dev cloud repository chooser", () => {
       expect(createDevGithubChooser({ ...(development && { development }), previewRouterProof: proof }, store, fetcher)).toBeUndefined();
   });
 
+  it("asks to reconnect only for the router's fixed expired-grant refusal", async () => {
+    let reply = () => Response.json({ error: "github_grant_expired" }, { status: 409 });
+    const fetcher = vi.fn<typeof fetch>(async () => reply());
+    const chooser = createDevGithubChooser({ development: preview, previewRouterProof: proof },
+      { fingerprint: vi.fn(async () => generation) }, fetcher)!;
+    const scope = { organizationId, userId: randomUUID() };
+    const repository = "zeros-dev-tester-1/zd-fixture-1";
+    const calls = [
+      () => chooser.run(scope, { repository, repositoryId: "73" }),
+      () => chooser.prepare(scope, repository, headers.authorization),
+      () => chooser.repositories(scope, 1, headers.authorization),
+      () => chooser.status(scope, headers.authorization),
+    ];
+    for (const call of calls)
+      await expect(call()).rejects.toMatchObject({ status: 409, code: "github_authorization_expired",
+        message: "Your cloud GitHub connection expired. Reconnect cloud GitHub to continue." });
+    for (const next of [
+      () => new Response(null, { status: 409 }),
+      () => Response.json({ error: "run_connection_changed" }, { status: 409 }),
+      () => Response.json({ error: "github_grant_expired", detail: "upstream" }, { status: 409 }),
+      () => new Response('{"error":"github_grant_expired"} ', { status: 409 }),
+    ]) {
+      reply = next;
+      for (const call of calls)
+        await expect(call()).rejects.toMatchObject({ status: 409, code: "github_authorization_changed" });
+    }
+    reply = () => Response.json({ error: "github_grant_expired" }, { status: 410 });
+    await expect(calls[0]!()).rejects.toMatchObject({ status: 403, code: "github_access_denied" });
+  });
+
   it("keeps numbered preview slots on the existing Cloud GitHub path", async () => {
     const chooser = createDevGithubChooser(
       { development: { ...preview, slot: "zd-1" }, previewRouterProof: proof },
