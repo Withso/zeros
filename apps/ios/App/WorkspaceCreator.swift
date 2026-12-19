@@ -535,6 +535,7 @@ struct WorkspaceCreator: View {
         // The card is the glass, over the dimmed screen, as on the board.
         .presentationBackground(.clear)
         .navigationTitle("New Workspace")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             draft.presenting = screen
             draft.settleUnsent()

@@ -143,6 +143,33 @@ struct StoreTests {
         #expect(await transport.queries.map(\.cursor) == [nil, pageOne.nextCursor, nil])
     }
 
+    /// The list's end asks for the next page each time a read of the list lands, so a page that names its own cursor
+    /// again would be read over and over: that page ends the list instead.
+    @Test func aNextPageThatNamesItsOwnCursorAgainEndsTheList() async throws {
+        let fixture = FixtureTransport()
+        let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
+        let transport = ListTransport { owner, query in
+            let reply = try await fixture.workspaces(owner, query: query)
+            guard let cursor = query.cursor else { return reply }
+            guard var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reply)) as? [String: Any] else {
+                throw ShellError.missingFixture
+            }
+            object["nextCursor"] = cursor
+            return try JSONDecoder().decode(CloudWorkspaceListResponse.self,
+                                            from: JSONSerialization.data(withJSONObject: object))
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        await store.load()
+        let first = try #require(store.page?.value)
+        let cursor = try #require(first.nextCursor)
+        await store.load(next: true)
+        #expect(store.page?.value?.nextCursor == nil)
+        #expect((store.page?.value?.ids.count ?? 0) > first.ids.count)
+        await store.load(next: true)
+        #expect(await transport.queries.map(\.cursor) == [nil, cursor])
+    }
+
     @Test func archiveAndMineKeepIndependentContinuations() async throws {
         let fixture = FixtureTransport()
         let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]

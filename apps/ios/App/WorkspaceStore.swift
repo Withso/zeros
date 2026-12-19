@@ -224,7 +224,11 @@ final class WorkspaceStore {
                                                      creation: creation)
                 }
             }
-            let page = WorkspacePage(ids: ids, nextCursor: self.isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor,
+            // A next page that names its own cursor again ends the list: the list's end asks for the next page each
+            // time a read lands, and would read that page over and over.
+            let repeated = prior != nil && reply.nextCursor == query.cursor
+            let page = WorkspacePage(ids: ids,
+                                     nextCursor: self.isPersonal || reply.teamSharing == nil || repeated ? nil : reply.nextCursor,
                                      confirmedAt: self.now())
             self.savedPages.remove(filter)
             // Only a first page is kept: it is what the list opens on, each row as this launch last read it.

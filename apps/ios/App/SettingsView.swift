@@ -78,7 +78,7 @@ struct SettingsView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
-        .headingTitle("Settings")
+        .headingTitle(String(localized: "Settings"))
         // At the bottom of the screen, as on the board; a long list scrolls above it.
         .safeAreaInset(edge: .bottom) {
             Text(verbatim: AppDetails.current.footer)
@@ -221,7 +221,7 @@ struct AccountView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
-        .headingTitle("Account")
+        .headingTitle(String(localized: "Account"))
         .tint(Color(uiColor: .label))
         // As in Settings: one account action at a time, or a sign-out picked meanwhile would be dropped.
         .disabled(session.native?.working == true)
@@ -320,7 +320,7 @@ struct SupportView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
-        .headingTitle("Support")
+        .headingTitle(String(localized: "Support"))
     }
 
     private func row(_ label: LocalizedStringKey, _ value: String) -> some View {

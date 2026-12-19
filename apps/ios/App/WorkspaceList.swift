@@ -122,8 +122,8 @@ struct WorkspaceList: View {
             }
             // The next page loads as the list's end comes into view; the boards have no button for it. A read that
             // failed says so once, in the notice under the title, whose Retry reads the list again.
-            if let cursor = page?.value?.nextCursor, page?.failed != true {
-                NextPageRow(cursor: cursor) { await store.load(next: true, filter: filter) }
+            if let read = page?.value, let cursor = read.nextCursor, page?.failed != true {
+                NextPageRow(cursor: cursor, read: read.confirmedAt) { await store.load(next: true, filter: filter) }
             }
         }
         .overlay {
@@ -233,7 +233,15 @@ private struct ListHeading: View {
 /// The list's end while more pages wait: it reads the next one as it comes into view.
 private struct NextPageRow: View {
     let cursor: String
+    /// When the list was read. A read of the first page can land while this row's read waits for it, or replace that
+    /// read, and still name the same cursor: the row asks again for each read, so its spinner never waits on nothing.
+    let read: Date
     let load: () async -> Void
+
+    private struct Ask: Equatable {
+        let cursor: String
+        let read: Date
+    }
 
     var body: some View {
         ProgressView()
@@ -243,9 +251,9 @@ private struct NextPageRow: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(ZerosColor.canvas)
-            // Each page's cursor reads once as the row comes into view. The read isn't tied to the row, so scrolling
-            // away doesn't cancel it.
-            .task(id: cursor) { await Task { await load() }.value }
+            // Each page's cursor reads once per read of the list as the row comes into view. The read isn't tied to
+            // the row, so scrolling away doesn't cancel it.
+            .task(id: Ask(cursor: cursor, read: read)) { await Task { await load() }.value }
     }
 }
 
@@ -431,13 +439,15 @@ struct WorkspaceRowLink: View {
         } else {
             RepositoryLogo(repository: row.repository)
                 .overlay(alignment: .bottomTrailing) {
-                    // The state's dot on the logo's corner, ringed in the canvas, as on the Working board.
+                    // The state's dot on the logo's corner, ringed in the canvas, as on the Working board. It sits 2pt
+                    // further out than the board's so it doesn't cover the letter: over it, the letter failed the
+                    // contrast audit.
                     if let tone = state.cornerTone {
                         Circle().fill(tone)
                             .frame(width: 10, height: 10)
                             .padding(2)
                             .background(ZerosColor.canvas, in: .circle)
-                            .offset(x: 3, y: 3)
+                            .offset(x: 5, y: 5)
                     }
                 }
         }
@@ -572,11 +582,16 @@ struct RepositoryLogo: View {
     }
 
     var body: some View {
-        Text(verbatim: repository.repositoryName.first.map { String($0).lowercased() } ?? "·")
-            .font(.system(size: side * 0.55, weight: .bold, design: .rounded))
-            .foregroundStyle(ZerosColor.canvas)
+        // The letter keeps its own size inside the tile: the accessibility audit judges its contrast over its frame, and
+        // a state dot on the tile's corner then stays outside it.
+        ZerosColor.ink
+            .clipShape(.rect(cornerRadius: side * 0.28))
             .frame(width: side, height: side)
-            .background(ZerosColor.ink, in: .rect(cornerRadius: side * 0.28))
+            .overlay {
+                Text(verbatim: repository.repositoryName.first.map { String($0).lowercased() } ?? "·")
+                    .font(.system(size: side * 0.55, weight: .bold, design: .rounded))
+                    .foregroundStyle(ZerosColor.canvas)
+            }
             .accessibilityHidden(true)
     }
 }

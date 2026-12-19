@@ -699,8 +699,11 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Agent"].waitForExistence(timeout: 5))
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Close"])
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed)
-        // The system navigation bar's Close caps its text size and offers the large content viewer instead.
-        try auditNamingIssues(app, dynamicTypeExcept: app.navigationBars["Agent"].frame, decorativeGlyphs: true)
+        // The system navigation bar's Close caps its text size and offers the large content viewer instead. The sheet
+        // opens short, as on the board, and iOS draws a short sheet inset and a little smaller, as with New Workspace.
+        let bar = app.navigationBars["Agent"].frame
+        let agentSheet = app.descendants(matching: .any)["agent-sheet"].firstMatch.frame.union(bar)
+        try auditNamingIssues(app, dynamicTypeExcept: bar, insetSheet: agentSheet, decorativeGlyphs: true)
         app.buttons["agent-codex"].tap()
         XCTAssertTrue(app.buttons["model-gpt-5.5"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["model-gpt-5.5"].isSelected)
