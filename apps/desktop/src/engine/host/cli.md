@@ -4,7 +4,7 @@ These commands run from the source checkout with Node 24 and a frozen dependency
 
 ## Sign in to a Dev preview
 
-Use the preview slot and lease from the Dev operator. Run in an interactive terminal. Choose an unlock phrase of at least 12 characters for the local encrypted record. It is independent of the password used in the browser. Commands that share a login take turns reading and renewing it, and a command waiting for its phrase does not hold it up. If another zeros command keeps the login busy for more than a few seconds, the command says so; retry once it finishes.
+Use the preview slot and lease from the Dev operator. Run in an interactive terminal. Choose an unlock phrase of at least 12 characters for the local encrypted record. It is independent of the password used in the browser. Commands that share a login take turns reading and renewing it, and a command waiting for its phrase does not hold it up. If another zeros command keeps the login busy for more than a few seconds, the command says so; retry once it finishes. When Zeros refuses a token early, for example because this computer's clock runs slow, the CLI renews the login once and retries the request once, then judges later tokens by their lifetime as received. A refusal after that is retried with the usual backoff, with one line saying so, unless Zeros reports that the sign-in ended (revoked, deleted, suspended, replaced, or needing sign-in again); then run `zeros logout` and `zeros login`.
 
 ```sh
 zeros login --preview <slot>/<lease>
@@ -65,7 +65,7 @@ node "$INSTALL/zeros.cjs" host workspaces remove <workspace-id> --generation <ge
 
 Removal applies only to a retired workspace, and only after the host proves the folder is that workspace's managed checkout inside the profile. It refuses uncommitted or untracked changes unless you add `--discard-changes`. The workspace branch is kept. Add `--delete-branch` to delete it too, which the host refuses while the branch holds commits that no other branch, tag or remote-tracking branch contains. Receipts, transcripts, the retired ID and the repository are kept. The list shows `"removal": "complete"` afterwards. If removal is interrupted, rerun the same command with the same options to finish it.
 
-While a host serves the profile, these commands go to the running host through its owner-only admin channel, and the host keeps serving. A retired workspace's terminals close within a second. Removal refuses while a turn, a terminal that has not exited yet, or another removal still uses the workspace; try again once it ends. A turn waiting on a prompt nobody can answer ends when the prompt expires or the host stops. With no host running, the commands take exclusive ownership of the profile instead. A Relay host on Windows offers no admin channel: stop it first. An older running host refuses these commands; update or stop it. The first open upgrades the host ledger to version 14. Keep the pre-upgrade backup private. Older builds refuse the upgraded profile.
+While a host serves the profile, these commands go to the running host through its owner-only admin channel, and the host keeps serving. A retired workspace's terminals close within a second. Removal refuses while a turn, a terminal that has not exited yet, or another removal still uses the workspace; try again once it ends. A turn waiting on a prompt nobody can answer ends when the prompt expires or the host stops. With no host running, the commands take exclusive ownership of the profile instead. An older running host refuses these commands, and an older Relay host offers no admin channel; update or stop it. The first open upgrades the host ledger to version 14. Keep the pre-upgrade backup private. Older builds refuse the upgraded profile.
 
 To verify this with a real installed child and local Relay, run `ZEROS_TEST_INSTALLED_RELAY=1 ZEROS_TEST_RETIRED_WORKSPACE=1 pnpm test:git installed-relay.test.ts`.
 
@@ -102,6 +102,26 @@ zeros host start --profile <absolute-folder>
 
 In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
 
+### Store the unlock key
+
+`host init` offers to store the profile's unlock key so the host can start without the phrase, as a startup service must after a reboot. Answer `y` to store it, or store it later while the host is stopped:
+
+```sh
+zeros host unlock-key store --profile <absolute-folder>
+zeros host unlock-key status --profile <absolute-folder>
+zeros host unlock-key remove --profile <absolute-folder>
+```
+
+`store` asks for the phrase once and refuses a phrase that does not open the profile. `status` names the storage and what it protects against:
+
+- **keychain** (macOS): sealed by your login Keychain. Any program running as you on this Mac can start this host; a copy of the disk or a backup cannot.
+- **dpapi** (Windows): sealed by Windows for your account, with the same protection.
+- **systemd-creds-tpm2** (Linux with a TPM and systemd 256 or later): sealed by the machine's TPM for your account, with the same protection.
+- **systemd-creds-host** (Linux, systemd 256 or later without a TPM): sealed by the machine's systemd host key. A copy of your files cannot start the host, but a full copy of the machine's disk can.
+- **user-file** (any other Linux): kept in a file only your account can read. Any program running as you, an administrator, or anyone with a copy of the disk or a backup can start this host. The command says so when it stores the key.
+
+The key never leaves the machine and is never printed. A stored key the profile refuses is removed, and the profile needs `unlock-key store` again. `host start` still asks for the phrase until it reads the stored key in a following change. Run `unlock-key remove` before deleting a profile folder: on macOS the Keychain item stays behind otherwise. Changing the phrase means storing the key again.
+
 ### Host through Relay with a Zeros account
 
 A Relay host needs no inbound port. The first run uses the CLI login for a Dev preview to reserve a room for that account, then seals the room key in the profile under the unlock phrase. Later runs reconnect with the phrase alone.
@@ -115,7 +135,9 @@ The account must hold the developer or platform owner role on that preview, and 
 
 With `--repository` the run prints a pairing invitation for one device, valid for 10 minutes. When the device asks to pair, compare the code it shows, then type that code to grant each listed repository the `--grant` capabilities (read by default). Press Enter or a different code to refuse. A new invitation follows each outcome. Stop with Ctrl-C.
 
-On macOS and Linux a running Relay host also opens the owner-only admin channel that `host start` uses. From another terminal of the same user, `zeros host status`, `zeros host stop`, the grant and repository commands and `zeros host workspaces` reach it. Its admin requests `relay.invite`, `relay.review`, `relay.approve` and `relay.refuse` take the same pairing steps as this terminal: approval needs the device's confirmed request and its code, and one wrong code refuses the request. A request answered there withdraws this terminal's prompt. On Windows this terminal remains the only admin channel.
+A running Relay host also opens the owner-only admin channel that `host start` uses. From another terminal of the same user, `zeros host status`, `zeros host stop`, the grant and repository commands and `zeros host workspaces` reach it. Its admin requests `relay.invite`, `relay.review`, `relay.approve` and `relay.refuse` take the same pairing steps as this terminal: approval needs the device's confirmed request and its code, and one wrong code refuses the request. A request answered there withdraws this terminal's prompt.
+
+On Windows the channel is a named pipe with a random name for each run. The name and the run's token are published only in `runtime\admin\endpoint` inside the private profile folder, whose access list admits this user alone, and the CLI checks that list before it reads them. No other process can create that pipe name while the host runs. Windows lets other accounts open a pipe read-only: such a connection can send no request, receives nothing and is closed after 10 seconds. Requests prove the token instead of sending it, and the CLI accepts only replies that prove it back, so a pipe someone else creates under an old name after the host stops is refused. Each admin command on Windows checks two access lists with PowerShell, the profile's and the endpoint's, which takes about a second each. To check this with a second local account, follow [the Windows admin channel check](__tests__/windows-admin/README.md).
 
 A lost connection is retried after 1, 3 and 9 seconds, then every 30 seconds. When Relay refuses the host twice in the same way, the wait grows from a minute to an hour, and lost connections in between do not shorten it, so a refused host costs Relay at most about 45 requests on its first day and 30 on each later one. When Relay's clock shows this computer's clock is outside what it accepts, the run says so once.
 
@@ -143,7 +165,7 @@ zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destinati
 
 Repeat `--file` for up to eight distinct, non-sensitive paths. The CLI checks every selected file for conflicts before starting a pass. Each write has its own checkpoint. A disconnection or a concurrent edit can interrupt a pass after some files have been saved. After a conflict, resolve it and rerun the same command. Files that already match need no write.
 
-The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. While running it renews the CLI login and retries a disconnection, sleep, a lapsed login, a rate limit or an unavailable service after 1, 3, 10 and 30 seconds, then every minute. A stopped workspace is checked every minute. The next pass then reconnects both editors and continues from the confirmed checkpoints. It stops on divergence, a missing file, a worker error, an archived workspace or a change of owner or organization. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access.
+The CLI checks every 30 seconds while running. Add `--once` for a single cycle. It stores the encrypted digest of the last confirmed version. After a lost reply the next run accepts matching files. If the source moved again before confirmation, reconcile the two copies manually. Both workers must support exact UTF-8 reads and the destination must support guarded publication. Older versions refuse the transfer. The destination briefly moves aside the previous file and installs the incoming file without replacing any intervening edit. After an interruption or a second writer, check the same folder for a hidden `.zeros-write-*.previous` recovery file before continuing. While running it renews the CLI login, renews each editor connection in place before its sign-in token ends in a shared workspace (reconnecting quietly if the relay ends a connection that lasted at least 30 seconds at that time), and retries a disconnection, sleep, a lapsed login, a rate limit or an unavailable service after 1, 3, 10 and 30 seconds, then every minute. A stopped workspace is checked every minute. The next pass then reconnects both editors and continues from the confirmed checkpoints. It stops on divergence, a missing file, a worker error, an archived workspace or a change of owner or organization. Reconcile a conflict manually and restart the command. It never wakes either workspace or grants a passive receiver write access.
 
 ## Installed-host integration checks
 

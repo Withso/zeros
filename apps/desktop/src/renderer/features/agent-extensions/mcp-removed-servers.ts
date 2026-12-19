@@ -26,8 +26,8 @@ export function forgetRemovedCloudMcp(id: string, now = Date.now()): void {
   setSetting(SETTING, read(now).filter((saved) => saved.id !== id));
 }
 
-/** The latest removed server of this name in the organization. `matches`
- * compares names the way the chat's tools spell them. */
-export function removedCloudMcpNamed(organizationId: string, matches: (name: string) => boolean, now = Date.now()): RemovedCloudMcp | null {
-  return read(now).filter((saved) => saved.organizationId === organizationId && matches(saved.name)).at(-1) ?? null;
+/** The latest removed server in the organization that `matches`: by its
+ * name as the chat's tools spell it, or by its id. */
+export function removedCloudMcpNamed(organizationId: string, matches: (saved: Pick<RemovedCloudMcp, "id" | "name">) => boolean, now = Date.now()): RemovedCloudMcp | null {
+  return read(now).filter((saved) => saved.organizationId === organizationId && matches(saved)).at(-1) ?? null;
 }

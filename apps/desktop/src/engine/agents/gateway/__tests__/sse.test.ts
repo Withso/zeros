@@ -365,8 +365,14 @@ describe("MCP gateway explicit SSE", () => {
     cleanups.push(() => agent.close());
     const tools = await agent.listTools();
     backend.expire(true);
-    await agent.callTool({ name: tools.tools[0]!.name, arguments: {} }).catch(() => {});
+    const said = (result: unknown) => JSON.stringify(result);
+    const first = await agent.callTool({ name: tools.tools[0]!.name, arguments: {} }).then(said, (error: unknown) => String(error));
     expect(gw.getStatuses()[0]).toMatchObject({ state: "error", detail: expect.stringMatching(/API key/i) });
+    // The agent, and the chat's notice (B8), hear a rejected key, not a sign-in.
+    expect(first).toContain("reports's API key was rejected. Update it in Zeros, then try again.");
+    expect(first).not.toMatch(/\b401\b|sign[- ]in/i);
+    const again = await agent.callTool({ name: tools.tools[0]!.name, arguments: {} }).then(said, (error: unknown) => String(error));
+    expect(again).toContain("reports's API key was rejected.");
   });
 
   it("cancels a browser sign-in without accepting a late callback", async () => {

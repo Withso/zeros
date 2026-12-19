@@ -6,6 +6,7 @@ import { AVATAR_COLORS } from "../avatar";
 import {
   blockerTitle,
   botSessions,
+  botsOffered,
   changeAgent,
   changeModel,
   directoryBots,
@@ -236,5 +237,21 @@ describe("recovery and retry", () => {
     expect(retryableTurn(failedTurn, { ...healthy, pending: true })).toBeNull();
     expect(retryableTurn(failedTurn, { ...healthy, activity: "working" })).toBeNull();
     expect(retryableTurn(failedTurn, { ...healthy, lifecycle: "paused" })).toBeNull();
+  });
+});
+
+describe("who is offered Bots", () => {
+  it("keeps Alpha and Production to engineers with the Internal switch on", () => {
+    for (const channel of ["alpha", "stable"] as const) {
+      expect(botsOffered(channel, true, true)).toBe(true);
+      expect(botsOffered(channel, true, false)).toBe(false);
+      expect(botsOffered(channel, false, false)).toBe(false);
+    }
+  });
+
+  it("lets a Dev build follow its control plane, and an engineer's switch still turn Bots off", () => {
+    expect(botsOffered("dev", false, false)).toBe(true);
+    expect(botsOffered("dev", true, true)).toBe(true);
+    expect(botsOffered("dev", true, false)).toBe(false);
   });
 });

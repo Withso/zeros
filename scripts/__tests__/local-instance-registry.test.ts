@@ -275,9 +275,9 @@ describe("launcher lock", () => {
     const classify = launcherOwnerClassifier("electron-local.mjs", "incomplete", "invalid", {
       readCommand: () => { throw new Error("ps unavailable"); },
     });
-    expect(classify({ owner: { pid: process.pid } })).toBe("live");
+    expect(classify({ owner: { pid: process.ppid } })).toBe("live");
     const recycled = launcherOwnerClassifier("electron-local.mjs", "incomplete", "invalid", { readCommand: () => "/usr/bin/other" });
-    expect(recycled({ owner: { pid: process.pid } })).toBe("stale");
+    expect(recycled({ owner: { pid: process.ppid } })).toBe("stale");
     expect(launcherOwnerClassifier("electron-local.mjs", "i", "v")({ owner: { pid: DEAD_PID } })).toBe("stale");
   });
 
@@ -285,7 +285,7 @@ describe("launcher lock", () => {
     const h = home(), file = path.join(h, "launcher.lock");
     fs.writeFileSync(file, JSON.stringify({ pid: DEAD_PID, token: "old" }));
     const fence = path.join(h, `recovery-${createHash("sha256").update(fs.readFileSync(file, "utf8")).digest("hex")}.lock`);
-    fs.writeFileSync(fence, JSON.stringify({ pid: process.pid }));
+    fs.writeFileSync(fence, JSON.stringify({ pid: process.ppid }));
     const old = new Date(Date.now() - 10 * 60_000);
     fs.utimesSync(fence, old, old);
     expect(() => acquireExclusiveLock({ file, classify: () => "stale" })).toThrow(/recovery/i);

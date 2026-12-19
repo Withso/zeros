@@ -20,6 +20,8 @@ export type BotRouteDeps = {
   getProject(organizationId: string, userId: string, projectId: string): Promise<CloudProject>;
   authorize(organizationId: string, userId: string, targets: readonly Target[]): Promise<void>;
   options(organizationId: string, userId: string): Promise<BotAgent[]>;
+  /** Engineers only. Everyone else gets the answer of a deployment without Bots. */
+  internalOnly?: boolean;
 };
 
 const revision = z.strictObject({ expectedRevision: z.number().int().positive().max(2_147_483_647) });

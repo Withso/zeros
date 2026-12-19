@@ -11,6 +11,7 @@ import type { BotProfile, BotSummary } from "../../platform/cloud-bots";
 import { toast } from "../../shared/ui/primitives/elements";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
+import { useIsInternalUser } from "../settings/internal-features";
 import { useActiveOrganizationContext } from "../team/team-store";
 import { BotCreator } from "./bot-creator";
 import { BotGeneral, lifecycleErrorText, runBotAction } from "./bot-general";
@@ -29,6 +30,7 @@ import {
   useBotHistory,
   useBotProfile,
   useBotsList,
+  useBotsOffered,
   useBotsScope,
   type BotsScope,
 } from "./bots-data";
@@ -71,6 +73,13 @@ export function BotsPage({ active }: { active: boolean }) {
   const sidebarSlot = useBotsSidebarSlot();
   const dispatch = useWorkspaceDispatch();
   const onReconnect = useCallback(() => dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" }), [dispatch]);
+  const offered = useBotsOffered();
+  const internalUser = useIsInternalUser();
+  if (!offered) {
+    return internalUser
+      ? <PageMessage title="Bots are turned off" detail="Turn on Bots in Settings, under Internal." />
+      : <PageMessage title="This page isn’t available" detail="Choose another page from the sidebar." />;
+  }
   if (!scope) {
     return (
       <PageMessage title="Bots need a Cloud organization" detail="Switch to an organization with Cloud workspaces to use Bots." />

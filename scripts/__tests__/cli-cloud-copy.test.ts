@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
@@ -238,4 +238,85 @@ it("attempts every release even if another file lock could not be removed", asyn
   expect(await runCloudCopy(["connect", "--cloud", randomUUID(), "--preview", "zd-1234abcd/12345678abcd",
     "--to-cloud", randomUUID(), "--file", "a", "--file", "b", "--once"], { out: vi.fn() })).toBe(1);
   for (const release of releases) expect(release).toHaveBeenCalledOnce();
+});
+
+function sharedCopyFixture(onSocket: (socket: import("node:events").EventEmitter & { frames: Record<string, unknown>[] }) => void) {
+  const accountId = randomUUID(), org = randomUUID(), a = randomUUID(), b = randomUUID();
+  const base = "https://dev-api.zeros.build/p/zd-1234abcd/12345678abcd";
+  const connects: Array<{ id: string; instance?: string; notExpiringBefore?: number }> = [];
+  const account: VerifiedCliAccount = {
+    base, accountId, expiresAt: Date.now() + 600_000, serverNow: () => Date.now(),
+    post: async () => { throw new Error("Unexpected passive device connection"); },
+    mirrorRecord: () => ({ read: () => undefined, exists: () => false, write: () => {}, release: () => {} }),
+    async editor(id, connect, _signal, rollover) {
+      if (!connect) return { workspace: { id, creatorUserId: accountId, organizationId: org, repository: "test/test", state: "running", archivedAt: null } };
+      connects.push({ id, ...rollover && { instance: rollover.instance }, ...rollover?.notExpiringBefore && { notExpiringBefore: rollover.notExpiringBefore } });
+      return { url: base.replace("https:", "wss:") + "/v2/cloud/workspaces/" + id + "/bridge",
+        protocols: ["zeros.cloud.v2", "ticket.zw2c_" + "A".repeat(43)], expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    },
+  };
+  vi.mocked(runCliAccount).mockImplementation(async (_args, _options, run) => run!(account));
+  const sockets: Array<import("node:events").EventEmitter & { frames: Record<string, unknown>[]; protocols: string[] }> = [];
+  const openEditor = (_url: string, protocols: string[]) => {
+    const socket = Object.assign(new EventEmitter(), { frames: [] as Record<string, unknown>[], protocols,
+      terminate() { socket.emit("close", 1006, Buffer.alloc(0)); },
+      send(raw: string) {
+        const frame = JSON.parse(raw);
+        socket.frames.push(frame);
+        if (frame.type === "WORKSPACE_REQUEST") socket.emit("message", JSON.stringify({ type: "WORKSPACE_RESPONSE", requestId: frame.id,
+          result: { kind: "text", exactUtf8: true, path: frame.params.path, content: "same", bytes: 4 } }), false);
+      } });
+    sockets.push(socket);
+    queueMicrotask(() => { socket.emit("message", JSON.stringify({ type: "ENGINE_READY", protocolVersion: 1 }), false); onSocket(socket); });
+    return socket;
+  };
+  const args = ["connect", "--cloud", a, "--preview", "zd-1234abcd/12345678abcd", "--to-cloud", b, "--file", "readme.txt"];
+  return { args, connects, sockets, openEditor };
+}
+
+it("renews a shared workspace's editor sockets in place, without an interruption", async () => {
+  const tokenEnd = Date.now() + 300_000;
+  const { args, connects, sockets, openEditor } = sharedCopyFixture(socket => {
+    socket.emit("message", JSON.stringify({ type: "CLOUD_CONNECTION_AUTH", expiresAt: tokenEnd, refreshAt: Date.now() + 20, retryUntil: tokenEnd - 30_000 }), false);
+  });
+  const stop = new AbortController(), lines: string[] = [];
+  const renewals = () => sockets.flatMap(socket => socket.frames.filter(frame => frame.type === "CLOUD_CONNECTION_RENEW"));
+  const code = await runCloudCopy(args, { out: line => lines.push(line), openEditor: openEditor as never, signal: stop.signal,
+    wait: async () => {
+      await vi.waitFor(() => expect(renewals()).toHaveLength(2));
+      for (const socket of sockets) {
+        const renew = socket.frames.find(frame => frame.type === "CLOUD_CONNECTION_RENEW")!;
+        expect(Object.keys(renew).sort()).toEqual(["id", "ticket", "type"]);
+        socket.emit("message", JSON.stringify({ type: "CLOUD_CONNECTION_RENEWED", requestId: renew.id,
+          expiresAt: tokenEnd + 300_000, refreshAt: tokenEnd + 200_000, retryUntil: tokenEnd + 270_000 }), false);
+      }
+      stop.abort();
+    } });
+  expect(code).toBe(0);
+  expect(sockets).toHaveLength(2);
+  expect(sockets.every(socket => socket.protocols.includes("zeros.cloud.v2.client-token-rollover-v1"))).toBe(true);
+  const [first, second, ...renewed] = connects;
+  expect(first!.instance).not.toBe(second!.instance);
+  expect(renewed).toEqual(expect.arrayContaining([{ id: first!.id, instance: first!.instance, notExpiringBefore: tokenEnd + 1_000 },
+    { id: second!.id, instance: second!.instance, notExpiringBefore: tokenEnd + 1_000 }]));
+  expect(lines.filter(line => /interrupted|resumed/.test(line))).toEqual([]);
+});
+
+it.each(["lasted", "brief"] as const)("reconnects quietly only when the relay ends a lasting editor socket at its token's end (%s)", async kind => {
+  const { args, connects, sockets, openEditor } = sharedCopyFixture(() => {});
+  const stop = new AbortController(), lines: string[] = [], waits: number[] = [];
+  let clock = Date.now();
+  const code = await runCloudCopy(args, { out: line => lines.push(line), openEditor: openEditor as never, signal: stop.signal,
+    now: () => clock,
+    wait: async ms => {
+      waits.push(ms);
+      if (kind === "lasted") clock += ms;
+      if (waits.length === 1) for (const socket of sockets) socket.emit("close", 1013, Buffer.from("token_expired"));
+      if (waits.length === 3) stop.abort();
+    } });
+  expect(code).toBe(0);
+  expect(waits).toEqual([30_000, 1_000, 30_000]);
+  expect(connects).toHaveLength(4);
+  expect(lines.filter(line => /interrupted|resumed/.test(line))).toEqual(kind === "lasted" ? []
+    : ["Cloud file sync interrupted. Retrying.", "Cloud file sync resumed."]);
 });

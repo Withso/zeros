@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { requestCloudGithub } from "../cloud-github-client";
+import { GithubAccessError, requestCloudGithub } from "../cloud-github-client";
 const organizationId = "11111111-1111-4111-8111-111111111111";
 const installationId = "22222222-2222-4222-8222-222222222222";
 const session = {
@@ -74,6 +74,11 @@ describe("organization GitHub credential courier", () => {
     await expect(
       requestCloudGithub({ action: "catalog", organizationId }, deps),
     ).rejects.toThrow("Connect your GitHub");
+    // A missing or foreign GitHub credential is GitHub access, which MCP's
+    // repository admission names to the person (B11).
+    await expect(
+      requestCloudGithub({ action: "catalog", organizationId }, deps),
+    ).rejects.toBeInstanceOf(GithubAccessError);
     expect(deps.fetch).not.toHaveBeenCalled();
   });
   it("discards a response after the Zeros session changes", async () => {
@@ -85,6 +90,11 @@ describe("organization GitHub credential courier", () => {
     await expect(
       requestCloudGithub({ action: "catalog", organizationId }, deps),
     ).rejects.toThrow("account changed");
+    // A changed Zeros account is not a GitHub access problem.
+    deps.session.mockResolvedValue(session);
+    const changed = await requestCloudGithub({ action: "catalog", organizationId }, deps).catch((error: unknown) => error);
+    expect(changed).toBeInstanceOf(Error);
+    expect(changed).not.toBeInstanceOf(GithubAccessError);
   });
   it("allows disconnect after GitHub expires and never reflects upstream errors", async () => {
     const deps = dependencies();
@@ -109,6 +119,11 @@ describe("organization GitHub credential courier", () => {
     await expect(
       requestCloudGithub({ action: "catalog", organizationId }, deps),
     ).rejects.not.toThrow("private-material");
+    // GitHub refused: access, which MCP's repository admission names (B11).
+    deps.fetch.mockImplementation(async () => Response.json({ error: { code: "github_authorization_expired" } }, { status: 403 }));
+    await expect(
+      requestCloudGithub({ action: "catalog", organizationId }, deps),
+    ).rejects.toBeInstanceOf(GithubAccessError);
   });
 });
 

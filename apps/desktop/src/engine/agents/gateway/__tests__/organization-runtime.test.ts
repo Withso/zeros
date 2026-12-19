@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin, type McpWorkspaceIdentity, type OrganizationMcpDelivery } from "../organization-runtime";
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { promisify } from "node:util";
+import { checkoutOriginRepository, McpCheckoutNotOnGitHubError, OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin,
+  type McpWorkspaceIdentity, type OrganizationMcpDelivery } from "../organization-runtime";
 import { githubRepositoryOfRemote } from "../../../../renderer/features/agent-extensions/customize/customize-view-model";
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend } from "../../mcp-registry";
@@ -146,6 +152,20 @@ describe("organisation MCP admission on Local", () => {
       expect(githubRepositoryOfRemote(origin), origin).toBeNull();
     }
   });
+  it("reads a checkout's origin as Customize does, before a mirror's insteadOf rewrite (B4)", async () => {
+    const git = (args: string[]) => promisify(execFile)("git", args, { encoding: "utf8" });
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-mcp-origin-"));
+    try {
+      await git(["-C", repo, "init", "-q"]);
+      // No origin: no repository to resolve for.
+      await expect(checkoutOriginRepository(repo, git)).rejects.toBeInstanceOf(McpCheckoutNotOnGitHubError);
+      await git(["-C", repo, "remote", "add", "origin", "https://github.com/Acme/Widgets.git"]);
+      await git(["-C", repo, "config", "url.https://git-proxy.example.test/proxy/github.com/.insteadOf", "https://github.com/"]);
+      // What `git remote get-url` gives is the mirror, not GitHub.
+      expect((await git(["-C", repo, "remote", "get-url", "origin"])).stdout.trim()).toBe("https://git-proxy.example.test/proxy/github.com/Acme/Widgets.git");
+      await expect(checkoutOriginRepository(repo, git)).resolves.toBe("Acme/Widgets");
+    } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+  });
   it("re-reads This computer's servers into an open gateway, a turned-off name still shadowing the organization's (D91)", async () => {
     const fixture = setup([
       { id: one, name: "linear", transport: "http", url: "https://example.test/org-linear", auth: "oauth" },
@@ -260,7 +280,8 @@ describe("organisation MCP admission on Local", () => {
     expect(servers.map(server => server.name)).toEqual(["zeros-gateway", "notes"]);
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear-this-computer", "Linear"]);
     expect(delivery).toEqual({ bothRun: true, renamed: new Map([["linear", "linear-this-computer"], ["notes", "notes-this-computer-2"]]),
-      labels: new Map([["linear-this-computer", "linear · This computer"], ["notes-this-computer-2", "notes · This computer"]]) });
+      labels: new Map([["linear-this-computer", "linear · This computer"], ["notes-this-computer-2", "notes · This computer"]]),
+      ids: new Map([["Linear", one], ["notes", two]]) });
     await fixture.runtime.reset();
   });
   it("labels the organization's copy as the control plane names it, by the name it runs under (D21)", async () => {
@@ -271,6 +292,8 @@ describe("organisation MCP admission on Local", () => {
     const delivery: OrganizationMcpDelivery = {};
     await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [], gatewayBackends: [], unavailable: [], disabled: [] }), delivery);
     expect(delivery.labels).toEqual(new Map([["Linear-acme", "Linear · Acme"]]));
+    // Each server's id by the name it runs under, for the chat's notices (B9).
+    expect(delivery.ids).toEqual(new Map([["Linear", one], ["Linear-acme", two]]));
     await fixture.runtime.reset();
   });
   it("names the servers Used in leaves out of the repository, not those turned off or delivered (U6)", async () => {
@@ -289,7 +312,7 @@ describe("organisation MCP admission on Local", () => {
     await fixture.runtime.resolve("workspace", {}, undefined, organizationLocalServers({ servers: [],
       gatewayBackends: [{ name: "linear", url: "https://linear.test/mine", auth: "oauth", source: "user" }], unavailable: [], disabled: [] }), delivery);
     expect(fixture.backends().map(backend => backend.name)).toEqual(["linear"]);
-    expect(delivery).toEqual({ bothRun: false, renamed: new Map(), labels: new Map() });
+    expect(delivery).toEqual({ bothRun: false, renamed: new Map(), labels: new Map(), ids: new Map([["linear", one]]) });
     await fixture.runtime.reset();
   });
   it("reports how each organization and Myself server runs on this computer, by its id, and only while its gateway runs it (U1)", async () => {
