@@ -47,7 +47,9 @@ it("keeps the first format until a key is stored, then opens the login and its m
   const loaded = await loadStoredVaultKey(home, lease, store);
   if (!loaded.ok) throw new Error(loaded.message);
   const key = loaded.key;
+  // Both were written before the switch to the second format; the key opens them now.
   expect(held(vault(), v => v.open(key))).toEqual({ account: "a", n: 1 });
+  expect(held(vault(mirror), v => v.open(key))).toEqual({ checkpoint: 1 });
   expect(held(vault(mirror), v => v.open(phrase))).toEqual({ checkpoint: 1 });
   // A save under either credential keeps both working.
   held(vault(), v => v.save(key, { account: "a", n: 2 }));
@@ -94,16 +96,25 @@ it("removes the key: without the phrase only the slot goes; with it everything r
   await storeVaultKey(home, lease, phrase, store);
   const second = await loadStoredVaultKey(home, lease, store);
   if (!second.ok) throw new Error(second.message);
+  const later = "b".repeat(64);
+  held(vault(later), v => v.save(second.key, { checkpoint: 3 }));
   expect(await removeVaultKey(home, lease, phrase, store)).toEqual({ removed: true, rotated: true });
-  expect([file(lease), file(lease + ".mirror-" + mirror)].map(f => isV2(readFileSync(f)))).toEqual([false, false]);
-  expect(() => held(vault(mirror), v => v.open(second.key))).toThrow();
-  expect(held(vault(mirror), v => v.open(phrase))).toEqual({ checkpoint: 1 });
+  const records: [string | undefined, unknown][] = [[undefined, { account: "a", n: 1 }], [mirror, { checkpoint: 1 }], [later, { checkpoint: 3 }]];
+  for (const [name, record] of records) {
+    expect(isV2(readFileSync(file(name ? lease + ".mirror-" + name : lease)))).toBe(false);
+    expect(held(vault(name), v => v.open(phrase))).toEqual(record);
+    expect(() => held(vault(name), v => v.open(second.key))).toThrow();
+  }
 });
 
 it("waits for a running mirror, rejects a key the login no longer accepts, and forgets the key at logout", async () => {
   const { home, phrase, vault, held } = setup();
   const running = vault(mirror);
-  try { await expect(storeVaultKey(home, lease, phrase, store)).rejects.toThrow(CliVaultBusyError); } finally { running.release(); }
+  try {
+    await expect(storeVaultKey(home, lease, phrase, store)).rejects.toThrow(
+      "A Cloud mirror is running with this CLI login. Stop the running Cloud mirrors for this login, then run the command again.");
+    await expect(storeVaultKey(home, lease, phrase, store)).rejects.toBeInstanceOf(CliVaultBusyError);
+  } finally { running.release(); }
   expect(storedVaultKey(home, lease, store)).toBeNull();
 
   await storeVaultKey(home, lease, phrase, store);

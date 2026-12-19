@@ -222,9 +222,12 @@ export const VAULT_KEY_PROTECTION = protectionTexts(VAULT_KEY_WORDS);
 
 export { StoredVaultKey, type VaultUnlock } from "./cli-vault-slots";
 
-/** A Cloud mirror is using this login's vault; storing or removing its key waits for it. */
+/** Cloud mirrors are using this login's records; storing or removing its key waits for them. */
 export class CliVaultBusyError extends Error {
-  constructor() { super("Another zeros command, such as a Cloud mirror, is using this CLI login. Stop it first, then retry."); }
+  constructor(readonly running: number) {
+    super(`${running === 1 ? "A Cloud mirror is" : `${running} Cloud mirrors are`} running with this CLI login. ` +
+      "Stop the running Cloud mirrors for this login, then run the command again.");
+  }
 }
 
 /** The login's vault and every mirror record of it, each locked, or the reason they cannot all be. */
@@ -233,14 +236,16 @@ async function lockAll(home: string, lease: string) {
   try {
     const pattern = new RegExp(`^${lease.replaceAll(".", "\\.")}\\.mirror-([a-f0-9]{64})\\.sealed$`);
     const { root } = vaultRoot(home);
+    let busy = 0;
     for (const entry of readdirSync(root)) {
       const match = pattern.exec(entry);
       if (!match) continue;
       try { held.push(vaultFiles(home, lease, match[1])); } catch (error) {
-        if (error instanceof HostProfileBusyError) throw new CliVaultBusyError();
-        throw error;
+        if (!(error instanceof HostProfileBusyError)) throw error;
+        busy++;
       }
     }
+    if (busy) throw new CliVaultBusyError(busy);
     return { login: held[0]!, mirrors: held.slice(1),
       release: () => { for (const vault of held) vault.release(); } };
   } catch (error) {
