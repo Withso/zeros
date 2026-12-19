@@ -19,6 +19,7 @@ export interface ServiceInstallDeps {
   env?: NodeJS.ProcessEnv;
   writeFile?: (file: string, data: string | Buffer) => void;
   removeFile?: (file: string) => void;
+  sleep?: (ms: number) => void;
 }
 
 export class ServiceInstallError extends Error {}
@@ -54,6 +55,7 @@ function context(deps: ServiceInstallDeps) {
     removeFile: deps.removeFile ?? ((file: string) => {
       try { unlinkSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }),
+    sleep: deps.sleep ?? ((ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }),
     schtasks: path.win32.join(env.SystemRoot ?? "C:\\Windows", "System32", "schtasks.exe"),
   };
 }
@@ -66,21 +68,29 @@ export function serviceDefinitionFile(label: string, deps: ServiceInstallDeps = 
   return null;
 }
 
+// The user manager starts a few seconds after `loginctl enable-linger`, and
+// its bus refuses connections until then.
+const MANAGER_WAIT_MS = 10_000;
+const MANAGER_POLL_MS = 500;
+
 /**
  * Why `systemctl --user` cannot manage services here, or `null`. Without a
  * user manager (as in an SSH session with no XDG_RUNTIME_DIR) every later
  * step would fail obscurely.
  */
 export function systemdUserProblem(deps: ServiceInstallDeps = {}): string | null {
-  const { env, run } = context(deps);
+  const { env, run, sleep } = context(deps);
   if (!env.XDG_RUNTIME_DIR) {
     return "No systemd user session is available (XDG_RUNTIME_DIR is not set). Sign in to a full session, or run " +
       "sudo loginctl enable-linger <user> and sign in again, then retry.";
   }
-  if (run(SYSTEMCTL, ["--user", "show-environment"]).status !== 0) {
-    return "The systemd user manager is not reachable. Sign in to a full session, or run sudo loginctl enable-linger <user> and sign in again, then retry.";
+  for (let waited = 0; ; waited += MANAGER_POLL_MS) {
+    if (run(SYSTEMCTL, ["--user", "show-environment"]).status === 0) return null;
+    if (waited >= MANAGER_WAIT_MS) break;
+    sleep(MANAGER_POLL_MS);
   }
-  return null;
+  if (lingering(deps)) return "The systemd user manager is still starting. Wait a few seconds, then retry.";
+  return "The systemd user manager is not reachable. Sign in to a full session, or run sudo loginctl enable-linger <user> and sign in again, then retry.";
 }
 
 /** On Linux, whether the user's services start at boot rather than at their first login. */

@@ -8,20 +8,25 @@ const spec: ServiceSpec = {
   workingDirectory: "/srv/host", logDirectory: "/srv/host/logs",
 };
 
-function fake(platform: NodeJS.Platform, answers: Record<string, { status: number; stdout?: string }> = {}, env: NodeJS.ProcessEnv = {}) {
-  const calls: string[] = [], files = new Map<string, string | Buffer>(), removed: string[] = [];
+type Answer = { status: number; stdout?: string };
+
+function fake(platform: NodeJS.Platform, answers: Record<string, Answer | Answer[]> = {}, env: NodeJS.ProcessEnv = {}) {
+  const calls: string[] = [], files = new Map<string, string | Buffer>(), removed: string[] = [], slept: number[] = [];
   const deps: ServiceInstallDeps = {
     platform, home: "/home/u", uid: 501, user: "u", env,
     run(file, args) {
       const call = [file.split(/[\\/]/).pop(), ...args].join(" ");
       calls.push(call);
-      const answer = Object.entries(answers).find(([prefix]) => call.startsWith(prefix))?.[1] ?? { status: 0 };
+      const entry = Object.entries(answers).find(([prefix]) => call.startsWith(prefix))?.[1];
+      // A list answers successive calls in turn, then repeats its last answer.
+      const answer = Array.isArray(entry) ? (entry.length > 1 ? entry.shift()! : entry[0]!) : entry ?? { status: 0 };
       return { status: answer.status, stdout: answer.stdout ?? "" };
     },
+    sleep: ms => { slept.push(ms); },
     writeFile: (file, data) => { files.set(file, data); },
     removeFile: file => { removed.push(file); },
   };
-  return { deps, calls, files, removed };
+  return { deps, calls, files, removed, slept };
 }
 
 describe("installing a per-user service", () => {
@@ -49,6 +54,22 @@ describe("installing a per-user service", () => {
     ]);
     expect(lingering(fake("linux", { loginctl: { status: 0, stdout: "yes\n" } }).deps)).toBe(true);
     expect(lingering(fake("linux", { loginctl: { status: 0, stdout: "no\n" } }).deps)).toBe(false);
+  });
+
+  it("waits for a user manager that is still starting, as just after enable-linger", () => {
+    const runtime = { XDG_RUNTIME_DIR: "/run/user/501" };
+    const starting = fake("linux", { "systemctl --user show-environment": [{ status: 1 }, { status: 1 }, { status: 0 }] }, runtime);
+    installService(spec, starting.deps);
+    expect(starting.calls.filter(call => call.endsWith("show-environment"))).toHaveLength(3);
+    expect(starting.calls.at(-1)).toBe(`systemctl --user enable --now ${label}.service`);
+    expect(starting.slept.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1_000);
+
+    // Still unreachable after the wait: with lingering on, say it is starting rather than missing.
+    const slow = fake("linux", { "systemctl --user show-environment": { status: 1 }, loginctl: { status: 0, stdout: "yes\n" } }, runtime);
+    expect(systemdUserProblem(slow.deps)).toMatch(/still starting.*retry/);
+    expect(slow.slept.reduce((a, b) => a + b, 0)).toBe(10_000);
+    const absent = fake("linux", { "systemctl --user show-environment": { status: 1 }, loginctl: { status: 0, stdout: "no\n" } }, runtime);
+    expect(systemdUserProblem(absent.deps)).toMatch(/user manager is not reachable/);
   });
 
   it("creates a logon task from a UTF-16 definition it then deletes, and starts it", () => {

@@ -74,7 +74,7 @@ try {
 
   const flags = windows ? ["--relay", "http://127.0.0.1:9"] : [];
   const enable = run("service", "enable", ...flags);
-  if (process.platform === "linux" && /systemd user session|user manager is not reachable/.test(enable.output)) {
+  if (process.platform === "linux" && /systemd user session|user manager is (not reachable|still starting)/.test(enable.output)) {
     throw new Error("This Linux session has no systemd user manager: " + enable.output.trim());
   }
   assert.equal(enable.status, 0, enable.output);

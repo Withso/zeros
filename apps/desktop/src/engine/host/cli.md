@@ -163,7 +163,7 @@ A profile on another disk is waited for:
 
 A profile that exists but fails its checks exits 8 and stays stopped.
 
-On Linux, enable lingering with `sudo loginctl enable-linger <user>` to start before you sign in. Without a user session (for example over SSH without `XDG_RUNTIME_DIR`), `enable` explains what is missing.
+On Linux, enable lingering with `sudo loginctl enable-linger <user>` to start before you sign in. The user manager takes a few seconds to start after that, and `enable` waits up to 10 seconds for it. Without a user session (for example over SSH without `XDG_RUNTIME_DIR`), `enable` explains what is missing.
 
 On Windows, the logon task opens a console window for a moment while it hands over to a supervisor that runs without one. Task Scheduler sees only the task's own process. `status` therefore finds the supervisor through its lock in the profile, and `stop` reaches it through a request file in the profile. A supervisor that crashes on Windows stays down until the next sign-in or `start`.
 
