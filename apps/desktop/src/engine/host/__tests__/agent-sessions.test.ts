@@ -85,14 +85,14 @@ class FakeGateway implements HostSessionGateway {
   }
 }
 
-function harness(options: { runtime?: boolean; verify?: () => void; tripwire?: HostSessionTripwire } = {}) {
+function harness(options: { runtime?: boolean; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string }; tripwire?: HostSessionTripwire } = {}) {
   const gateway = new FakeGateway();
   const events: HostAgentEvent[] = [];
   let allowed = true;
   const created = vi.fn();
   const sessions = new HostAgentSessions(
     events => { created(); gateway.events = events; return gateway; },
-    provider => options.runtime === false ? undefined : { ...RUNTIME, provider },
+    provider => options.runtime === false ? undefined : { ...RUNTIME, provider, ...(options.interpreter ? { interpreter: options.interpreter } : {}) },
     event => events.push(event),
     options.verify ?? (() => {}),
     "/home/ada",
@@ -187,6 +187,20 @@ describe("host agent sessions", () => {
     const h = harness({ verify: () => { throw new Error("Changed agent executable"); } });
     const { turnId } = h.start();
     expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
+    expect(h.gateway.sessions).toEqual([]);
+  });
+
+  it("checks a script's pinned interpreter too, and refuses the turn when it changed", async () => {
+    const interpreter = { executable: "/usr/local/bin/node", sha256: "b".repeat(64) };
+    const checked: string[] = [];
+    const h = harness({ interpreter, verify: file => {
+      checked.push(file.executable);
+      if (file.executable === interpreter.executable) throw new Error("Changed agent executable");
+    } });
+    const { turnId } = h.start();
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect(checked).toEqual([RUNTIME.executable, interpreter.executable]);
     expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
     expect(h.gateway.sessions).toEqual([]);
   });

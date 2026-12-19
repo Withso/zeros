@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
   REMOTE_AGENT_PROVIDERS, RemoteAgentsListResultSchema, RemoteAgentVersionSchema,
@@ -14,12 +14,19 @@ import { antigravityRuntime } from "../agents/adapters/antigravity/runtime";
 import { acpRuntimeLocation } from "../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 import { cliVersionIn, compareVersions } from "../agents/probes";
-import { locate, trustedExecutable } from "./agent-cli";
+import { internalHostRuntimeFile } from "../../../../../scripts/internal-host-runtimes.mjs";
+import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
+import { hostSessionPath } from "../agents/host-policy";
+import { sanitizeProbedPath } from "../env/launcher-env";
+import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
+import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
+import { readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
 import { discoverHostCliLogin } from "./host-cli-login";
+import type { HostRepositories } from "./repositories";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 
 type Provider = RemoteAgentProvider;
-type Source = "packaged" | "managed" | "installed";
+type Source = "override" | "packaged" | "managed" | "installed";
 
 /** The oldest CLI each Local adapter accepts (the agent registry's `minCliVersion` and ACP runtime minimums). */
 export const HOST_AGENT_MINIMUM_VERSIONS = Object.freeze({
@@ -42,7 +49,11 @@ const MAX_RUNTIME_BYTES = 1024n * 1024n * 1024n;
 export type HostAgentPolicy = { allowed?: Partial<Record<Provider, boolean>>; cursorActsWithoutAsking?: boolean };
 
 /** What a session would start, for the host only: never sent to a controller. */
-export type HostAgentRuntime = { provider: Provider; source: Source; executable: string; sha256: string; version: string | null };
+export type HostAgentRuntime = {
+  provider: Provider; source: Source; executable: string; sha256: string; version: string | null;
+  /** The interpreter a script runs under, pinned with it. */
+  interpreter?: { executable: string; sha256: string };
+};
 
 export type HostAgentInventoryOptions = {
   /** The host account's home folder, which holds every provider login. */
@@ -53,17 +64,28 @@ export type HostAgentInventoryOptions = {
   /** The pinned download in the host profile, for providers the Local engine manages. */
   managed?: (provider: Provider) => string | undefined;
   policy?: () => HostAgentPolicy;
+  /** Folders no PATH entry searched may be inside: the host profile and approved repositories. */
+  privateRoots?: () => readonly string[];
+  /** The PATH a session gets, searched after the standard folders. Default: the host account's login-shell PATH, filtered. */
+  searchPath?: () => Promise<string>;
+  settings?: () => Promise<HostAgentSettings>;
   /** The host log. Lines name only a provider and a source. */
   log?: (line: string) => void;
   platform?: NodeJS.Platform;
-  locate?: (name: string) => Promise<string | null>;
+  search?: (name: string, dirs: readonly string[]) => Promise<{ filename: string | null; untrusted: boolean }>;
   trusted?: (filename: string, name: string) => Promise<boolean>;
   version?: (provider: Provider, executable: string) => Promise<string | null>;
   signIn?: (provider: Provider, executable: string, version: string | null) => Promise<RemoteAgentSignIn>;
 };
 
-type Pin = { identity: string; sha256: string; version: string | null };
-type Observed = { pin: Pin; changed: false; repinned: boolean } | { changed: true } | null;
+type Pin = { identity: string; sha256: string; interpreterSha256?: string; version: string | null };
+/** One file as last seen: pinned, changed since its pin and not trusted, refused before any pin, or absent (null). */
+type Observed =
+  | { pin: Pin; launch: AgentLaunch; changed: false; repinned: boolean }
+  | { changed: true }
+  | { refused: "untrusted-location" | "not-installed" }
+  | null;
+const usable = (observed: Observed): observed is Extract<Observed, { pin: Pin }> => !!observed && "pin" in observed;
 
 function defaultManaged(provider: Provider) {
   if (provider !== "opencode" && provider !== "antigravity") return undefined;
@@ -76,13 +98,18 @@ export function parseAgentVersion(stdout: string): string | null {
   return match && RemoteAgentVersionSchema.safeParse(match).success ? match : null;
 }
 
-/** `--version` from a private scratch folder with no inherited environment, PATH or provider keys. */
-async function probeVersion(home: string, executable: string): Promise<string | null> {
+/** The PATH detection runs under: a session's, or the system folders when there is none. */
+function probePath(searchPath: string) {
+  const nodeDir = dirname(process.execPath);
+  return searchPath || (basename(process.execPath) === "node" && !nodeDir.includes(":") ? nodeDir + ":" : "") + "/usr/bin:/bin";
+}
+
+/** `--version` from a private scratch folder with no inherited environment or provider keys. */
+async function probeVersion(home: string, executable: string, searchPath: string): Promise<string | null> {
   const scratch = await mkdtemp(join(await realpath(tmpdir()), "zeros-agent-version-"));
   try {
-    const nodeDir = dirname(process.execPath);
     const paths = process.platform === "win32" ? windowsProviderEnvironment(home, scratch, process.env.SystemRoot)
-      : { PATH: (basename(process.execPath) === "node" && !nodeDir.includes(":") ? nodeDir + ":" : "") + "/usr/bin:/bin" };
+      : { PATH: probePath(searchPath) };
     if (!paths) return null;
     const { stdout } = await promisify(execFile)(executable, ["--version"], {
       cwd: scratch, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 4096, windowsHide: true, killSignal: "SIGKILL",
@@ -112,28 +139,37 @@ async function digest(filename: string) {
   } finally { await file.close(); }
 }
 
-function signInStatus(provider: Provider, home: string) {
+function signInStatus(provider: Provider, home: string, searchPath: string) {
   return async (_: Provider, executable: string, version: string | null): Promise<RemoteAgentSignIn> => {
     if (provider === "cursor") return "unverified";
-    if (provider === "claude" || provider === "codex") return (await discoverHostCliLogin({ provider, executable, home })).status;
+    const path = probePath(searchPath);
+    if (provider === "claude" || provider === "codex") return (await discoverHostCliLogin({ provider, executable, home, path })).status;
     if (!version) return "unverified";
-    const { status } = await discoverHostCliLogin({ provider, executable, home, version });
+    const { status } = await discoverHostCliLogin({ provider, executable, home, version, path });
     // An older OpenCode or Antigravity has no status command the host may run.
     return status === "unavailable" ? "unverified" : status;
   };
 }
 
+const bareName = (filename: string) => basename(filename).replace(/\.exe$/i, "");
+
 /**
- * The agents this host can run for a controller, found the way the Local
+ * The agents this host can run for a controller. A CLI the host owner chose
+ * with `zeros agents use` comes first and alone. Otherwise, as the Local
  * engine finds them: a runtime the host package ships, then the pinned
  * download in the host profile, then the CLI in the host account's standard
- * folders. Never PATH, a login shell or anything under a checkout.
+ * folders and then on the PATH its sessions get: the login-shell PATH without
+ * relative entries or entries inside the host profile or a repository.
+ * A script is pinned with the interpreter it runs under; an npm Codex wrapper
+ * is replaced by its native binary; a Windows npm shim is never run.
  *
  * Each runtime is pinned by SHA-256 when first seen and hashed again only
  * when its file changes. A change at the same path is pinned again only when
  * the file is still the host account's or root's, nothing else can write it
  * or its folders, and it still reports a version; otherwise the provider is
- * `changed` until the file there passes those checks. Rows never carry a path, digest or account.
+ * `changed` until the file there passes those checks. A CLI found only where
+ * others could change it is `untrusted-location`. Rows never carry a path,
+ * digest or account.
  */
 export class HostAgentInventory {
   private readonly pins = new Map<string, Pin>();
@@ -165,70 +201,107 @@ export class HostAgentInventory {
     return row && row.unavailable.length === 0 ? this.runtimes.get(provider) : undefined;
   }
 
+  private async searchPath() {
+    const { options } = this;
+    try {
+      if (options.searchPath) return await options.searchPath();
+      return hostSessionPath(sanitizeProbedPath(await getLoginShellPath()), options.privateRoots?.() ?? []);
+    } catch { return ""; }
+  }
+
   private async detect(): Promise<RemoteAgentsList> {
     const checkedAt = this.now();
-    const agents = await Promise.all(REMOTE_AGENT_PROVIDERS.map(provider => this.row(provider)));
+    const searchPath = await this.searchPath();
+    let settings: HostAgentSettings | null;
+    try { settings = await (this.options.settings ?? (() => readHostAgentSettings(this.options.home)))(); } catch {
+      settings = null;
+      this.options.log?.("Host agent settings are not private or not readable; no provider can start until they are fixed");
+    }
+    const agents = await Promise.all(REMOTE_AGENT_PROVIDERS.map(provider => this.row(provider, searchPath, settings)));
     const list = RemoteAgentsListResultSchema.parse({ agents, checkedAt });
     this.cached = list;
     return list;
   }
 
-  private async row(provider: Provider): Promise<RemoteAgentRow> {
+  private async row(provider: Provider, searchPath: string, settings: HostAgentSettings | null): Promise<RemoteAgentRow> {
     const { options } = this;
     const policy = options.policy?.() ?? {};
     const allowed = policy.allowed?.[provider] ?? true;
+    const platform = options.platform ?? process.platform;
+    const dirs = searchPath.split(delimiter).filter(Boolean);
     const name = CLI_NAMES[provider];
+
+    const extra = provider === "claude" ? [join(options.home, ".claude", "local")] : [];
+    const found = await (options.search ?? searchExecutable)(name, [...standardExecutableDirs(options.home, name), ...extra, ...dirs])
+      .catch(() => ({ filename: null, untrusted: false }));
+    let located = found.filename;
+    if (!located && platform === "win32" && provider !== "cursor") {
+      const native = await windowsNpmShimTarget(options.home, name, provider).catch(() => null);
+      if (native && await (options.trusted ?? trustedExecutable)(native, name)) located = native;
+    }
     // Standard folders skip a CLI that became writable by others; the one pinned before is still checked, and refused.
-    const located = await (options.locate ?? (cli => locate(options.home, cli)))(name).catch(() => null);
     const previous = this.installedAt.get(provider);
     const installedPath = located ?? (previous && await identityOf(previous).catch(() => null) ? previous : null);
     if (located) this.installedAt.set(provider, located);
-    const installed = installedPath ? await this.observe(provider, installedPath, name) : null;
+    const installed = installedPath ? await this.observe(provider, installedPath, dirs, searchPath) : null;
+
     let runtime: { source: Source; path: string; observed: Observed } | null = null;
+    const chosen = settings?.executables[provider];
     if (provider === "cursor") {
       // The Cursor SDK runs inside the host process: a packaged copy is part of the host package itself.
       const packaged = options.packaged?.cursor;
       if (packaged && await identityOf(packaged).catch(() => null)) runtime = { source: "packaged", path: packaged, observed: null };
+    } else if (chosen) {
+      runtime = { source: "override", path: chosen, observed: await this.observe(provider, chosen, dirs, searchPath) ?? { refused: "not-installed" } };
     } else {
       const candidates: [Source, string | undefined][] = [
         ["packaged", options.packaged?.[provider]], ["managed", (options.managed ?? defaultManaged)(provider)],
       ];
       for (const [source, path] of candidates) {
         if (!path) continue;
-        const observed = await this.observe(provider, path, basename(path));
-        if (!observed) continue;
+        const observed = await this.observe(provider, path, dirs, searchPath);
+        if (!observed || "refused" in observed) continue;
         runtime = { source, path, observed };
         break;
       }
       if (!runtime && installedPath) runtime = { source: "installed", path: installedPath, observed: installed };
     }
-    const changed = runtime?.observed?.changed === true;
-    if (runtime?.observed && !runtime.observed.changed && runtime.observed.repinned) {
+    const observed = runtime?.observed ?? null;
+    const changed = !!observed && "changed" in observed && observed.changed;
+    const refused = observed && "refused" in observed ? observed.refused : null;
+    if (usable(observed) && observed.repinned) {
       this.repinnedAt.set(provider, this.now());
-      options.log?.(`Host agent ${provider}: its ${runtime.source} runtime changed and was pinned again`);
+      options.log?.(`Host agent ${provider}: its ${runtime!.source} runtime changed and was pinned again`);
     }
     if (changed !== this.untrusted.has(provider)) {
       if (changed) this.untrusted.add(provider); else this.untrusted.delete(provider);
       if (changed) options.log?.(`Host agent ${provider}: its ${runtime?.source} runtime changed and is not trusted`);
     }
 
-    const version = runtime?.observed && !runtime.observed.changed ? runtime.observed.pin.version : null;
+    const version = usable(observed) ? observed.pin.version : null;
     const supported = (value: string | null) => provider === "cursor" ||
       (value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
-    const installedVersion = installed && !installed.changed ? installed.pin.version : null;
-    const platformRefused = provider === "antigravity" && (options.platform ?? process.platform) === "win32";
+    const installedVersion = usable(installed) ? installed.pin.version : null;
+    const platformRefused = provider === "antigravity" && platform === "win32";
 
-    if (runtime?.observed && !runtime.observed.changed)
-      this.runtimes.set(provider, { provider, source: runtime.source, executable: runtime.path, sha256: runtime.observed.pin.sha256, version });
+    if (usable(observed)) this.runtimes.set(provider, {
+      provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
+      ...(observed.launch.interpreter && observed.pin.interpreterSha256
+        ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
+    });
     else this.runtimes.delete(provider);
 
-    const usable = runtime && !changed && !platformRefused && supported(version);
-    const signIn: RemoteAgentSignIn = !runtime || changed ? "unavailable" : !usable ? "unverified"
-      : await (options.signIn ?? signInStatus(provider, options.home))(provider, runtime.path, version).catch(() => "unverified" as const);
+    const present = provider === "cursor" ? !!runtime : usable(observed);
+    const startable = present && !platformRefused && supported(version);
+    const signIn: RemoteAgentSignIn = !present ? "unavailable" : !startable ? "unverified"
+      : await (options.signIn ?? signInStatus(provider, options.home, searchPath))(provider, usable(observed) ? observed.launch.executable : runtime!.path, version)
+        .catch(() => "unverified" as const);
 
     const unavailable: RemoteAgentRow["unavailable"] = [];
-    if (!runtime) unavailable.push("not-installed");
+    if (settings === null) unavailable.push("unverified");
+    else if (!runtime) unavailable.push(found.untrusted ? "untrusted-location" : "not-installed");
     else if (changed) unavailable.push("changed");
+    else if (refused) unavailable.push(refused);
     else if (platformRefused) unavailable.push("unsupported-platform");
     else if (!supported(version)) unavailable.push("unsupported-version");
     else if (signIn === "signed-out" || signIn === "not-configured") unavailable.push("signed-out");
@@ -240,8 +313,8 @@ export class HostAgentInventory {
 
     return {
       provider,
-      installed: installedPath ? { version: installedVersion, supported: !installed?.changed && supported(installedVersion) } : null,
-      runtime: runtime ? { source: runtime.source, version, supported: !changed && supported(version) } : null,
+      installed: installedPath ? { version: installedVersion, supported: usable(installed) && supported(installedVersion) } : null,
+      runtime: runtime ? { source: runtime.source, version, supported: (provider === "cursor" || usable(observed)) && supported(version) } : null,
       signIn, allowed, unavailable,
       ...(actsWithoutAsking !== undefined ? { actsWithoutAsking } : {}),
       ...(repinnedAt !== undefined ? { repinnedAt } : {}),
@@ -249,27 +322,40 @@ export class HostAgentInventory {
   }
 
   /**
-   * The file's pin, hashed and probed again only when it changed. Null when
-   * no file is there, or an untrusted one that was never pinned.
+   * A file's pin, with the interpreter it runs under, hashed and probed again
+   * only when either changed. Null when no file is there.
    */
-  private async observe(provider: Provider, filename: string, name: string): Promise<Observed> {
-    const before = this.pins.get(filename);
-    const identity = await identityOf(filename).catch(() => null);
-    if (identity === null) {
-      this.pins.delete(filename);
+  private async observe(provider: Provider, filename: string, dirs: readonly string[], searchPath: string): Promise<Observed> {
+    if (await identityOf(filename).catch(() => null) === null) {
+      for (const key of this.pins.keys()) if (key.split("\0")[0] === filename) this.pins.delete(key);
       return null;
     }
-    if (before && identity === before.identity) return { pin: before, changed: false, repinned: false };
-    const trusted = await (this.options.trusted ?? trustedExecutable)(filename, name);
-    if (!trusted) return before ? { changed: true } : null;
-    const sha256 = await digest(filename).catch(() => null);
-    const version = sha256 ? await (this.options.version ?? ((_, path) => probeVersion(this.options.home, path)))(provider, filename) : null;
-    // The file must still be the one hashed and run.
-    if (!sha256 || await identityOf(filename).catch(() => null) !== identity) return before ? { changed: true } : null;
+    const trusted = this.options.trusted ?? trustedExecutable;
+    const priorKey = [...this.pins.keys()].find(key => key.split("\0")[0] === filename);
+    const before = priorKey ? this.pins.get(priorKey) : undefined;
+    if (!await trusted(filename, bareName(filename))) return before ? { changed: true } : { refused: "untrusted-location" };
+    const launch = await resolveAgentLaunch(provider, filename, dirs).catch(() => "untrusted" as const);
+    if (typeof launch === "string") return before ? { changed: true } : { refused: launch === "missing" ? "not-installed" : "untrusted-location" };
+    const files = [launch.executable, ...(launch.interpreter ? [launch.interpreter] : [])];
+    const key = [filename, ...files].join("\0");
+    const identities = async () => (await Promise.all(files.map(file => identityOf(file).catch(() => null)))).join("\n");
+    const identity = await identities();
+    const pinned = this.pins.get(key);
+    if (pinned && identity === pinned.identity) return { pin: pinned, launch, changed: false, repinned: false };
+    // The launcher was already checked; a native target or interpreter is checked as well.
+    for (const file of files) if (file !== filename && !await trusted(file, bareName(file)))
+      return before ? { changed: true } : { refused: "untrusted-location" };
+    const sha256 = await digest(launch.executable).catch(() => null);
+    const interpreterSha256 = launch.interpreter ? await digest(launch.interpreter).catch(() => null) : undefined;
+    const version = sha256 && interpreterSha256 !== null
+      ? await (this.options.version ?? ((_, path) => probeVersion(this.options.home, path, searchPath)))(provider, launch.executable) : null;
+    // The files must still be the ones hashed and run.
+    if (!sha256 || interpreterSha256 === null || await identities() !== identity) return before ? { changed: true } : null;
     if (before && version === null) return { changed: true };
-    const pin = { identity, sha256, version };
-    this.pins.set(filename, pin);
-    return { pin, changed: false, repinned: before !== undefined };
+    if (priorKey) this.pins.delete(priorKey);
+    const pin: Pin = { identity, sha256, version, ...(interpreterSha256 ? { interpreterSha256 } : {}) };
+    this.pins.set(key, pin);
+    return { pin, launch, changed: false, repinned: before !== undefined };
   }
 }
 
@@ -280,13 +366,20 @@ declare const __ZEROS_INTERNAL_CURSOR__: boolean;
 /** Provider runtimes this host package was built with, beside the launcher. */
 export function packagedAgentRuntimes(): HostAgentInventoryOptions["packaged"] {
   return {
-    ...(typeof __ZEROS_INTERNAL_CLAUDE__ !== "undefined" && __ZEROS_INTERNAL_CLAUDE__ ? { claude: join(__dirname, "claude") } : {}),
-    ...(typeof __ZEROS_INTERNAL_CODEX__ !== "undefined" && __ZEROS_INTERNAL_CODEX__ ? { codex: join(__dirname, "codex") } : {}),
+    ...(typeof __ZEROS_INTERNAL_CLAUDE__ !== "undefined" && __ZEROS_INTERNAL_CLAUDE__ ? { claude: join(__dirname, internalHostRuntimeFile("claude")) } : {}),
+    ...(typeof __ZEROS_INTERNAL_CODEX__ !== "undefined" && __ZEROS_INTERNAL_CODEX__ ? { codex: join(__dirname, internalHostRuntimeFile("codex")) } : {}),
     ...(typeof __ZEROS_INTERNAL_CURSOR__ !== "undefined" && __ZEROS_INTERNAL_CURSOR__ ? { cursor: join(__dirname, "cursor.cjs") } : {}),
   };
 }
 
+/** The host profile and every recorded repository: no PATH entry searched for agents may be inside them. */
+export function hostPrivateRoots(repositories: Pick<HostRepositories, "profileRoot" | "list">): () => readonly string[] {
+  return () => {
+    try { return [repositories.profileRoot, ...repositories.list().map(row => row.root)]; } catch { return [repositories.profileRoot]; }
+  };
+}
+
 /** The inventory a running host serves: the host account's own logins and the runtimes its package ships. */
-export function hostAgentInventory(packaged = packagedAgentRuntimes(), home = homedir()) {
-  return new HostAgentInventory({ home, packaged, log: line => console.error(line) });
+export function hostAgentInventory(privateRoots: () => readonly string[] = () => [], packaged = packagedAgentRuntimes(), home = homedir()) {
+  return new HostAgentInventory({ home, packaged, privateRoots, log: line => console.error(line) });
 }

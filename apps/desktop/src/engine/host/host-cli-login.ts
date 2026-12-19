@@ -10,7 +10,8 @@ import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 
-type Target = { executable: string; home: string } & (
+/** `path`: the PATH a session gets, for a CLI that is a script; otherwise the system folders. */
+type Target = { executable: string; home: string; path?: string } & (
   | { provider: "claude" | "codex" }
   | { provider: "opencode" | "antigravity"; version: string }
 );
@@ -62,7 +63,7 @@ export async function discoverHostCliLogin(
     ? nodeDir + ":/usr/bin:/bin" : "/usr/bin:/bin";
   const cwd = await mkdtemp(join(await realpath(tmpdir()), "zeros-login-probe-"));
   try {
-    const launch = process.platform === "win32" ? windowsLoginEnvironment(target, cwd, process.env.SystemRoot) : { PATH: path };
+    const launch = process.platform === "win32" ? windowsLoginEnvironment(target, cwd, process.env.SystemRoot) : { PATH: target.path || path };
     if (!launch) return { provider, status: "unavailable" };
     const status = await new Promise<Status>(resolve => {
       const child = execFile(executable, args, {

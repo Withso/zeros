@@ -92,10 +92,14 @@ export const RemoteAgentRuntimeSourceSchema = z.enum(['override', 'packaged', 'm
 export const RemoteAgentSignInSchema = z.enum(['signed-in', 'signed-out', 'configured', 'not-configured', 'unverified', 'unavailable']);
 export type RemoteAgentSignIn = z.infer<typeof RemoteAgentSignInSchema>;
 
-/** Why a provider can't start a session now. An empty list means it can. */
+/**
+ * Why a provider can't start a session now. An empty list means it can.
+ * `untrusted-location`: the CLI is in a folder, or is a file, that someone
+ * other than the host account or root could change.
+ */
 export const RemoteAgentUnavailableSchema = z.enum([
   'not-installed', 'unsupported-version', 'unsupported-platform', 'signed-out', 'unverified', 'not-allowed', 'changed',
-  'needs-opt-in',
+  'needs-opt-in', 'untrusted-location',
 ]);
 
 const distinct = (values: readonly string[]) => new Set(values).size === values.length;
