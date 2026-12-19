@@ -121,9 +121,16 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
 
-    // Only the large preview moves; a colour edit stays with its shape across a switch away and back.
+    // The preview idles; every gallery tile moves in its own state and tiles change state one at a time.
+    // A colour edit stays with its shape across a switch away and back.
     await expect(creator.locator("[data-bots-creator-stage] canvas")).toHaveAttribute("data-motion", "idle");
-    await expect(creator.locator("[data-slot='avatar-tile'] canvas:not([data-motion='still'])")).toHaveCount(0);
+    const tileCanvases = creator.locator("[role='radiogroup'][aria-label='Shape'] [data-slot='avatar-tile'] canvas");
+    await expect(tileCanvases).toHaveCount(37);
+    await expect(creator.locator("[role='radiogroup'][aria-label='Shape'] [data-slot='avatar-tile'] canvas:not([data-ambient])")).toHaveCount(0);
+    const poses = () => tileCanvases.evaluateAll((canvases) => canvases.map((canvas) => canvas.dataset.pose));
+    const before = await poses();
+    expect(new Set(before).size).toBe(4);
+    await expect.poll(async () => (await poses()).filter((pose, i) => pose !== before[i]).length, { timeout: 8000 }).toBeGreaterThan(0);
     const shapes = creator.locator("[role='radiogroup'][aria-label='Shape']");
     const home = await shapes.locator("[role='radio'][aria-checked='true']").getAttribute("data-value");
     const swatch = creator.locator("[role='radiogroup'][aria-label='Colour'] [role='radio'][aria-checked='false']").first();
@@ -138,7 +145,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     expect(created?.body).toMatchObject({ agent: "claude", model: "opus", effort: "high", fast: false, instructions: null });
     expect(Object.keys(created?.body ?? {}).filter(key => key.startsWith("project"))).toEqual([]);
     expect(created?.body.avatar).toMatchObject({ type: home, color });
-    check("New Bot animates only its preview and keeps each shape's edits", true);
+    check("New Bot gallery moves in varied states and keeps each shape's edits", true);
     check("New Bot is created without a project, a project read or a picker",
       !reads.some(read => read.includes("/cloud-projects")));
   } finally {

@@ -10,11 +10,13 @@ import {
   MECH_TYPES,
   PLUSH_TYPES,
   avatarDefaults,
+  galleryAvatar,
   type AvatarColor,
   type AvatarType,
   type BotAvatarConfig,
 } from "./avatar-config";
 import { colorName, shapeName } from "./avatar-labels";
+import type { AvatarMotion } from "./avatar-runtime";
 import { BotAvatar } from "./bot-avatar";
 
 /** Plush and cog shapes alternate so neither kind reads as the default. */
@@ -27,12 +29,14 @@ export const AVATAR_SHAPE_ORDER: readonly AvatarType[] = MECH_TYPES.flatMap((mec
 const snap = (px: number) => Math.max(16, Math.round(px / 4) * 4);
 const FALLBACK_WIDTH = 360;
 
-/** A still portrait, optionally enlarged around a point and cropped to its box. */
-export function AvatarCrop({ avatar, box, zoom = 1, focus }: {
+/** A portrait, optionally enlarged around a point and cropped to its box.
+ * Still unless it is given a gallery `motion`. */
+export function AvatarCrop({ avatar, box, zoom = 1, focus, motion }: {
   avatar: BotAvatarConfig;
   box: number;
   zoom?: number;
   focus?: readonly [number, number];
+  motion?: AvatarMotion;
 }) {
   const size = snap(box * zoom);
   // Body units to CSS pixels: the renderer fits 100 units into 88% of the canvas.
@@ -41,7 +45,7 @@ export function AvatarCrop({ avatar, box, zoom = 1, focus }: {
   return (
     <span aria-hidden className="relative block size-full overflow-hidden">
       <span className="absolute top-1/2 left-1/2" style={{ transform: `translate(${-size / 2 - dx}px, ${-size / 2 - dy}px)` }}>
-        <BotAvatar avatar={avatar} size={size} />
+        {motion ? <BotAvatar avatar={avatar} size={size} motion={motion} ambient /> : <BotAvatar avatar={avatar} size={size} />}
       </span>
     </span>
   );
@@ -92,6 +96,8 @@ export interface AvatarOption {
   value: string;
   label: string;
   avatar: BotAvatarConfig;
+  /** A gallery tile's starting state; option tiles are still. */
+  motion?: AvatarMotion;
 }
 
 /** One picture choice per option, laid out as a grid with row-wise arrows.
@@ -135,7 +141,7 @@ export function AvatarOptionGrid({ label, labelledBy, value, options, columns, v
             aria-label={option.label}
             className={cn(TILE_BASE, TILE[variant])}
           >
-            {width !== null && <AvatarCrop avatar={option.avatar} box={box} zoom={zoom} focus={focus} />}
+            {width !== null && <AvatarCrop avatar={option.avatar} box={box} zoom={zoom} focus={focus} motion={option.motion} />}
           </RadioGroupPrimitive.Item>
         ))}
       </ChoiceGroup>
@@ -176,34 +182,62 @@ export function shuffledShapes(seed: number, columns = 6): { type: AvatarType; c
   return out;
 }
 
+const GALLERY_MOTIONS: readonly AvatarMotion[] = ["idle", "working", "sleeping", "failed"];
+
+export interface GalleryTile {
+  type: AvatarType;
+  avatar: BotAvatarConfig;
+  motion: AvatarMotion;
+}
+
+/** The seeded order and colours of `shuffledShapes`, each shape with its own
+ * gallery look and a starting state unlike its left and upper neighbours. */
+export function shuffledTiles(seed: number, columns = 6): GalleryTile[] {
+  const random = mulberry32(seed + 101);
+  const out: GalleryTile[] = [];
+  for (const [i, { type, color }] of shuffledShapes(seed, columns).entries()) {
+    const near = [out[i - 1]?.motion, out[i - columns]?.motion];
+    const open = GALLERY_MOTIONS.filter((motion) => !(i % columns && motion === near[0]) && motion !== near[1]);
+    out.push({ type, avatar: galleryAvatar(type, color, random), motion: open[Math.floor(random() * open.length)]! });
+  }
+  return out;
+}
+
 export interface AvatarShapeGridProps {
   value: BotAvatarConfig;
   onChange(next: BotAvatarConfig): void;
   /** Each seed shuffles the order and gives every other shape its own
-   * colour; without one, shapes keep a fixed order in the current colour. */
+   * gallery look; without one, shapes keep a fixed order and their defaults
+   * in the current colour. */
   seed?: number;
   className?: string;
 }
 
-/** Every shape as a still tile; the current avatar is its own tile. Each
+/** Every shape as a moving tile; the current avatar is its own tile. Each
  * shape keeps its own look: an edit changes only the selected shape, and a
- * shape picked again returns with the edits it had. An untouched shape is
- * its defaults in its tile's colour. */
+ * shape picked again returns with the edits it had. Untouched shapes show
+ * their seed's gallery look, so a new seed restyles only them. */
 export function AvatarShapeGrid({ value, onChange, seed, className }: AvatarShapeGridProps) {
   const ref = useRef<HTMLDivElement>(null);
   // Unseeded tiles take the colour the grid opened with, so later edits never recolour them.
   const [startColor] = useState<AvatarColor>(value.color);
-  const [edits, setEdits] = useState<ReadonlyMap<AvatarType, BotAvatarConfig>>(() => new Map([[value.type, value]]));
-  if (edits.get(value.type) !== value) setEdits(new Map(edits).set(value.type, value));
-  const tiles = useMemo<{ type: AvatarType; color: AvatarColor }[]>(
-    () => (seed === undefined ? AVATAR_SHAPE_ORDER.map((type) => ({ type, color: startColor })) : shuffledShapes(seed)),
+  const tiles = useMemo<GalleryTile[]>(
+    () => (seed === undefined
+      ? AVATAR_SHAPE_ORDER.map((type, i) => ({ type, avatar: avatarDefaults(type, startColor), motion: GALLERY_MOTIONS[i % GALLERY_MOTIONS.length]! }))
+      : shuffledTiles(seed)),
     [seed, startColor],
   );
+  // Looks to keep: the opening avatar, every edit, and the current look once a shuffle restyles its tile.
+  // A tile picked as shown and left is not kept, so the next shuffle restyles it.
+  const [edits, setEdits] = useState<ReadonlyMap<AvatarType, BotAvatarConfig>>(() => new Map([[value.type, value]]));
+  const shown = tiles.find((tile) => tile.type === value.type)?.avatar;
+  if (value !== shown && edits.get(value.type) !== value) setEdits(new Map(edits).set(value.type, value));
   const options = useMemo<AvatarOption[]>(
-    () => tiles.map(({ type, color }) => ({
+    () => tiles.map(({ type, avatar, motion }) => ({
       value: type,
       label: shapeName(type),
-      avatar: type === value.type ? value : edits.get(type) ?? avatarDefaults(type, color),
+      avatar: type === value.type ? value : edits.get(type) ?? avatar,
+      motion,
     })),
     [edits, tiles, value],
   );

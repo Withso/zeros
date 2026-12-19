@@ -1691,6 +1691,8 @@ export interface PaintOptions {
   /** Render a missing body now instead of standing in the nearest yaw. */
   sync: boolean;
   t: number;
+  /** Keep the body's front-facing render while the face still turns. */
+  steadyBody?: boolean;
 }
 
 /** Paint one frame of `look` at `size` CSS pixels into a cleared context. */
@@ -1700,7 +1702,7 @@ export function paintAvatar(ctx: Ctx, size: number, look: AvatarLook, opts: Pain
   const ppu = (S * (tiny ? 1.0 : 0.88) * (1 - roomTop * 0.55)) / 100;
   let p = opts.pose;
   if (tiny) p = { ...p, yaw: p.yaw * 0.6, y: p.y * 0.5, roll: p.roll * 0.6 };
-  const B = body(look, ppu, clamp(p.yaw, -0.6, 0.6), opts.sync);
+  const B = body(look, ppu, opts.steadyBody ? 0 : clamp(p.yaw, -0.6, 0.6), opts.sync);
   const cx = S / 2, baseY = S * (0.5 + roomTop * 0.45) + (tiny ? 0 : S * 0.02);
   ctx.save();
   if (!tiny || size >= 20) {
