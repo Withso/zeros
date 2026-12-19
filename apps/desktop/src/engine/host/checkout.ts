@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import path from "node:path";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
-import { checkoutPath, MAX_ENTRIES, MAX_TEXT_BYTES, MAX_TRANSFER_BYTES, type CheckoutRead } from "../../../shared/remote-checkout-contract";
+import { checkoutPath, DEFAULT_BINARY_READ_BYTES, MAX_ENTRIES, MAX_TEXT_BYTES, MAX_TRANSFER_BYTES, type CheckoutRead } from "../../../shared/remote-checkout-contract";
 
 const options = { timeoutMs: 10_000, maxBufferBytes: 4 * 1024 * 1024 };
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -157,7 +157,8 @@ export async function readCheckout(
       const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         if (!opened(fd, full)) throw new Error("Unavailable file");
-        const data = request.params.encoding === "base64" ? bytesAt(fd) : undefined;
+        const data = request.params.encoding === "base64"
+          ? bytesAt(fd, request.params.maxBytes ?? DEFAULT_BINARY_READ_BYTES) : undefined;
         const file = data ? { encoding: "base64", base64: data.toString("base64"), digest: digest(data) } : textAt(fd);
         if (!opened(fd, full) || !current()) throw new Error("Changed file");
         return { path: relative, ...file };

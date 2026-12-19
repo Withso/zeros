@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
-export const MAX_TRANSFER_BYTES = 512 * 1024;
+// Older controllers reject binary replies above 512 KiB. Larger reads require an explicit limit.
+export const DEFAULT_BINARY_READ_BYTES = 512 * 1024;
+export const MAX_TRANSFER_BYTES = 2 * 1024 * 1024;
 const encoding = z.literal("base64");
 // Reject ambiguous encodings, including nonzero unused bits, before claiming a receipt.
 const base64 = z.string().refine(value => {
@@ -50,7 +52,9 @@ export const checkoutReads = {
   "git.remoteBranches": empty,
   "git.listAllBranches": empty,
   "checkout.list": page,
-  "checkout.read": z.strictObject({ path: checkoutPath, encoding: encoding.optional() }),
+  "checkout.read": z.strictObject({
+    path: checkoutPath, encoding: encoding.optional(), maxBytes: z.int().positive().max(MAX_TRANSFER_BYTES).optional(),
+  }).refine(params => params.maxBytes === undefined || params.encoding === "base64"),
   "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional() }),
   "git.hasChanges": empty,
   "git.log": page,
