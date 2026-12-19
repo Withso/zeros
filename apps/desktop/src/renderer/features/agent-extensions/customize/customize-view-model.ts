@@ -134,12 +134,18 @@ export interface CustomizeViewContext {
    * until its servers are read. One no longer in the catalog stays open: the
    * view says access was lost and keeps its servers (Cust-MCP-Repo-view #5). */
   serverRepos?: ReadonlySet<string> | null;
+  /** The signed-in account's organization has no cloud (a personal one
+   * without Pro): Zeros keeps no Myself or organization servers for it, so
+   * only This computer and its repositories open (D90). */
+  noCloud?: boolean;
 }
 
 /** The view a stored value restores to, and whether the stored value is
  * stale and should be written back. Unknown repositories stay selected while
  * their list is unconfirmed so a slow catalog never snaps the page away. */
 export function resolveCustomizeView(raw: unknown, context: CustomizeViewContext): { view: CustomizeViewId; prune: boolean } {
+  // The stored view stays, for when the organization gets cloud.
+  if (context.noCloud && (raw === "user" || raw === "org" || (typeof raw === "string" && raw.startsWith("gh:")))) return { view: "local", prune: false };
   if (raw === "local" || raw === "user" || raw === "org") return { view: raw, prune: false };
   if (typeof raw === "string" && raw.startsWith("repo:") && raw.length > "repo:".length) {
     const id = raw.slice("repo:".length);

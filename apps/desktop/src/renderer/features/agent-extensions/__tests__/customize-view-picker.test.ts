@@ -34,8 +34,8 @@ afterEach(async () => {
 });
 
 const project = { id: "p1", name: "app", repoRoot: "/repos/app", repoSlug: "app" } as unknown as Project;
-const render = (view: CustomizeViewId, attention: CustomizeViewId[]) => act(async () => root.render(createElement(CustomizeViewPicker, {
-  view, label: view === "local" ? "This computer" : view, organizationName: "Acme", localRepos: [project],
+const render = (view: CustomizeViewId, attention: CustomizeViewId[], extra: { organizationName?: string | null; myself?: boolean } = {}) => act(async () => root.render(createElement(CustomizeViewPicker, {
+  view, label: view === "local" ? "This computer" : view, organizationName: "Acme", ...extra, localRepos: [project],
   githubRepos: [{ value: "acme/app", label: "acme/app" }], attention: new Set(attention), onChange: () => {}, onWarmRepositories: () => {}, onOpenGithubSettings: () => {},
 })));
 const trigger = () => host.querySelector<HTMLButtonElement>("button[aria-label^='Install MCPs for']")!;
@@ -45,6 +45,13 @@ const openMenu = () => act(async () => {
 });
 
 describe("the Install MCPs for menu", () => {
+  it("offers only This computer while the organization has no cloud (D90)", async () => {
+    await render("local", [], { organizationName: null, myself: false });
+    await openMenu();
+    expect([...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].map((row) => row.textContent))
+      .toEqual(["This computerSessions on this computer only"]);
+  });
+
   it("names the current view on the trigger and draws no tick or count for it (D24)", async () => {
     await render("user", ["org"]);
     expect(trigger().getAttribute("aria-label")).toBe("Install MCPs for user, another view needs attention");

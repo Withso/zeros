@@ -319,6 +319,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const cloudOrganization = usableCloudOrganization(organization);
   const organizationName = cloudOrganization?.name ?? null;
   const canAdmin = cloudOrganization?.role === "owner" || cloudOrganization?.role === "admin";
+  // D90: signed in to an organization Zeros keeps no servers for (personal, no
+  // Pro). Only This computer opens; Myself and the organization come with cloud.
+  // Signed out, Myself stays and asks to sign in.
+  const noCloud = signedIn && !!me && !cloudOrganization;
   const online = useSyncExternalStore(subscribeOnline, onlineSnapshot, onlineSnapshot);
   // Repositories on this computer only: a cloud project's root would route
   // its settings reads and writes to that workspace's VM.
@@ -379,7 +383,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     ? new Set(cloud.rows.flatMap((row) => row.repository ? [row.repository.toLowerCase()] : []))
     : null, [cloud.data, cloud.rows]);
   const { view, prune } = resolveCustomizeView(raw, {
-    localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.repositoryKey ? githubRepos : null, serverRepos,
+    localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.repositoryKey ? githubRepos : null, serverRepos, noCloud,
   });
 
   const rememberOwner = useCallback(() => {
@@ -1482,6 +1486,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                     view={view}
                     label={currentLabel}
                     organizationName={organizationName}
+                    myself={!noCloud}
                     localRepos={projects}
                     githubRepos={repositories.data}
                     githubError={repositories.error?.message ?? null}
