@@ -2510,6 +2510,8 @@ export class ZerosEngine {
       }
       // An organization's Local workspace gateway also fronts This computer's sign-in servers (D91).
       await this.organizationMcp.refreshLocal(async root => organizationLocalServers(await resolveMcpServersForRepo(root)), force);
+      // And a removed direct server leaves running chats' routes (D39).
+      await this.agents.refreshLocalMcpRoutes().catch(() => {});
     };
     this.gatewayReloadChain = this.gatewayReloadChain.then(refresh, refresh);
   }

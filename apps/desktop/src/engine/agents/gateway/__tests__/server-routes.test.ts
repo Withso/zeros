@@ -19,6 +19,7 @@ import {
   ListToolsRequestSchema,
   McpError,
   ReadResourceRequestSchema,
+  ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { McpServerRoutes, MCP_ROUTE_CAPABILITY_ENV, type McpRouteSpec } from "../server-routes";
@@ -352,6 +353,42 @@ describe("McpServerRoutes: one transparent gateway route per server", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
+  it("stops serving a server removed while the chat runs, keeping the agent's session, and serves it again once added back (D39)", async () => {
+    const backend = await upstream();
+    cleanups.push(backend.close);
+    const gateway = routes();
+    const env: Record<string, string> = {};
+    const [linear, docs] = await gateway.admit("exec-1", [
+      { name: "linear", upstream: { transport: "http", url: backend.url } },
+      { name: "docs", upstream: { transport: "http", url: backend.url } },
+    ], env);
+    const client = await agent(linear!, env);
+    const other = await agent(docs!, env);
+    cleanups.push(() => client.close(), () => other.close());
+    let changed = 0;
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => { changed += 1; });
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["search", "delete_all"]);
+
+    await gateway.setRemovedServers("exec-1", new Set(["linear"]));
+    // Its upstream session ends; the agent is told its tools changed and finds none.
+    await expect.poll(() => backend.closedSessions.length).toBe(1);
+    await expect.poll(() => changed).toBe(1);
+    expect((await client.listTools()).tools).toEqual([]);
+    expect((await client.listResources()).resources).toEqual([]);
+    // A call the agent still makes is an unknown tool, which the chat's notice reads as removed.
+    await expect(client.callTool({ name: "search", arguments: {} })).rejects.toThrow(/unknown tool: search/);
+    // The chat's other servers are untouched, and a new connection to the removed one is refused.
+    expect(await other.callTool({ name: "search", arguments: {} })).toMatchObject({ content: [{ text: "called search" }] });
+    const url = linear!.transport !== "stdio" ? linear!.url : "";
+    expect(await rawPost(url, { authorization: env[MCP_ROUTE_CAPABILITY_ENV]! }, INITIALIZE)).toBe(404);
+
+    // Added back: the same agent session reaches the server again.
+    await gateway.setRemovedServers("exec-1", new Set());
+    await expect.poll(() => changed).toBe(2);
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["search", "delete_all"]);
+    expect(await client.callTool({ name: "search", arguments: {} })).toMatchObject({ content: [{ text: "called search" }] });
+  });
+
   it("closes a chat's upstream sessions and withdraws its routes when the chat ends", async () => {
     const backend = await upstream();
     cleanups.push(backend.close);
@@ -458,6 +495,26 @@ describe("McpServerRoutes: command servers, one process per chat", () => {
 
     await routes.release("chat-a");
     await expect.poll(() => alive(pid), { timeout: 5_000 }).toBe(false);
+  });
+
+  it("stops a removed command server's process while the chat runs, and starts a new one once added back (D39)", async () => {
+    const { routes, launches } = counting();
+    const env: Record<string, string> = {};
+    const [registration] = await routes.admit("chat-a", [command(folder("a"))], env);
+    const client = await agent(registration!, env);
+    cleanups.push(() => client.close());
+    const { pid } = await whoami(client);
+
+    await routes.setRemovedServers("chat-a", new Set(["notes"]));
+    await expect.poll(() => alive(pid), { timeout: 5_000 }).toBe(false);
+    expect((await client.listTools()).tools).toEqual([]);
+    await expect(client.callTool({ name: "whoami", arguments: {} })).rejects.toThrow(/unknown tool: whoami/);
+    expect(launches).toHaveLength(1);
+
+    await routes.setRemovedServers("chat-a", new Set());
+    const again = await whoami(client);
+    expect(again.pid).not.toBe(pid);
+    expect(launches).toHaveLength(2);
   });
 
   it("keeps a command server's output and why it couldn't start for Customize, masked", async () => {

@@ -377,6 +377,7 @@ describe("AgentGateway per-session MCP resolution", () => {
         return specs.map((spec, index) => ({ name: spec.name, transport: "http" as const, url: `http://127.0.0.1:4300/mcp/r/${String(index).padStart(32, "0")}`, zerosRoute: true as const }));
       },
       async release() {},
+      async setRemovedServers() {},
     }, () => true);
     const reports: string[][] = [];
     gw.setMcpStartReporter((report) => reports.push([...report.started]));
