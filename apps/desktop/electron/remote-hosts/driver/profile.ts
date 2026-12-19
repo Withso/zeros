@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { acquireExclusiveLock, LockBusyError, pidAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
+import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import {
   assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout, type DesktopRootsInput,
 } from "../../../src/engine/host/profile";
@@ -413,7 +413,7 @@ function assertOnlyOwnEntries(root: string, allowed: ReadonlySet<string> = PROFI
   }
 }
 
-/** One driver process per profile. A recycled PID reads as live: a stale lock can refuse, never admit a second owner. */
+/** One driver process per profile. A lock left by a run that ended is recovered; an uncertain one refuses, never admitting a second owner. */
 export function lockDriverProfile(root: string): () => void {
   try {
     return acquireExclusiveLock({
@@ -422,7 +422,7 @@ export function lockDriverProfile(root: string): () => void {
       classify: ({ owner }: { owner: Record<string, unknown> | null }) => {
         if (!owner || owner.kind !== LOCK_KIND || owner.profileRoot !== root || !Number.isSafeInteger(owner.pid) || (owner.pid as number) <= 0)
           throw new DriverProfileError("profile-busy", `The driver lock in ${root} is not one this driver wrote; stop its owner before removing it.`);
-        return pidAlive(owner.pid as number) ? "live" : "stale";
+        return ownerAlive(owner) ? "live" : "stale";
       },
       busyMessage: `Another driver process is using the profile ${root}.`,
     });

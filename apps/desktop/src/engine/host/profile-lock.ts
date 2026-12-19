@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   acquireExclusiveLock,
   LockBusyError,
-  pidAlive,
+  ownerAlive,
   readRegularFile,
 } from "../../../../../scripts/exclusive-file-lock.mjs";
 import type { HostProfileLayout } from "./profile";
@@ -22,8 +22,9 @@ export class HostProfileBusyError extends Error {
 }
 
 /**
- * One owner per host profile. A recycled PID reads as live, so a stale lock
- * can refuse a start but can never admit a second owner.
+ * One owner per host profile. A lock left by a run that ended (an earlier
+ * boot, or a PID now used by a process that started later) is recovered;
+ * anything uncertain refuses the start rather than admit a second owner.
  */
 export function acquireHostProfileLock(layout: HostProfileLayout): HostProfileOwnership {
   const bootId = randomUUID();
@@ -40,9 +41,9 @@ export function acquireHostProfileLock(layout: HostProfileLayout): HostProfileOw
           && typeof owner.token === "string" && owner.token.length > 0
           && owner.profileRoot === layout.root;
         if (!valid) throw new HostProfileBusyError(`The host lock at ${layout.lockFile} is invalid or names another profile; stop its owner before removing it.`);
-        return pidAlive(owner.pid as number) ? "live" : "stale";
+        return ownerAlive(owner) ? "live" : "stale";
       },
-      busyMessage: `Another Zeros host is already running with the profile ${layout.root}.`,
+      busyMessage: owner => `Another Zeros host (process ${Number(owner?.pid)}) is already running with the profile ${layout.root}.`,
       recoveryBusyMessage: `Another Zeros host is recovering the profile ${layout.root}; retry after it finishes.`,
       changedMessage: `The host lock for ${layout.root} changed while starting; retry.`,
     });
