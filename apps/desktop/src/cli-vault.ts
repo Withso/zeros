@@ -3,12 +3,18 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { acquireHostProfileLock } from "./engine/host/profile-lock";
+import { setTimeout as sleep } from "node:timers/promises";
+import { acquireHostProfileLock, HostProfileBusyError } from "./engine/host/profile-lock";
 import { canonicalHostPath, hostProfileLayout } from "./engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "./engine/host/windows-profile";
 
 const invalid = () => new Error("CLI vault unavailable");
 const windows = process.platform === "win32";
+
+/** Another zeros command holds this login's vault for longer than a caller waits. */
+export class CliLoginBusyError extends Error {
+  constructor() { super("Another zeros command is using this CLI login. Wait for it to finish, then try again."); }
+}
 
 export async function hiddenLine(label: string) {
   if (!process.stdin.isTTY || !process.stderr.isTTY) throw invalid();
@@ -98,4 +104,16 @@ export function accountVault(home: string, lease: string, mirror?: string) {
     },
     remove() { check(); unlinkSync(file); },
   };
+}
+
+/** The login vault once its lock is free, waiting about five seconds. Another zeros command holds the lock only
+ * while it reads, renews or saves the login, never while it prompts. */
+export async function openAccountVault(home: string, lease: string, wait: (ms: number) => Promise<unknown> = sleep, attempts = 20) {
+  for (let attempt = 1; ; attempt++) {
+    try { return accountVault(home, lease); } catch (error) {
+      if (!(error instanceof HostProfileBusyError)) throw error;
+      if (attempt >= attempts) throw new CliLoginBusyError();
+    }
+    await wait(250);
+  }
 }
