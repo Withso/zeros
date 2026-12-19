@@ -15,8 +15,11 @@ import { runGit, runGitRead } from "../git/git-exec";
 import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
-import { createWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
-import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "../git/state";
+import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
+import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
+import {
+  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, setWorkspaceMeta, updateWorkspace,
+} from "../git/state";
 import type {
   HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
   HostDiffView, HostEnginePort, HostWorkspaceView,
@@ -24,6 +27,11 @@ import type {
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostRepositories } from "./repositories";
+
+/** What removing a retired workspace's checkout did. `incomplete` started the engine's delete and could not confirm it. */
+export type RetiredCheckoutRemoval =
+  | { state: "removed"; branchRemoved: boolean }
+  | { state: "absent" | "dirty" | "unmerged" | "unproven" | "incomplete" };
 
 export class HostEnginePortError extends Error {
   readonly code = "HOST_ENGINE_PORT";
@@ -205,6 +213,74 @@ export class RealHostEnginePort implements HostEnginePort {
   private stillInPlace(proof: CheckoutProof): boolean {
     try {
       return sameCheckout(proof, this.shapeUnder(proof.nativeWorkspaceId, proof.repositoryId, this.repositories.recordedRoot(proof.repositoryId)));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Offline host administration only, under the profile lock. Removes a retired
+   * workspace's checkout through the engine's own delete path once the folder is
+   * proven to be the managed checkout of that repository, with no link on the way.
+   * Uncommitted or untracked work, and branch commits no other branch, tag or
+   * remote-tracking ref contains, stay unless the owner chose otherwise.
+   */
+  async removeRetiredCheckout(nativeWorkspaceId: string, repositoryId: string,
+    options: { deleteBranch: boolean; discardChanges: boolean }, begin: () => boolean): Promise<RetiredCheckoutRemoval> {
+    const unproven = { state: "unproven" } as const;
+    const ws = getWorkspaceById(nativeWorkspaceId);
+    if (!ws) return { state: "absent" };
+    let started = false;
+    try {
+      if (getWorkspaceMeta(nativeWorkspaceId, BRANCH_INTENT)) return unproven;
+      const root = this.repositories.administeredRoot(repositoryId);
+      if (!root || !hostWorkspacesRoot() || ws.repoRoot !== root) return unproven;
+      const missing = !lstatSync(ws.path, { throwIfNoEntry: false });
+      let proof: CheckoutProof | null = null;
+      if (missing) {
+        // Nothing on disk to prove. The folder's parent must still be a real
+        // folder inside the profile, so an unmounted volume is never read as removed.
+        assertHostWorkspacePath(ws.path);
+        const parent = path.dirname(ws.path);
+        if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory() || realpathSync(parent) !== parent) return unproven;
+      } else {
+        proof = this.shapeUnder(nativeWorkspaceId, repositoryId, root);
+        if (!proof || !(await workspaceOwnsManagedCheckout(nativeWorkspaceId))) return unproven;
+        const status = await runGitRead(ws.path, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { timeoutMs: 30_000 });
+        if (status.stdout && !options.discardChanges) return { state: "dirty" };
+      }
+      const branchRef = () => runGitRead(root, ["for-each-ref", "--format=%(refname)", "refs/heads/" + ws.branch], { timeoutMs: 15_000 })
+        .then(found => found.stdout.trim() === "refs/heads/" + ws.branch);
+      if (options.deleteBranch && await branchRef()) {
+        const unique = await runGitRead(root, ["rev-list", "--max-count=1", "refs/heads/" + ws.branch, "--not",
+          "--exclude=" + ws.branch, "--branches", "--tags", "--remotes"], { timeoutMs: 30_000 });
+        if (unique.stdout.trim()) return { state: "unmerged" };
+      }
+      if (proof && !sameCheckout(proof, this.shapeUnder(nativeWorkspaceId, repositoryId, root))) return unproven;
+      if (getWorkspaceById(nativeWorkspaceId)?.path !== ws.path || !begin()) return unproven;
+      started = true;
+      await deleteWorkspace({ workspaceId: nativeWorkspaceId, includeBranch: options.deleteBranch });
+      const settled = await settleBackgroundRemovals();
+      if (!settled || getWorkspaceById(nativeWorkspaceId) || lstatSync(ws.path, { throwIfNoEntry: false })) return { state: "incomplete" };
+      return { state: "removed", branchRemoved: options.deleteBranch && !(await branchRef()) };
+    } catch {
+      return started ? { state: "incomplete" } : unproven;
+    }
+  }
+
+  /**
+   * Offline host administration only, under the profile lock: deletes checkouts
+   * an interrupted removal already moved aside. A host never reclaims them on
+   * start, and a pending lifecycle journal keeps its staged folder for recovery.
+   */
+  async reclaimStagedCheckouts(): Promise<boolean> {
+    const root = hostWorkspacesRoot();
+    if (!root) return false;
+    try {
+      const protectedWorktreePaths = listWorkspaceLifecycles()
+        .flatMap(journal => [journal.sourcePath, journal.targetPath]).filter((entry): entry is string => !!entry);
+      await pruneStaleHeavyDirTrash({ root, managedRoots: [root], protectedWorktreePaths, exclusive: true });
+      return await settleBackgroundRemovals();
     } catch {
       return false;
     }

@@ -590,6 +590,36 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'Retired bindings are retained'); END;
     `,
   },
+  {
+    version: 14,
+    name: "removed retired workspace checkouts",
+    // The intent is recorded before any file changes, so an interrupted removal
+    // finishes with the options it started with and never runs under new ones.
+    sql: `
+      CREATE TABLE remote_workspace_removals (
+        workspace_id TEXT PRIMARY KEY REFERENCES remote_workspace_retirements(workspace_id),
+        state TEXT NOT NULL CHECK (state IN ('removing', 'removed')),
+        branch TEXT NOT NULL CHECK (branch IN ('keep', 'delete')),
+        discard INTEGER NOT NULL CHECK (discard IN (0, 1)),
+        branch_removed INTEGER CHECK (branch_removed IN (0, 1)),
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        CHECK ((state = 'removing') = (finished_at IS NULL)),
+        CHECK (state = 'removed' OR branch_removed IS NULL),
+        CHECK (branch = 'delete' OR branch_removed IS NOT 1)
+      ) STRICT, WITHOUT ROWID;
+      CREATE TRIGGER removal_requires_retirement BEFORE INSERT ON remote_workspace_removals
+        WHEN NEW.state <> 'removing'
+          OR NOT EXISTS (SELECT 1 FROM remote_workspace_retirements WHERE workspace_id = NEW.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Only a retired workspace can be removed'); END;
+      CREATE TRIGGER removal_finishes_once BEFORE UPDATE ON remote_workspace_removals
+        WHEN OLD.state <> 'removing' OR NEW.state <> 'removed' OR NEW.workspace_id <> OLD.workspace_id
+          OR NEW.branch <> OLD.branch OR NEW.discard <> OLD.discard OR NEW.started_at <> OLD.started_at
+        BEGIN SELECT RAISE(ABORT, 'A removal only finishes once'); END;
+      CREATE TRIGGER removal_kept BEFORE DELETE ON remote_workspace_removals
+        BEGIN SELECT RAISE(ABORT, 'Removals are retained'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

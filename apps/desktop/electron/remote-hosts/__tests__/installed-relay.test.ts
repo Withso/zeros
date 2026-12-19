@@ -272,7 +272,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       await cleanup!();
       cleanup = undefined;
       expect(JSON.parse(manage("list")).workspaces).toEqual([
-        { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: false },
+        { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: false, removal: null },
       ]);
       const worktrees = () => execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repo, env, encoding: "utf8" });
       const before = worktrees();
@@ -285,6 +285,26 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       session = fresh.session;
       expect(await session.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [] } });
       expect((await session.read("checkout.read", dest, { path: "sample.txt" })).ok).toBe(false);
+      const removal = () => manage("remove", dest.workspaceId, "--generation", "1", "--discard-changes");
+      expect(removal).toThrow();
+      client.shutdown();
+      await cleanup!();
+      cleanup = undefined;
+      expect(worktrees()).toBe(before);
+      const removed = removal();
+      expect(removed).toBe("Checkout removed. The branch was kept. Receipts, transcripts and the retired workspace ID remain on this host.\n");
+      expect(worktrees()).not.toBe(before);
+      expect(worktrees().split("\n").filter(line => line.startsWith("worktree "))).toHaveLength(1);
+      expect(JSON.parse(manage("list")).workspaces).toEqual([
+        { workspaceId: dest.workspaceId, repositoryId: "web", generation: 1, retired: true, removal: "complete" },
+      ]);
+      expect(removal).toThrow();
+      last = await start("resume");
+      client = controller();
+      const after = await client.connect(hostId);
+      if (!after.ok) throw Error(after.reading.state);
+      session = after.session;
+      expect(await session.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [] } });
     }
     await last.admin("revoke", { controllerId: approval.controllerId });
     expect(await session.ended).toMatchObject({ state: "access-revoked" });

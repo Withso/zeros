@@ -107,6 +107,20 @@ export class HostRepositories {
   root(repositoryId: string): string | null {
     const row = this.row(repositoryId);
     if (!row || row.retired_at !== null) return null;
+    return this.verified(row);
+  }
+
+  /**
+   * Offline host administration only: the recorded folder, verified exactly as
+   * `root` verifies it, even after the id was retired. Lets the owner prove and
+   * remove a retired workspace's checkout. Never a grant for remote use.
+   */
+  administeredRoot(repositoryId: string): string | null {
+    const row = this.row(repositoryId);
+    return row ? this.verified(row) : null;
+  }
+
+  private verified(row: RepositoryRow): string {
     let current: Checkout;
     try {
       current = this.verifiedCheckout(row.root);
