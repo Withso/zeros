@@ -35,6 +35,10 @@ export const MIRROR_CONNECTED = "Cloud mirror connected.";
  * SIGTERM does, keeping its registration. Windows has no SIGTERM, and a supervisor that dies closes the pipe, so its
  * orphaned mirror stops too. Never implied by `--service`: a service manager may give stdin /dev/null. */
 export const STOP_ON_STDIN_CLOSE = "--stop-on-stdin-close";
+/** Status lines a service mirror prints once per change, each a whole line: a supervisor matches them, never a copy. */
+export const MIRROR_INTERRUPTED = "Cloud mirror interrupted. Retrying.";
+export const MIRROR_WAITING = "Cloud workspace is not running. Waiting for it to start.";
+export const MIRROR_RESUMED = "Cloud mirror resumed.";
 const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, protocol, {
   headers: auth, perMessageDeflate: false, followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024 + 4096,
 }) as unknown as SyncSocket;
@@ -312,7 +316,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     for (let retries = 0; ; retries++) {
       try { await enroll(strict); break; } catch (error) {
         if (once || !(error instanceof RetryablePull)) throw error;
-        if (!retries) out("Cloud mirror interrupted. Retrying.");
+        if (!retries) out(MIRROR_INTERRUPTED);
         const delay = error.after ?? retryMs[Math.min(retries, retryMs.length - 1)]!;
         await (deps.wait ? deps.wait(delay) : sleep(delay, undefined, { signal }));
       }
@@ -483,7 +487,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         if (once || !interrupted(error) && !lapsed) throw error;
         const asleep = error instanceof RetryablePull && error.asleep;
         if (asleep ? !waiting : !retries)
-          out(asleep ? "Cloud workspace is not running. Waiting for it to start." : "Cloud mirror interrupted. Retrying.");
+          out(asleep ? MIRROR_WAITING : MIRROR_INTERRUPTED);
         waiting ||= asleep;
         const delay = error instanceof RetryablePull && error.after || error instanceof SyncConnectError && error.retryAfter ||
           retryMs[Math.min(retries, retryMs.length - 1)]!;
@@ -491,7 +495,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         await wait(delay);
         continue;
       }
-      if (retries && ready) out("Cloud mirror resumed.");
+      if (retries && ready) out(MIRROR_RESUMED);
       retries = 0;
       waiting = false;
       if (!ready) {

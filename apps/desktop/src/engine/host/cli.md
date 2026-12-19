@@ -232,6 +232,8 @@ The first start enrolls the new folder, as a continuous mirror does. A stop (SIG
 
 Once syncing, a service mirror prints `Cloud mirror connected.` A supervisor that starts it may add `--stop-on-stdin-close` after `--service`, which requires `--stored-unlock`. The mirror then reads and discards stdin, and stops when stdin ends, closes or fails, exactly as on SIGTERM: exit 0 with its registration open. Use it where there is no SIGTERM (Windows), and so that a mirror whose supervisor died stops too. Without the flag stdin is ignored, so a service manager that gives stdin `/dev/null` is unaffected.
 
+A supervisor can follow whether the mirror is syncing from whole status lines: `Cloud mirror interrupted. Retrying.` or `Cloud workspace is not running. Waiting for it to start.` when it stops syncing, and `Cloud mirror resumed.` when it syncs again.
+
 Exit codes (shared with the host service):
 
 | Code | Meaning | Restart |
