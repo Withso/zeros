@@ -1028,6 +1028,153 @@ it("names a second mirror of the same folder, and a service retries it later", a
   expect(lines).toContain("Another zeros connect is mirroring this folder with this CLI login. Stop it first.");
 });
 
+// The user-only file needs no Keychain, DPAPI or systemd-creds, so these run anywhere.
+const keyStore = { platform: "linux" as const, exists: () => false };
+const unlockKey = (deps: Parameters<typeof runCliAccount>[1], verb: string, ...extra: string[]) =>
+  runCliAccount(["login", "unlock-key", verb, "--preview", preview, ...extra], deps);
+
+it("stores, reports and removes a CLI login key, and a stored key opens the login without a prompt", async () => {
+  const { run, deps, lines } = setup();
+  expect(await run("login")).toBe(0);
+  const keyed = { ...deps, store: keyStore };
+  for (const bad of [["bogus"], ["status", "--without-phrase"], ["store", "--stored-unlock"]])
+    expect(await runCliAccount(["login", "unlock-key", ...bad, "--preview", preview], keyed)).toBe(2);
+  expect(await unlockKey(keyed, "status")).toBe(0);
+  expect(lines.at(-1)).toBe("No CLI login key is stored for this CLI login.");
+  expect(await unlockKey({ ...keyed, secret: async () => "a different phrase entirely" }, "store")).toBe(1);
+  expect(lines.at(-1)).toBe("That is not this CLI login's unlock phrase.");
+  expect(await unlockKey(keyed, "store")).toBe(0);
+  expect(lines.at(-1)).toMatch(/^Stored the CLI login key: user-file\. The CLI login key is kept in a file only your account can read/);
+  expect(await unlockKey(keyed, "status")).toBe(0);
+  expect(lines.at(-1)).toMatch(/^CLI login key stored: user-file\. /);
+  const prompts: string[] = [];
+  const unattended = { ...keyed, secret: async (label: string) => { prompts.push(label); throw new Error("no terminal"); } };
+  expect(await runCliAccount(["whoami", "--preview", preview, "--stored-unlock"], unattended)).toBe(0);
+  expect(lines.at(-1)).toMatch(/^Zeros Dev account /);
+  expect(prompts).toEqual([]);
+  expect(await unlockKey(keyed, "remove")).toBe(0);
+  expect(lines.at(-1)).toBe("Removed the stored CLI login key. This CLI login needs its unlock phrase again.");
+  expect(await runCliAccount(["whoami", "--preview", preview, "--stored-unlock"], unattended)).toBe(1);
+  expect(lines.at(-1)).toBe("No CLI login key is stored for this CLI login. Run zeros login unlock-key store first.");
+  // Without the phrase, as when a service is turned off, only the key goes.
+  expect(await unlockKey(keyed, "store")).toBe(0);
+  expect(await unlockKey(unattended, "remove", "--without-phrase")).toBe(0);
+  expect(lines.at(-1)).toBe("Removed the stored CLI login key. Run zeros login unlock-key remove with the phrase to also re-seal this login's records.");
+  expect(prompts).toEqual([]);
+  expect(await run("whoami")).toBe(0);
+});
+
+it("never reads the terminal under --service --stored-unlock, and exits with a service code in every state", async () => {
+  const { args, deps, runCloudCli, dial, lines, folder, home } = await mirrorFixture();
+  const { accountVault } = await import("../../../cli-vault");
+  const { mkdirSync, renameSync } = await import("node:fs");
+  // A fake systemd-creds: sealing is the identity, and the credentials service may not be running yet.
+  let socket = true;
+  const creds = { platform: "linux" as const, exists: (file: string) => file.endsWith("systemd-creds") || socket,
+    run: (_file: string, _args: readonly string[], input: Buffer) => ({ status: 0, stdout: Buffer.from(input) }) };
+  const prompts: string[] = [];
+  const stdin = [vi.spyOn(process.stdin, "on"), vi.spyOn(process.stdin, "read"), vi.spyOn(process.stdin, "resume")];
+  const unattended = { ...deps, dial, store: creds, secret: async (label: string) => { prompts.push(label); throw new Error("stdin closed"); } };
+  const command = [...args.slice(0, -1), "--service", "--stored-unlock"];
+  const start = (signal?: AbortSignal) => runCloudCli(command, { ...unattended, ...(signal && { signal }) });
+  const codes: Record<string, number> = {};
+  codes.noKey = await start();
+  expect(await unlockKey({ ...deps, store: creds }, "store")).toBe(0);
+  socket = false;
+  codes.storeNotReady = await start();
+  socket = true;
+  const stop = new AbortController();
+  codes.running = await runCloudCli(command, { ...unattended, signal: stop.signal, wait: async () => stop.abort() });
+  const held = accountVault(home, preview.replace("/", "-"));
+  try { codes.busy = await start(); } finally { held.release(); }
+  renameSync(folder, folder + "-moved");
+  mkdirSync(folder, { mode: 0o700 });
+  codes.folderChanged = await start();
+  rmSync(join(home, ".zeros-cli-dev"), { recursive: true, force: true });
+  codes.signedOut = await start();
+  expect(codes).toEqual({ noKey: 7, storeNotReady: 75, running: 0, busy: 75, folderChanged: 8, signedOut: 5 });
+  expect(prompts).toEqual([]);
+  for (const spy of stdin) expect(spy).not.toHaveBeenCalled();
+  expect(lines).toEqual(expect.arrayContaining([
+    "No CLI login key is stored for this CLI login. Run zeros login unlock-key store first.",
+    "systemd's credentials service is not running yet. Retry shortly.",
+    "Another zeros command is using this CLI login. Wait for it to finish, then try again.",
+    "Cloud mirror folder or metadata changed. Choose a new folder.",
+  ]));
+});
+
+it("forgets the stored CLI login key at logout, so a later login starts without one", async () => {
+  const { run, deps, lines, queue, grant } = setup();
+  expect(await run("login")).toBe(0);
+  const keyed = { ...deps, store: keyStore };
+  expect(await unlockKey(keyed, "store")).toBe(0);
+  expect(await runCliAccount(["logout", "--preview", preview], keyed)).toBe(0);
+  expect(lines.slice(-2)).toEqual(["Removed the stored CLI login key.", "Signed out of Zeros Dev."]);
+  expect(await unlockKey(keyed, "status")).toBe(0);
+  expect(lines.at(-1)).toBe("No CLI login key is stored for this CLI login.");
+  queue.push(Response.json(grant), Response.json({ fixture: true }));
+  expect(await run("login")).toBe(0);
+  expect(await unlockKey(keyed, "status")).toBe(0);
+  expect(lines.at(-1)).toBe("No CLI login key is stored for this CLI login.");
+  expect(await runCliAccount(["whoami", "--preview", preview, "--stored-unlock"], keyed)).toBe(1);
+});
+
+it("refuses a stored CLI login key that belongs to another login", async () => {
+  const { run, deps, lines, home, queue, grant } = setup();
+  const { copyFileSync } = await import("node:fs");
+  const other = "zd-1234abcd/ffffffffffff";
+  expect(await run("login")).toBe(0);
+  queue.push(Response.json(grant), Response.json({ fixture: true }));
+  expect(await run("login", other)).toBe(0);
+  const keyed = { ...deps, store: keyStore };
+  expect(await unlockKey(keyed, "store")).toBe(0);
+  const folder = join(home, ".zeros-cli-dev");
+  copyFileSync(join(folder, preview.replace("/", "-") + ".key"), join(folder, other.replace("/", "-") + ".key"));
+  const unattended = { ...keyed, secret: async () => { throw new Error("no terminal"); } };
+  expect(await runCliAccount(["whoami", "--preview", other, "--stored-unlock"], unattended)).toBe(1);
+  expect(lines.at(-1)).toBe("The stored CLI login key belongs to another CLI login. Remove it and store it again.");
+  expect(await runCliAccount(["whoami", "--preview", other], unattended, async () => 0, { service: true, storedUnlock: true })).toBe(7);
+  expect(await runCliAccount(["whoami", "--preview", preview, "--stored-unlock"], unattended)).toBe(0);
+});
+
+it("starts a service mirror from the stored CLI login key, and stops for good without one", async () => {
+  const { args, deps, runCloudCli, dial, lines, device } = await mirrorFixture();
+  const keyed = { ...deps, store: keyStore };
+  expect(await unlockKey(keyed, "store")).toBe(0);
+  const prompts: string[] = [];
+  const unattended = { ...keyed, dial, secret: async (label: string) => { prompts.push(label); throw new Error("no terminal"); } };
+  const service = [...args.slice(0, -1), "--service", "--stored-unlock"];
+  const send = deps.send.getMockImplementation()!;
+  const bodies: Array<Record<string, unknown>> = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/device")) bodies.push(JSON.parse(String(init.body)));
+    return send(url, init);
+  });
+  const start = () => {
+    const stop = new AbortController();
+    return runCloudCli(service, { ...unattended, signal: stop.signal, wait: async () => stop.abort() });
+  };
+  expect(await start()).toBe(0);
+  // The record sealed under the key proves the registration at the next unattended start.
+  expect(await start()).toBe(0);
+  expect(bodies[1]).toMatchObject({ relink: true, takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
+  expect(prompts).toEqual([]);
+  // A running mirror holds its record, so the key cannot be stored or replaced meanwhile.
+  expect(await unlockKey(unattended, "remove", "--without-phrase")).toBe(0);
+  const stop = new AbortController();
+  let busy = -1;
+  expect(await runCloudCli([...args.slice(0, -1), "--resume"], { ...deps, dial, signal: stop.signal, wait: async () => {
+    busy = await unlockKey(keyed, "store");
+    stop.abort();
+  } })).toBe(0);
+  expect(busy).toBe(1);
+  expect(lines).toContain("A Cloud mirror is running with this CLI login. Stop the running Cloud mirrors for this login, then run the command again.");
+  expect(await start()).toBe(7);
+  expect(lines.at(-1)).toBe("No CLI login key is stored for this CLI login. Run zeros login unlock-key store first.");
+  expect(await runCloudCli(service.filter(flag => flag !== "--service"), unattended)).toBe(1);
+  expect(prompts).toEqual([]);
+});
+
 it("keeps a continuous mirror running past skipped files and a failed Git update, reporting each once", async () => {
   const { args, deps, runCloudCli, lines } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");

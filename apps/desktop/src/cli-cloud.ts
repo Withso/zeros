@@ -21,10 +21,10 @@ import { assertWindowsStorage, createPrivateWindowsProfile } from "./engine/host
 
 const binding = z.strictObject({ deviceId: z.uuid(), registrationId: z.uuid(), instanceId: z.uuid() });
 const usage = [
-  "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> [--once] [--remember|--resume]",
-  "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> --service",
+  "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> [--once] [--remember|--resume] [--stored-unlock]",
+  "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> --service [--stored-unlock]",
   "zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file <relative-text-path> [--file <path> ...] [--once]",
-  "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>",
+  "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease> [--stored-unlock]",
 ].join("\n");
 type Dependencies = CopyOptions & { dial?: DirectDeps["dial"]; signal?: AbortSignal };
 const dial: DirectDeps["dial"] = (url, protocol, auth) => new WebSocket(url, protocol, {
@@ -450,13 +450,15 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
 
 export async function runCloudCli(args: readonly string[], deps: Dependencies = {}) {
   if (args[5] === "--to-cloud") return runCloudCopy(args, deps);
-  const [command, flag, id, preview, lease, destination, folder, ...options] = args;
+  // `--stored-unlock`, last: open the CLI login with its stored key instead of asking for the phrase.
+  const storedUnlock = args.at(-1) === "--stored-unlock";
+  const [command, flag, id, preview, lease, destination, folder, ...options] = storedUnlock ? args.slice(0, -1) : args;
   const persistence = options.includes("--resume") ? "--resume" : options.includes("--remember") ? "--remember" : undefined;
   // A service run is continuous and resumes on its own; it takes no other option.
   const service = options.length === 1 && options[0] === "--service";
   const out = deps.out ?? console.log;
   if (!id || !z.uuid().safeParse(id).success || flag !== "--cloud" || preview !== "--preview" || !lease ||
-      !(command === "disconnect" && args.length === 5 || command === "connect" && destination === "--folder" && folder &&
+      !(command === "disconnect" && args.length === 5 + Number(storedUnlock) || command === "connect" && destination === "--folder" && folder &&
         isAbsolute(folder) && resolve(folder) === folder && (service || options.length === Number(options.includes("--once")) + Number(!!persistence) &&
         options.every(value => value === "--once" || value === persistence)))) {
     out(usage);
@@ -464,7 +466,7 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
   }
   try {
     return await runCliAccount(["whoami", preview, lease], deps,
-      account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), deps, persistence, lease, service), { service });
+      account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), deps, persistence, lease, service), { service, storedUnlock });
   } catch (error) {
     out(error instanceof MirrorError ? error.message : "Cloud mirror unavailable. Check access, the destination and the Dev preview.");
     if (!service) return 1;
