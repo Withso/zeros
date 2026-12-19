@@ -75,8 +75,13 @@ const nativeId = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
 /** A provider permission mode as its Local adapter names it (for example default, acceptEdits, plan). */
 export const RemoteAgentModeIdSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/);
 
-/** Where the runtime a host would start comes from, in the Local adapters' resolution order. */
-export const RemoteAgentRuntimeSourceSchema = z.enum(['override', 'packaged', 'bundled', 'installed']);
+/**
+ * Where the runtime a host would start comes from, in the Local adapters'
+ * resolution order: `packaged` ships with the host, `managed` is a pinned
+ * download in the host profile, `bundled` comes from a source checkout's
+ * dependencies, `installed` is the CLI in the host account.
+ */
+export const RemoteAgentRuntimeSourceSchema = z.enum(['override', 'packaged', 'managed', 'bundled', 'installed']);
 
 export const RemoteAgentSignInSchema = z.enum(['signed-in', 'signed-out', 'configured', 'not-configured', 'unverified', 'unavailable']);
 export type RemoteAgentSignIn = z.infer<typeof RemoteAgentSignInSchema>;
