@@ -29,7 +29,10 @@ const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted
  * (Myself), so a Local workspace the Mac owns starts only those commands.
  * `mcp-editable-v1`: `editable` lists, by ID, the delivered servers whose tool
  * rules the caller may change (McpResolution.editable), so a chat's Ask card
- * offers Always allow (`POST …/:id/mcp/always-allow`) only for those. */
+ * offers Always allow (`POST …/:id/mcp/always-allow`) only for those.
+ * `mcp-tool-account-v1`: each server's `account` names the caller's account
+ * it signs in with, by its address or label, for the chat's Ask card
+ * ("· as ada@acme.example"), as cloud leases do. Display only. */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 /** `tool-permissions-v1`, on resolve: the desktop asks before a tool set to
  * Ask runs, so it gets `tool_permissions` and Ask is left out of
@@ -41,6 +44,8 @@ export const MCP_TOOL_PERMISSIONS_FEATURE = "tool-permissions-v1";
  * gets `member_tool_permissions`. Without it they are folded into
  * `tool_permissions` and `disabled_tools`, never looser (foldMemberToolPermissions). */
 export const MCP_MEMBER_TOOL_RULES_FEATURE = "member-tool-rules-v1";
+/** `mcp-tool-account-v1`, on resolve: see MCP_RESOLVE_FEATURES_HEADER. */
+export const MCP_TOOL_ACCOUNT_FEATURE = "mcp-tool-account-v1";
 const resolveFeatures = (c: Context) => new Set((c.req.header(MCP_RESOLVE_FEATURES_HEADER) ?? "").split(",").map(value => value.trim()).filter(Boolean));
 const githubPlacement = (c: Context) => {
   const placement = z.enum(["local", "cloud"]).default("local").safeParse(c.req.query("githubPlacement"));
@@ -69,7 +74,7 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const features = resolveFeatures(c);
     const toolPermissions = features.has(MCP_TOOL_PERMISSIONS_FEATURE);
     const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository, undefined, undefined,
-      { bothRun: features.has("both-run-v1"), toolPermissions });
+      { bothRun: features.has("both-run-v1"), toolPermissions, accountNames: features.has(MCP_TOOL_ACCOUNT_FEATURE) });
     const servers = toolPermissions && features.has(MCP_MEMBER_TOOL_RULES_FEATURE) ? resolution.servers
       : foldMemberToolPermissions(resolution.servers, { prompts: toolPermissions });
     return c.json({ servers: toolPermissions ? servers : legacyRuntimeMcpServers(servers),
