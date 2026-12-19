@@ -19,7 +19,8 @@ import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
 import {
-  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, setWorkspaceMeta, updateWorkspace,
+  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, listWorkspaces, setWorkspaceMeta,
+  updateWorkspace,
 } from "../git/state";
 import type {
   HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
@@ -224,17 +225,24 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   /**
-   * Offline host administration only, under the profile lock. Removes a retired
+   * Host administration only, by the profile's owner. Removes a retired
    * workspace's checkout through the engine's own delete path once the folder is
    * proven to be the managed checkout of that repository, with no link on the way.
    * Uncommitted or untracked work, and branch commits no other branch, tag or
    * remote-tracking ref contains, stay unless the owner chose otherwise.
+   * On a running host, a checkout operation admitted before the retirement
+   * finishes first: both hold this checkout's Git mutation lock.
    */
   async removeRetiredCheckout(nativeWorkspaceId: string, repositoryId: string,
     options: { deleteBranch: boolean; discardChanges: boolean }, begin: () => boolean): Promise<RetiredCheckoutRemoval> {
-    const unproven = { state: "unproven" } as const;
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) return { state: "absent" };
+    return withWorkspaceGitMutation(ws.path, () => this.removeRetired(nativeWorkspaceId, repositoryId, ws, options, begin), { scope: "worktree" });
+  }
+
+  private async removeRetired(nativeWorkspaceId: string, repositoryId: string, ws: NonNullable<ReturnType<typeof getWorkspaceById>>,
+    options: { deleteBranch: boolean; discardChanges: boolean }, begin: () => boolean): Promise<RetiredCheckoutRemoval> {
+    const unproven = { state: "unproven" } as const;
     let started = false;
     try {
       if (getWorkspaceMeta(nativeWorkspaceId, BRANCH_INTENT)) return unproven;
@@ -274,21 +282,30 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   /**
-   * Offline host administration only, under the profile lock: deletes checkouts
-   * an interrupted removal already moved aside. A host never reclaims them on
-   * start, and a pending lifecycle journal keeps its staged folder for recovery.
+   * Host administration only, by the profile's owner: deletes checkouts an
+   * interrupted removal already moved aside. A host never reclaims them on
+   * start. A pending lifecycle journal keeps its staged folder for recovery,
+   * and a workspace the engine still records keeps whatever it staged, as a
+   * running host may be using it.
    */
   async reclaimStagedCheckouts(): Promise<boolean> {
     const root = hostWorkspacesRoot();
     if (!root) return false;
     try {
-      const protectedWorktreePaths = listWorkspaceLifecycles()
-        .flatMap(journal => [journal.sourcePath, journal.targetPath]).filter((entry): entry is string => !!entry);
+      const protectedWorktreePaths = [...listWorkspaceLifecycles()
+        .flatMap(journal => [journal.sourcePath, journal.targetPath]).filter((entry): entry is string => !!entry),
+      ...listWorkspaces().map(row => row.path)];
       await pruneStaleHeavyDirTrash({ root, managedRoots: [root], protectedWorktreePaths, exclusive: true });
       return await settleBackgroundRemovals();
     } catch {
       return false;
     }
+  }
+
+  /** A shell the host started in this workspace's checkout has not exited yet. */
+  terminalsIn(nativeWorkspaceId: string): boolean {
+    const ws = getWorkspaceById(nativeWorkspaceId);
+    return !!ws && !!this.terminals?.usesDirectory(ws.path);
   }
 
   /** Approved, not retired, and still the recorded checkout (folder and Git directory identity). */

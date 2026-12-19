@@ -35,6 +35,8 @@ interface Active {
 export class HostTerminals {
   private readonly sessions = new Map<string, Active>();
   private readonly draining = new Set<Promise<void>>();
+  /** Each shell's folder until its process exits, closed or not. */
+  private readonly running = new Map<Promise<void>, string>();
   private stopped = false;
   constructor(private readonly spawn: IsolatedShell) {}
 
@@ -45,6 +47,7 @@ export class HostTerminals {
     let finish!: () => void;
     const ended = new Promise<void>(resolve => { finish = resolve; });
     this.draining.add(ended);
+    this.running.set(ended, directory);
     const deadline = performance.now() + 30 * 60_000;
     const monitor = setInterval(() => session.live(), 1000);
     monitor.unref();
@@ -72,6 +75,7 @@ export class HostTerminals {
     pty.onExit(() => {
       forget();
       this.draining.delete(ended);
+      this.running.delete(ended);
       finish();
     });
     pty.onData(chunk => {
@@ -127,6 +131,11 @@ export class HostTerminals {
     const offset = Math.max(start, after);
     const output = session.output.slice(offset - start, offset - start + 32_768);
     return { terminalId, output, next: offset + output.length, gap: after < start };
+  }
+
+  /** A shell started in this folder has not exited yet. */
+  usesDirectory(directory: string): boolean {
+    return [...this.running.values()].includes(directory);
   }
 
   async stop() {

@@ -12,6 +12,7 @@ import type { HostAdmin } from "./admin";
 import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 import type { RepositoryState } from "./repositories";
+import type { HostWorkspaceAdmin, WorkspaceRemovalOutcome } from "./workspace-removal";
 
 /** What `zeros host status` reports about a running host. Paths and ids only: never a credential. */
 export interface HostStatus {
@@ -38,12 +39,15 @@ export type HostAdminResult =
   | { ok: true; refused: true }
   | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> }
   | { ok: true; repository: { repositoryId: string; root: string; retired: boolean } }
+  | { ok: true; workspaces: ReturnType<HostWorkspaceAdmin["list"]> }
+  | { ok: true; retired: boolean }
+  | { ok: true; removal: WorkspaceRemovalOutcome }
   | { ok: false; reason: HostAdminRefusal; message?: string };
 
 export type HostAdminRefusal =
   | "unknown-controller" | "invalid-request" | "failed"
   | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant"
-  | "unknown-repository" | "repository-refused";
+  | "unknown-repository" | "repository-refused" | "not-available";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const TOKEN = /^[0-9a-f]{64}$/;
@@ -68,6 +72,12 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("repositories.list") }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.approve"), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.retire"), repositoryId: z.string().min(1).max(256) }).strict(),
+  z.object({ ...envelope, op: z.literal("workspaces.list") }).strict(),
+  z.object({ ...envelope, op: z.literal("workspaces.retire"), workspaceId: uuid, generation: z.int().positive() }).strict(),
+  z.object({
+    ...envelope, op: z.literal("workspaces.remove"), workspaceId: uuid, generation: z.int().positive(),
+    deleteBranch: z.boolean(), discardChanges: z.boolean(),
+  }).strict(),
 ]);
 type AdminRequest = z.infer<typeof AdminRequestSchema>;
 
@@ -79,6 +89,8 @@ const ADMIN_SOCKET = "admin.sock";
 const ADMIN_TOKEN = "token";
 const LABEL = "admin socket";
 const IDLE_MS = 10_000;
+/** How long the CLI waits for a removal: the host deletes the checkout before it answers. */
+export const HOST_ADMIN_REMOVAL_TIMEOUT_MS = 10 * 60_000;
 
 export class HostAdminChannelError extends Error {
   readonly code = "HOST_ADMIN_CHANNEL";
@@ -124,6 +136,8 @@ export class HostAdminChannel {
   private location: ControllerSocketLocation | null = null;
   private token: Buffer | null = null;
   private readonly sockets = new Set<Socket>();
+  /** Requests still being answered: stopping waits for them, so a removal finishes before the profile closes. */
+  private readonly answering = new Set<Promise<void>>();
 
   constructor(private readonly deps: { profileRoot: string; runtimeDir: string; admin: HostAdmin; status: () => HostStatus; requestStop?: () => void }) {}
 
@@ -166,6 +180,7 @@ export class HostAdminChannel {
     for (const socket of this.sockets) socket.destroy();
     this.sockets.clear();
     if (server) await new Promise<void>(resolve => server.close(() => resolve()));
+    while (this.answering.size) await Promise.allSettled([...this.answering]);
     if (location) {
       removePrivateSocket(location.socketPath);
       rmSync(hostAdminPaths(this.deps.runtimeDir).tokenFile, { force: true });
@@ -182,6 +197,9 @@ export class HostAdminChannel {
     socket.on("error", () => socket.destroy());
     socket.setTimeout(IDLE_MS, () => socket.destroy());
     const decoder = new RemoteFrameDecoder();
+    // One request at a time per connection, answered in order. A removal runs for as long as deleting
+    // the checkout takes, so the idle timeout is off while one is answered.
+    let answering = Promise.resolve();
     socket.on("data", (chunk: Buffer) => {
       let frames: unknown[];
       try {
@@ -196,14 +214,23 @@ export class HostAdminChannel {
           socket.destroy();
           return;
         }
-        const result = this.handle(parsed.data);
-        const reply = encodeRemoteFrame({ type: "result", id: parsed.data.id, result });
-        if (result.ok && "stopping" in result) {
-          // Flush acknowledgement before the admin channel closes all clients.
-          socket.end(reply, this.deps.requestStop);
-          return;
-        }
-        socket.write(reply);
+        const request = parsed.data;
+        const answer = answering = answering.then(async () => {
+          if (socket.destroyed) return;
+          socket.setTimeout(0);
+          const result = await this.handle(request);
+          if (socket.destroyed) return;
+          const reply = encodeRemoteFrame({ type: "result", id: request.id, result });
+          if (result.ok && "stopping" in result) {
+            // Flush acknowledgement before the admin channel closes all clients.
+            socket.end(reply, this.deps.requestStop);
+            return;
+          }
+          socket.write(reply);
+          socket.setTimeout(IDLE_MS);
+        });
+        this.answering.add(answer);
+        void answer.finally(() => this.answering.delete(answer));
       }
     });
   }
@@ -215,7 +242,7 @@ export class HostAdminChannel {
     return given.length === expected.length && timingSafeEqual(given, expected);
   }
 
-  private handle(request: AdminRequest): HostAdminResult {
+  private async handle(request: AdminRequest): Promise<HostAdminResult> {
     try {
       switch (request.op) {
         case "stop":
@@ -251,6 +278,18 @@ export class HostAdminChannel {
         case "repositories.retire":
           if (!this.deps.admin.retireRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
           return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
+        case "workspaces.list":
+          return this.deps.admin.workspaces ? { ok: true, workspaces: this.deps.admin.workspaces.list() } : { ok: false, reason: "not-available" };
+        case "workspaces.retire":
+          return this.deps.admin.workspaces
+            ? { ok: true, retired: this.deps.admin.workspaces.retire(request.workspaceId, request.generation) }
+            : { ok: false, reason: "not-available" };
+        case "workspaces.remove": {
+          const { workspaceId, generation, deleteBranch, discardChanges } = request;
+          return this.deps.admin.workspaces
+            ? { ok: true, removal: await this.deps.admin.workspaces.remove(workspaceId, generation, { deleteBranch, discardChanges }) }
+            : { ok: false, reason: "not-available" };
+        }
       }
     } catch {
       return { ok: false, reason: "failed" };

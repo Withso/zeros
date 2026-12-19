@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
+import type { HostAdmin } from "../admin";
 import { callHostAdmin, HostAdminChannel, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
 import { HostControllers } from "../controllers";
@@ -357,6 +358,52 @@ describe("zeros host administers only the profile it names", () => {
     expect((await grantsOf(b))[0]?.revokedAt).toBeUndefined();
     const own = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: b, op: "grants.list" }]);
     expect(own.results).toEqual([{ type: "result", id: "a", result: { ok: true, grants: [expect.objectContaining({ controllerId: issued.controllerId })] } }]);
+  });
+});
+
+describe("workspace commands on the admin channel", () => {
+  it("answers a removal however long it takes, and finishes it before the channel stops", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    let finish!: () => void;
+    const removing = new Promise<void>(resolve => (finish = resolve));
+    const remove = vi.fn(async () => {
+      await removing;
+      return { state: "removed" as const, branchRemoved: false };
+    });
+    const admin = { workspaces: { list: () => [], retire: () => false, remove } } as unknown as HostAdmin;
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin, status: () => ({}) as HostStatus });
+    await channel.start();
+    const workspaceId = randomUUID();
+    expect(await callHostAdmin(layout.root, { op: "workspaces.retire", workspaceId, generation: 1 })).toEqual({ ok: true, retired: false });
+    const answered = callHostAdmin(layout.root, { op: "workspaces.remove", workspaceId, generation: 1, deleteBranch: false, discardChanges: true });
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(workspaceId, 1, { deleteBranch: false, discardChanges: true }));
+    const { socketPath, tokenFile } = hostAdminPaths(layout.runtimeDir);
+    const stopping = channel.stop();
+    // The listener is closed, and the channel is still there while the removal runs.
+    await vi.waitFor(() => new Promise<void>((resolve, reject) => {
+      const probe = net.createConnection(socketPath);
+      probe.once("connect", () => { probe.destroy(); reject(new Error("still listening")); });
+      probe.once("error", () => resolve());
+    }));
+    expect(fs.existsSync(tokenFile)).toBe(true);
+    finish();
+    await stopping;
+    expect(fs.existsSync(tokenFile)).toBe(false);
+    await expect(answered).rejects.toThrow();
+  });
+
+  it("refuses workspace commands on a host whose engine cannot remove checkouts", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, status: () => ({}) as HostStatus });
+    await channel.start();
+    try {
+      for (const op of [{ op: "workspaces.list" }, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 }] as const)
+        expect(await callHostAdmin(layout.root, op)).toEqual({ ok: false, reason: "not-available" });
+    } finally { await channel.stop(); }
   });
 });
 
