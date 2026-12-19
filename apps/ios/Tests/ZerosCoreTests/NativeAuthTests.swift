@@ -8,9 +8,23 @@ private final class TestVault: AuthVault, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: AuthRecord?
     private var interrupt = false
+    private var readsBeforeFailure: Int?
+    private var failures = 0
     var empty: Bool { lock.withLock { stored == nil } }
+    /// The reads that failed as `failRead(after:)` asked.
+    var failedReads: Int { lock.withLock { failures } }
     func interruptNextWrite() { lock.withLock { interrupt = true } }
-    func read() throws -> AuthRecord? { lock.withLock { stored } }
+    /// The read after the next `count` fails, once, as the Keychain can.
+    func failRead(after count: Int) { lock.withLock { readsBeforeFailure = count } }
+    func read() throws -> AuthRecord? {
+        try lock.withLock {
+            if let left = readsBeforeFailure {
+                readsBeforeFailure = left == 0 ? nil : left - 1
+                if left == 0 { failures += 1; throw AuthFailure.storage }
+            }
+            return stored
+        }
+    }
     func write(_ record: AuthRecord?) throws {
         try lock.withLock {
             stored = record
@@ -225,6 +239,18 @@ private struct Harness {
         let me = try await session.restore()
         await session.owedSignOutsSent()
         return me
+    }
+
+    /// Signed out of every session while the server couldn't hear it, then signed in again as the same person: the
+    /// sign-in here and an owed sign-out of every session that would end it, the provider answering its token once.
+    func signInOwingSignOutEverywhere(_ session: AuthSession) async throws {
+        try await login(session)
+        await script.configure(offline: true)
+        #expect(try await session.signOutOutcome(.all) == .owed)
+        await script.owe(try #require(try vault.read()?.pending.first?.bound.refresh))
+        try await login(session)
+        await script.owe(try #require(try vault.read()?.pending.first?.bound.refresh))
+        await script.configure()
     }
 
     func wasPurged() async -> Bool {
@@ -820,6 +846,42 @@ struct NativeAuthTests {
         #expect(await h.script.revokeScopes.suffix(2) == ["all", "all"])
         #expect(try h.vault.read()?.pending.isEmpty == true)
         #expect(try h.vault.read()?.active != nil)
+    }
+
+    /// A read of the saved sign-in that fails, wherever it falls, never counts as no sign-out owed: a launch restores
+    /// the sign-in only once the owed sign-out of every session of its person had its try, and never sends it after.
+    @Test(arguments: 0..<20) func noFailedReadLetsALaunchRestoreBeforeTheSignOutItWaitsFor(failing read: Int) async throws {
+        let h = Harness()
+        try await h.signInOwingSignOutEverywhere(h.actor())
+        let revokes = await h.script.revokes
+        h.vault.failRead(after: read)
+        let relaunched = h.actor()
+        let restored = try? await relaunched.restore()
+        let first = await h.script.revokes - revokes
+        await relaunched.owedSignOutsSent()
+        if restored != nil {
+            #expect(first == 1, "the sign-out went before the sign-in was restored")
+            #expect(await h.script.revokes - revokes == first, "nothing went after it")
+        }
+        if read == 19 { #expect(h.vault.failedReads == 0, "the reads tried cover the whole launch") }
+    }
+
+    /// Signing in, the same holds: wherever a read fails, the sign-in begins only once the owed sign-out of every
+    /// session had its try.
+    @Test(arguments: 0..<10) func noFailedReadLetsASignInGoBeforeTheSignOutItWaitsFor(failing read: Int) async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.all) == .owed)
+        await h.script.owe(try #require(try h.vault.read()?.pending.first?.bound.refresh))
+        await h.script.configure()
+        let revokes = await h.script.revokes
+        h.vault.failRead(after: read)
+        if (try? await s.begin()) != nil {
+            #expect(await h.script.revokes == revokes + 1, "the sign-out went before the sign-in began")
+            #expect(await h.script.revokeScopes.last == "all")
+        }
+        if read == 9 { #expect(h.vault.failedReads == 0, "the reads tried cover the whole sign-in") }
     }
 
     /// One saved by an earlier build, with the unbound sign-in itself, moves to the owed sign-outs at launch.
