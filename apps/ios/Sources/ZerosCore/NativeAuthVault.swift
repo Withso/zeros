@@ -17,6 +17,9 @@ struct BoundRefresh: Codable, Sendable {
 struct PendingRevoke: Codable, Sendable {
     let bound: BoundRefresh
     let scope: AuthScope
+
+    /// A sign-out of every session: of this person's (`sub`), or with nil of anyone's.
+    func everywhere(of person: String? = nil) -> Bool { scope == .all && (person == nil || bound.sub == person) }
 }
 
 struct UnboundRefresh: Codable, Sendable {

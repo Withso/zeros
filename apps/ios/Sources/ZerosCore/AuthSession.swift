@@ -81,7 +81,7 @@ public actor AuthSession {
         // A sign-out of every session the server hasn't heard yet would end this sign-in too once it lands: it gets
         // its try first, before the provider makes the new session.
         if owesSignOutEverywhere() {
-            await sendOwedSignOutsNow()
+            await sendOwedSignOutsNow { $0.everywhere() }
             try checkCanBegin()
         }
         let next = AuthorizationAttempt(config: wire.config, now: now())
@@ -150,8 +150,11 @@ public actor AuthSession {
         // A sign-out the server didn't hear is sent at each launch until the server answers, so "other devices sign
         // out when you're online" holds. It goes once the launch is done, so a server slow to answer never holds the
         // app at its opening screen, and it never restores a login.
-        var owedTried = false
-        defer { if !owedTried { sendOwedSignOutsLater() } }
+        var sentFirst: String?
+        defer {
+            let person = sentFirst
+            sendOwedSignOutsLater { person == nil || !$0.everywhere(of: person) }
+        }
         transitioning = true
         defer { transitioning = false }
         for owner in saved.cleanup {
@@ -167,10 +170,10 @@ public actor AuthSession {
         }
         guard var record = try vault.read() else { return nil }
         // Except one of every session of the person signed in here: landing later, it would end this sign-in too. It
-        // goes first, as it would have when you signed out.
+        // goes first, as it would have when you signed out, and only it: the others still go after the launch.
         if let person = record.active?.sub ?? record.unbound?.sub, owesSignOutEverywhere(of: person) {
-            await sendOwedSignOutsNow()
-            owedTried = true
+            await sendOwedSignOutsNow { $0.everywhere(of: person) }
+            sentFirst = person
             guard let next = try vault.read() else { return nil }
             record = next
         }
@@ -201,28 +204,30 @@ public actor AuthSession {
 
     /// An owed sign-out of every session: of this person's (`sub`), or with nil of anyone's.
     private func owesSignOutEverywhere(of person: String? = nil) -> Bool {
-        (try? vault.read())?.pending.contains { $0.scope == .all && (person == nil || $0.bound.sub == person) } == true
+        (try? vault.read())?.pending.contains { $0.everywhere(of: person) } == true
     }
 
-    /// One more try at the owed sign-outs, after any try already on its way.
-    private func sendOwedSignOutsNow() async {
-        await owedSend?.value
-        sendOwedSignOutsLater()
+    /// One more try at the owed sign-outs `which` picks, after any try already on its way.
+    private func sendOwedSignOutsNow(_ which: @escaping @Sendable (PendingRevoke) -> Bool) async {
+        while let running = owedSend { await running.value }
+        sendOwedSignOutsLater(which)
         await owedSend?.value
     }
 
-    private func sendOwedSignOutsLater() {
+    /// Starts a try at the owed sign-outs `which` picks, unless a try is already on its way.
+    private func sendOwedSignOutsLater(_ which: @escaping @Sendable (PendingRevoke) -> Bool = { _ in true }) {
         guard owedSend == nil else { return }
         owedSend = Task {
-            await sendOwedSignOuts()
+            await sendOwedSignOuts(which)
             owedSend = nil
         }
     }
 
-    /// One try at each sign-out the server didn't hear; the ones still unheard wait for the next launch. Each change is
-    /// written on a fresh read of the vault, so a sign-in, a refresh or a sign-out made meanwhile stays.
-    private func sendOwedSignOuts() async {
-        guard let owed = try? vault.read()?.pending else { return }
+    /// One try at each sign-out the server didn't hear that `which` picks; the ones still unheard wait for the next
+    /// launch. Each change is written on a fresh read of the vault, so a sign-in, a refresh or a sign-out made meanwhile
+    /// stays.
+    private func sendOwedSignOuts(_ which: (PendingRevoke) -> Bool) async {
+        guard let owed = try? vault.read()?.pending.filter(which) else { return }
         for item in owed {
             var refresh = item.bound.refresh
             let settled = await retryRevoke(item.bound, scope: item.scope) { rotated in
