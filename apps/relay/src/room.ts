@@ -7,6 +7,7 @@ import {
   openMeter,
   settle,
   spend,
+  untilReset,
   type Progress,
   type Ledger,
 } from "./meter";
@@ -75,10 +76,10 @@ const send = (ws: WebSocket, value: unknown) => ws.send(JSON.stringify(value));
 function meta(ws: WebSocket): Attachment {
   return ws.deserializeAttachment();
 }
-function end(ws: WebSocket, code: string) {
+function end(ws: WebSocket, code: string, detail: Record<string, number> = {}) {
   if (ws.readyState !== WebSocket.OPEN) return;
   try {
-    send(ws, { kind: "relay-notice", code });
+    send(ws, { kind: "relay-notice", code, ...detail });
   } finally {
     ws.close(4000, code);
   }
@@ -430,7 +431,7 @@ export class Room extends DurableObject<Bindings> {
     const state = meta(ws) as Client;
     const { stream, generation } = state;
     ws.serializeAttachment({ ...state, ended: true });
-    end(ws, clientCode);
+    end(ws, clientCode, clientCode === "quota-daily" ? { resetIn: untilReset(this.now()) } : {});
     const host = this.host();
     if (host && state.hostNonce === (meta(host) as Host).nonce)
       send(host, { kind: "ended", stream, generation, code });

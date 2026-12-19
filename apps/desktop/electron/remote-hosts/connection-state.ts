@@ -49,8 +49,10 @@ export interface RemoteHostStateReading {
   state: RemoteHostConnectionState;
   /** Why, where one state has several sources. Never shown as a different state. */
   cause?: string;
-  /** With `relay-quota-daily`: the earliest a Connect dials again, just after the Relay's 00:00 UTC reset. */
+  /** With `relay-allowance-used`: the earliest a Connect dials again, just after the Relay's 00:00 UTC reset. */
   retryAt?: number;
+  /** With `relay-allowance-used`: the room's own time until its reset, as it reported it. The controller turns it into `retryAt`. */
+  resetIn?: number;
 }
 
 /** Revocation is permanent, expiry needs renewal, a grant change needs admission under the current grant. */
@@ -63,7 +65,10 @@ const ACCESS_ENDED: Readonly<Record<RemoteAccessEndedReason, RemoteHostConnectio
 export function remoteHostStateOf(evidence: RemoteHostEvidence, context: RemoteHostContext): RemoteHostStateReading {
   switch (evidence.kind) {
     case "relay-notice":
-      if (evidence.code === "quota-daily") return { state: "relay-allowance-used", cause: "relay-quota-daily" };
+      if (evidence.code === "quota-daily") {
+        const { resetIn } = evidence;
+        return { state: "relay-allowance-used", cause: "relay-quota-daily", ...(resetIn === undefined ? {} : { resetIn }) };
+      }
       return { state: "unreachable", cause: "relay-" + evidence.code };
     case "relay-unavailable":
     case "relay-disconnected":

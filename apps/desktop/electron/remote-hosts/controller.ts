@@ -1125,16 +1125,20 @@ export class RemoteHostController {
   }
 
   /**
-   * The Relay's daily allowance returns at 00:00 UTC. Connects wait until a
-   * random point in the ten minutes after it, so hosts and devices refused
-   * together do not all dial at once. The owner's Connect is still the only
-   * way a connection starts.
+   * The Relay's daily allowance returns at 00:00 UTC by the room's clock.
+   * Connects wait until a random point in the ten minutes after it, so hosts
+   * and devices refused together do not all dial at once. The room's own
+   * `resetIn` is used when it gives one, since a skewed local clock would
+   * otherwise dial before the reset and be held a further day. The owner's
+   * Connect is still the only way a connection starts.
    */
   private held(hostId: string, reading: RemoteHostStateReading): RemoteHostStateReading {
     if (reading.state !== "relay-allowance-used" || reading.retryAt !== undefined) return reading;
-    const day = 86_400_000;
-    const retryAt = (Math.floor(this.now() / day) + 1) * day + Math.floor((this.deps.random ?? Math.random)() * 10 * 60_000);
-    const hold = { ...reading, retryAt };
+    const { resetIn, ...rest } = reading;
+    const day = 86_400_000, now = this.now();
+    const reset = resetIn !== undefined && resetIn > 0 && resetIn <= day ? now + resetIn : (Math.floor(now / day) + 1) * day;
+    const retryAt = reset + Math.floor((this.deps.random ?? Math.random)() * 10 * 60_000);
+    const hold = { ...rest, retryAt };
     this.dailyHolds.set(hostId, hold);
     return hold;
   }

@@ -17,6 +17,8 @@ const notice = z.strictObject({
   kind: z.literal("relay-notice"),
   /** `quota-daily`: the room's daily allowance is used until 00:00 UTC. Sent only to a peer that names `split-rates`. */
   code: z.enum(["quota", "quota-daily", "pass-expired", "pass-revoked", "paused", "replaced", "host-offline", "host-stale", "ended"]),
+  /** With `quota-daily`: milliseconds until 00:00 UTC by the room's clock, which a controller's clock may not match. */
+  resetIn: z.number().optional(),
 });
 export type RelayEvidence =
   | z.infer<typeof notice>
