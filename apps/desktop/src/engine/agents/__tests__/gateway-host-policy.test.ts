@@ -85,7 +85,8 @@ function fixture(hostPolicy?: AgentHostPolicy, failFirst = false) {
 const policy: AgentHostPolicy = { privateRoots: () => [path.join(root, "profile")] };
 
 describe("a remote host's session environment", () => {
-  it("keeps the login-shell PATH but no relative, checkout or private entry, and loads no settings environment", async () => {
+  // Windows has no login shell to read: a host session there starts from the host's own PATH, filtered as the Windows tests below show.
+  it.skipIf(process.platform === "win32")("keeps the login-shell PATH but no relative, checkout or private entry, and loads no settings environment", async () => {
     const cwd = await workspace("ws");
     const probed = [".", "./node_modules/.bin", "", path.join(cwd, "node_modules", ".bin"), path.join(root, "profile", "bin"),
       bin, "/usr/bin", "/bin"].join(":");
@@ -107,7 +108,7 @@ describe("a remote host's session environment", () => {
     expect(local.starts[0]!.env.FROM_SETTINGS).toBe("user");
   });
 
-  it("filters a PATH refreshed after the provider was not found", async () => {
+  it.skipIf(process.platform === "win32")("filters a PATH refreshed after the provider was not found", async () => {
     const cwd = await workspace("ws");
     await writeFile(shellPath, "/usr/bin:/bin\n");
     expect(await getLoginShellPath()).toBe("/usr/bin:/bin");
@@ -136,15 +137,16 @@ describe("a remote host's session environment", () => {
 });
 
 describe("hostSessionPath", () => {
-  it("drops relative, empty, repeated and excluded entries, through links", async () => {
+  // Links are followed only on the computer the PATH comes from, so these pass this computer's platform: POSIX only.
+  it.skipIf(process.platform === "win32")("drops relative, empty, repeated and excluded entries, through links", async () => {
     const link = path.join(root, "link-to-checkout");
     await mkdir(path.join(root, "checkout", "bin"), { recursive: true });
     await symlink(path.join(root, "checkout"), link);
     const probed = ["", ".", "bin", "~/bin", `${link}/bin`, `${root}/checkout`, `${root}/checkout-sibling`, bin, bin, "/usr/bin"].join(":");
-    expect(hostSessionPath(probed, [path.join(root, "checkout")], "linux")).toBe(`${root}/checkout-sibling:${bin}:/usr/bin`);
+    expect(hostSessionPath(probed, [path.join(root, "checkout")], process.platform)).toBe(`${root}/checkout-sibling:${bin}:/usr/bin`);
   });
 
-  it.runIf(process.platform !== "win32")("drops an entry inside a checkout reached through a link, even before that folder exists", async () => {
+  it.skipIf(process.platform === "win32")("drops an entry inside a checkout reached through a link, even before that folder exists", async () => {
     // The roots sit behind a linked folder, as macOS's /tmp is a link to /private/tmp.
     const real = path.join(root, "real");
     const linked = path.join(root, "linked");
@@ -155,14 +157,14 @@ describe("hostSessionPath", () => {
     // The written root is the link; its canonical form is the real folder. Either way, these entries are inside.
     for (const roots of [[`${linked}/checkout`, `${linked}/profile`], [`${real}/checkout`, `${real}/profile`]]) {
       const probed = [...missing.map(entry => `${linked}/${entry}`), ...missing.map(entry => `${real}/${entry}`), `${linked}/elsewhere`, "/usr/bin"].join(":");
-      expect(hostSessionPath(probed, roots, "linux"), roots.join(" ")).toBe(`${linked}/elsewhere:/usr/bin`);
+      expect(hostSessionPath(probed, roots, process.platform), roots.join(" ")).toBe(`${linked}/elsewhere:/usr/bin`);
     }
     // A missing entry under a link into a root is dropped, and so is one whose `..` follows a missing folder.
     // Dot segments within folders that exist are followed as the system would.
     await symlink(path.join(real, "checkout"), path.join(root, "to-checkout"));
     const dotted = [`${root}/to-checkout/later/bin`, `${real}/./checkout/bin`, `${real}/nowhere/../checkout/bin`, `${real}/nowhere/../elsewhere`,
       `${real}/checkout/../checkout-sibling`, "/usr/bin"].join(":");
-    expect(hostSessionPath(dotted, [`${linked}/checkout`], "linux")).toBe(`${real}/checkout/../checkout-sibling:/usr/bin`);
+    expect(hostSessionPath(dotted, [`${linked}/checkout`], process.platform)).toBe(`${real}/checkout/../checkout-sibling:/usr/bin`);
   });
 
   it.runIf(process.platform === "win32")("on Windows, compares through junctions, short names and case, before a folder exists", async () => {
