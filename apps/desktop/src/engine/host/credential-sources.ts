@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, copyFileSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
@@ -42,11 +42,25 @@ function jsonSecrets(document: unknown, wanted: (key: string) => boolean): strin
   return found;
 }
 
+/**
+ * A login file's text, checked and read through one descriptor; null when it
+ * is larger than `MAX_FILE_BYTES`. Throws as `openSync` does (ENOENT when absent).
+ */
+function smallFileText(path: string): string | null {
+  const fd = openSync(path, "r");
+  try {
+    if (fstatSync(fd).size > MAX_FILE_BYTES) return null;
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** A JSON file's secrets; [] when it doesn't exist, null when it can't be read or parsed now. */
 function jsonFileSecrets(path: string, wanted: (key: string) => boolean): string[] | null {
   try {
-    if (statSync(path).size > MAX_FILE_BYTES) return null;
-    return jsonSecrets(JSON.parse(readFileSync(path, "utf8")), wanted);
+    const text = smallFileText(path);
+    return text === null ? null : jsonSecrets(JSON.parse(text), wanted);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
@@ -101,6 +115,30 @@ function asRollbackJournal(copy: string): void {
  * under `scratch`; the copy is read and the folder removed with anything
  * SQLite made in it.
  */
+const SCAN_FOLDER_PREFIX = "credential-scan-";
+
+/**
+ * Removes the copy folders a host stopped mid-read left in `scratch`. Only
+ * real folders are removed (a link of that name is left alone, and the
+ * recursive removal doesn't follow links inside one). The host profile lock
+ * means no other running host reads into the same folder.
+ */
+function removeLeftoverCopies(scratch: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(scratch);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(SCAN_FOLDER_PREFIX)) continue;
+    const entry = join(scratch, name);
+    try {
+      if (lstatSync(entry).isDirectory()) rmSync(entry, { recursive: true, force: true });
+    } catch { /* gone already, or the next start tries again */ }
+  }
+}
+
 function openCodeDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch: string): string[] | null {
   if (!exists(path)) return [];
   let db: Database.Database | undefined;
@@ -110,7 +148,7 @@ function openCodeDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch: st
     else {
       // Copied only when it changed (OpenCode keeps its sessions there too).
       if (statSync(path).size > MAX_DATABASE_COPY_BYTES) return null;
-      folder = mkdtempSync(join(scratch, "credential-scan-"));
+      folder = mkdtempSync(join(scratch, SCAN_FOLDER_PREFIX));
       const copy = join(folder, "opencode.db");
       // The folder is private (0700) and new; the copy is made exclusively, then readable by this account only.
       copyFileSync(path, copy, constants.COPYFILE_EXCL);
@@ -220,15 +258,18 @@ export class HostCredentialTripwire extends CredentialTripwire {
   /**
    * The host profile's runtime folder: where a source copies a file to read
    * it (until set, the system's temporary folder), and where this run's admin
-   * channel token is, which is covered from then on.
+   * channel token is, which is covered from then on. Copies a stopped host
+   * left there are removed first.
    */
   useRuntime(folder: string): void {
     if (this.scratch !== undefined) return;
+    removeLeftoverCopies(folder);
     this.scratch = folder;
     const token = hostAdminPaths(folder).tokenFile;
     this.logins.push({ name: "host admin token", watch: [token], read: () => {
       try {
-        return [readFileSync(token, "utf8").trim()].filter(value => value.length >= TRIPWIRE_WINDOW);
+        const text = smallFileText(token);
+        return text === null ? null : [text.trim()].filter(value => value.length >= TRIPWIRE_WINDOW);
       } catch (error) {
         return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
       }

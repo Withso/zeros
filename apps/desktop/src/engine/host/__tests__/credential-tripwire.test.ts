@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -166,7 +166,7 @@ describe("the credential tripwire", () => {
     for (const line of log) for (const window of windowsOf(secret)) expect(normalizedForMatch(line)).not.toContain(window);
   });
 
-  it("covers the unlock key as #2547's stores keep it", () => {
+  it("covers the unlock key as the platform's key stores keep it", () => {
     const key = randomBytes(32);
     const wrappingKey = randomBytes(32);
     const profileId = "0b6f3a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -317,6 +317,39 @@ describe("the host's credential sources", () => {
     wire.refresh(true);
     expect(wire.scan(next)).toBe("host admin token");
     expect(wire.scan(first)).toBeNull();
+  });
+
+  it("reads a login file only up to 16 MiB, and treats a missing one as holding nothing", async () => {
+    const codex = () => providerCredentialSources({}, home).find(entry => entry.name === "Codex auth.json")!;
+    expect(codex().read(scratch)).toEqual([]);
+    await mkdir(path.join(home, ".codex"));
+    const file = path.join(home, ".codex", "auth.json");
+    await writeFile(file, JSON.stringify({ tokens: { access_token: token() } }));
+    await truncate(file, 16 * 1024 * 1024 + 1);
+    expect(codex().read(scratch)).toBeNull();
+  });
+
+  it("removes the copy folders a host stopped mid-read left behind, and nothing else", async () => {
+    const leftover = path.join(scratch, "credential-scan-AbC123");
+    await mkdir(path.join(leftover, "nested"), { recursive: true });
+    await writeFile(path.join(leftover, "opencode.db"), "copied");
+    await writeFile(path.join(leftover, "opencode.db-journal"), "journal");
+    const outside = path.join(home, "outside");
+    await mkdir(outside);
+    await writeFile(path.join(outside, "keep"), "kept");
+    // A link inside a leftover folder is removed, not followed; a link or file with the prefix is left alone.
+    await symlink(outside, path.join(leftover, "nested", "link"));
+    await symlink(outside, path.join(scratch, "credential-scan-link"));
+    await writeFile(path.join(scratch, "credential-scan-file"), "a file");
+    await mkdir(path.join(scratch, "other"));
+    const wire = new HostCredentialTripwire([], {}, () => {}, "linux");
+    wire.useRuntime(scratch);
+    expect((await readdir(scratch)).sort()).toEqual(["credential-scan-file", "credential-scan-link", "other"]);
+    expect(await readdir(outside)).toEqual(["keep"]);
+    // Only the first call picks the folder, so a later one removes nothing.
+    await mkdir(path.join(scratch, "credential-scan-later"));
+    wire.useRuntime(scratch);
+    expect(await readdir(scratch)).toContain("credential-scan-later");
   });
 
   it("takes environment values named like secrets that look random, never paths or plain words", () => {

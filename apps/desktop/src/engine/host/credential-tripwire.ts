@@ -191,7 +191,7 @@ export class CredentialTripwire {
   }
 
   /**
-   * The unlock key as #2547's stores keep it: the key itself, and the base64
+   * The unlock key as the platform key stores keep it: the key itself, and the base64
    * of the text the platform stores seal (`zeros.host.unlock.v1:<profile>:<hex key>`),
    * as PowerShell receives it. Only the base64 is added for that text: as
    * written it holds the profile id, which isn't secret. On macOS the

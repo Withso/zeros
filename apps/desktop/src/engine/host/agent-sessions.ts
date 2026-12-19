@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import type {
   ContentBlock, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse,
@@ -71,6 +72,7 @@ export const HOST_OUTBOX_MAX = 256;
 /** A reply longer than this, in UTF-8 bytes, ends its turn. */
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
+export const HOST_OVERFLOW_TEXT = "The agent sent activity faster than the host could deliver it, so the turn was stopped.";
 
 /** What the sessions need of the credential tripwire (safeguard 3). */
 export interface HostSessionTripwire {
@@ -110,7 +112,7 @@ interface Turn {
   /** Updates the turn may still send now, and when that was last worked out. */
   tokens: number;
   refilledAt: number;
-  /** The output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
+  /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
   shown: Map<string, string>;
   statuses: Map<string, string>;
   bytes: number;
@@ -119,6 +121,8 @@ interface Turn {
   scans: Record<TextKind, { stream: TripwireStream; key: Omit<TextPiece, "text"> } | undefined>;
   /** Set when the output matched a credential: nothing more of the turn is published, and its session ends. */
   tripped: boolean;
+  /** Set when more updates waited than the host may hold: the turn ends as failed, after what waited. */
+  overflowed: boolean;
 }
 
 type Pending =
@@ -181,7 +185,7 @@ export class HostAgentSessions {
     if (!runtime || !input.authorize()) return false;
     const turn: Turn = {
       chatId, turnId, provider, cwd: input.cwd, ...(controllerId ? { controllerId } : {}), abort: new AbortController(), ended: Promise.resolve(), finished: false,
-      outbox: [], tokens: HOST_UPDATE_RATE.burst, refilledAt: Date.now(), shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false,
+      outbox: [], tokens: HOST_UPDATE_RATE.burst, refilledAt: Date.now(), shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
     turn.ended = this.run(turn, input, runtime).finally(() => {
@@ -283,9 +287,10 @@ export class HostAgentSessions {
       } else {
         this.releaseHeld(turn);
         this.flushAll(turn);
-        if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_FAILED_TURN_TEXT });
+        if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
+        else if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_FAILED_TURN_TEXT });
       }
-      const stopReason = turn.tripped || failed ? "failed" : complete ? "end_turn" : "cancelled";
+      const stopReason = turn.tripped || failed || turn.overflowed ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
     }
   }
@@ -377,6 +382,8 @@ export class HostAgentSessions {
   private enqueue(turn: Turn, entry: Outgoing): void {
     turn.outbox.push(entry);
     if (turn.outbox.length > HOST_OUTBOX_MAX) {
+      if (!turn.overflowed) console.error(`Host agent turn stopped: ${turn.outbox.length} updates were waiting to be delivered`);
+      turn.overflowed = true;
       turn.abort.abort();
       return;
     }
@@ -440,7 +447,7 @@ export class HostAgentSessions {
     turn.outbox.shift();
     let update: ActivityUpdate = entry.update;
     if (update.sessionUpdate !== "current_mode_update" && update.content) {
-      const content = JSON.stringify(update.content);
+      const content = createHash("sha256").update(JSON.stringify(update.content)).digest("base64url");
       if (turn.shown.get(update.toolCallId) === content) {
         const { content: _same, ...rest } = update;
         update = rest;

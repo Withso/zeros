@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { HostAgentEvent } from "../adapter";
 import {
   HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSIONS, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
-  HOST_UPDATE_RATE, HostAgentSessions,
+  HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
   questionAnswer, type HostSessionEvents, type HostSessionGateway, type HostSessionProvider, type HostSessionTripwire,
 } from "../agent-sessions";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
@@ -534,7 +534,9 @@ describe("host session activity and the credential tripwire", () => {
     }
   });
 
-  it("doesn't send or keep a tool's output again when it hasn't changed, and ends a turn that floods it", async () => {
+  it("doesn't send or keep a tool's output again when it hasn't changed, and fails a turn that floods it", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
@@ -559,7 +561,14 @@ describe("host session activity and the credential tripwire", () => {
     expect((h.updates(turnId)[4] as { content: Array<{ text: string }> }).content[0]!.text).toBe("z".repeat(10_000));
     for (let index = 0; index <= HOST_OUTBOX_MAX + 5; index++)
       h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: `flood-${index}`, title: "x", kind: "other" } as SessionUpdate);
-    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    // Not a cancel: what waited goes out, then the fixed message, and the turn fails. The log gives only the count.
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect(h.texts(turnId)).toEqual([HOST_OVERFLOW_TEXT]);
+    const sent = h.events.filter(event => event.turnId === turnId);
+    expect(sent.at(-2)).toEqual({ kind: "text", turnId, text: HOST_OVERFLOW_TEXT });
+    expect(sent.filter(event => event.kind === "update" && "toolCallId" in event.update && event.update.toolCallId.startsWith("flood-")))
+      .toHaveLength(HOST_OUTBOX_MAX + 1);
+    expect(logged.mock.calls).toEqual([[`Host agent turn stopped: ${HOST_OUTBOX_MAX + 1} updates were waiting to be delivered`]]);
   });
 
   it("stops a turn whose reply repeats a credential: nothing of it is published, the turn fails with a fixed text and its session ends", async () => {
