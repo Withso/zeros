@@ -306,8 +306,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     sharedBaseSeen.set(name, { at: Date.now(), present });
     return present;
   };
+  const previewBotHomes = !!preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id
+    && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
-    { readyCopies: v2.readyCopies === true, sharedBase,
+    { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
       ...(v2.automaticBasePerHour || v2.automaticBasePerDay ? { automaticBaseBudget: { perHour: v2.automaticBasePerHour ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perHour,
         perDay: v2.automaticBasePerDay ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perDay } } : {}) });
@@ -656,7 +658,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // same flag folds a send's two checks into one statement (routes.ts promptGate).
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
-  const botEvents = projects && v2.botsEnabled ? new CloudBotEvents(pool) : undefined;
+  const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool) : undefined;
+  const noBotProject = (): never => { throw new HttpError(404, "project_not_found", "Project not found."); };
   const routes: CloudV2RouteDeps = {
     ...(botEvents ? { botEvents } : {}),
     ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
@@ -672,10 +675,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.asyncCreate !== false ? { asyncCreate: () => Date.now() >= asyncCreateFrom } : {}),
     installedRepositories: organizationId => store.installedRepositories(organizationId),
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
-    ...(projects && v2.botsEnabled ? { bots: {
+    ...(botEvents ? { bots: {
       store: new CloudBots(pool),
-      listProjects: (org, user) => projects.list(org, user),
+      listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
       readSource: async (bot, target, query, revision, check) => {
+        if (!projects) noBotProject();
         if (!config.github) throw new HttpError(503, "github_unavailable", "GitHub is unavailable.");
         const { repository, repositoryId } = target;
         const { token, expiresAt } = await github.token({ organizationId: bot.organizationId, userId: bot.ownerUserId },
@@ -691,9 +695,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
           await revokeGithubInstallationToken(fetch, config.github, token).catch(() => {});
         }
       },
-      getProject: (org: string, user: string, id: string) => projects.get(org, user, id),
+      getProject: (org: string, user: string, id: string) => projects ? projects.get(org, user, id) : noBotProject(),
       authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
-        github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }),
+        projects ? github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }) : noBotProject(),
       options: (org: string, user: string) => readBotAgents(pool, org, user),
     } } : {}),
     ...(projects && readyCopies ? { projectSubmodules } : {}),

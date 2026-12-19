@@ -128,6 +128,39 @@ d("ready copies: a safe switch-on", () => {
     },
   });
 
+  it("builds a preview Bot home on demand without starting ready copies or cloning source", async () => {
+    const computers = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, { previewBotHomes: true });
+    expect(await computers.ensureBase(org)).toEqual({ state: "unavailable" });
+    await expect(create(computers, member, {})).rejects.toMatchObject({ code: "invalid_request" });
+    const { response: { id } } = await createParent(computers);
+    expect(await store.workspaceImage(String(id))).toBeNull();
+    await new CloudV2ComputerBuilder({ computers, compute: boat, channel: "development", runtime, logger,
+      owner: { kind: "preview", id: "ab12cd34", slot: "zd-1", lease: "0123456789ab", commit: "a".repeat(40) },
+      cloneToken: async () => { throw new Error("unexpected repository access"); }, now: () => clock }).tick();
+    expect(await store.workspaceImage(String(id))).toEqual({ from: expect.stringMatching(/^zeros-dev-ab12cd34-0123456789ab-/), prune: [], checkout: false });
+    const [claimed] = await store.claimPending(1, 30_000);
+    expect(claimed?.botParent?.projectless).toBe(true);
+    const second = await createParent(computers);
+    expect(await store.workspaceImage(String(second.response.id))).toEqual(await store.workspaceImage(String(id)));
+  });
+
+  it("does not run a configured install script when preparing a preview Bot", async () => {
+    await pool.query("INSERT INTO cloud_v2_computers (org_id, install_script) VALUES ($1, 'echo tools')", [org]);
+    const computers = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, { previewBotHomes: true });
+    await expect(createParent(computers)).rejects.toMatchObject({ code: "cloud_unavailable" });
+    expect((await pool.query("SELECT id FROM cloud_v2_computer_builds WHERE org_id=$1", [org])).rows).toEqual([]);
+  });
+
+  it("does not replace a preview's repository build or use a shared base for a Bot", async () => {
+    const computers = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, { previewBotHomes: true });
+    const build = await preSwitchBuild();
+    await expect(createParent(computers)).rejects.toMatchObject({ code: "cloud_unavailable" });
+    expect((await store.activeComputer(org))?.buildId).toBe(build.id);
+    boat.snapshots.set(SHARED, new Map());
+    expect((await computersWith({ shared: true }).ensureBase(org)).state).toBe("ready");
+    await expect(createParent(computers)).rejects.toMatchObject({ code: "cloud_unavailable" });
+  });
+
   it("pins a private projectless Bot to a clean shared base without any repository bindings", async () => {
     boat.snapshots.set(SHARED, new Map());
     const computers = computersWith({ shared: true });

@@ -12,9 +12,45 @@ database("Cloud Bot identity before compute", () => {
   afterEach(async () => { vi.restoreAllMocks(); await f?.close(); });
   afterAll(() => pool.end());
 
-  it("requires Cloud projects as well as the rollout", async () => {
+  it("requires Cloud projects as well as the rollout outside hosted previews", async () => {
     f = await executionFixture(pool, { botsEnabled: true });
     expect((await f.call(`/v1/cloud-v2/organizations/${f.organizationId}/bots`)).status).toBe(404);
+  });
+
+  it("does not expose Bots to ordinary previews with prompt delivery", async () => {
+    f = await executionFixture(pool, { preview: { promptDelivery: true } });
+    expect((await f.call(`/v1/cloud-v2/organizations/${f.organizationId}/bots`)).status).toBe(404);
+  });
+
+  it.each([false, true])("keeps preview Bots private and projectless with prompt delivery %s", async promptDelivery => {
+    f = await executionFixture(pool, { botsEnabled: true, preview: { promptDelivery } });
+    const { creator, organizationId: org } = f;
+    await f.login(creator, "cursor");
+    const base = `/v1/cloud-v2/organizations/${org}/bots`;
+    expect((await f.call(base)).status).toBe(200);
+    expect(f.cp.routes.projects).toBeUndefined();
+    expect(await f.cp.routes.bots!.listProjects(org, creator.id)).toEqual([]);
+    expect(f.cp.routes.readyCopies).toBeUndefined();
+    expect(await f.cp.routes.computers.ensureBase(org)).toEqual({ state: "unavailable" });
+    expect((await f.call(base + "/options?projectId=" + randomUUID())).status).toBe(404);
+    expect((await f.call(base + "/options")).status).toBe(200);
+    const key = () => ({ "Idempotency-Key": randomUUID() });
+    const created = await f.call(base, "POST", { name: "Scout", agent: "cursor", model: "default",
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" } }, creator, key());
+    expect(created.status).toBe(201);
+    const { bot } = await created.json();
+    const path = base + "/" + bot.id + "/messages";
+    const builds = async () => (await pool.query("SELECT automatic, base_only, base_shared, source_targets, install_script FROM cloud_v2_computer_builds WHERE org_id=$1", [org])).rows;
+    expect(await builds()).toEqual([]);
+    expect((await f.call(path, "GET", undefined, f.viewer)).status).toBe(404);
+    if (promptDelivery) expect((await f.call(path, "POST", { text: "Hello" }, f.viewer, key())).status).toBe(404);
+    expect(await builds()).toEqual([]);
+    const headers = key();
+    const send = () => f.call(path, "POST", { text: "Hello" }, creator, headers);
+    expect((await send()).status).toBe(promptDelivery ? 202 : 409);
+    if (promptDelivery) expect((await send()).status).toBe(202);
+    expect(await builds()).toEqual(promptDelivery ? [{ automatic: true, base_only: true, base_shared: false, source_targets: [], install_script: null }] : []);
+    expect(await (await f.call(path)).json()).toMatchObject({ messages: promptDelivery ? [{ role: "user", text: "Hello" }] : [] });
   });
 
   it("accepts a first message in an organization with no projects", async () => {
