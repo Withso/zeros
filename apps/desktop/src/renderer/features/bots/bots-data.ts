@@ -18,23 +18,30 @@ import {
   type BotSummary,
 } from "../../platform/cloud-bots";
 import { getCloudProjects, type CloudProjects } from "../../platform/cloud-github-levels";
-import { isFeatureEnabled } from "../../config/release-channel";
+import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
+import { useInternalFeatureActive, useIsInternalUser } from "../settings/internal-features";
 import { ControlPlaneError } from "../team/control-plane";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
+import { botsOffered } from "./bots-model";
 
 export interface BotsScope {
   userId: string;
   organizationId: string;
 }
 
+export function useBotsOffered(): boolean {
+  return botsOffered(CHANNEL, useIsInternalUser(), useInternalFeatureActive("bots"));
+}
+
 /** Bots exist only for a signed-in member of a non-personal Cloud organization. */
 export function useBotsScope(): BotsScope | null {
   const { me } = useTeams();
   const { organization } = useActiveOrganizationContext();
+  const offered = useBotsOffered();
   const userId = me?.user.id ?? null;
-  const organizationId = organization && !organization.isPersonal && isFeatureEnabled("cloud-workspaces")
+  const organizationId = offered && organization && !organization.isPersonal && isFeatureEnabled("cloud-workspaces")
     ? organization.id
     : null;
   return useMemo(
