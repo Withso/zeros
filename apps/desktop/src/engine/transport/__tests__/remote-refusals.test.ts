@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
 import type { HostResult, RemoteHostEvent } from "../../host/adapter";
 import type { HostTranscriptEntry } from "../../host/transcript";
-import { entryForSession, eventForSession, readForSession, snapshotForSession } from "../remote-refusals";
+import { entryForSession, eventForSession, operationForSession, readForSession, snapshotForSession } from "../remote-refusals";
 
 const base = { workspaceId: "w", chatId: "c", turnId: "t" };
 const at = { turnId: "t", recordedAt: 1 };
@@ -11,15 +11,15 @@ const tool = { sessionUpdate: "tool_call", toolCallId: "x", title: "Read", kind:
 
 describe("what each session's version is shown", () => {
   it("shows a session without agent sessions a reply as text, nothing of other activity, and any other ending as cancelled", () => {
-    expect(eventForSession({ kind: "update", ...base, update: reply }, true)).toEqual({ kind: "text", ...base, text: "Hello" });
-    expect(eventForSession({ kind: "update", ...base, update: tool }, true)).toBeNull();
-    expect(eventForSession({ kind: "update", ...base, update: { ...reply, parentToolId: "task" } }, true)).toBeNull();
-    expect(eventForSession({ kind: "update", ...base, update: { sessionUpdate: "agent_thought_chunk", text: "hm" } }, true)).toBeNull();
+    expect(eventForSession({ kind: "update", ...base, update: reply }, true, false)).toEqual({ kind: "text", ...base, text: "Hello" });
+    expect(eventForSession({ kind: "update", ...base, update: tool }, true, false)).toBeNull();
+    expect(eventForSession({ kind: "update", ...base, update: { ...reply, parentToolId: "task" } }, true, false)).toBeNull();
+    expect(eventForSession({ kind: "update", ...base, update: { sessionUpdate: "agent_thought_chunk", text: "hm" } }, true, false)).toBeNull();
     for (const stopReason of ["failed", "interrupted", "cancelled"] as const)
-      expect(eventForSession({ kind: "done", ...base, stopReason }, true)).toEqual({ kind: "done", ...base, stopReason: "cancelled" });
-    expect(eventForSession({ kind: "done", ...base, stopReason: "end_turn" }, false)).toEqual({ kind: "done", ...base, stopReason: "end_turn" });
+      expect(eventForSession({ kind: "done", ...base, stopReason }, true, false)).toEqual({ kind: "done", ...base, stopReason: "cancelled" });
+    expect(eventForSession({ kind: "done", ...base, stopReason: "end_turn" }, false, false)).toEqual({ kind: "done", ...base, stopReason: "end_turn" });
     // A version 2 session also gets the refusal as text.
-    expect(eventForSession({ kind: "refused", ...base, capability: "edit", reason: "capability-not-granted" }, false))
+    expect(eventForSession({ kind: "refused", ...base, capability: "edit", reason: "capability-not-granted" }, false, false))
       .toEqual({ kind: "text", ...base, text: REMOTE_REFUSAL_FALLBACK_TEXT });
   });
 
@@ -43,9 +43,23 @@ describe("what each session's version is shown", () => {
       { seq: 5, ...at, kind: "done", stopReason: "cancelled" },
     ];
     const read: HostResult = { ok: true, result: { chatId: "c", entries, hasOlder: false } };
-    expect(readForSession({ operation: "messages.window" }, read, true)).toEqual({ ok: true, result: { chatId: "c", entries: expected, hasOlder: false } });
-    expect(readForSession({ operation: "git.diff" }, read, true)).toBe(read);
-    expect(snapshotForSession({ transcripts: [{ chatId: "c", entries }] }, true)).toEqual({ transcripts: [{ chatId: "c", entries: expected }] });
+    expect(readForSession({ operation: "messages.window" }, read, true, false)).toEqual({ ok: true, result: { chatId: "c", entries: expected, hasOlder: false } });
+    expect(readForSession({ operation: "git.diff" }, read, true, false)).toBe(read);
+    expect(snapshotForSession({ transcripts: [{ chatId: "c", entries }] }, true, false)).toEqual({ transcripts: [{ chatId: "c", entries: expected }] });
     expect(readForSession({ operation: "messages.window" }, read, true, true)).toEqual(read);
+  });
+
+  it("refuses a provider sign-in to a session without agent sessions, and leaves its result out of the agents it lists", () => {
+    expect(operationForSession({ operation: "AGENT_SIGN_IN" }, false)).toEqual({ ok: false, reason: "not-available" });
+    for (const request of [{ operation: "PTY_WRITE" }, { operation: "AGENT_PROMPT" }, null, "AGENT_SIGN_IN"])
+      expect(operationForSession(request, false)).toBeNull();
+    expect(operationForSession({ operation: "AGENT_SIGN_IN" }, true)).toBeNull();
+
+    const row = { provider: "codex", signIn: "signed-in", allowed: true, unavailable: [] };
+    const list: HostResult = { ok: true, result: { checkedAt: 1, agents: [{ ...row, lastSignIn: { outcome: "signed-in", at: 2 } }, row] } };
+    expect(readForSession({ operation: "agents.list" }, list, true, false)).toEqual({ ok: true, result: { checkedAt: 1, agents: [row, row] } });
+    expect(readForSession({ operation: "agents.list" }, list, true, true)).toEqual(list);
+    const refused: HostResult = { ok: false, reason: "not-available" };
+    expect(readForSession({ operation: "agents.list" }, refused, true, false)).toBe(refused);
   });
 });

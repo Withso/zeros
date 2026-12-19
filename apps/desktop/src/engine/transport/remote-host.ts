@@ -53,7 +53,7 @@ import { principalOf, type ControllerAuthority } from "../host/controllers";
 import { HostHandshake, type HostPairing } from "../host/device-keys";
 import type { HostPairings, PairingFinal } from "../host/pairing";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
-import { eventForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
+import { eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
 
 export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 
@@ -289,6 +289,13 @@ type Session = {
   version: number;
   /** Refusals go out structured, or as the fixed version 2 text, decided once at admission. */
   structuredRefusals: boolean;
+  /**
+   * Speaks agent sessions (`remote-refusals.ts`): rich updates, `AGENT_SIGN_IN`
+   * and `lastSignIn`. Decided once at admission from a capability the
+   * controller announces, never from `version`. No controller announces it
+   * yet, so every session is admitted with false.
+   */
+  agentSessions: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -372,7 +379,7 @@ export class RemoteHostTransport {
                 !remoteGrantStanding(this.deps.authority.grant(principal.controllerId), principal, this.now()).ok)
               throw new Error("relay-not-admitted");
             const session: Session = {
-              socket, principal, accessEnded, version: 4, structuredRefusals: true, live: false,
+              socket, principal, accessEnded, version: 4, structuredRefusals: true, agentSessions: false, live: false,
               inFlight: 0, ended: false, expiryTimer: null,
             };
             this.register(session);
@@ -667,7 +674,7 @@ export class RemoteHostTransport {
     }
     finish();
     const session: Session = {
-      socket, principal, version: admitted.version, structuredRefusals: speaksStructuredRefusals("device", admitted.version),
+      socket, principal, version: admitted.version, structuredRefusals: speaksStructuredRefusals("device", admitted.version), agentSessions: false,
       live: false, inFlight: 0, ended: false, expiryTimer: null, accessEnded: admitted.accessEnded,
       directTranscript: admitted.transcript,
     };
@@ -690,7 +697,7 @@ export class RemoteHostTransport {
     if ("error" in negotiated) return null;
 
     const session: Session = {
-      socket, principal, version: negotiated.version, structuredRefusals: speaksStructuredRefusals("fixture", negotiated.version),
+      socket, principal, version: negotiated.version, structuredRefusals: speaksStructuredRefusals("fixture", negotiated.version), agentSessions: false,
       live: false, inFlight: 0, ended: false, expiryTimer: null,
     };
     this.register(session);
@@ -807,13 +814,17 @@ export class RemoteHostTransport {
       }
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
-      case "operate":
-        return this.deps.adapter.operate(session.principal, request.request, request.params);
-      case "status":
-        return this.deps.adapter.status(session.principal, request.request, request.params);
+      case "operate": {
+        const refused = operationForSession(request.request, session.agentSessions);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.operate(session.principal, request.request, request.params);
+      }
+      case "status": {
+        const refused = operationForSession(request.request, session.agentSessions);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params);
+      }
       case "read":
         return this.deps.adapter.read(session.principal, request.request)
-          .then(result => readForSession(request.request, result, session.structuredRefusals));
+          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions));
       case "answer":
         return this.deps.adapter.answer(session.principal, request.request);
     }
@@ -874,7 +885,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession(captured.result as object, session.structuredRefusals),
+              ...snapshotForSession(captured.result as object, session.structuredRefusals, session.agentSessions),
             },
           },
         });
@@ -971,7 +982,7 @@ export class RemoteHostTransport {
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
     // An event this session's version has no form for is skipped like one it can't see.
-    const event = eventForSession(entry.event, session.structuredRefusals);
+    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions);
     if (!event) return false;
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
   }

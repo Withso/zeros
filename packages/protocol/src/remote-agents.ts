@@ -105,6 +105,27 @@ export const RemoteAgentUnavailableSchema = z.enum([
 const distinct = (values: readonly string[]) => new Set(values).size === values.length;
 
 /**
+ * How the last sign-in from a controller ended, as the host's check after it
+ * found the login, never by the provider's exit code. `keychain-locked`:
+ * Claude Code on macOS finished but saved no login, which happens when the
+ * login Keychain is locked, as it is for a host started over SSH.
+ * `device-code-unavailable`: Codex refused its device-code sign-in, which a
+ * ChatGPT workspace can turn off.
+ */
+export const RemoteAgentSignInOutcomeSchema = z.enum(['signed-in', 'signed-out', 'keychain-locked', 'device-code-unavailable']);
+export type RemoteAgentSignInOutcome = z.infer<typeof RemoteAgentSignInOutcomeSchema>;
+
+/** What a controller tells the person about a sign-in outcome. */
+export const REMOTE_AGENT_SIGN_IN_OUTCOME_TEXT: Readonly<Record<RemoteAgentSignInOutcome, string>> = Object.freeze({
+  'signed-in': 'Signed in on this host.',
+  'signed-out': "The host still isn't signed in. Try again.",
+  'keychain-locked': "Claude Code finished, but the host's login Keychain is locked, so no login was saved. "
+    + 'Unlock it on the host, or start the host from a logged-in session, then sign in again.',
+  'device-code-unavailable': "Codex couldn't use device-code sign-in. A ChatGPT workspace admin may have turned it off. "
+    + 'Ask them to allow it, or sign in with an API key on the host.',
+});
+
+/**
  * One provider as the host reports it. Never names a path, digest, account or
  * plan: those stay on the host. `installed` is the CLI found in the host
  * account; `runtime` is what a session would run, which can be a packaged
@@ -125,6 +146,8 @@ export const RemoteAgentRowSchema = z.object({
     .max(128).refine(models => distinct(models.map(model => model.id)), 'Each model once').optional(),
   permissionModes: z.array(z.object({ id: RemoteAgentModeIdSchema, name: label }).strict())
     .max(16).refine(modes => distinct(modes.map(mode => mode.id)), 'Each mode once').optional(),
+  /** The last sign-in to this provider from any controller since the host started. */
+  lastSignIn: z.object({ outcome: RemoteAgentSignInOutcomeSchema, at: time }).strict().optional(),
 }).strict().refine(row => row.actsWithoutAsking === undefined || row.provider === 'cursor', 'Only Cursor acts without asking');
 export type RemoteAgentRow = z.infer<typeof RemoteAgentRowSchema>;
 

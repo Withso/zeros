@@ -54,6 +54,8 @@ import { HostControllers } from "../controllers";
 import { devAgentLogin } from "../dev-agent-login";
 import { generateDeviceKey } from "../device-keys";
 import { HostTextTurns } from "../text-turns";
+import { HostTerminals } from "../terminals";
+import { HostSignIns } from "../agent-sign-in";
 import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
 /** What the adapter does for a create: reserve a native id, then create exactly it. */
@@ -61,7 +63,7 @@ function createVia(port: RealHostEnginePort, repositoryId: string, extra: { agen
   return port.createWorkspace({ operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId: port.allocateNativeWorkspaceId("task"), repositoryId, ...extra });
 }
 import { HostRepositories, HostRepositoryError } from "../repositories";
-import { hostProfileEnv, hostProfileLayout } from "../profile";
+import { hostProfileEnv, hostProfileLayout, hostStateDbFile } from "../profile";
 import { openHostProfile, type OpenHostProfile } from "../start";
 import { HostWorkspaceBindings } from "../bindings";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
@@ -2116,4 +2118,100 @@ describe("a served host runs the providers' own sessions", () => {
       await running.stop();
     }
   });
+});
+
+describe("a served host signs in to a provider for one controller", () => {
+  const AGENT = [...FULL, "edit", "terminal"] as typeof FULL;
+
+  it.skipIf(process.platform === "win32")("keeps the sign-in terminal to the controller that opened it, busy for anyone else, and forgets what was typed", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    // The provider's own login: it asks for a code, then exits.
+    const executable = path.join(w.t, "codex");
+    fs.writeFileSync(executable, '#!/bin/sh\nprintf "Enter the code shown: "\nread code\necho "Signed in."\n', { mode: 0o755 });
+    const runtime = {
+      provider: "codex", source: "installed", executable, version: "0.175.0",
+      sha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
+    } as const;
+    const recorded: string[] = [];
+    let signedIn = false;
+    const inventory = {
+      list: async () => ({ checkedAt: Date.now(), agents: [{
+        provider: "codex", installed: null, runtime: null, signIn: signedIn ? "signed-in" : "signed-out", allowed: true, unavailable: [],
+        ...(recorded.length ? { lastSignIn: { outcome: "signed-in", at: 1 } } : {}),
+      }] }),
+      runtime: () => undefined,
+      signInTarget: (provider: string) => provider === "codex" ? { runtime, path: "/usr/bin:/bin", homes: { HOME: w.home } } : undefined,
+      invalidate: () => { signedIn = true; },
+      recordSignIn: (provider: string, outcome: string) => { recorded.push(`${provider} ${outcome}`); },
+    } as unknown as HostAgentInventory;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null,
+          new HostTerminals(() => { throw new Error("no shell"); }), undefined, undefined, inventory, undefined, new HostSignIns(inventory)),
+      }),
+    });
+    const hostDb = hostStateDbFile(hostProfileLayout(w.profile));
+    const stored = () => Buffer.concat([hostDb, `${hostDb}-wal`].filter(f => fs.existsSync(f)).map(f => fs.readFileSync(f)));
+    try {
+      running.services.admin.approveRepository("repo-1", w.repo);
+      const first = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const second = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, first.controllerId, first.secret);
+      const b = await controllerOn(running.services.transport.socketPath!, second.controllerId, second.secret);
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const params = { provider: "codex", cols: 80, rows: 24 };
+
+      // No controller announces agent sessions yet: its session is refused a sign-in before the host sees it.
+      expect(await a.client.call("operate", operation(a.principal, "AGENT_SIGN_IN", destination, params)))
+        .toEqual({ ok: false, reason: "not-available" });
+      // Once a session speaks agent sessions (set here as negotiation will), the same request goes through.
+      const { adapter } = running.services;
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const who of [first, second]) for (const session of sessions.get(who.controllerId)!) session.agentSessions = true;
+      const signIn = (who: typeof a) => who.client.call("operate", operation(who.principal, "AGENT_SIGN_IN", destination, params));
+      const opened = await signIn(a);
+      expect(opened).toMatchObject({ ok: true, result: { terminalId: expect.any(String) } });
+      const { terminalId } = (opened as { result: { terminalId: string } }).result;
+      await vi.waitFor(async () => expect(await a.read("PTY_LIST", workspaceId, { terminalId }))
+        .toMatchObject({ ok: true, result: { output: "Enter the code shown: " } }));
+      // It isn't one of the workspace's terminals.
+      expect(await a.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [] } });
+      expect(await signIn(a)).toEqual({ ok: true, result: { terminalId } });
+
+      // Another controller with the same grants neither sees, reads nor writes it, and can't start another.
+      expect(await b.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [] } });
+      expect(await b.read("PTY_LIST", workspaceId, { terminalId })).toMatchObject({ ok: false });
+      for (const [name, change] of [
+        ["PTY_WRITE", { terminalId, data: "1234\n" }], ["PTY_RESIZE", { terminalId, cols: 100, rows: 30 }], ["PTY_KILL", { terminalId }],
+      ] as const) expect(await b.client.call("operate", operation(b.principal, name, destination, change)), name).toMatchObject({ ok: false });
+      expect(await signIn(b)).toMatchObject({ ok: false, error: { code: "sign-in-busy" } });
+
+      const typed = operation(a.principal, "PTY_WRITE", destination, { terminalId, data: "1234\n" });
+      expect(await a.client.call("operate", typed)).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(recorded).toEqual(["codex signed-in"]));
+      // Its output went with it, and so does every trace of what was typed: no digest of the write remains in host.db or its log.
+      expect(await a.read("PTY_LIST", workspaceId, { terminalId })).toMatchObject({ ok: false });
+      await vi.waitFor(() => expect(stored().includes(typed.request.payloadDigest)).toBe(false));
+      // The write isn't run again: a retry no longer matches what was recorded.
+      expect(await a.client.call("operate", typed)).toMatchObject({ ok: false });
+      // A session that speaks agent sessions sees the sign-in's result; one that doesn't, doesn't.
+      const list = (who: typeof a) => who.client.call("read", { request: { principal: who.principal, operation: "agents.list", params: {} } });
+      expect(await list(a)).toMatchObject({ ok: true, result: { agents: [{ lastSignIn: { outcome: "signed-in" } }] } });
+      for (const session of sessions.get(first.controllerId)!) session.agentSessions = false;
+      const listed = await list(a);
+      expect(listed).toMatchObject({ ok: true });
+      expect((listed as { result: { agents: object[] } }).result.agents[0]).not.toHaveProperty("lastSignIn");
+      expect(await adapter.read(a.principal, { principal: a.principal, operation: "agents.list", params: {} }))
+        .toMatchObject({ ok: true, result: { agents: [{ lastSignIn: { outcome: "signed-in" } }] } });
+      // The next sign-in may be anyone's.
+      expect(await signIn(b)).toMatchObject({ ok: true, result: { terminalId: expect.any(String) } });
+    } finally {
+      await running.stop();
+    }
+  }, 30_000);
 });

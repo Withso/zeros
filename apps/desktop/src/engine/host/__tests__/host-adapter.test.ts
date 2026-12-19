@@ -259,7 +259,7 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SIGN_IN", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
       "agents.list", "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
@@ -281,6 +281,46 @@ describe("host adapter", () => {
     const { input, params } = request("fs.listDir", ws(workspaceId), {});
     expect(await host.adapter.operate(me, input, params)).toEqual({ ok: false, reason: "unknown-operation" });
     expect(host.port.calls).toEqual([]);
+  });
+
+  it("opens a provider sign-in only with every grant a real agent turn takes, and names why it can't", async () => {
+    const host = setup();
+    const destination = ws(await createWorkspace(host));
+    type Answer = { terminalId: string } | "busy" | "unsupported" | null;
+    const signIn = vi.fn(async (..._args: unknown[]): Promise<Answer> => ({ terminalId: uuid(900) }));
+    Object.assign(host.port, { signIn });
+    const params = { provider: "codex", cols: 80, rows: 24 };
+    const SIGN_IN: RemoteGrant["repositories"][string] = [...ALL, "edit", "terminal"];
+    for (const missing of ["run-agent", "read", "edit", "terminal"] as const) {
+      host.grants[ME] = grantFor(ME, { web: SIGN_IN.filter(capability => capability !== missing) });
+      const { input } = request("AGENT_SIGN_IN", destination, params);
+      expect(await host.adapter.operate(me, input, params), missing).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    }
+    expect(signIn).not.toHaveBeenCalled();
+
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN });
+    const first = request("AGENT_SIGN_IN", destination, params);
+    expect(await host.adapter.operate(me, first.input, params)).toEqual({ ok: true, result: { terminalId: uuid(900) } });
+    expect(signIn).toHaveBeenCalledTimes(1);
+    expect(signIn.mock.calls[0]![3]).toEqual({ provider: "codex", cols: 80, rows: 24 });
+    // Its terminal stays open only while the controller may still run agents and use terminals there.
+    const authorized = signIn.mock.calls[0]![4] as () => boolean;
+    expect(authorized()).toBe(true);
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN.filter(capability => capability !== "run-agent") });
+    expect(authorized()).toBe(false);
+    host.grants[ME] = grantFor(ME, { web: SIGN_IN });
+
+    for (const [answer, code] of [["busy", "sign-in-busy"], ["unsupported", "sign-in-unsupported"], [null, "sign-in-unavailable"]] as const) {
+      signIn.mockResolvedValueOnce(answer);
+      const { input } = request("AGENT_SIGN_IN", destination, params);
+      expect(await host.adapter.operate(me, input, params), String(answer)).toMatchObject({ ok: false, reason: "failed", error: { code } });
+    }
+    // Only the providers whose login the host runs.
+    for (const provider of ["cursor", "antigravity", "fixture"]) {
+      const bad = { ...params, provider };
+      const { input } = request("AGENT_SIGN_IN", destination, bad);
+      expect(await host.adapter.operate(me, input, bad)).toEqual({ ok: false, reason: "invalid-params" });
+    }
   });
 
   it("rechecks file reads at delivery and records only one change per edit operation", async () => {

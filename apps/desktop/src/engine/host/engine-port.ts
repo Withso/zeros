@@ -1,5 +1,7 @@
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
+import type { HostSignIns } from "./agent-sign-in";
+import type { HostSignInProvider } from "./operation-params";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -74,6 +76,12 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly listAgents?: (params: { refresh?: boolean; models?: boolean }) => Promise<RemoteAgentsList>;
   /** The providers' own sessions, on a host composed with its inventory and a gateway and without a text provider. */
   private readonly sessions: HostAgentSessions | null;
+  /**
+   * Provider sign-ins, on a host with an inventory: terminals that run a
+   * provider's own login outside any workspace sandbox. They need no terminal
+   * backend; workspace shells stay in `terminals`.
+   */
+  private readonly signIns: HostSignIns | null;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -86,8 +94,12 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly publishing?: PublishBinding,
     private readonly agents?: HostAgentInventory,
     sessions?: HostSessionsOptions,
+    // Built where the inventory is, so this module never loads a provider's
+    // login code: a bundle of the port alone stays free of provider SDKs.
+    signIns?: HostSignIns,
   ) {
     if (agents) this.listAgents = params => agents.list(params);
+    this.signIns = signIns ?? null;
     const profile = repositories.profileRoot;
     this.sessions = agents && sessions && !textTurns
       ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
@@ -509,7 +521,27 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async stopTurns(): Promise<void> {
-    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals?.stop()]);
+    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals?.stop(), this.signIns?.stop()]);
+  }
+
+  /**
+   * Opens a terminal running `provider`'s own login (`HostSignIns`) for a
+   * controller that may run agents and use terminals in this workspace's
+   * repository, while that holds and the checkout is still the one the host
+   * made. Null when the provider can't be signed in to here now.
+   */
+  async signIn(native: string, repository: string, scope: HostTerminalScope,
+    request: { provider: HostSignInProvider; cols: number; rows: number }, authorized: () => boolean) {
+    const signIns = this.signIns;
+    if (!signIns) return null;
+    const proof = await this.ownedCheckout(native, repository);
+    if (!proof || !authorized()) return null;
+    return signIns.open(scope, request.provider, { cols: request.cols, rows: request.rows }, () => this.stillInPlace(proof) && authorized());
+  }
+
+  /** For a sign-in terminal this host issued, settles once it has ended; otherwise null. */
+  signInEnded(terminalId: string): Promise<void> | null {
+    return this.signIns?.ended(terminalId) ?? null;
   }
 
   /** Folders whose executables a session's PATH never includes: the profile and every repository, retired ones too. */
@@ -524,6 +556,13 @@ export class RealHostEnginePort implements HostEnginePort {
 
   async terminal(native: string, repository: string, scope: HostTerminalScope,
     command: TerminalChange | { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean) {
+    // A sign-in terminal is read, written and closed like the workspace's own, by the controller that opened it; it isn't listed with them.
+    if (command.operation !== "PTY_CREATE" && "terminalId" in command.params && this.signIns?.issuedTerminal(command.params.terminalId)) {
+      const proof = await this.ownedCheckout(native, repository);
+      if (!proof || !authorized()) return null;
+      if (command.operation !== "PTY_LIST") return this.signIns.control(scope, command);
+      return this.signIns.list(scope, command.params as Extract<TerminalQuery, { terminalId: string }>);
+    }
     if (!this.terminals) return null;
     const proof = await this.ownedCheckout(native, repository);
     if (!proof || !authorized()) return null;

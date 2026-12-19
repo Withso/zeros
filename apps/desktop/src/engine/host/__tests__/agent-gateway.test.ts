@@ -10,7 +10,11 @@ import { resetLoginShellPathForTests } from "../../agents/adapters/shared/login-
 import { closeState, insertWorkspace, setStateRootForTesting } from "../../git/state";
 import type { HostAgentEvent } from "../adapter";
 import { hostSessionGateway } from "../agent-gateway";
+import { HostAgentInventory } from "../agent-inventory";
 import { HostAgentSessions } from "../agent-sessions";
+import { HostSignIns } from "../agent-sign-in";
+import { searchExecutable } from "../agent-cli";
+import { PROVIDER_HOME_VARIABLES, hostProviderHomes } from "../provider-homes";
 import { CredentialTripwire } from "../credential-tripwire";
 
 /** The reply a person reads, from the updates a session published. */
@@ -206,4 +210,79 @@ describe("host sessions through the Local agent gateway", () => {
     expect(sessions.cancel("chat-1", held)).toBe(true);
     expect(await done(held)).toMatchObject({ stopReason: "cancelled" });
   }, 60_000);
+});
+
+describe("a host sign-in", () => {
+  it.skipIf(process.platform === "win32")("signs in to the provider homes a session reads, shows no display, and the inventory then finds the login", async () => {
+    const home = path.join(root, "home");
+    const homes: Record<string, string> = {
+      HOME: home, CODEX_HOME: path.join(root, "codex-home"), CLAUDE_CONFIG_DIR: path.join(root, "claude-config"),
+      XDG_CONFIG_HOME: path.join(root, "xdg-config"), XDG_DATA_HOME: path.join(root, "xdg-data"),
+      XDG_STATE_HOME: path.join(root, "xdg-state"), XDG_CACHE_HOME: path.join(root, "xdg-cache"),
+    };
+    expect(Object.keys(homes).sort()).toEqual([...PROVIDER_HOME_VARIABLES].sort());
+    for (const [name, value] of Object.entries(homes)) {
+      await mkdir(value, { recursive: true });
+      vi.stubEnv(name, value);
+    }
+    // The host was started from a desktop session; a sign-in must not open a browser there.
+    vi.stubEnv("DISPLAY", ":0");
+    vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
+
+    // What a session launch gets.
+    const { checkout, runtime } = await checkoutAndRuntime("opencode", "#!/bin/sh\nexit 0\n");
+    let fake!: ReturnType<typeof fakeAdapter>;
+    const published: HostAgentEvent[] = [];
+    const sessions = new HostAgentSessions(events => {
+      const gateway = hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events });
+      const internals = gateway as unknown as { events: AgentGatewayEvents; adapters: Map<string, AgentAdapter> };
+      fake = fakeAdapter(() => internals.events);
+      internals.adapters.set("opencode", fake.adapter);
+      return gateway;
+    }, () => runtime, event => published.push(event));
+    stops.push(() => sessions.stop());
+    sessions.start({ chatId: "chat-1", turnId: randomUUID(), provider: "opencode", cwd: checkout, nativeWorkspaceId: "ws-1", prompt: "edit", authorize: () => true });
+    await vi.waitFor(() => expect(fake.starts).toHaveLength(1));
+    const session = fake.starts[0]!.env;
+    for (const [name, value] of Object.entries(homes)) expect(session[name]).toBe(value);
+    expect(hostProviderHomes()).toEqual(homes);
+
+    // A Codex in the account's own folder: its login writes the credential file Codex keeps in CODEX_HOME.
+    const bin = path.join(home, ".local", "bin");
+    await mkdir(bin, { recursive: true });
+    for (const dir of [home, path.join(home, ".local"), bin]) await chmod(dir, 0o755);
+    await writeFile(path.join(bin, "codex"), [
+      "#!/bin/sh",
+      'case "$1 $2" in',
+      '  "--version ") echo "codex-cli 0.175.0";;',
+      '  "login status") test -n "$CODEX_HOME" && test -f "$CODEX_HOME/auth.json" && { echo "Logged in using ChatGPT"; exit 0; }; echo "Not logged in" >&2; exit 1;;',
+      '  "login --device-auth") env > "$HOME/sign-in.env"; test -n "$CODEX_HOME" && printf \'{"synthetic":true}\' > "$CODEX_HOME/auth.json"; echo "Signed in.";;',
+      "esac",
+    ].join("\n") + "\n", { mode: 0o755 });
+    const inventory = new HostAgentInventory({
+      home, managed: () => undefined, packaged: {}, log: () => {},
+      search: (name, dirs) => searchExecutable(name, dirs.filter(dir => dir.startsWith(home + "/"))),
+      searchPath: async () => "/usr/bin:/bin", settings: async () => ({ version: 1, executables: {} }),
+    });
+    const codex = async () => (await inventory.list()).agents.find(row => row.provider === "codex")!;
+    expect(await codex()).toMatchObject({ signIn: "signed-out", unavailable: ["signed-out"] });
+
+    const signIns = new HostSignIns(inventory, { log: () => {} });
+    stops.push(() => signIns.stop());
+    expect(await signIns.open({ controllerId: "controller-1", grantEpoch: 1, workspaceId: "ws-1", bindingGeneration: 1 }, "codex",
+      { cols: 80, rows: 24 }, () => true)).toEqual({ terminalId: expect.any(String) });
+    await vi.waitFor(async () => expect(await codex()).toMatchObject({
+      signIn: "signed-in", unavailable: [], lastSignIn: { outcome: "signed-in", at: expect.any(Number) },
+    }), { timeout: 15_000 });
+
+    const signedIn = Object.fromEntries((await readFile(path.join(home, "sign-in.env"), "utf8")).trim().split("\n")
+      .map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+    for (const name of PROVIDER_HOME_VARIABLES) expect(signedIn[name]).toBe(session[name]);
+    expect(signedIn).not.toHaveProperty("DISPLAY");
+    expect(signedIn).not.toHaveProperty("WAYLAND_DISPLAY");
+    expect(["/usr/bin/true", "/bin/true"]).toContain(signedIn.BROWSER);
+    // It ran in its own folder, removed afterwards, not in the checkout or the home.
+    expect(signedIn.PWD).not.toBe(checkout);
+    expect(signedIn.PWD).not.toBe(home);
+  }, 30_000);
 });

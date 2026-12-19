@@ -659,6 +659,33 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
     `,
   },
+  {
+    version: 16,
+    name: "redacted sign-in terminal receipts",
+    sql: `
+      -- A provider sign-in terminal's writes carry what a person typed there,
+      -- such as a code or a key, and one key press is one write: its digest
+      -- gives it away. Once that terminal ends the host replaces each settled
+      -- write receipt's digest with 64 zeros, which no request has, so a retry
+      -- is refused as changed and never runs again. Nothing else of a receipt
+      -- can change, and no receipt can be removed.
+      DROP TRIGGER remote_receipts_identity_immutable;
+      CREATE TRIGGER remote_receipts_identity_immutable
+        BEFORE UPDATE OF operation_id, controller_id, host_id, profile_id, target_kind,
+          repository_id, native_workspace_id, binding_generation, boot_id, accepted_at ON remote_receipts
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt''s identity cannot change'); END;
+      CREATE TRIGGER remote_receipts_digest_redacted_only
+        BEFORE UPDATE OF payload_digest ON remote_receipts
+        WHEN NEW.payload_digest IS NOT OLD.payload_digest AND (NEW.payload_digest IS NOT '0000000000000000000000000000000000000000000000000000000000000000' OR OLD.state = 'accepted')
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt''s identity cannot change'); END;
+      DROP TRIGGER remote_receipts_final;
+      CREATE TRIGGER remote_receipts_final
+        BEFORE UPDATE ON remote_receipts
+        WHEN OLD.state <> 'accepted' AND NOT (NEW.payload_digest = '0000000000000000000000000000000000000000000000000000000000000000' AND NEW.state IS OLD.state
+          AND NEW.outcome IS OLD.outcome AND NEW.recorded_at IS OLD.recorded_at)
+        BEGIN SELECT RAISE(ABORT, 'A settled remote receipt cannot change'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never
@@ -895,6 +922,9 @@ export function openHostStateDb(
     handle.pragma("busy_timeout = 5000");
     // REPLACE then fires the delete triggers that keep receipts.
     handle.pragma("recursive_triggers = ON");
+    // A changed or removed row's old bytes are zeroed, not left in free space:
+    // a digest a sign-in's receipts had then can't outlive its redaction.
+    handle.pragma("secure_delete = FAST");
     const backup = prepareMigrationBackup(handle, file, latest);
     if (backup.outcome === "failed")
       throw new MigrationBackupRequiredError(`The host database was not migrated because its backup failed: ${backup.error.message}`);

@@ -368,6 +368,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent',
     // Host-level, like workspace.list: it names no repository, so it needs Run agent in at least one.
     'agents.list': 'run-agent',
+    // A provider's own login in a host terminal, from a workspace: the host also requires Read, Edit and Terminal there.
+    AGENT_SIGN_IN: 'run-agent',
 
     PTY_CREATE: 'terminal', PTY_WRITE: 'terminal', PTY_RESIZE: 'terminal', PTY_KILL: 'terminal', PTY_LIST: 'terminal',
   } satisfies Record<string, RemoteCapability>,

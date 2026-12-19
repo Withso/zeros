@@ -14,6 +14,8 @@ import type { HostTranscriptEntry } from "../host/transcript";
 //   from an explicit capability the controller announces and the host
 //   accepts. It must never be derived from a version number such as
 //   `version >= 4`: a Relay session's own version 4 is the Relay protocol's.
+// - Such a session is refused the operations only agent sessions have
+//   (`AGENT_SIGN_IN`), and `agents.list` rows reach it without `lastSignIn`.
 // A left-out event or entry is skipped, as an event a controller can't see
 // is: cursor sequences and transcript seqs only grow, with gaps allowed.
 
@@ -27,7 +29,7 @@ function earlierStopReason(stopReason: string): "end_turn" | "cancelled" {
   return stopReason === "end_turn" ? "end_turn" : "cancelled";
 }
 
-export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions = false): RemoteHostEvent | null {
+export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean): RemoteHostEvent | null {
   if (!agentSessions) {
     if (event.kind === "update") {
       const text = remoteUpdateText(event.update);
@@ -39,7 +41,7 @@ export function eventForSession(event: RemoteHostEvent, structured: boolean, age
   return { kind: "text", workspaceId: event.workspaceId, chatId: event.chatId, turnId: event.turnId, text: REMOTE_REFUSAL_FALLBACK_TEXT };
 }
 
-export function entryForSession(entry: HostTranscriptEntry, structured: boolean, agentSessions = false): HostTranscriptEntry | null {
+export function entryForSession(entry: HostTranscriptEntry, structured: boolean, agentSessions: boolean): HostTranscriptEntry | null {
   if (!agentSessions) {
     if (entry.kind === "update") {
       const text = remoteUpdateText(entry.update);
@@ -57,15 +59,38 @@ type WithEntries = { entries: HostTranscriptEntry[] };
 const entriesFor = <T extends WithEntries>(window: T, structured: boolean, agentSessions: boolean): T =>
   ({ ...window, entries: window.entries.flatMap(entry => entryForSession(entry, structured, agentSessions) ?? []) });
 
-export function snapshotForSession(result: object, structured: boolean, agentSessions = false): object {
+export function snapshotForSession(result: object, structured: boolean, agentSessions: boolean): object {
   const transcripts = (result as { transcripts?: unknown }).transcripts;
   if (!Array.isArray(transcripts)) return result;
   return { ...result, transcripts: (transcripts as WithEntries[]).map(window => entriesFor(window, structured, agentSessions)) };
 }
 
-/** Only `messages.window` among reads carries transcript entries. */
-export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions = false): HostResult {
+const operationOf = (request: unknown) => (request as { operation?: unknown } | null)?.operation;
+
+/** Operations only a session that speaks agent sessions may send. */
+const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set(["AGENT_SIGN_IN"]);
+
+/** The refusal a session gets for an operation its version doesn't have, before the host sees it; null to go ahead. */
+export function operationForSession(request: unknown, agentSessions: boolean): HostResult | null {
+  return !agentSessions && AGENT_SESSION_OPERATIONS.has(operationOf(request)) ? { ok: false, reason: "not-available" } : null;
+}
+
+/** Fields of an `agents.list` row that only agent sessions know. */
+function rowForSession(row: Record<string, unknown>, agentSessions: boolean): Record<string, unknown> {
+  if (agentSessions) return row;
+  const { lastSignIn: _lastSignIn, ...earlier } = row;
+  return earlier;
+}
+
+/** `messages.window` carries transcript entries, and `agents.list` rows may carry agent-session fields. */
+export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions: boolean): HostResult {
   if (!result.ok) return result;
-  if ((request as { operation?: unknown } | null)?.operation !== "messages.window") return result;
+  const operation = operationOf(request);
+  if (operation === "agents.list") {
+    const list = result.result as { agents?: unknown };
+    if (!Array.isArray(list?.agents)) return result;
+    return { ...result, result: { ...list, agents: (list.agents as Record<string, unknown>[]).map(row => rowForSession(row, agentSessions)) } };
+  }
+  if (operation !== "messages.window") return result;
   return { ...result, result: entriesFor(result.result as WithEntries, structured, agentSessions) };
 }

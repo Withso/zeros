@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { RemoteAgentsListResultSchema } from "@zeros/protocol/remote-agents";
+import { RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { OPEN_CODE_MINIMUM_VERSION } from "@zeros/protocol/opencode-providers";
 import {
   AGENT_INVENTORY_REFRESH_MS, AGENT_INVENTORY_TTL_MS, HOST_AGENT_MINIMUM_VERSIONS, HostAgentInventory,
@@ -179,6 +179,46 @@ describe("host agent inventory", () => {
     // Antigravity on Windows comes with its own sandboxing change.
     expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform"] });
     expect(inventory.runtime("cursor")).toBeUndefined();
+  });
+});
+
+describe.runIf(posix)("after a sign-in", () => {
+  it("checks again, past a check that started before the login changed, and reports how the sign-in ended", async () => {
+    let status: "signed-in" | "signed-out" = "signed-out";
+    let asked = 0;
+    let open!: () => void;
+    let gate: Promise<void> | null = new Promise(resolve => { open = resolve; });
+    const { inventory, home } = harness({ codex }, {
+      signIn: async () => { const seen = status; asked++; await gate; return seen; },
+      homes: () => ({ CODEX_HOME: "/elsewhere/codex", HOME: "/not-this-home" }),
+    });
+    const row = (list: RemoteAgentsList) => list.agents.find(agent => agent.provider === "codex")!;
+    // A check is under way when the login changes.
+    const before = inventory.list();
+    await vi.waitFor(() => expect(asked).toBe(1));
+    status = "signed-in";
+    inventory.invalidate();
+    const after = inventory.list();
+    open();
+    gate = null;
+    expect(row(await before)).toMatchObject({ signIn: "signed-out", unavailable: ["signed-out"] });
+    expect(row(await after)).toMatchObject({ signIn: "signed-in", unavailable: [] });
+
+    // What a sign-in runs: the session's homes, with this home.
+    expect(inventory.signInTarget("codex")).toMatchObject({ runtime: { provider: "codex" }, homes: { CODEX_HOME: "/elsewhere/codex", HOME: home } });
+    expect(inventory.signInTarget("claude")).toBeUndefined();
+
+    inventory.recordSignIn("codex", "signed-in");
+    const listed = await inventory.list();
+    expect(row(listed).lastSignIn).toEqual({ outcome: "signed-in", at: expect.any(Number) });
+    expect(RemoteAgentsListResultSchema.safeParse(listed).success).toBe(true);
+  });
+
+  it("can sign in to a provider that isn't signed in yet", async () => {
+    const { inventory } = harness({ codex }, { signIn: async () => "signed-out" });
+    await inventory.list();
+    expect(inventory.runtime("codex")).toBeUndefined();
+    expect(inventory.signInTarget("codex")).toMatchObject({ runtime: { provider: "codex", version: "0.176.0-alpha.2" } });
   });
 });
 
