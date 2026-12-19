@@ -5,8 +5,9 @@
 //   (reboot, cut the power, or drop the network and bring it back)
 //   node scripts/check-internal-host-reboot.mjs verify <package-directory> <state-folder> [--network]
 //   node scripts/check-internal-host-reboot.mjs cleanup <package-directory> <state-folder>
-// The state folder must survive a reboot (not /tmp on Linux), and the
-// package must live outside the temporary folder. macOS and Linux serve a
+// The state folder must be new or empty and survive a reboot (not /tmp on
+// Linux); prepare marks it, and cleanup removes only a marked folder's
+// check files. The package must live outside the temporary folder. macOS and Linux serve a
 // direct host; on Windows the host needs a Relay room, so `prepare` takes
 // the Relay origin and lease (`--relay <origin> --preview <slot>/<lease>`)
 // and reserves the room once in a terminal after `zeros login`.
@@ -14,9 +15,9 @@
 // (`sudo loginctl enable-linger <user>`); `verify` reports which applies.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { uptime } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, uptime } from "node:os";
+import { join, parse, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -28,7 +29,9 @@ if (!["prepare", "verify", "cleanup"].includes(step) || !pkgArg || !stateArg) {
   process.exit(2);
 }
 const pkg = resolve(pkgArg), state = resolve(stateArg);
-const profile = join(state, "host"), record = join(state, "check.json");
+// prepare writes the marker first; cleanup removes nothing from a folder without it.
+const profile = join(state, "host"), record = join(state, "reboot-check.json");
+const MARK = "zeros-host-reboot-check";
 const launcher = ["--no-global-search-paths", join(pkg, "zeros.cjs")];
 const windows = process.platform === "win32";
 
@@ -56,8 +59,12 @@ function interact(argv, answers) {
 }
 
 if (step === "prepare") {
-  assert.ok(!existsSync(profile), `${profile} exists already; run cleanup first.`);
+  if (existsSync(state) && readdirSync(state).length) {
+    console.error(`${state} is not empty. Give prepare a new or empty folder; cleanup removes it again.`);
+    process.exit(1);
+  }
   mkdirSync(state, { recursive: true });
+  writeFileSync(record, JSON.stringify({ kind: MARK, preparedAt: null, relay: null }), { flag: "wx" });
   const relay = rest[rest.indexOf("--relay") + 1], lease = rest[rest.indexOf("--preview") + 1];
   if (windows) assert.ok(rest.includes("--relay") && rest.includes("--preview"), "Windows needs --relay <origin> --preview <slot>/<lease>.");
   // Used only here; the stored key starts the host from now on.
@@ -77,7 +84,7 @@ if (step === "prepare") {
   const enable = host("service", "enable", ...(relay ? ["--relay", relay] : []));
   assert.equal(enable.status, 0, enable.output);
   console.log(enable.output.trim());
-  writeFileSync(record, JSON.stringify({ preparedAt: new Date().toISOString(), relay: relay ?? null }));
+  writeFileSync(record, JSON.stringify({ kind: MARK, preparedAt: new Date().toISOString(), relay: relay ?? null }));
   console.log(`Prepared. Restart the machine (or cut its power, or drop its network), then run: node scripts/check-internal-host-reboot.mjs verify ${pkgArg} ${stateArg}`);
 } else if (step === "verify") {
   const prepared = JSON.parse(readFileSync(record, "utf8"));
@@ -112,11 +119,28 @@ if (step === "prepare") {
   if (prepared.relay) assert.match(log, /online through Relay|Reconnected to Relay/);
   console.log("Host service came back on", process.platform);
 } else {
+  const real = path => { try { return realpathSync.native(path); } catch { return resolve(path); } };
+  const target = real(state);
+  if ([real(homedir()), real(pkg)].includes(target) || parse(target).root === target) {
+    console.error(`Refusing to clean up ${state}: it is the home folder, a root folder or the package.`);
+    process.exit(1);
+  }
+  let marked = false;
+  try { marked = JSON.parse(readFileSync(record, "utf8")).kind === MARK; } catch { /* not marked */ }
+  if (!marked) {
+    console.error(`${state} is not a folder this check prepared (no ${record}), so nothing was removed.`);
+    process.exit(1);
+  }
   if (existsSync(profile)) {
     const disabled = host("service", "disable");
     console.log(disabled.output.trim());
     if (disabled.status !== 0 && existsSync(join(profile, "unlock-key"))) host("unlock-key", "remove");
   }
-  rmSync(state, { recursive: true, force: true });
-  console.log("Removed the service, its stored key and", state);
+  // Only what prepare made: the profile, then the marker, then the folder once nothing else is in it.
+  rmSync(profile, { recursive: true, force: true });
+  rmSync(record, { force: true });
+  const left = readdirSync(state);
+  if (left.length) console.log(`Kept ${state}: it also holds ${left.join(", ")}.`);
+  else rmdirSync(state);
+  console.log("Removed the service, its stored key and the check's files.");
 }
