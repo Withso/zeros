@@ -293,6 +293,20 @@ private struct Harness {
         await script.configure()
     }
 
+    /// The same, then a launch with no connection opening on the saved copy, and the connection back.
+    func openOnTheSavedCopyOwingSignOutEverywhere() async throws -> AuthSession {
+        try await signInOwingSignOutEverywhere(actor())
+        await script.setNetwork(false)
+        let account = script.account, me = savedMe(account)
+        let relaunched = actor(savedIdentity: { owner in owner.accountID == account ? me : nil })
+        await #expect(throws: AuthFailure.unavailable) { _ = try await relaunched.restore() }
+        await relaunched.owedSignOutsSent()
+        #expect(await relaunched.restoreSaved()?.user.id == account)
+        #expect(try vault.read()?.pending.map(\.scope) == [.all], "still owed while offline")
+        await script.setNetwork(true)
+        return relaunched
+    }
+
     func wasPurged() async -> Bool {
         let key = ChatCacheKey(environment: "alpha", accountID: script.account, organizationID: "org", workspaceID: "w", chatID: "c")
         do { _ = try await cache.read(key); return false } catch ChatCacheError.accountPurged { return true } catch { return false }
@@ -1266,5 +1280,44 @@ struct NativeAuthTests {
         #expect(await h.script.revokeScopes.last == "current")
         #expect(try h.vault.read()?.pending.isEmpty == true)
         #expect(try h.vault.read()?.active != nil)
+    }
+
+    /// Opened on the saved copy, the first read that reaches the server sends the owed sign-out of every session of the
+    /// person signed in here before it checks the sign-in, as the launch would have, and the check after the read doesn't
+    /// send it again: landing after either, it would end the sign-in just checked.
+    @Test func aReadOfTheSavedCopySendsTheOwedSignOutBeforeItChecksTheSignIn() async throws {
+        let h = Harness()
+        let relaunched = try await h.openOnTheSavedCopyOwingSignOutEverywhere()
+        let revokes = await h.script.revokes, grants = await h.script.grants
+        await h.script.holdRevokes(true)
+        let read = Task { try await h.list(relaunched) }
+        try await waitUntil { await h.script.waitingRevokes == 1 }
+        #expect(await h.script.grants == grants + 1, "only the owed sign-out's token was refreshed so far")
+        await h.script.holdRevokes(false)
+        await h.script.releaseRevokes()
+        _ = try await read.value
+        #expect(await h.script.revokes == revokes + 1)
+        #expect(await h.script.revokeScopes.last == "all")
+        _ = try await relaunched.verify()
+        await relaunched.owedSignOutsSent()
+        #expect(await h.script.revokes == revokes + 1, "the check after the read didn't send it again")
+        #expect(try h.vault.read()?.pending.isEmpty == true)
+    }
+
+    /// Checking the sign-in the saved copy opened on, the same holds: wherever a read fails, the check passes only once
+    /// the owed sign-out of every session had its try, and never sends it after.
+    @Test(arguments: 0..<16) func noFailedReadLetsACheckGoBeforeTheSignOutItWaitsFor(failing read: Int) async throws {
+        let h = Harness()
+        let relaunched = try await h.openOnTheSavedCopyOwingSignOutEverywhere()
+        let revokes = await h.script.revokes
+        h.vault.failRead(after: read)
+        let checked = (try? await relaunched.verify()) != nil
+        let first = await h.script.revokes - revokes
+        await relaunched.owedSignOutsSent()
+        if checked {
+            #expect(first == 1, "the sign-out went before the sign-in was checked")
+            #expect(await h.script.revokes - revokes == first, "nothing went after it")
+        }
+        if read == 15 { #expect(h.vault.failedReads == 0, "the reads tried cover the whole check") }
     }
 }

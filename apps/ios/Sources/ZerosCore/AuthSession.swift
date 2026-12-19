@@ -210,6 +210,17 @@ public actor AuthSession {
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
     }
 
+    /// Before the sign-in opened on the saved copy is checked, a read's check as well as `verify`'s: the owed sign-out
+    /// of every session of the person signed in here goes first, as at launch, since landing after the check it would
+    /// end this sign-in too. Whatever checks it meanwhile shares that try, and a read that fails fails the check rather
+    /// than count as nothing owed.
+    private func sendOwedSignOutsBeforeCheck() async throws {
+        let record = try vault.read()
+        guard let person = record?.active?.sub, owingSignOutEverywhere(in: record).contains(person) else { return }
+        let send = everywhereSends[person] ?? sendOwedSignOutsEverywhere(of: person)
+        guard await send.value else { throw AuthFailure.storage }
+    }
+
     /// Finishes once the sign-outs a launch is sending have each had their try.
     func owedSignOutsSent() async {
         while let running = everywhereSends.values.first { _ = await running.value }
@@ -233,8 +244,8 @@ public actor AuthSession {
     }
 
     /// Starts the tries at the owed sign-outs not already on their way. One of every session of the person signed in
-    /// here is never among them: landing once that sign-in is restored, it would end it too, so it only goes first.
-    /// In the background, a read that fails leaves them all owed for the next launch.
+    /// here is never among them: landing once that sign-in is restored or checked, it would end it too, so it only
+    /// goes first. In the background, a read that fails leaves them all owed for the next launch.
     private func sendOwedSignOutsLater() {
         let record = try? vault.read()
         let signedIn = record?.active?.sub ?? record?.unbound?.sub
@@ -367,13 +378,6 @@ public actor AuthSession {
     /// Answers who it belongs to now.
     public func verify() async throws -> CloudMeResponse {
         if let terminal { throw terminal }
-        // An owed sign-out of every session of this person would end this sign-in too once it lands: it goes first, as
-        // it does at launch, and isn't sent again after the check.
-        var sentFirst: String?
-        if current == nil, let person = (try? vault.read())?.active?.sub, owesSignOutEverywhere(of: person) {
-            await sendOwedSignOutsEverywhereNow(of: person)
-            sentFirst = person
-        }
         let me: CloudMeResponse
         if let current {
             me = current.me
@@ -384,13 +388,14 @@ public actor AuthSession {
             me = current.me
         }
         // The launch that opened on the saved copy couldn't send the sign-outs still owed. Now the server answers.
-        sendOwedSignOutsLater(skipping: sentFirst)
+        sendOwedSignOutsLater()
         return me
     }
 
     /// One try, without the backoff a checked sign-in's refresh waits out: offline, a read falls back to the saved
     /// copy at once, and the app checks again later on its own schedule.
     private func savedAccess() async throws -> AuthAccess {
+        try await sendOwedSignOutsBeforeCheck()
         do { return try await refreshedAccess(retry: false) }
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
         catch AuthFailure.refused {
