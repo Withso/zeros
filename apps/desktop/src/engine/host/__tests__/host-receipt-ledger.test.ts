@@ -22,6 +22,7 @@ import { openSqlite } from "../../db/sqlite";
 import { HostWorkspaceBindings, WorkspaceBindingConflictError } from "../bindings";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb, readHostLedgerId } from "../host-db";
 import { hostDbAtVersion1 } from "./host-db-fixtures";
+import { madeProfileRoot } from "./profile-fixtures";
 import { HostReceiptLedger, MAX_RECEIPT_OUTCOME_BYTES, ReceiptSettleConflictError } from "../receipt-ledger";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -468,8 +469,7 @@ describe("offline workspace retirement", () => {
     const { runInternalHost } = await import("../internal-launch");
     const { openHostProfile } = await import("../start");
     const { ensureHostIdentity } = await import("../host-db");
-    const root = fs.realpathSync(path.dirname(tempFile()));
-    fs.chmodSync(root, 0o700);
+    const root = madeProfileRoot(path.join(fs.realpathSync.native(path.dirname(tempFile())), "profile"));
     const out: string[] = [];
     const run = (...args: string[]) => runInternalHost(["workspaces", ...args, "--profile", root], {
       io: { out: line => out.push(line), err: () => {} },

@@ -10,6 +10,7 @@ import { ensureHostIdentity } from "../host-db";
 import { HostRepositories, HostRepositoryError, RepositoryNeedsReapprovalError } from "../repositories";
 import { openHostProfile, type OpenHostProfile } from "../start";
 import { downgradeHostDbToVersion6 } from "./host-db-fixtures";
+import { profileRoot } from "./profile-fixtures";
 
 const VOLUME = "3F9B2366-0000-4000-8000-000000000001";
 const OTHER_VOLUME = "3F9B2366-0000-4000-8000-000000000002";
@@ -35,13 +36,14 @@ function fakeMac(initial: string | null = VOLUME) {
 }
 
 function world(identity: IdentityPlatform) {
-  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-repo-identity-")));
+  const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-repo-identity-")));
   dirs.push(t);
   const repo = path.join(t, "repo");
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
+  const root = profileRoot(path.join(t, "profile"));
   const open = () => {
-    host = openHostProfile({ root: path.join(t, "profile") });
+    host = openHostProfile({ root });
     const db = host.hostDb;
     return { db, repositories: new HostRepositories(db, { profileRoot: host.layout.root, desktopRoots: host.desktopRoots }, Date.now, identity) };
   };
@@ -225,7 +227,7 @@ describe("approved repositories on other platforms", () => {
 
 describe("persistent folder identity", () => {
   const folder = () => {
-    const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-identity-unit-")));
+    const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-identity-unit-")));
     dirs.push(t);
     return { t, stat: fs.lstatSync(t, { bigint: true }) };
   };
@@ -293,7 +295,7 @@ describe("approved repositories replaced while the volume is read", () => {
   }
 
   it("approves nothing, and leaves the replacement as it is", () => {
-    const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-repo-swap-")));
+    const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-repo-swap-")));
     dirs.push(t);
     const repo = path.join(t, "repo");
     fs.mkdirSync(repo);
@@ -322,7 +324,7 @@ describe("approved repositories replaced while the volume is read", () => {
   });
 
   it("refuses a checkout replaced while its volume is read after a restart", () => {
-    const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-repo-swap-")));
+    const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-repo-swap-")));
     dirs.push(t);
     const repo = path.join(t, "repo");
     fs.mkdirSync(repo);

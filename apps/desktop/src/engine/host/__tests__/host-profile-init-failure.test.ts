@@ -28,6 +28,7 @@ import { closeZerosDb, closeZerosDbStrict, DatabaseCloseUncertainError, isZerosD
 import { hostProfileEnv, hostProfileLayout } from "../profile";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { openHostProfile } from "../start";
+import { profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = Object.keys(hostProfileEnv(hostProfileLayout("/x")));
 const saved = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
@@ -46,14 +47,14 @@ afterEach(() => {
 });
 
 function temp() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-init-")));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-init-")));
   dirs.push(dir);
   return dir;
 }
 
 describe("a failure after SQLite opens", () => {
   it("closes the host's handle, restores the environment and releases the profile", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot(path.join(temp(), "profile"));
     migration.fail = true;
     expect(() => openHostProfile({ root })).toThrow("migration failed");
     expect(migration.handle?.open).toBe(false);
@@ -63,7 +64,7 @@ describe("a failure after SQLite opens", () => {
   });
 
   it("keeps the profile owned and admits no new handle when the failed handle also fails to close", () => {
-    const root = path.join(temp(), "profile");
+    const root = profileRoot(path.join(temp(), "profile"));
     migration.fail = true;
     migration.failClose = true;
     let thrown: unknown;
