@@ -383,8 +383,9 @@ export class HostAgentSessions {
     if (last?.kind === "text" && last.piece.kind === piece.kind && last.piece.messageId === piece.messageId
       && last.piece.parentToolId === piece.parentToolId) {
       last.piece.text += piece.text;
-      this.measure(turn, last);
-    } else this.enqueue(turn, { kind: "text", piece: { ...piece }, size: 0, updates: 0 });
+      // Counted by what was added: a piece can grow to megabytes in thousands of small chunks.
+      this.measure(turn, last, last.size + Buffer.byteLength(piece.text));
+    } else this.enqueue(turn, { kind: "text", piece: { ...piece }, size: 0, updates: 0 }, OUTGOING_OVERHEAD + Buffer.byteLength(piece.text));
   }
 
   /**
@@ -408,16 +409,21 @@ export class HostAgentSessions {
     this.enqueue(turn, { kind: "activity", key, update, size: 0, updates: 0 });
   }
 
-  private enqueue(turn: Turn, entry: Outgoing): void {
+  /** `size` is a text entry's, which its caller works out from what changed. */
+  private enqueue(turn: Turn, entry: Outgoing, size?: number): void {
     turn.outbox.push(entry);
     turn.readyAt ??= Date.now() + HOST_UPDATE_FLUSH_MS;
-    this.measure(turn, entry);
+    this.measure(turn, entry, size);
     this.schedule();
   }
 
-  /** Records what a waiting entry now comes to; past the turn's bound the turn fails, and what waits still goes out first. */
-  private measure(turn: Turn, entry: Outgoing): void {
-    const size = entry.kind === "text" ? OUTGOING_OVERHEAD + Buffer.byteLength(entry.piece.text) : activitySize(entry.update);
+  /**
+   * Records what a waiting entry now comes to: a text entry's size as its
+   * caller gives it, an activity's measured again (it is bounded). Past the
+   * turn's bound the turn fails, and what waits still goes out first.
+   */
+  private measure(turn: Turn, entry: Outgoing, given?: number): void {
+    const size = entry.kind === "text" ? given ?? entry.size : activitySize(entry.update);
     const updates = entry.kind === "text" ? Math.ceil(entry.piece.text.length / TEXT_PIECE) : 1;
     turn.waiting.bytes += size - entry.size;
     turn.waiting.updates += updates - entry.updates;
@@ -501,7 +507,7 @@ export class HostAgentSessions {
       // A piece never ends in half a surrogate pair.
       if (piece.length < text.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);
       entry.piece.text = text.slice(piece.length);
-      if (entry.piece.text) this.measure(turn, entry);
+      if (entry.piece.text) this.measure(turn, entry, entry.size - Buffer.byteLength(piece));
       else this.shift(turn);
       const update = {
         sessionUpdate: kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}), text: piece,
@@ -521,6 +527,18 @@ export class HostAgentSessions {
     }
     this.publish(turn, { kind: "update", turnId: turn.turnId, update });
     return activitySize(update);
+  }
+
+  /** Tests only: a turn's running totals, and the same worked out again over what waits. */
+  outboxAccountingForTests(chatId: string): { running: { bytes: number; updates: number }; recounted: { bytes: number; updates: number } } | null {
+    const turn = this.turns.get(chatId);
+    if (!turn) return null;
+    const recounted = { bytes: 0, updates: 0 };
+    for (const entry of turn.outbox) {
+      recounted.bytes += entry.kind === "text" ? OUTGOING_OVERHEAD + Buffer.byteLength(entry.piece.text) : activitySize(entry.update);
+      recounted.updates += entry.kind === "text" ? Math.ceil(entry.piece.text.length / TEXT_PIECE) : 1;
+    }
+    return { running: { ...turn.waiting }, recounted };
   }
 
   /** Removes the first waiting update. */
@@ -733,11 +751,12 @@ export function questionAnswer(request: QuestionRequest, text: string): Question
   return { outcome: { outcome: "dismissed" } };
 }
 
-/** Two states of one tool, or of the mode, as one update with the later fields; null when that wouldn't fit one update. */
 /** An update's size as it waits and as it is sent: its JSON, plus `OUTGOING_OVERHEAD`. */
 function activitySize(update: RemoteAgentUpdate): number {
   return OUTGOING_OVERHEAD + Buffer.byteLength(JSON.stringify(update));
 }
+
+/** Two states of one tool, or of the mode, as one update with the later fields; null when that wouldn't fit one update. */
 
 function mergedActivity(earlier: ActivityUpdate, later: ActivityUpdate): ActivityUpdate | null {
   if (later.sessionUpdate === "current_mode_update" || earlier.sessionUpdate === "current_mode_update") return later;

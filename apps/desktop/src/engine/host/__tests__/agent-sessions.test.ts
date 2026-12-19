@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BODY } from "@zeros/protocol/relay/records";
 import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
+import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/relay-wire";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { HostAgentEvent } from "../adapter";
@@ -600,6 +601,48 @@ describe("host session activity and the credential tripwire", () => {
       const ids = h.updates(turnId).map(update => "toolCallId" in update ? update.toolCallId : "");
       expect(ids.filter(id => !id.startsWith("large-"))).toEqual(ids.filter(id => !id.startsWith("large-")).map((id, index) => id.replace(/-\d+$/, `-${index}`)));
     }
+  });
+
+  it("keeps a turn's waiting totals equal to what waits, through appends, merges and partial sends", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const check = () => {
+      const accounting = h.sessions.outboxAccountingForTests("chat-1")!;
+      expect(accounting.running).toEqual(accounting.recounted);
+    };
+    // Thousands of small chunks, some multi-byte, grow one piece past several updates.
+    for (let index = 0; index < 30_000; index++) h.gateway.text(sessionId, index % 7 ? "abc " : "é😀 ", { messageId: "m1" });
+    check();
+    for (let index = 0; index < 40; index++)
+      h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: `t${index % 4}`, title: `Step ${index}`, kind: "other",
+        status: index < 36 ? "in_progress" : "completed", content: [{ type: "content", content: { type: "text", text: "x".repeat(index * 50) } }] } as SessionUpdate);
+    check();
+    h.gateway.text(sessionId, "more", { messageId: "m2" });
+    // Partial sends: the long piece goes out 8 KiB at a time.
+    for (let step = 0; step < 12; step++) {
+      vi.advanceTimersByTime(70);
+      check();
+    }
+    expect(h.texts(turnId).length).toBeGreaterThan(0);
+    vi.advanceTimersByTime(30_000);
+    check();
+    expect(h.sessions.outboxAccountingForTests("chat-1")!.running).toEqual({ bytes: 0, updates: 0 });
+    vi.useRealTimers();
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+  });
+
+  it("stays within the Relay's per-end share of a host socket's bulk lane", () => {
+    // Pinned to the conservative shared share: each end of a stream keeps under it whichever end the room charges.
+    // A larger share for rooms that split rates per end must not raise this budget.
+    const share = RELAY_SHARED_RATE_SHARE;
+    const bulk = RELAY_SOCKET_RATES.bulk;
+    expect(HOST_UPDATE_RATE.perSecond).toBeLessThan(bulk.messages * share);
+    expect(HOST_UPDATE_RATE.burst).toBeLessThan(bulk.burst * share);
+    expect(HOST_UPDATE_RATE.bytesPerSecond).toBeLessThan(bulk.bytes * share);
+    expect(HOST_UPDATE_RATE.byteBurst).toBeLessThan(bulk.capacity * share);
   });
 
   it("pays for an update larger than one Relay record as the records it takes", async () => {
