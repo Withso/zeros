@@ -235,6 +235,9 @@ final class ChatSender {
             guard valid else { return }
             queue.settle(head.id, outcome, at: now())
             unreachable = outcome == .neverLeft
+            // A lost answer still shows as sending from the moment it is known, also while it is saved: only the read
+            // that settles it failing shows it as unconfirmed.
+            if outcome == .lost { awaitingCheck = true }
             try? await persist()
             switch outcome {
             case .accepted:
@@ -242,7 +245,6 @@ final class ChatSender {
                 continue
             case .lost:
                 // Let a request that is still on its way land before asking whether it did.
-                awaitingCheck = true
                 try? await Task.sleep(for: settleDelay)
                 awaitingCheck = false
                 await check()

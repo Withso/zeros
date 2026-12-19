@@ -1099,6 +1099,33 @@ struct StoreTests {
         withExtendedLifetime(app) {}
     }
 
+    /// A message whose answer was lost is on its way while the phone finds out whether it arrived. Once that read
+    /// fails, only Check in its session settles it, and nothing lists that session yet: the way back to it shows again,
+    /// saying its delivery is unconfirmed rather than that it wasn't sent.
+    @Test func aMessageThePhoneCouldNotConfirmKeepsAWayBackToItsSession() async throws {
+        let transport = FixtureExcept(agentsUnreadable: true)
+        let (app, scope, project) = try await creator(sending: transport)
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.text = "Run the tests"
+        let chat = try #require(await draft.create(in: scope))
+        let store = try #require(scope.chats.store(for: chat))
+        #expect(store.draft == "Run the tests" && draft.shownFailure == .unsent)
+        await transport.goOfflineMidPost()
+        try await store.sender.send("Run the tests", attachments: [], options: SendOptions(continuing: nil))
+        store.draft = ""
+        try await waitUntil { store.sender.queue.entries.first?.state == .unconfirmed }
+        #expect(store.sender.confirming && !draft.unsentWaits && draft.shownFailure == nil)
+        // The read waits for a request still on its way to land first.
+        try await waitUntil(seconds: 8) { !store.sender.confirming }
+        #expect(store.sender.queue.entries.map(\.state) == [.unconfirmed])
+        #expect(draft.unsentWaits && draft.shownFailure == .unconfirmed && draft.openUnsent(in: scope) == chat)
+        // Words written there again are what it says wait.
+        store.draft = "And the README"
+        #expect(draft.shownFailure == .unsent)
+        withExtendedLifetime(app) {}
+    }
+
     /// The New workspace screen that gives its place to the session it made doesn't show that session's way back as
     /// it goes, so nothing says "not sent" on the way out. It shows once the screen shows again, if the words still wait.
     @Test func theWayBackToASessionTheScreenOpenedShowsOnlyOnceTheScreenShowsAgain() async throws {
@@ -1495,8 +1522,8 @@ struct StoreTests {
         #expect(!bounded.visible.contains("\u{fffd}"))
     }
 
-    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
-        for _ in 0..<200 {
+    private func waitUntil(seconds: Int = 2, _ condition: @MainActor () async -> Bool) async throws {
+        for _ in 0..<(seconds * 100) {
             if await condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -1691,6 +1718,7 @@ private actor FixtureExcept: ShellTransport {
     private let postsNeverLeave: Bool
     private var holdingPosts = false
     private var heldPosts: [CheckedContinuation<Void, Never>] = []
+    private var offlineMidPost = false
 
     init(agentsUnreadable: Bool = false, postsNeverLeave: Bool = false) {
         self.agentsUnreadable = agentsUnreadable
@@ -1699,6 +1727,9 @@ private actor FixtureExcept: ShellTransport {
 
     /// From now on agent options read as the fixture's.
     func readAgents() { agentsUnreadable = false }
+    /// From now on each post's answer is lost and no read of a session's messages answers, as when the network goes
+    /// while a message is posted.
+    func goOfflineMidPost() { offlineMidPost = true }
     /// From now on each post waits on its way until `releasePosts()`.
     func holdPosts() { holdingPosts = true }
     func releasePosts() {
@@ -1723,11 +1754,13 @@ private actor FixtureExcept: ShellTransport {
         try await fixture.sessions(workspace)
     }
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
-        try await fixture.prompts(key, query: query)
+        if offlineMidPost { throw URLError(.notConnectedToInternet) }
+        return try await fixture.prompts(key, query: query)
     }
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
         if holdingPosts { await withCheckedContinuation { heldPosts.append($0) } }
         if postsNeverLeave { return .neverLeft }
+        if offlineMidPost { return .lost }
         return await fixture.send(key, body: body)
     }
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
