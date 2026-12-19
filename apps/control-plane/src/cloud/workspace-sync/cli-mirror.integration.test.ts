@@ -51,6 +51,130 @@ suite("Dev CLI mirror enrollment", () => {
     expect((await f.grant(headers)).status).toBe(409);
   });
 
+  const enroll = (body: Record<string, unknown>) => f.call(f.path + "/sync/device", "POST", { requestId: randomUUID(), platform: "linux", ...body });
+  const bound = async (response: Response) => {
+    expect(response.status).toBe(200);
+    const device = await response.json();
+    return { device, headers: { "x-zeros-device-id": device.deviceId, "x-zeros-device-registration": device.registrationId,
+      "x-zeros-device-instance": device.instanceId } };
+  };
+  const proof = (device: { registrationId: string; instanceId: string }) => ({ takeover: { registrationId: device.registrationId, instanceId: device.instanceId } });
+
+  it("lets a restart that proves the previous registration take over a crashed mirror in one step", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const crashed = await bound(await enroll({}));
+    expect((await f.grant(crashed.headers)).status).toBe(200);
+    // Past the command window the link is still live from its sync check-ins.
+    await pool.query("UPDATE cloud_v2_connected_macs SET connected_at=connected_at-interval '13 hours',last_used_at=last_used_at-interval '13 hours' WHERE workspace_id=$1", [f.workspaceId]);
+    const refused = await enroll({});
+    expect(refused.status).toBe(409); expect((await refused.json()).error.code).toBe("mirror_in_use");
+    const restarted = await bound(await enroll(proof(crashed.device)));
+    expect(restarted.device.deviceId).toBe(crashed.device.deviceId);
+    expect(restarted.device.registrationId).not.toBe(crashed.device.registrationId);
+    expect(restarted.device.instanceId).not.toBe(crashed.device.instanceId);
+    const old = await f.grant(crashed.headers);
+    expect(old.status).toBe(409); expect((await old.json()).error.code).toBe("device_registration_changed");
+    expect((await f.grant(restarted.headers)).status).toBe(200);
+    expect((await pool.query("SELECT registration_id,disconnected_at FROM cloud_v2_connected_macs WHERE workspace_id=$1", [f.workspaceId])).rows)
+      .toEqual([{ registration_id: restarted.device.registrationId, disconnected_at: null }]);
+  });
+
+  it.each(["registration", "instance", "stale"] as const)("refuses a takeover with the wrong %s while the mirror is in use", async wrong => {
+    f = await syncFixture(pool, { preview: true });
+    let current = await bound(await enroll({})), claimed = current.device;
+    if (wrong === "stale") current = await bound(await enroll(proof(current.device)));
+    else claimed = { ...claimed, [wrong === "registration" ? "registrationId" : "instanceId"]: randomUUID() };
+    const refused = await enroll(proof(claimed));
+    expect(refused.status).toBe(409); expect((await refused.json()).error.code).toBe("mirror_in_use");
+    expect((await f.grant(current.headers)).status).toBe(200);
+  });
+
+  it("never lets another CLI login take over a mirror", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const first = await bound(await enroll({}));
+    const sessionId = `session_${randomUUID()}`, original = f.owner.authentication.sessionId;
+    await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
+      VALUES('workos',$1,$2,$3,'desktop','active',now()+interval '1 day')`, [sessionId, f.owner.identity.subject, f.owner.id]);
+    f.owner.authentication.sessionId = sessionId;
+    try {
+      const other = await bound(await enroll(proof(first.device)));
+      expect(other.device.deviceId).not.toBe(first.device.deviceId);
+    } finally { f.owner.authentication.sessionId = original; }
+    expect((await f.grant(first.headers)).status).toBe(200);
+  });
+
+  it("lets exactly one of two racing restarts with the same proof take over", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const crashed = await bound(await enroll({}));
+    const replies = await Promise.all([enroll(proof(crashed.device)), enroll(proof(crashed.device))]);
+    expect(replies.map(reply => reply.status).sort()).toEqual([200, 409]);
+    const winner = await bound(replies.find(reply => reply.status === 200)!);
+    expect((await f.grant(winner.headers)).status).toBe(200);
+    expect((await f.grant(crashed.headers)).status).toBe(409);
+  });
+
+  const lapse = () => pool.query(`UPDATE cloud_v2_connected_macs SET connected_at=connected_at-interval '8 days',
+    last_used_at=last_used_at-interval '8 days' WHERE workspace_id=$1`, [f.workspaceId]);
+  const code = async (response: Response) => (await response.json()).error?.code;
+
+  it("tells a mirror its link lapsed and lets that run relink itself", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const mirror = await bound(await enroll({}));
+    await lapse();
+    const lapsed = await f.grant(mirror.headers);
+    expect(lapsed.status).toBe(403); expect(await code(lapsed)).toBe("sync_link_lapsed");
+    const relinked = await bound(await enroll({ ...proof(mirror.device), relink: true }));
+    expect(relinked.device.deviceId).toBe(mirror.device.deviceId);
+    expect((await f.grant(relinked.headers)).status).toBe(200);
+    expect((await f.grant(mirror.headers)).status).toBe(409);
+  });
+
+  it.each(["disconnect", "app-disconnect", "wrong-proof", "other-login", "no-proof"] as const)("never relinks a mirror after a real end (%s)", async end => {
+    f = await syncFixture(pool, { preview: true });
+    const mirror = await bound(await enroll({}));
+    let claimed = proof(mirror.device);
+    if (end === "disconnect") {
+      expect((await f.call(f.path + "/sync/device/disconnect", "POST", {})).status).toBe(204);
+      expect(await code(await f.grant(mirror.headers))).toBe("device_registration_changed");
+    } else if (end === "app-disconnect") {
+      const mac = await f.register();
+      expect((await f.call(`${f.path}/macs/${mirror.device.deviceId}/disconnect`, "POST", undefined, mac.headers)).status).toBe(200);
+      await lapse();
+      expect(await code(await f.grant(mirror.headers))).toBe("mac_not_connected");
+    } else {
+      await lapse();
+      expect(await code(await f.grant(mirror.headers))).toBe("sync_link_lapsed");
+      if (end === "wrong-proof") claimed = proof({ ...mirror.device, instanceId: randomUUID() });
+    }
+    const sessionId = `session_${randomUUID()}`, original = f.owner.authentication.sessionId;
+    if (end === "other-login") {
+      await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
+        VALUES('workos',$1,$2,$3,'desktop','active',now()+interval '1 day')`, [sessionId, f.owner.identity.subject, f.owner.id]);
+      f.owner.authentication.sessionId = sessionId;
+    }
+    try {
+      const refused = await enroll(end === "no-proof" ? { relink: true } : { ...claimed, relink: true });
+      expect(refused.status).toBe(end === "no-proof" ? 400 : 409);
+      if (end !== "no-proof") expect(await code(refused)).toBe("mirror_ended");
+    } finally { f.owner.authentication.sessionId = original; }
+    expect((await pool.query("SELECT registration_id FROM local_command_devices WHERE device_id=$1", [mirror.device.deviceId])).rows)
+      .toEqual([{ registration_id: mirror.device.registrationId }]);
+  });
+
+  it("keeps a lapsed desktop Mac's reply unchanged", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const mac = await f.register();
+    expect((await f.call(`${f.path}/macs/${mac.device.deviceId}/connect`, "POST", undefined, mac.headers)).status).toBe(200);
+    await lapse();
+    expect(await code(await f.grant(mac.headers))).toBe("mac_not_connected");
+  });
+
+  it("rejects a malformed takeover proof before enrollment", async () => {
+    f = await syncFixture(pool, { preview: true });
+    for (const takeover of [{ registrationId: "x", instanceId: randomUUID() }, { registrationId: randomUUID() }, { ...proof({ registrationId: randomUUID(), instanceId: randomUUID() }).takeover, extra: 1 }])
+      expect((await enroll({ takeover })).status).toBe(400);
+  });
+
   it("rejects foreign workspaces, surplus fields and unsupported platforms before enrollment", async () => {
     f = await syncFixture(pool, { preview: true });
     const input = { requestId: randomUUID(), platform: "darwin" };

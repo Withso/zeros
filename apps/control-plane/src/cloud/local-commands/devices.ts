@@ -19,6 +19,7 @@ export const DEVICE_HELD_HEARTBEAT_MS = 1_800_000;
 export const DEVICE_LEASE_MS = 65_000;
 export const notFound = () => new HttpError(404, "not_found", "Local command resource not found");
 const changed = () => new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");
+const mirrorEnded = () => new HttpError(409, "mirror_ended", "This mirror was disconnected or replaced");
 export const limited = () => new HttpError(429, "local_commands_limited", "Local command capacity is temporarily full");
 export type DeviceRow = { cli_mirror_workspace_id: string | null; user_id: string; device_id: string; provider_session_id: string; registration_id: string; instance_id: string;
   registration_request_id: string; registration_hash: Buffer; name: string; revoked_at: Date | null; reachable_until: Date | null;
@@ -183,14 +184,20 @@ export class CloudLocalDevices {
     return [hex.slice(0, 8), hex.slice(8, 12), "4" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20, 32)].join("-");
   }
 
-  async enrollMirror(user: AuthedUser, workspaceId: string, input: { requestId: string; platform: "darwin" | "linux" | "win32" }) {
+  /** `takeover`: the previous registration of this login's mirror, kept sealed beside its folder. Proving it replaces a
+   * mirror that is still in use (a crashed run) in this transaction, so its old process fails its next grant.
+   * `relink`: a running mirror whose sync link lapsed renews it unattended, so it must not undo an end: only its own
+   * current registration, still connected and never revoked, qualifies. */
+  async enrollMirror(user: AuthedUser, workspaceId: string, input: { requestId: string; platform: "darwin" | "linux" | "win32";
+    takeover?: { registrationId: string; instanceId: string } | undefined; relink?: boolean | undefined }) {
     const deviceId = this.mirrorId(user, workspaceId);
     const name = { darwin: "Mac", linux: "Linux", win32: "Windows" }[input.platform] + " CLI";
     return this.workspace(user, workspaceId, async tx => {
       await localUserAuthority(tx, user, true);
       await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       await localWorkspace(tx, workspaceId, user.id, true);
-      const previous = (await tx.query<DeviceRow & { connected: boolean }>(`SELECT d.*,coalesce(${connectionLive},false) AS connected
+      const previous = (await tx.query<DeviceRow & { connected: boolean; open: boolean }>(`SELECT d.*,coalesce(${syncLive},false) AS connected,
+        coalesce(c.disconnected_at IS NULL AND c.registration_id=d.registration_id,false) AS open
         FROM local_command_devices d LEFT JOIN cloud_v2_connected_macs c ON c.device_id=d.device_id AND c.user_id=d.user_id
           AND c.workspace_id=d.cli_mirror_workspace_id WHERE d.user_id=$1 AND d.device_id=$2 FOR UPDATE OF d`, [user.id, deviceId])).rows[0];
       await localUserAuthority(tx, user, true);
@@ -200,8 +207,11 @@ export class CloudLocalDevices {
           if (previous.revoked_at || !previous.connected || previous.name !== name) throw changed();
           return { deviceId, registrationId: previous.registration_id, instanceId: previous.instance_id };
         }
-        if (!previous.revoked_at && previous.connected) throw new HttpError(409, "mirror_in_use", "Disconnect the existing mirror first");
+        const proven = input.takeover?.registrationId === previous.registration_id && input.takeover.instanceId === previous.instance_id;
+        if (input.relink && (!proven || previous.revoked_at || !previous.open)) throw mirrorEnded();
+        if (!previous.revoked_at && previous.connected && !proven) throw new HttpError(409, "mirror_in_use", "Disconnect the existing mirror first");
       }
+      else if (input.relink) throw mirrorEnded();
       if (Number((await tx.query(`SELECT (${OTHER_LIVE_DEVICES}) AS count`, [user.id, deviceId])).rows[0].count) >= DEVICE_CAP) throw limited();
       const registrationId = randomUUID(), instanceId = randomUUID();
       await tx.query(`INSERT INTO local_command_devices

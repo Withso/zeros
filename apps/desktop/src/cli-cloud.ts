@@ -52,6 +52,10 @@ const checkpoint = z.strictObject({
   dev: z.string(), ino: z.string(), birth: z.string(),
   persistent: z.strictObject({ volumeUuid: z.string(), birthtimeNs: z.string() }).nullable(),
   metadata: z.string().length(64), previous: z.string().length(64).optional(),
+  /** The registration this folder's mirror holds: a restart proves it to replace a crashed run. */
+  device: binding.optional(),
+  /** The enrollment request in flight, sealed before it is sent, so a run that loses its reply replays it. */
+  pending: z.uuid().optional(),
 });
 
 function metadataDigest(folder: string, incoming?: string) {
@@ -90,7 +94,8 @@ function resumeFolder(folder: string, saved: unknown) {
 
 type Persistence = "--remember" | "--resume" | undefined;
 
-async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: string | undefined, once: boolean, deps: Dependencies, persistence: Persistence) {
+async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: string | undefined, once: boolean, deps: Dependencies,
+  persistence: Persistence, preview: string) {
   const path = "/v1/cloud-v2/workspaces/" + workspaceId + "/sync/";
   const out = deps.out ?? console.log;
   const now = deps.now ?? Date.now;
@@ -99,43 +104,88 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (error instanceof CliLoginEnded) throw new MirrorError(error.message + " Then run zeros disconnect --cloud for this workspace.");
       return null;
     });
-    if (response?.status !== 204) throw new MirrorError("Could not confirm disconnection. Run zeros disconnect --cloud with the same CLI login.");
+    return response?.status === 204;
   };
   if (!folder) {
-    await end();
+    if (!await end()) throw new MirrorError("Could not confirm disconnection. Run zeros disconnect --cloud with the same CLI login.");
     out("Cloud mirror disconnected.");
     return 0;
   }
   const key = createHash("sha256").update(JSON.stringify([account.accountId, workspaceId, folder])).digest("hex");
-  const storage = persistence && account.mirrorRecord(key);
-  let root: BigIntStats | undefined;
+  // A continuous mirror always keeps its sealed record: without it a crashed run could neither resume its folder nor
+  // replace its own registration, and a restart service has nothing to resume from.
+  const storage = persistence || !once ? account.mirrorRecord(key) : undefined;
+  let root: BigIntStats | undefined, saved: z.infer<typeof checkpoint> | undefined;
   try {
-    if (persistence === "--resume" && storage) root = resumeFolder(folder, storage.read());
-    else requireNewFolder(folder);
+    if (persistence === "--resume" && storage) {
+      root = resumeFolder(folder, storage.read());
+      saved = checkpoint.parse(storage.read());
+    } else requireNewFolder(folder);
   } catch (error) {
     storage?.release();
     throw error;
   }
-  const requestId = randomUUID();
+  // Updates the sealed record as it is now: a seal may have replaced the checkpoint read at start.
+  const record = (fields: Partial<z.infer<typeof checkpoint>>) => {
+    if (!storage?.exists()) return;
+    const { pending: _, ...rest } = { ...checkpoint.parse(storage.read()), ...fields };
+    storage.write(fields.pending ? { ...rest, pending: fields.pending } : rest);
+  };
+  // The server may commit an enrollment whose reply is lost. `inFlight` is sealed before it is sent, so a later run
+  // replays it, and cleanup ends whichever of it and `enrolledAs` holds the registration; neither ends a later run's.
+  let attempt = saved?.pending ?? randomUUID(), inFlight: string | undefined, enrolledAs: string | undefined;
+  let device: z.infer<typeof binding> | undefined, ended = false;
+  const release = async () => {
+    const held = ended ? [] : [...new Set([inFlight, enrolledAs].filter(id => id !== undefined))];
+    if (!held.length) return;
+    let confirmed = false;
+    for (const id of held) if ((confirmed = await end(id))) break;
+    if (!confirmed) throw new MirrorError("Could not confirm disconnection. Run zeros disconnect --cloud with the same CLI login.");
+    record({});
+  };
   const stop = new AbortController();
   const signal = deps.signal ? AbortSignal.any([stop.signal, deps.signal]) : stop.signal;
   const interrupt = () => stop.abort();
   process.on("SIGTERM", interrupt);
   process.on("SIGINT", interrupt);
   let active: DirectSyncConnection | undefined;
-  let release = false;
   const close = () => active?.close();
   signal.addEventListener("abort", close, { once: true });
   try {
     signal.throwIfAborted();
-    // The server may commit before its reply is lost. A cleanup request
-    // includes this attempt's id and cannot retire a later enrollment.
-    release = true;
-    const enrolled = await account.post(path + "device", { platform: process.platform, requestId });
-    if (enrolled.status >= 400 && enrolled.status < 500) release = false;
-    if (enrolled.status === 409) throw new MirrorError("Another mirror may be running. Disconnect it before reconnecting.");
-    if (enrolled.status !== 200) throw new MirrorError("Cloud workspace enrollment refused.");
-    const device = binding.parse(enrolled.data);
+    /** `relink`: renews this run's own lapsed link, proving its current registration; anything else ended it. */
+    const enroll = async (relink: boolean) => {
+      const proof = relink ? device : saved?.device;
+      inFlight = attempt;
+      record({ pending: attempt });
+      const enrolled = await account.post(path + "device", { platform: process.platform, requestId: attempt,
+        ...(proof && { takeover: { registrationId: proof.registrationId, instanceId: proof.instanceId } }), ...(relink && { relink: true }) })
+        .catch((error: unknown) => {
+          if (relink && !(error instanceof CliLoginEnded)) throw new RetryablePull();
+          throw error;
+        });
+      if (enrolled.status >= 400 && enrolled.status < 500) {
+        inFlight = undefined;
+        attempt = randomUUID();
+        record({});
+        if (relink && enrolled.status === 409) {
+          ended = true;
+          throw new MirrorError("This mirror was disconnected or replaced by another zeros connect.");
+        }
+      }
+      if (relink && enrolled.status !== 200 && (enrolled.status >= 500 || enrolled.status === 429)) throw new RetryablePull(enrolled.status === 429 ? 60_000 : undefined);
+      if (enrolled.status === 409 && enrolled.code === "device_registration_changed")
+        throw new MirrorError("Cloud mirror enrollment changed. Run the same command again.");
+      if (enrolled.status === 409)
+        throw new MirrorError(`Another mirror of this workspace may be running with this CLI login. Stop it, or run zeros disconnect --cloud ${workspaceId} --preview ${preview} first.`);
+      if (enrolled.status !== 200) throw new MirrorError("Cloud workspace enrollment refused.");
+      device = binding.parse(enrolled.data);
+      enrolledAs = attempt;
+      inFlight = undefined;
+      attempt = randomUUID();
+      record({ device });
+    };
+    await enroll(false);
     const sameFolder = () => {
       if (!root) return false;
       const live = lstatSync(folder, { bigint: true, throwIfNoEntry: false });
@@ -143,11 +193,12 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     };
     // Writes stop while the login is lapsed. A renewed login resumes them.
     const current = () => !signal.aborted && now() < account.expiresAt && sameFolder();
-    const grant = async () => {
+    const grant = async (relinked = false): Promise<z.infer<typeof SyncGrantReplySchema>> => {
       signal.throwIfAborted();
       if (root && !sameFolder()) throw new MirrorError("Cloud mirror folder changed.");
+      const { deviceId, registrationId, instanceId } = device!;
       const response = await account.post(path + "grant", {}, {
-        [headers.deviceId]: device.deviceId, [headers.registrationId]: device.registrationId, [headers.instanceId]: device.instanceId,
+        [headers.deviceId]: deviceId, [headers.registrationId]: registrationId, [headers.instanceId]: instanceId,
       }).catch((error: unknown) => {
         if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
         if (error instanceof CliLoginPending) throw new RetryablePull();
@@ -162,6 +213,17 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (response.status === 429) throw new RetryablePull(60_000);
       // The mirror never wakes a stopped workspace. Its next start resumes the sync.
       if (response.status === 409 && response.code === "cloud_workspace_not_running") throw new RetryablePull(60_000, true);
+      if (response.status === 409 && response.code === "device_registration_changed") {
+        // Disconnected, or replaced by a newer run: this run's enrollment is no longer its to end.
+        ended = true;
+        throw new MirrorError("This mirror was disconnected or replaced by another zeros connect.");
+      }
+      // A link that went 7 days without a sync attempt (a machine that was off), never one that was ended.
+      if (response.status === 403 && response.code === "sync_link_lapsed" && !relinked) {
+        await enroll(true);
+        out("Cloud mirror link renewed.");
+        return grant(true);
+      }
       if (response.status !== 200) throw new MirrorError("Cloud sync access unavailable. Check workspace status and access.");
       const value = SyncGrantReplySchema.parse(response.data);
       if (Date.parse(value.expiresAt) <= now()) throw new MirrorError("Cloud sync grant expired.");
@@ -174,7 +236,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (!storage || !root || !current()) throw new MirrorError("Cloud mirror folder changed.");
       const persistent = persistentIdentityOf(folder, root, systemIdentityPlatform);
       if (!current()) throw new MirrorError("Cloud mirror folder changed.");
-      storage.write({ dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs), persistent, metadata, previous });
+      storage.write({ dev: String(root.dev), ino: String(root.ino), birth: String(root.birthtimeNs), persistent, metadata, previous, device });
     };
     const beforeStatePublish = (text: string) => {
       if (lastDigest && metadataDigest(folder) !== lastDigest) throw new MirrorError("Cloud mirror metadata changed.");
@@ -219,7 +281,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
           const verified = resumeFolder(folder, storage.read());
           if (verified.dev !== root.dev || verified.ino !== root.ino || !current()) throw new MirrorError("Cloud mirror folder changed.");
         }
-        engine ??= await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device.deviceId },
+        engine ??= await SyncEngine.open(folder, { accountId: account.accountId, workspaceId, deviceId: device!.deviceId },
           { signal, isCurrent: () => !!active && current(), retryGitFailure: interrupted, beforeStatePublish: storage ? beforeStatePublish : undefined });
         const result = await engine.pull(connection);
         if (active !== connection || !current()) throw new MirrorError("Cloud mirror interrupted.");
@@ -280,7 +342,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
     process.off("SIGINT", interrupt);
     signal.removeEventListener("abort", close);
     close();
-    try { if (release) await end(requestId); } finally { storage?.release(); }
+    try { await release(); } finally { storage?.release(); }
   }
 }
 
@@ -297,7 +359,7 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
     return 2;
   }
   try {
-    return await runCliAccount(["whoami", preview, lease], deps, account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), deps, persistence));
+    return await runCliAccount(["whoami", preview, lease], deps, account => mirror(account, id.toLowerCase(), folder, options.includes("--once"), deps, persistence, lease));
   } catch (error) {
     out(error instanceof MirrorError ? error.message : "Cloud mirror unavailable. Check access, the destination and the Dev preview.");
     return 1;
