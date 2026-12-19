@@ -75,6 +75,7 @@ import type { HostGatewayFactory } from "../agent-gateway";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
 import type { HostAgentInventory } from "../agent-inventory";
 import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
+import { describeDirectHost, onWindows, profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
@@ -100,6 +101,10 @@ afterEach(() => {
   }
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// Git for Windows runs hooks and uploadpack through sh, which drops backslashes, and
+// reads a backslash in a config value as an escape.
+const posixPath = (file: string) => file.replaceAll("\\", "/");
 
 /** Git run by the test itself, with no personal configuration at all. */
 function git(cwd: string, ...args: string[]): string {
@@ -129,15 +134,15 @@ function snapshot(dir: string): Record<string, string> {
  * rule and a setup script; and an open host profile beside them.
  */
 function world() {
-  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-port-")));
+  const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-port-")));
   dirs.push(t);
   const home = path.join(t, "home");
   const hooks = path.join(home, "hooks");
   const marker = path.join(t, "hook-ran");
   fs.mkdirSync(path.join(home, ".config", "git"), { recursive: true });
   fs.mkdirSync(hooks, { recursive: true });
-  fs.writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\necho ran >> "${marker}"\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(home, ".gitconfig"), `[zeros]\n\tcanary = home\n[core]\n\thooksPath = ${hooks}\n[commit]\n\tgpgsign = true\n`);
+  fs.writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\necho ran >> "${posixPath(marker)}"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(home, ".gitconfig"), `[zeros]\n\tcanary = home\n[core]\n\thooksPath = ${posixPath(hooks)}\n[commit]\n\tgpgsign = true\n`);
   fs.writeFileSync(path.join(home, ".config", "git", "config"), "[zeros]\n\txdgcanary = xdg\n");
 
   const remote = path.join(t, "remote.git");
@@ -168,8 +173,8 @@ function world() {
   // upload-pack through the repository's own configuration: record it.
   const contacted = path.join(t, "remote-contacted");
   const uploadPack = path.join(t, "upload-pack");
-  fs.writeFileSync(uploadPack, `#!/bin/sh\necho "$@" >> "${contacted}"\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
-  git(repo, "config", "remote.origin.uploadpack", uploadPack);
+  fs.writeFileSync(uploadPack, `#!/bin/sh\necho "$@" >> "${posixPath(contacted)}"\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+  git(repo, "config", "remote.origin.uploadpack", posixPath(uploadPack));
   git(repo, "ls-remote", "-q", "origin", "HEAD");
   expect(fs.existsSync(contacted)).toBe(true);
   fs.rmSync(contacted);
@@ -177,7 +182,7 @@ function world() {
   delete process.env.XDG_CONFIG_HOME;
   const homeBefore = snapshot(home);
 
-  host = openHostProfile({ root: path.join(t, "profile") });
+  host = openHostProfile({ root: profileRoot(path.join(t, "profile")) });
   const repositories = new HostRepositories(host.hostDb, { profileRoot: host.layout.root, desktopRoots: host.desktopRoots });
   return { t, home, homeBefore, marker, repo, remote, localBase, remoteHead, contacted, repositories, profile: host.layout.root };
 }
@@ -572,8 +577,10 @@ describe("real engine port: the controlled fixture edit and the bounded diff", (
     swap(() => fs.linkSync(outside, e.readme));
     expect(await e.write()).toBe("refused");
     expect(fs.readFileSync(outside, "utf8")).toBe("outside\n");
-    swap(() => execFileSync("mkfifo", [e.readme]));
-    expect(await e.write()).toBe("refused");
+    if (!onWindows) {
+      swap(() => execFileSync("mkfifo", [e.readme]));
+      expect(await e.write()).toBe("refused");
+    }
     swap(() => undefined);
     expect(await e.write()).toBe("refused");
     expect(fs.readdirSync(path.dirname(e.readme))).not.toContain(path.basename(e.readme));
@@ -1295,7 +1302,7 @@ describe("host startup recovery", () => {
   });
 });
 
-describe("host shutdown drains accepted work", () => {
+describeDirectHost("host shutdown drains accepted work", () => {
   it("keeps the profile owned until a create whose controller left has settled on the real port", async () => {
     const w = world();
     host!.release();
@@ -1383,7 +1390,7 @@ async function controllerOn(socketPath: string, controllerId: string, secret: st
   return { client, principal, operate, read, editTurn };
 }
 
-describe("a host-selected text provider", () => {
+describeDirectHost("a host-selected text provider", () => {
   it("allows only the approved controller to spend the selected login even with equal repository rights", async () => {
     const w = world();
     w.repositories.approve("repo-1", w.repo);
@@ -1492,7 +1499,7 @@ describe("a host-selected text provider", () => {
   });
 });
 
-describe("host shutdown drains controlled edits", () => {
+describeDirectHost("host shutdown drains controlled edits", () => {
   it("keeps the profile owned until a suspended edit whose controller left has settled, across concurrent stops", async () => {
     const w = world();
     host!.release();
@@ -1540,7 +1547,7 @@ describe("host shutdown drains controlled edits", () => {
   });
 });
 
-describe("a served host starts a turn only while access still holds", () => {
+describeDirectHost("a served host starts a turn only while access still holds", () => {
   it("checks Run agent and Read again after the real port's ownership lookup, and starts no provider when the grant lapses there", async () => {
     const w = world();
     host!.release();
@@ -1604,7 +1611,7 @@ describe("a served host starts a turn only while access still holds", () => {
   });
 });
 
-describe("a served host runs the whole fixture proof on the real port", () => {
+describeDirectHost("a served host runs the whole fixture proof on the real port", () => {
   it("edits with permission, shows a bounded diff, is visible to a second controller, and restores the transcript after a restart", async () => {
     const w = world();
     host!.release();
@@ -1675,7 +1682,7 @@ describe("a served host runs the whole fixture proof on the real port", () => {
   });
 });
 
-describe("a served host refuses an edit its turn's owner isn't granted", () => {
+describeDirectHost("a served host refuses an edit its turn's owner isn't granted", () => {
   const REFUSED = { kind: "refused", capability: "edit", reason: "capability-not-granted" } as const;
 
   it("never offers the prompt, and shows one refusal live, on replay, in snapshots, in messages.window and after a restart", async () => {
@@ -1773,7 +1780,7 @@ function hostDbOf(running: { profile: unknown }) {
   return (running.profile as OpenHostProfile).hostDb;
 }
 
-describe("a served host runs the providers' own sessions", () => {
+describeDirectHost("a served host runs the providers' own sessions", () => {
   const AGENT = [...FULL, "edit", "terminal"] as typeof FULL;
 
   /** A gateway that answers each prompt as the test scripts it, recording what the host asked. */
