@@ -1,9 +1,10 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import BetterSqlite3 from "better-sqlite3";
+import { hostAdminPaths } from "../admin-channel";
 import { environmentSecrets, HostCredentialTripwire, providerCredentialSources } from "../credential-sources";
 import { CredentialTripwire, credentialForms, secretValueOf, normalizedForMatch, TRIPWIRE_WINDOW } from "../credential-tripwire";
 
@@ -183,7 +184,12 @@ describe("the credential tripwire", () => {
 
 describe("the host's credential sources", () => {
   let home: string;
-  beforeEach(async () => { home = await mkdtemp(path.join(tmpdir(), "zeros-tripwire-")); });
+  let scratch: string;
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), "zeros-tripwire-"));
+    scratch = path.join(home, "runtime");
+    await mkdir(scratch, { mode: 0o700 });
+  });
   afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
   it("reads the pinned providers' login files and the OpenCode database, read-only and without leaving files", async () => {
@@ -210,13 +216,15 @@ describe("the host's credential sources", () => {
     const before = (await readdir(data)).sort();
 
     const sources = providerCredentialSources({}, home);
-    const read = Object.fromEntries(sources.map(source => [source.name, source.read()]));
+    const read = Object.fromEntries(sources.map(source => [source.name, source.read(scratch)]));
     expect(read["Claude credentials file"]).toEqual([claude]);
     expect(read["Claude API key in .claude.json"]).toHaveLength(1);
     expect(read["Codex auth.json"]).toEqual([codex]);
     expect(read["OpenCode credential database"]).toEqual(expect.arrayContaining([openCodeKey, openCodeRefresh]));
     expect(read["OpenCode auth.json"]).toEqual([legacy]);
     expect((await readdir(data)).sort()).toEqual(before);
+    // The private copy it read, and anything SQLite made beside it, are gone.
+    expect(await readdir(scratch)).toEqual([]);
 
     // While OpenCode has it open, a login still in its WAL is read too, and no file appears or stays locked.
     const running = new BetterSqlite3(dbFile);
@@ -224,10 +232,35 @@ describe("the host's credential sources", () => {
     running.prepare("INSERT INTO credential VALUES (?, ?, ?, ?)").run("3", "google", "API key", JSON.stringify({ type: "key", key: added }));
     const open = (await readdir(data)).sort();
     const database = sources.find(source => source.name === "OpenCode credential database")!;
-    expect(database.read()).toEqual(expect.arrayContaining([openCodeKey, added]));
+    expect(database.read(scratch)).toEqual(expect.arrayContaining([openCodeKey, added]));
     expect((await readdir(data)).sort()).toEqual(open);
+    expect(await readdir(scratch)).toEqual([]);
     running.prepare("INSERT INTO credential VALUES (?, ?, ?, ?)").run("4", "x", "API key", "{}");
     running.close();
+  });
+
+  it("reads a large OpenCode database through a copy on disk, never holding the file in memory", async () => {
+    const data = path.join(home, ".local", "share", "opencode");
+    await mkdir(data, { recursive: true });
+    const dbFile = path.join(data, "opencode.db");
+    const key = token();
+    const db = new BetterSqlite3(dbFile);
+    db.pragma("journal_mode = WAL");
+    db.exec("CREATE TABLE credential (id TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    db.prepare("INSERT INTO credential VALUES (?, ?)").run("1", JSON.stringify({ type: "key", key }));
+    db.close();
+    // A sparse tail past the pages SQLite records: the file is large, the disk use small.
+    const size = 384 * 1024 * 1024;
+    await truncate(dbFile, size);
+    expect((await stat(dbFile)).size).toBe(size);
+    const before = (await readdir(data)).sort();
+    const source = providerCredentialSources({}, home).find(entry => entry.name === "OpenCode credential database")!;
+
+    const buffers = process.memoryUsage().arrayBuffers;
+    expect(source.read(scratch)).toEqual([key]);
+    expect(process.memoryUsage().arrayBuffers - buffers).toBeLessThan(16 * 1024 * 1024);
+    expect((await readdir(data)).sort()).toEqual(before);
+    expect(await readdir(scratch)).toEqual([]);
   });
 
   it("follows OPENCODE_DB, CODEX_HOME and CLAUDE_CONFIG_DIR, and reports a locked database as unreadable", async () => {
@@ -240,7 +273,8 @@ describe("the host's credential sources", () => {
     expect(byName["OpenCode credential database"]!.watch[0]).toBe(path.join(home, ".local", "share", "opencode", "custom.db"));
     expect(byName["Codex auth.json"]!.watch).toEqual(["/x/codex/auth.json"]);
     expect(byName["Claude credentials file"]!.watch).toEqual(["/x/claude/.credentials.json"]);
-    expect(byName["OpenCode credential database"]!.read()).toBeNull();
+    expect(byName["OpenCode credential database"]!.read(scratch)).toBeNull();
+    expect(await readdir(scratch)).toEqual([]);
     expect(providerCredentialSources({ OPENCODE_DB: ":memory:" }, home).map(source => source.name)).not.toContain("OpenCode credential database");
   });
 
@@ -265,6 +299,24 @@ describe("the host's credential sources", () => {
     expect(wire.scan(rotated)).toBeNull();
     wire.refresh(true);
     expect(wire.scan(rotated)).toBe("OpenCode credential database");
+  });
+
+  it("covers this run's admin channel token once it knows the profile's runtime folder, and reads it again when it changes", async () => {
+    const { dir, tokenFile } = hostAdminPaths(scratch);
+    await mkdir(dir, { mode: 0o700 });
+    const first = randomBytes(32).toString("hex");
+    await writeFile(tokenFile, first, { mode: 0o600 });
+    const wire = new HostCredentialTripwire([], {}, () => {}, "linux");
+    wire.refresh(true);
+    expect(wire.scan(first)).toBeNull();
+    wire.useRuntime(scratch);
+    wire.refresh(true);
+    expect(wire.scan(`token ${first}`)).toBe("host admin token");
+    const next = randomBytes(32).toString("hex");
+    await writeFile(tokenFile, next, { mode: 0o600 });
+    wire.refresh(true);
+    expect(wire.scan(next)).toBe("host admin token");
+    expect(wire.scan(first)).toBeNull();
   });
 
   it("takes environment values named like secrets that look random, never paths or plain words", () => {

@@ -68,6 +68,7 @@ import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { HostRecoveryError, recoverHostWorkspaceCreates } from "../recovery";
 import { composeHostServices, hostServeSteps, serveHost } from "../serve";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
+import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, workspaceDestination, type EventFrame } from "../../transport/__tests__/remote-host-fixtures";
 import { HOST_DIFF_LIMITS } from "../adapter";
 import type { HostGatewayFactory } from "../agent-gateway";
@@ -1949,7 +1950,11 @@ describe("a served host runs the providers' own sessions", () => {
     const log: string[] = [];
     const tripwire = new CredentialTripwire(line => log.push(line));
     tripwire.add("Relay token", secret);
+    const scratch: string[] = [];
+    Object.assign(tripwire, { useRuntime: (folder: string) => scratch.push(folder) });
     const { running, fake } = await served(w, tripwire);
+    // A login file it copies to read stays in the host profile's private runtime folder.
+    expect(scratch).toEqual([hostProfileLayout(w.profile).runtimeDir]);
     try {
       const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
       const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
@@ -2022,6 +2027,90 @@ describe("a served host runs the providers' own sessions", () => {
       const everything = normalizedForMatch(JSON.stringify(rows) + JSON.stringify(a.client.events()) + snapshot);
       for (let index = 0; index + 20 <= normalizedForMatch(secret).length; index++)
         expect(everything).not.toContain(normalizedForMatch(secret).slice(index, index + 20));
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("keeps one realistic coding turn's record small: output and diffs bounded, a tool's repeats gathered", async () => {
+    const w = world();
+    const { running, fake } = await served(w);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const checkout = getWorkspaceById(native)!.path;
+      const db = hostDbOf(running);
+      const size = () => {
+        db.pragma("wal_checkpoint(TRUNCATE)");
+        return (db.pragma("page_count", { simple: true }) as number) * (db.pragma("page_size", { simple: true }) as number);
+      };
+      const before = size();
+
+      const turnId = (await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "fix the failing test" }) as { turnId: string }).turnId;
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      const update = (value: unknown) => fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: value as never });
+      // Steps arrive as a provider sends them, each after the last went out.
+      const step = () => new Promise(resolve => setTimeout(resolve, 120));
+      const lines = (count: number, width = 80) => Array.from({ length: count }, (_, index) => `${index}: ${"x".repeat(width)}`).join("\n");
+      for (let index = 0; index < 30; index++)
+        update({ sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "Considering the failure. " } });
+      const todos = (done: number) => ({ todos: ["Read the test", "Find the cause", "Fix it", "Run the tests", "Summarize"]
+        .map((content, index) => ({ content, status: index < done ? "completed" : index === done ? "in_progress" : "pending" })) });
+      update({ sessionUpdate: "tool_call", toolCallId: "plan", title: "Update plan", kind: "other", status: "completed", rawInput: todos(0) });
+      await step();
+      // Four reads, one of a large file.
+      for (const [index, count] of [40, 100, 150, 500].entries()) {
+        const file = `${checkout}/src/file-${index}.ts`;
+        update({ sessionUpdate: "tool_call", toolCallId: `read-${index}`, title: `Read ${file}`, kind: "read", status: "pending", locations: [{ path: file }] });
+        await step();
+        update({ sessionUpdate: "tool_call_update", toolCallId: `read-${index}`, status: "completed",
+          content: [{ type: "content", content: { type: "text", text: lines(count) } }] });
+        await step();
+      }
+      update({ sessionUpdate: "tool_call", toolCallId: "search", title: "Search for useClock", kind: "search", status: "completed",
+        locations: Array.from({ length: 50 }, (_, index) => ({ path: `${checkout}/src/hit-${index}.ts`, line: index + 1 })) });
+      await step();
+      // Three edits: a diff when proposed, the same one when applied.
+      for (let index = 0; index < 3; index++) {
+        const oldText = lines(40);
+        const diff = { type: "diff", path: `${checkout}/src/file-${index}.ts`, oldText, newText: oldText.replace("0: ", "0: fixed ") };
+        update({ sessionUpdate: "tool_call", toolCallId: `edit-${index}`, title: `Edit src/file-${index}.ts`, kind: "edit", status: "in_progress", content: [diff] });
+        await step();
+        update({ sessionUpdate: "tool_call_update", toolCallId: `edit-${index}`, status: "completed", content: [diff] });
+        await step();
+        update({ sessionUpdate: "tool_call", toolCallId: "plan", title: "Update plan", kind: "other", status: "completed", rawInput: todos(index + 1) });
+      }
+      // Three commands whose output grows as they run, the last one very long.
+      for (const [index, total] of [20, 400, 2_500].entries()) {
+        update({ sessionUpdate: "tool_call", toolCallId: `run-${index}`, title: "Run npm test", kind: "execute", status: "in_progress" });
+        for (let part = 1; part <= 5; part++) {
+          await step();
+          update({ sessionUpdate: "tool_call_update", toolCallId: `run-${index}`, ...(part === 5 ? { status: "completed" } : {}),
+            content: [{ type: "content", content: { type: "text", text: lines(Math.ceil(total * part / 5)) } }] });
+        }
+        await step();
+      }
+      for (let index = 0; index < 50; index++)
+        update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "The clock mock was reset too late; fixed. " } });
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done"
+        && (frame as unknown as EventFrame).event.turnId === turnId);
+
+      const rows = db.prepare("SELECT kind, length(CAST(body AS BLOB)) AS bytes FROM host_transcript WHERE chat_id = ?").all(chatId) as Array<{ kind: string; bytes: number }>;
+      const stored = rows.reduce((sum, row) => sum + row.bytes, 0);
+      const growth = size() - before;
+      // About 0.85 MB of provider output. Measured: 41 rows, 143 KB of bodies, host.db 168 KB larger
+      // (before output was bounded by start and end, a running tool showed less and repeats were dropped: 251 KB and 283 KB).
+      expect(Math.max(...rows.map(row => row.bytes))).toBeLessThanOrEqual(REMOTE_AGENT_UPDATE_MAX_BYTES);
+      expect(stored).toBeLessThan(160 * 1024);
+      expect(growth).toBeLessThan(200 * 1024);
       await a.client.close();
     } finally {
       await running.stop();

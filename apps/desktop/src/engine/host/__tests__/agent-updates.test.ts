@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionUpdate } from "@zeros/protocol/agent-events";
 import { REMOTE_AGENT_TEXT_LIMITS, REMOTE_AGENT_TODOS_MAX, RemoteAgentUpdateSchema } from "@zeros/protocol/remote-agents";
-import { remotePath, remoteToolUpdate } from "../agent-updates";
+import { clipped, HOST_TOOL_CONTENT_BUDGET, remotePath, remoteToolUpdate } from "../agent-updates";
 
 const posix = { checkout: "/home/ada/work/repo", home: "/home/ada", platform: "linux" as const };
 const windows = { checkout: "C:\\Users\\Ada\\work\\repo", home: "C:\\Users\\Ada", platform: "win32" as const };
@@ -55,10 +55,31 @@ describe("remote tool updates", () => {
     expect(update.content[0]).toEqual({ type: "text", text: "The changes to a.ts are too large to show here." });
     expect(update.content).toHaveLength(16);
     expect(update.content.at(-1)).toEqual({ type: "text", text: "6 more results not shown." });
-    // Sixteen full outputs exceed one update: the output is left out, the call stays.
+    // Sixteen full outputs exceed what one update keeps: the first ones fit, the rest are counted.
     const full = "y".repeat(REMOTE_AGENT_TEXT_LIMITS.toolText);
-    const heavy = remoteToolUpdate(tool({ content: Array.from({ length: 16 }, () => ({ type: "content", content: { type: "text", text: full } })) }), posix);
-    expect(heavy).toEqual({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Tool" });
+    const heavy = remoteToolUpdate(tool({ content: Array.from({ length: 16 }, () => ({ type: "content", content: { type: "text", text: full } })) }), posix) as
+      { content: Array<{ type: string; text: string }> };
+    expect(heavy.content.map(item => item.text.length)).toEqual([full.length, full.length, full.length, full.length, "12 more results not shown.".length]);
+    expect(heavy.content.at(-1)!.text).toBe("12 more results not shown.");
+    // A diff that would take more than the room left is named instead.
+    const tight = remoteToolUpdate(tool({ content: [
+      ...Array.from({ length: 3 }, () => ({ type: "content", content: { type: "text", text: full } })),
+      { type: "diff", path: "/home/ada/work/repo/a.ts", oldText: "o".repeat(10_000), newText: "n".repeat(10_000) },
+    ] }), posix) as { content: Array<{ type: string; text?: string }> };
+    expect(tight.content.at(-1)).toEqual({ type: "text", text: "The changes to a.ts are too large to show here." });
+    expect(JSON.stringify(tight).length).toBeLessThan(HOST_TOOL_CONTENT_BUDGET + 1024);
+  });
+
+  it("keeps the start and the end of long output, with the exact count between them", () => {
+    const output = `${"a".repeat(30_000)}${"b".repeat(30_000)}\u{1F600}`;
+    const update = remoteToolUpdate(tool({ content: [{ type: "content", content: { type: "text", text: output } }] }), posix) as
+      { content: Array<{ text: string }> };
+    const text = update.content[0]!.text;
+    expect(text.length).toBeLessThanOrEqual(REMOTE_AGENT_TEXT_LIMITS.toolText);
+    const [, head, hidden, tail] = /^(a+)\n… \((\d+) more characters not shown\) …\n(b+\u{1F600})$/u.exec(text)!;
+    expect(head!.length + Number(hidden) + tail!.length).toBe(output.length);
+    expect(clipped("\u{1F600}".repeat(100), 60)).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(clipped("short", 60)).toBe("short");
   });
 
   it("carries a plan's items and says how many it left out", () => {

@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { HostAgentEvent } from "../adapter";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSIONS, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS, HostAgentSessions,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSIONS, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
+  HOST_UPDATE_RATE, HostAgentSessions,
   questionAnswer, type HostSessionEvents, type HostSessionGateway, type HostSessionProvider, type HostSessionTripwire,
 } from "../agent-sessions";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
@@ -226,6 +227,7 @@ describe("host agent sessions", () => {
     const { turnId } = h.start();
     const sessionId = await h.session();
     h.gateway.text(sessionId, `${"x".repeat(16_383)}\u{1F600}${"y".repeat(20_000)}`);
+    await vi.waitFor(() => expect(h.texts(turnId).join("")).toHaveLength(16_385 + 20_000));
     const pieces = h.texts(turnId);
     // Split, never cut: every piece fits one update, and together they are the reply.
     expect(pieces.every(piece => piece.length <= 8_192)).toBe(true);
@@ -483,14 +485,81 @@ describe("host session activity and the credential tripwire", () => {
     await h.done(turnId);
     expect(h.updates(turnId)).toEqual([
       { sessionUpdate: "agent_message_chunk", messageId: "m1", text: "Let me look." },
-      { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read ./src/a.ts", kind: "read", status: "pending",
-        locations: [{ path: "src/a.ts", line: 3 }, { path: "~/.zshrc" }] },
-      { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed",
+      // Its start and its completion came within one window: one update, in the state they end in.
+      { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read ./src/a.ts", kind: "read", status: "completed",
+        locations: [{ path: "src/a.ts", line: 3 }, { path: "~/.zshrc" }],
         content: [{ type: "text", text: "export const a = 1;" }, { type: "diff", path: "src/a.ts", oldText: "1", newText: "2" }] },
       { sessionUpdate: "tool_call", toolCallId: "plan", title: "Updating plan", kind: "other",
         todos: [{ content: "Read", status: "completed" }, { content: "Fix", status: "in_progress" }] },
       { sessionUpdate: "current_mode_update", currentModeId: "acceptEdits" },
     ]);
+  });
+
+  it("gathers a burst of 500 tool updates into a few, within the turn's rate, ending in each tool's last state", async () => {
+    const h = harness({ tripwire: wire().tripwire });
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const statuses = ["pending", "in_progress", "completed"] as const;
+    const last = new Map<string, { status: string; text: string }>();
+    // Five tools change status, output and to-do list every 2 ms for a second.
+    for (let index = 0; index < 500; index++) {
+      const toolCallId = `t${index % 5}`;
+      const state = { status: statuses[Math.floor(index / 5) % 3]!, text: `output ${index}` };
+      last.set(toolCallId, state);
+      h.gateway.update(sessionId, {
+        sessionUpdate: index < 5 ? "tool_call" : "tool_call_update", toolCallId, title: `Step ${toolCallId}`, kind: "other", status: state.status,
+        content: [{ type: "content", content: { type: "text", text: state.text } }],
+        rawInput: { todos: [{ content: `item ${index}`, status: "in_progress" }] },
+      } as SessionUpdate);
+      vi.advanceTimersByTime(2);
+    }
+    const firstSecond = h.updates(turnId).length;
+    vi.advanceTimersByTime(1_000);
+    const secondSecond = h.updates(turnId).length - firstSecond;
+    // At most the burst plus one second's rate, then at most the rate.
+    expect(firstSecond).toBeLessThanOrEqual(HOST_UPDATE_RATE.burst + HOST_UPDATE_RATE.perSecond);
+    expect(secondSecond).toBeLessThanOrEqual(HOST_UPDATE_RATE.perSecond);
+    vi.advanceTimersByTime(5_000);
+    vi.useRealTimers();
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    const updates = h.updates(turnId) as Array<{ toolCallId: string; status?: string; content?: Array<{ text: string }> }>;
+    expect(updates.length).toBeLessThan(40);
+    // Each tool's latest update carries the state it ended in.
+    for (const [toolCallId, state] of last) {
+      const latest = updates.filter(update => update.toolCallId === toolCallId).at(-1)!;
+      expect(latest.status).toBe(state.status);
+      expect(latest.content?.[0]?.text).toBe(state.text);
+    }
+  });
+
+  it("doesn't send or keep a tool's output again when it hasn't changed, and ends a turn that floods it", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    const output = [{ type: "content", content: { type: "text", text: "3 passed" } }];
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "t", title: "Run tests", kind: "execute", status: "in_progress", content: output } as SessionUpdate);
+    await vi.waitFor(() => expect(h.updates(turnId)).toHaveLength(1));
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "t", content: output } as SessionUpdate);
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed", content: output } as SessionUpdate);
+    await vi.waitFor(() => expect(h.updates(turnId)).toHaveLength(2));
+    expect(h.updates(turnId)[1]).toEqual({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" });
+    // While a tool runs, its update shows the start and end of its output; once done, up to the full limit.
+    const long = [{ type: "content", content: { type: "text", text: "z".repeat(10_000) } }];
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "r", title: "Build", kind: "execute", status: "in_progress" } as SessionUpdate);
+    await vi.waitFor(() => expect(h.updates(turnId)).toHaveLength(3));
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "r", content: long } as SessionUpdate);
+    await vi.waitFor(() => expect(h.updates(turnId)).toHaveLength(4));
+    const running = h.updates(turnId)[3] as { content: Array<{ text: string }> };
+    expect(running.content[0]!.text.length).toBeLessThanOrEqual(4096);
+    expect(running.content[0]!.text).toMatch(/more characters not shown/);
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "r", status: "completed", content: long } as SessionUpdate);
+    await vi.waitFor(() => expect(h.updates(turnId)).toHaveLength(5));
+    expect((h.updates(turnId)[4] as { content: Array<{ text: string }> }).content[0]!.text).toBe("z".repeat(10_000));
+    for (let index = 0; index <= HOST_OUTBOX_MAX + 5; index++)
+      h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: `flood-${index}`, title: "x", kind: "other" } as SessionUpdate);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
   });
 
   it("stops a turn whose reply repeats a credential: nothing of it is published, the turn fails with a fixed text and its session ends", async () => {

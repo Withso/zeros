@@ -13,6 +13,16 @@ type ToolContent = NonNullable<ToolUpdate["content"]>[number];
 
 const MAX_LOCATIONS = 32;
 const MAX_CONTENT = 16;
+/**
+ * The most a tool's output and diffs take in one update, in UTF-16 units. An
+ * update is kept in the host transcript for good, so this, not the output's
+ * size, bounds what one tool step adds to it.
+ */
+export const HOST_TOOL_CONTENT_BUDGET = 64 * 1024;
+/** Output with less room than this left is counted as not shown rather than cut to a stub. */
+const MIN_TOOL_TEXT = 256;
+/** The most of one output a running tool's update carries: its completion carries the whole bounded output. */
+export const HOST_RUNNING_TOOL_TEXT = 4 * 1024;
 const TODO_TEXT = 1024;
 const TODO_STATUSES = new Set(["pending", "in_progress", "completed"]);
 
@@ -55,12 +65,13 @@ export function remotePath(value: string, roots: HostPathRoots): string | null {
 /**
  * The version 4 form of a provider's tool activity or mode change, or null
  * when it has none. Paths become checkout- or home-relative, and those with
- * no remote form are left out; titles show the folders as `.` and `~`. Each
- * field is cut to its limit with a stated count, a diff too large to send is
- * named rather than cut, and a plan's or to-do list's items travel with the
- * tool call that set them. Text replies are published separately, in pieces.
+ * no remote form are left out; titles show the folders as `.` and `~`. A
+ * tool's output keeps its start and end within the content budget, less
+ * while the tool is `running`, a diff too large to send is named rather than
+ * cut, and a plan's or to-do list's items travel with the tool call that set
+ * them. Text replies are published separately, in pieces.
  */
-export function remoteToolUpdate(update: SessionUpdate, roots: HostPathRoots): RemoteAgentUpdate | null {
+export function remoteToolUpdate(update: SessionUpdate, roots: HostPathRoots, options: { running?: boolean } = {}): RemoteAgentUpdate | null {
   if (update.sessionUpdate === "current_mode_update") {
     const mode = RemoteAgentModeIdSchema.safeParse(update.currentModeId);
     return mode.success ? { sessionUpdate: "current_mode_update", currentModeId: mode.data } : null;
@@ -84,19 +95,8 @@ export function remoteToolUpdate(update: SessionUpdate, roots: HostPathRoots): R
     if (locations.length) fields.locations = locations;
   }
   if (Array.isArray(update.content)) {
-    const content = update.content.flatMap((item): ToolContent[] => {
-      if (item?.type === "content" && item.content?.type === "text" && typeof item.content.text === "string")
-        return [{ type: "text", text: bounded(item.content.text, REMOTE_AGENT_TEXT_LIMITS.toolText) }];
-      if (item?.type !== "diff" || typeof item.path !== "string" || typeof item.newText !== "string") return [];
-      const path = remotePath(item.path, roots);
-      if (!path) return [];
-      const oldText = typeof item.oldText === "string" ? item.oldText : undefined;
-      if (item.newText.length > REMOTE_AGENT_TEXT_LIMITS.diff || (oldText?.length ?? 0) > REMOTE_AGENT_TEXT_LIMITS.diff)
-        return [{ type: "text", text: `The changes to ${path} are too large to show here.` }];
-      return [{ type: "diff", path, ...(oldText === undefined ? {} : { oldText }), newText: item.newText }];
-    });
-    if (content.length) fields.content = content.length <= MAX_CONTENT ? content
-      : [...content.slice(0, MAX_CONTENT - 1), { type: "text", text: `${content.length - MAX_CONTENT + 1} more results not shown.` }];
+    const content = toolContent(update.content, roots, options.running ? HOST_RUNNING_TOOL_TEXT : REMOTE_AGENT_TEXT_LIMITS.toolText);
+    if (content.length) fields.content = content;
   }
   const parent = (update as { parentToolId?: unknown }).parentToolId;
   if (typeof parent === "string" && parent && parent.length <= 128) fields.parentToolId = parent;
@@ -109,6 +109,64 @@ export function remoteToolUpdate(update: SessionUpdate, roots: HostPathRoots): R
   const { content: _omitted, ...rest } = shaped as typeof shaped & { content?: unknown };
   const smaller = RemoteAgentUpdateSchema.safeParse(rest);
   return smaller.success ? smaller.data : null;
+}
+
+/**
+ * At most `max` UTF-16 units: the start and the end of the text, with the
+ * exact number of characters left out between them. Never splits a surrogate pair.
+ */
+export function clipped(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const marker = (hidden: number) => `\n… (${hidden} more characters not shown) …\n`;
+  // The marker for the whole length is at least as long as the final one.
+  const keep = Math.max(0, max - marker(text.length).length);
+  let head = text.slice(0, Math.ceil(keep / 2));
+  let tail = keep > head.length ? text.slice(text.length - (keep - head.length)) : "";
+  if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1);
+  if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
+  return head + marker(text.length - head.length - tail.length) + tail;
+}
+
+const contentSize = (item: ToolContent) => item.type === "text" ? item.text.length : (item.oldText?.length ?? 0) + item.newText.length;
+
+/**
+ * A tool's output and diffs within the content budget, in order. Text keeps
+ * its start and end; a diff that doesn't fit is named instead; a terminal or
+ * an item naming a path with no remote form is left out; whatever no longer
+ * fits, and anything past 16 items, is counted in a closing line.
+ */
+function toolContent(items: unknown[], roots: HostPathRoots, textLimit: number): ToolContent[] {
+  const shown: ToolContent[] = [];
+  let hidden = 0;
+  let remaining = HOST_TOOL_CONTENT_BUDGET;
+  for (const value of items) {
+    const item = value as { type?: unknown; content?: { type?: unknown; text?: unknown }; path?: unknown; oldText?: unknown; newText?: unknown } | null;
+    let next: ToolContent | null = null;
+    if (item?.type === "content" && item.content?.type === "text" && typeof item.content.text === "string") {
+      if (remaining < MIN_TOOL_TEXT) {
+        hidden++;
+        continue;
+      }
+      next = { type: "text", text: clipped(item.content.text, Math.min(textLimit, remaining)) };
+    } else if (item?.type === "diff" && typeof item.path === "string" && typeof item.newText === "string") {
+      const path = remotePath(item.path, roots);
+      if (!path) continue;
+      const oldText = typeof item.oldText === "string" ? item.oldText : undefined;
+      const diff: ToolContent = { type: "diff", path, ...(oldText === undefined ? {} : { oldText }), newText: item.newText };
+      const fits = item.newText.length <= REMOTE_AGENT_TEXT_LIMITS.diff && (oldText?.length ?? 0) <= REMOTE_AGENT_TEXT_LIMITS.diff
+        && contentSize(diff) <= remaining;
+      next = fits ? diff : { type: "text", text: `The changes to ${path} are too large to show here.` };
+      if (!fits && contentSize(next) > remaining) {
+        hidden++;
+        continue;
+      }
+    } else continue;
+    shown.push(next);
+    remaining -= contentSize(next);
+  }
+  if (!hidden && shown.length <= MAX_CONTENT) return shown;
+  const kept = shown.slice(0, MAX_CONTENT - 1);
+  return [...kept, { type: "text", text: `${shown.length - kept.length + hidden} more results not shown.` }];
 }
 
 /** A plan's or to-do list's items, as Local shows them: from `todos` in the tool's input. */

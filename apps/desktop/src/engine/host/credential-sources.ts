@@ -1,9 +1,10 @@
-import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, closeSync, constants, copyFileSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
 import type Database from "better-sqlite3";
 import { isSecretEnvName } from "../settings/env-names";
+import { hostAdminPaths } from "./admin-channel";
 import { CredentialTripwire, secretValueOf, TRIPWIRE_WINDOW } from "./credential-tripwire";
 
 /** A file the host account's provider logins live in, read again whenever it changes. */
@@ -11,12 +12,17 @@ export interface CredentialSource {
   name: string;
   /** Files whose change means the source must be read again. */
   watch: string[];
-  /** The values it holds; [] when it is gone; null when it can't be read now (the last good fingerprints stay). */
-  read(): string[] | null;
+  /**
+   * The values it holds; [] when it is gone; null when it can't be read now
+   * (the last good fingerprints stay). `scratch` is a private folder a
+   * source may copy a file into, removing the copy before it returns.
+   */
+  read(scratch: string): string[] | null;
 }
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
-const MAX_DATABASE_COPY_BYTES = 256 * 1024 * 1024;
+/** The largest database copied to disk for one read; a larger one keeps the last good values. */
+const MAX_DATABASE_COPY_BYTES = 1024 * 1024 * 1024;
 const MAX_DEPTH = 8;
 /** How often a running turn checks its sources for changes, at most. */
 export const CREDENTIAL_RECHECK_MS = 5_000;
@@ -50,12 +56,9 @@ const secretNamed = (key: string) => isSecretEnvName(key);
 /** OpenCode names its secrets `key`, `access`, `refresh` and `token` (2.4.4, and its older auth.json). */
 const openCodeSecret = (key: string) => key === "key" || key === "access" || key === "refresh" || key === "token";
 
-type SqliteSource = string | Buffer;
-/** Opens a database read-only: a file that must exist, or a copy held in memory. */
-export type ReadOnlySqlite = (source: SqliteSource) => Database.Database;
-const readOnlySqlite: ReadOnlySqlite = source => typeof source === "string"
-  ? new BetterSqlite3(source, { readonly: true, fileMustExist: true, timeout: 250 })
-  : new BetterSqlite3(source, { readonly: true });
+/** Opens a database file that must exist, read-only, with a short busy timeout. */
+export type ReadOnlySqlite = (path: string) => Database.Database;
+const readOnlySqlite: ReadOnlySqlite = path => new BetterSqlite3(path, { readonly: true, fileMustExist: true, timeout: 250 });
 
 const exists = (path: string) => {
   try {
@@ -66,43 +69,61 @@ const exists = (path: string) => {
   }
 };
 
+function credentialRows(db: Database.Database): string[] {
+  const rows = db.prepare("SELECT value FROM credential").pluck().all() as unknown[];
+  return rows.flatMap(value => {
+    if (typeof value !== "string") return [];
+    try {
+      return jsonSecrets(JSON.parse(value), openCodeSecret);
+    } catch {
+      return value.trim().length >= TRIPWIRE_WINDOW ? [value] : [];
+    }
+  });
+}
+
+/** Marks a copied WAL database as a rollback-journal one, so reading it needs no WAL or shared-memory file. */
+function asRollbackJournal(copy: string): void {
+  const fd = openSync(copy, "r+");
+  try {
+    const header = Buffer.alloc(2);
+    if (readSync(fd, header, 0, 2, 18) === 2 && header[0] === 2 && header[1] === 2) writeSync(fd, Buffer.from([1, 1]), 0, 2, 18);
+  } finally { closeSync(fd); }
+}
+
 /**
  * OpenCode 2.4.4 keeps logins in its database's `credential` table, one JSON
  * value per row. While OpenCode has it open (its WAL and shared-memory files
  * exist), it is opened read-only with a short busy timeout and closed straight
  * away: that creates no file and holds no lock OpenCode would wait on.
- * Otherwise every change is in the main file, which is read into memory
- * instead: a read-only open would leave new WAL and shared-memory files
- * beside it.
+ * Otherwise every change is in the main file, and a read-only open would leave
+ * new WAL and shared-memory files beside it. That file is copied, by the
+ * kernel rather than through this process's memory, into a new private folder
+ * under `scratch`; the copy is read and the folder removed with anything
+ * SQLite made in it.
  */
-function openCodeDatabaseSecrets(path: string, open: ReadOnlySqlite): string[] | null {
+function openCodeDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch: string): string[] | null {
   if (!exists(path)) return [];
   let db: Database.Database | undefined;
-  let copy: Buffer | undefined;
+  let folder: string | undefined;
   try {
     if (exists(`${path}-wal`) && exists(`${path}-shm`)) db = open(path);
     else {
-      // Read whole only when it changed (OpenCode keeps its sessions there too); one too large to copy keeps the last good values.
+      // Copied only when it changed (OpenCode keeps its sessions there too).
       if (statSync(path).size > MAX_DATABASE_COPY_BYTES) return null;
-      copy = readFileSync(path);
-      // A WAL database copied into memory reads as a rollback-journal one.
-      if (copy.length >= 20 && copy[18] === 2 && copy[19] === 2) copy[18] = copy[19] = 1;
+      folder = mkdtempSync(join(scratch, "credential-scan-"));
+      const copy = join(folder, "opencode.db");
+      // The folder is private (0700) and new; the copy is made exclusively, then readable by this account only.
+      copyFileSync(path, copy, constants.COPYFILE_EXCL);
+      chmodSync(copy, 0o600);
+      asRollbackJournal(copy);
       db = open(copy);
     }
-    const rows = db.prepare("SELECT value FROM credential").pluck().all() as unknown[];
-    return rows.flatMap(value => {
-      if (typeof value !== "string") return [];
-      try {
-        return jsonSecrets(JSON.parse(value), openCodeSecret);
-      } catch {
-        return value.trim().length >= TRIPWIRE_WINDOW ? [value] : [];
-      }
-    });
+    return credentialRows(db);
   } catch {
     return null;
   } finally {
     try { db?.close(); } catch { /* already closed */ }
-    copy?.fill(0);
+    if (folder) rmSync(folder, { recursive: true, force: true });
   }
 }
 
@@ -129,7 +150,7 @@ export function providerCredentialSources(
     // That file holds settings and account details too: only its API key counts.
     { name: "Claude API key in .claude.json", watch: [claudeConfig], read: () => jsonFileSecrets(claudeConfig, key => key === "primaryApiKey") },
     { name: "Codex auth.json", watch: [codexAuth], read: () => jsonFileSecrets(codexAuth, secretNamed) },
-    ...(openCodeDb ? [{ name: "OpenCode credential database", watch: [openCodeDb, `${openCodeDb}-wal`], read: () => openCodeDatabaseSecrets(openCodeDb, open) }] : []),
+    ...(openCodeDb ? [{ name: "OpenCode credential database", watch: [openCodeDb, `${openCodeDb}-wal`], read: (scratch: string) => openCodeDatabaseSecrets(openCodeDb, open, scratch) }] : []),
     { name: "OpenCode auth.json", watch: [legacy], read: () => jsonFileSecrets(legacy, openCodeSecret) },
   ];
 }
@@ -159,16 +180,19 @@ function stamp(path: string): string {
  */
 export class HostCredentialTripwire extends CredentialTripwire {
   private readonly stamps = new Map<string, string>();
+  private readonly logins: CredentialSource[];
   private checkedAt = -Infinity;
+  private scratch: string | undefined;
 
   constructor(
-    private readonly providerSources: CredentialSource[] = providerCredentialSources(),
+    providerSources: CredentialSource[] = providerCredentialSources(),
     env: NodeJS.ProcessEnv = process.env,
     log: (line: string) => void = line => console.error(line),
     platform: NodeJS.Platform = process.platform,
     private readonly now: () => number = Date.now,
   ) {
     super(log);
+    this.logins = [...providerSources];
     for (const { name, value } of environmentSecrets(env)) this.add(name, value);
     // Reading it could show a Keychain dialog someone might allow for good; over SSH it can't ask at all.
     if (platform === "darwin") this.notCovered("Claude login in the macOS Keychain");
@@ -193,15 +217,33 @@ export class HostCredentialTripwire extends CredentialTripwire {
     }
   }
 
+  /**
+   * The host profile's runtime folder: where a source copies a file to read
+   * it (until set, the system's temporary folder), and where this run's admin
+   * channel token is, which is covered from then on.
+   */
+  useRuntime(folder: string): void {
+    if (this.scratch !== undefined) return;
+    this.scratch = folder;
+    const token = hostAdminPaths(folder).tokenFile;
+    this.logins.push({ name: "host admin token", watch: [token], read: () => {
+      try {
+        return [readFileSync(token, "utf8").trim()].filter(value => value.length >= TRIPWIRE_WINDOW);
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+      }
+    } });
+  }
+
   /** Reads every login source that changed since it was last read. `force` checks now rather than at most every five seconds. */
   override refresh(force = false): void {
     const now = this.now();
     if (!force && now - this.checkedAt < CREDENTIAL_RECHECK_MS) return;
     this.checkedAt = now;
-    for (const source of this.providerSources) {
+    for (const source of this.logins) {
       const current = source.watch.map(stamp).join("|");
       if (this.stamps.get(source.name) === current) continue;
-      const values = source.read();
+      const values = source.read(this.scratch ?? tmpdir());
       // Unreadable now: the last good fingerprints stay, and the next check reads it again.
       if (values === null) {
         this.stamps.delete(source.name);
