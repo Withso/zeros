@@ -18,8 +18,11 @@ export interface AgentHostPolicy {
 
 /**
  * The login-shell PATH a host session may use: absolute entries only, none
- * inside `excluded` (compared through links where they exist on this
- * computer), each entry once as written, in their original order.
+ * inside `excluded`, each entry once as written, in their original order. An
+ * entry and each root are compared both as written and through links on this
+ * computer. A folder that doesn't exist yet is followed through its nearest
+ * existing parent, since a controller could create it later; one that would
+ * need `.` or `..` resolved past a missing folder is dropped.
  */
 export function hostSessionPath(probed: string, excluded: readonly string[], platform: NodeJS.Platform = process.platform): string {
   const api = platform === "win32" ? path.win32 : path.posix;
@@ -28,11 +31,28 @@ export function hostSessionPath(probed: string, excluded: readonly string[], pla
     const resolved = api.resolve(value);
     return platform === "win32" ? resolved.toLowerCase() : resolved;
   };
-  const key = (value: string) => {
+  /** Through links, or null when that can't be known. */
+  const canonical = (value: string): string | null => {
     if (!local) return written(value);
-    try { return written(realpathSync.native(value)); } catch { return written(value); /* A missing folder is compared as written. */ }
+    const rest: string[] = [];
+    for (let folder = value; ; ) {
+      try {
+        const real = realpathSync.native(folder);
+        if (rest.some(part => part === "." || part === "..")) return null;
+        return written(api.join(real, ...rest));
+      } catch { /* missing: try its parent */ }
+      const parent = api.dirname(folder);
+      if (parent === folder) return written(value);
+      const name = api.basename(folder);
+      if (name) rest.unshift(name);
+      folder = parent;
+    }
   };
-  const roots = excluded.filter(root => api.isAbsolute(root)).map(key);
+  const forms = (value: string) => {
+    const real = canonical(value);
+    return real === null ? null : [...new Set([written(value), real])];
+  };
+  const roots = excluded.filter(root => api.isAbsolute(root)).flatMap(root => forms(root) ?? [written(root)]);
   const inside = (entry: string) => roots.some(root => {
     const relative = api.relative(root, entry);
     return relative === "" || !(relative === ".." || relative.startsWith(".." + api.sep) || api.isAbsolute(relative));
@@ -42,7 +62,8 @@ export function hostSessionPath(probed: string, excluded: readonly string[], pla
   for (const entry of probed.split(api.delimiter)) {
     if (!entry || !api.isAbsolute(entry) || entry.includes("\0")) continue;
     const same = written(entry);
-    if (seen.has(same) || inside(key(entry))) continue;
+    const compared = forms(entry);
+    if (seen.has(same) || !compared || compared.some(inside)) continue;
     seen.add(same);
     kept.push(entry);
   }

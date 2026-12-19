@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -141,6 +142,40 @@ describe("hostSessionPath", () => {
     await symlink(path.join(root, "checkout"), link);
     const probed = ["", ".", "bin", "~/bin", `${link}/bin`, `${root}/checkout`, `${root}/checkout-sibling`, bin, bin, "/usr/bin"].join(":");
     expect(hostSessionPath(probed, [path.join(root, "checkout")], "linux")).toBe(`${root}/checkout-sibling:${bin}:/usr/bin`);
+  });
+
+  it.runIf(process.platform !== "win32")("drops an entry inside a checkout reached through a link, even before that folder exists", async () => {
+    // The roots sit behind a linked folder, as macOS's /tmp is a link to /private/tmp.
+    const real = path.join(root, "real");
+    const linked = path.join(root, "linked");
+    await mkdir(path.join(real, "checkout"), { recursive: true });
+    await mkdir(path.join(real, "profile"));
+    await symlink(real, linked);
+    const missing = ["checkout/bin", "checkout/node_modules/.bin", "profile/bin"];
+    // The written root is the link; its canonical form is the real folder. Either way, these entries are inside.
+    for (const roots of [[`${linked}/checkout`, `${linked}/profile`], [`${real}/checkout`, `${real}/profile`]]) {
+      const probed = [...missing.map(entry => `${linked}/${entry}`), ...missing.map(entry => `${real}/${entry}`), `${linked}/elsewhere`, "/usr/bin"].join(":");
+      expect(hostSessionPath(probed, roots, "linux"), roots.join(" ")).toBe(`${linked}/elsewhere:/usr/bin`);
+    }
+    // A missing entry under a link into a root is dropped, and so is one whose `..` follows a missing folder.
+    // Dot segments within folders that exist are followed as the system would.
+    await symlink(path.join(real, "checkout"), path.join(root, "to-checkout"));
+    const dotted = [`${root}/to-checkout/later/bin`, `${real}/./checkout/bin`, `${real}/nowhere/../checkout/bin`, `${real}/nowhere/../elsewhere`,
+      `${real}/checkout/../checkout-sibling`, "/usr/bin"].join(":");
+    expect(hostSessionPath(dotted, [`${linked}/checkout`], "linux")).toBe(`${real}/checkout/../checkout-sibling:/usr/bin`);
+  });
+
+  it.runIf(process.platform === "win32")("on Windows, compares through junctions, short names and case, before a folder exists", async () => {
+    const real = path.join(root, "Real");
+    await mkdir(path.join(real, "Checkout"), { recursive: true });
+    const junction = path.join(root, "junction");
+    await symlink(real, junction, "junction");
+    const canonical = realpathSync.native(real);
+    const probed = [`${junction}\\checkout\\bin`, `${real.toUpperCase()}\\CHECKOUT\\node_modules\\.bin`, `${canonical}\\Checkout\\later`,
+      `${junction}\\elsewhere`, "C:\\Windows\\System32"].join(";");
+    // The root as written through the junction, and as the system names it (TEMP may be an 8.3 short name).
+    for (const checkout of [`${junction}\\Checkout`, `${canonical}\\checkout`])
+      expect(hostSessionPath(probed, [checkout], "win32"), checkout).toBe(`${junction}\\elsewhere;C:\\Windows\\System32`);
   });
 
   it("reads a Windows PATH with its own separators and case", () => {
