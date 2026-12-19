@@ -363,6 +363,8 @@ public actor AuthSession {
               // A sign-out still owed is for a session already gone from this iPhone. It is sent once this sign-in is
               // checked, so it doesn't keep this one from its saved copy.
               let record = try? vault.read(), let bound = record.active, record.unbound == nil, record.cleanup.isEmpty,
+              // One the server turned down stays closed, at this launch and any later one, until a check lets it in.
+              bound.refused != true,
               let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID,
               // Nothing changed the sign-in while the saved copy was read.
               terminal == nil, !transitioning, current == nil,
@@ -511,8 +513,7 @@ public actor AuthSession {
         guard let bound = try vault.read()?.active else { throw AuthFailure.signedOut }
         let started = generation
         needsRefresh = true
-        let task = Task { () throws -> Access in
-            defer { flight = nil }
+        func check() async throws -> Access {
             try checkRotation(started)
             let reply: TokenReply
             do { reply = try await rotate(bound, retry: retry) }
@@ -566,11 +567,33 @@ public actor AuthSession {
                 }
                 try await cache.activate(bound.account)
             }
+            if bound.refused != nil {
+                // Checked, the sign-in opens on the saved copy again when the server can't be reached.
+                try? changeRefused(of: bound, to: nil)
+            }
             publish(reply, hints, me)
             return Access(value: reply.access_token, expiry: Date(timeIntervalSince1970: hints.exp), me: me)
         }
+        let task = Task { () throws -> Access in
+            defer { flight = nil }
+            do { return try await check() }
+            catch AuthFailure.refused {
+                // Kept for Try again, the sign-in the server turned down opens nothing from the saved copy, after a
+                // relaunch without a connection too, until a check lets it in. It is kept before the refresh ends,
+                // so nothing reads the saved sign-in in between.
+                try? changeRefused(of: bound, to: true)
+                throw AuthFailure.refused
+            }
+        }
         flight = task
         return try await task.value
+    }
+
+    /// Marks the saved sign-in as turned down by the server, or not, on a fresh read, while it is still this one.
+    private func changeRefused(of bound: BoundRefresh, to refused: Bool?) throws {
+        try changeVault { record in
+            if record.active?.sid == bound.sid { record.active?.refused = refused }
+        }
     }
 
     public func socketClosed(_ code: Int, using issued: AuthAccess) async throws {

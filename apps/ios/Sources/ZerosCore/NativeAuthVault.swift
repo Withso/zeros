@@ -12,6 +12,9 @@ struct BoundRefresh: Codable, Sendable {
     /// they were kept has neither.
     var method: String? = nil
     var since: Date? = nil
+    /// The server turned this sign-in down at its last check, its refresh or who it belongs to, without ending it. It
+    /// is kept for Try again, but opens nothing from the saved copy until a check lets it in.
+    var refused: Bool? = nil
 }
 
 struct PendingRevoke: Codable, Sendable {
