@@ -84,7 +84,10 @@ describe('agents.list', () => {
       expect(RemoteAgentRowSchema.safeParse({ ...row(), ...extra }).success).toBe(false);
     expect(RemoteAgentsListResultSchema.safeParse({ checkedAt: NOW, agents: [row(), row()] }).success).toBe(false);
     expect(RemoteAgentRowSchema.safeParse(row({ actsWithoutAsking: true })).success).toBe(false);
-    expect(RemoteAgentRowSchema.safeParse(row({ installed: { version: 'v1.2', supported: true } })).success).toBe(false);
+    for (const version of ['v1.2', '1', '1.2.3.4', '1.2.3-', '1.2.3 beta', '1.2.3-' + 'a'.repeat(65)])
+      expect(RemoteAgentRowSchema.safeParse(row({ installed: { version, supported: true } })).success, version).toBe(false);
+    for (const version of ['1.5', '0.176.0-alpha.2', '2025.11.06-8fe8a63', '2.1.341+build_7'])
+      expect(RemoteAgentRowSchema.safeParse(row({ installed: { version, supported: true } })).success, version).toBe(true);
     expect(RemoteAgentRowSchema.safeParse(row({ unavailable: ['changed', 'changed'] })).success).toBe(false);
     expect(RemoteAgentRowSchema.safeParse(row({ models: [{ id: 'has space', name: 'x' }] })).success).toBe(false);
     expect(RemoteAgentRowSchema.safeParse(row({ permissionModes: [{ id: '1plan', name: 'x' }] })).success).toBe(false);

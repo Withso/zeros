@@ -68,7 +68,13 @@ export function remoteRepositoriesWith(
 
 const time = z.number().int().nonnegative().safe();
 const label = z.string().min(1).max(256);
-const semver = z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/);
+/**
+ * A version as a provider CLI reports it (the Local probe's match): two or
+ * three numeric parts and an optional suffix, such as `0.176.0-alpha.2` or
+ * Cursor's `2025.11.06-8fe8a63`.
+ */
+export const RemoteAgentVersionSchema = z.string().max(96).regex(/^\d{1,6}\.\d{1,6}(?:\.\d{1,6})?(?:[-+][0-9A-Za-z._-]{1,64})?$/);
+const semver = RemoteAgentVersionSchema;
 /** Provider-chosen identifiers (models, option ids): printable, no whitespace or control characters. */
 const nativeId = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
 
