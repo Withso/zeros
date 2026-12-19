@@ -167,11 +167,10 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
   const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
   const startedAt = Date.now();
   const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: false, relay: true });
-  // Windows has no owner-only Unix socket for it yet.
-  const channel: HostAdminChannel | null = process.platform === "win32" ? null : new HostAdminChannel({
+  const channel = new HostAdminChannel({
     profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, admin: { ...admin, relay }, requestStop,
     status: () => describeHost({
-      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket: null, adminSocket: channel?.socketPath ?? null,
+      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket: null, adminSocket: channel.socketPath,
     }),
   });
   let active: Promise<void> | undefined;
@@ -195,7 +194,7 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
       process.on("message", receive);
       const ended = new Promise<void>(resolve => process.once("disconnect", resolve));
       // The terminal still administers the host when the channel cannot open. The cause can name a path, so it is not shown.
-      await channel?.start().catch(() => {
+      await channel.start().catch(() => {
         process.stderr.write("Commands from other terminals are unavailable for this host. Use this terminal, or stop the host first.\n");
       });
       reply(id, { ok: true, identity: service.profile.identity });
@@ -204,7 +203,7 @@ async function serve(options: z.infer<typeof start>, link: RelayChildLink) {
     return 0;
   } finally {
     process.off("message", receive);
-    await channel?.stop();
+    await channel.stop();
     link.close();
     await active;
     await service.stop();
