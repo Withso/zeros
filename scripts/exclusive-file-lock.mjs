@@ -74,8 +74,21 @@ export function lockOwnerIdentity(pid = process.pid) {
   return { machineBoot: machineBoot(), started: linuxStartTicks(pid) };
 }
 
+/** Start times asked for recently, by PID: a waiter classifies the same owner many times a second. */
+const startedAtCache = new Map();
+const STARTED_AT_CACHE_MS = 5000;
+
 /** When a live process started, in epoch ms, where that is cheap to ask; null otherwise. */
 function processStartedAt(pid) {
+  const cached = startedAtCache.get(pid);
+  if (cached && Date.now() - cached.asked < STARTED_AT_CACHE_MS) return cached.at;
+  const at = askStartedAt(pid);
+  if (startedAtCache.size > 64) startedAtCache.clear();
+  startedAtCache.set(pid, { at, asked: Date.now() });
+  return at;
+}
+
+function askStartedAt(pid) {
   try {
     if (process.platform === "darwin") {
       const text = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2000, env: { LC_ALL: "C", PATH: "/usr/bin:/bin" } }).trim();
@@ -110,7 +123,11 @@ export function ownerAlive(owner) {
   const pid = owner?.pid;
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   if (pid === process.pid) return activeLockTokens.has(owner.token);
-  if (!pidAlive(pid)) return false;
+  if (!pidAlive(pid)) {
+    // The number may next name another process, with another start time.
+    startedAtCache.delete(pid);
+    return false;
+  }
   if ("machineBoot" in owner) {
     const boot = machineBoot();
     if (typeof owner.machineBoot === "string" && boot !== null && owner.machineBoot !== boot) return false;

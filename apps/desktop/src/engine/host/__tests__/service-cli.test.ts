@@ -1,0 +1,202 @@
+import { type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { expect, it, onTestFinished } from "vitest";
+import { runInternalHost } from "../internal-launch";
+import {
+  manageHostService, runHostService, SERVICE_CONFIG_FILE, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, SERVICE_USAGE, serviceSupervisor,
+  type ServiceCliDeps,
+} from "../service-cli";
+import { SERVICE_EXIT } from "../service-exit";
+import type { ServiceInstallDeps } from "../service-install";
+import { SERVICE_MARKER_FILE } from "../service-marker";
+import { manageUnlockKey } from "../unlock-cli";
+import { HOST_UNLOCK_FILE, type HostUnlockStoreDeps } from "../unlock-store";
+
+// A Linux machine without systemd-creds: the key goes to the user-only file.
+const store: HostUnlockStoreDeps = { platform: "linux", exists: () => false };
+
+/** A Linux user session whose systemctl and loginctl calls are recorded and succeed. */
+function systemd() {
+  const calls: string[] = [], files = new Map<string, string | Buffer>();
+  const install: ServiceInstallDeps = {
+    platform: "linux", home: "/home/u", uid: 1000, user: "u", env: { XDG_RUNTIME_DIR: "/run/user/1000" },
+    run(file, args) {
+      calls.push([file.split("/").pop(), ...args].join(" "));
+      return { status: 0, stdout: args.includes("--property=Linger") ? "yes\n" : "" };
+    },
+    writeFile: (file, data) => { files.set(file, data); },
+    removeFile: file => { files.delete(file); },
+  };
+  return { install, calls, files };
+}
+
+async function profile() {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "zs-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, "host"), phrase = randomUUID();
+  const lines: string[] = [];
+  const io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(line) };
+  expect(await runInternalHost(["init", "--profile", root], { io, secret: async () => phrase })).toBe(0);
+  const storeKey = () => manageUnlockKey(["store", "--profile", root], { io, secret: async () => phrase, store });
+  return { root, lines, io, storeKey };
+}
+
+/** A host child that runs until it is stopped or told to exit. */
+function fakeChild() {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(), stderr: new PassThrough(),
+    kill() { child.emit("exit", null, "SIGTERM"); return true; },
+    unref() {},
+  });
+  return child;
+}
+
+it.skipIf(process.platform === "win32")("enables, reports and disables a host service, removing the stored key", async () => {
+  const p = await profile();
+  const s = systemd();
+  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: process.execPath, launcher: __filename, tempRoots: [],
+    stopHost: async () => false };
+  const run = (...args: string[]) => manageHostService(args, deps);
+
+  expect(await run("enable", "--profile")).toBe(SERVICE_EXIT.usage);
+  expect(p.lines.pop()).toBe(SERVICE_USAGE);
+  expect(await run("enable", "--profile", p.root)).toBe(1);
+  expect(p.lines.pop()).toBe(`Store the unlock key first: zeros host unlock-key store --profile ${p.root}`);
+  expect(await p.storeKey()).toBe(0);
+  // A program in a temporary folder may be gone after a restart.
+  expect(await manageHostService(["enable", "--profile", p.root], { ...deps, tempRoots: [join(__filename, "..")] })).toBe(1);
+  expect(p.lines.pop()).toMatch(/outside a temporary folder/);
+  // Windows can host only through Relay.
+  expect(await manageHostService(["enable", "--profile", p.root], { ...deps, install: { ...s.install, platform: "win32" } }))
+    .toBe(SERVICE_EXIT.usage);
+  expect(p.lines.pop()).toMatch(/needs --relay/);
+
+  expect(await run("enable", "--profile", p.root)).toBe(0);
+  expect(p.lines.slice(-2)).toEqual(["Host service enabled. It starts this host now and whenever you sign in.",
+    "Lingering is on, so it also starts at boot before you sign in."]);
+  const config = JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"));
+  expect(config).toMatchObject({ version: 1, relay: null, terminal: false, node: process.execPath, launcher: __filename });
+  const [[unitFile, unit]] = [...s.files];
+  expect(unitFile).toBe(`/home/u/.config/systemd/user/build.zeros.host.${config.profileId}.service`);
+  expect(String(unit)).toContain(`"host" "service" "run" "--profile" "${p.root}"`);
+  // A profile on a disk mounted after boot is not checked before the disk is there.
+  expect(String(unit)).toContain(`RequiresMountsFor="${p.root}"`);
+  expect(s.calls).toContain(`systemctl --user enable --now build.zeros.host.${config.profileId}.service`);
+
+  expect(await run("status", "--profile", p.root)).toBe(0);
+  expect(p.lines.pop()).toBe("Host service: enabled, not running.");
+  expect(await run("stop", "--profile", p.root)).toBe(0);
+  expect(p.lines.pop()).toBe("The host service is not running.");
+
+  expect(await run("disable", "--profile", p.root)).toBe(0);
+  expect(p.lines.pop()).toMatch(/^Host service disabled\. The stored unlock key was removed/);
+  for (const file of [HOST_UNLOCK_FILE, SERVICE_CONFIG_FILE, SERVICE_MARKER_FILE]) expect(existsSync(join(p.root, file))).toBe(false);
+  expect(s.files.size).toBe(0);
+  expect(await run("status", "--profile", p.root)).toBe(0);
+  expect(p.lines.pop()).toBe("No host service is enabled for this profile.");
+});
+
+it.skipIf(process.platform === "win32")("supervises one host per profile, stops on request and stays stopped after a permanent exit", async () => {
+  const p = await profile();
+  expect(await p.storeKey()).toBe(0);
+  const s = systemd();
+  const children: ReturnType<typeof fakeChild>[] = [], spawned: string[][] = [], log: string[] = [];
+  const stopHost = async () => {
+    children.at(-1)?.emit("exit", 0, null);
+    return true;
+  };
+  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: process.execPath, launcher: __filename, tempRoots: [],
+    stopHost, wait: ms => new Promise(resolve => setTimeout(resolve, ms / 50)) };
+  expect(await manageHostService(["enable", "--profile", p.root], deps)).toBe(0);
+  const waits: number[] = [];
+  const supervise = () => runHostService(p.root, {
+    platform: "linux", pollMs: 20, drainMs: 1000, log: line => log.push(line), stopHost,
+    sleep: async ms => { waits.push(ms); },
+    spawn: (file, args) => {
+      spawned.push([file, ...args]);
+      const child = fakeChild();
+      children.push(child);
+      return child as unknown as ChildProcess;
+    },
+  });
+
+  const first = supervise();
+  await expect.poll(() => children.length).toBe(1);
+  // The child loads the stored key itself and never prompts.
+  expect(spawned[0]).toEqual([process.execPath, "--no-global-search-paths", __filename, "host", "start", "--profile", p.root, "--stored-unlock"]);
+  expect(serviceSupervisor(p.root)).toMatchObject({ pid: process.pid });
+  // A second logon, or a manual run, leaves the running one alone.
+  expect(await supervise()).toBe(SERVICE_EXIT.stopped);
+  expect(log).toContain("stopped: another supervisor is already running this host");
+  expect(children).toHaveLength(1);
+
+  expect(await manageHostService(["status", "--profile", p.root], deps)).toBe(0);
+  expect(p.lines.pop()).toBe(`Host service: enabled, running (supervisor process ${process.pid}).`);
+  // Even when the host does not answer, the request reaches the supervisor, which stops the host itself.
+  expect(await manageHostService(["stop", "--profile", p.root], { ...deps, stopHost: async () => false })).toBe(0);
+  expect(p.lines.pop()).toMatch(/^Host service stopped\./);
+  expect(await first).toBe(SERVICE_EXIT.stopped);
+  expect(log).toContain("stop requested");
+  expect(serviceSupervisor(p.root)).toBeNull();
+  expect(existsSync(join(p.root, SERVICE_STOP_FILE))).toBe(false);
+  expect(existsSync(join(p.root, SERVICE_LOCK_FILE))).toBe(false);
+
+  // A permanent exit is recorded, and the next start (as at the next boot) stays stopped without running the host.
+  const second = supervise();
+  await expect.poll(() => children.length).toBe(2);
+  children[1]!.emit("exit", SERVICE_EXIT.unlockUnavailable, null);
+  expect(await second).toBe(SERVICE_EXIT.unlockUnavailable);
+  expect(existsSync(join(p.root, SERVICE_MARKER_FILE))).toBe(true);
+  expect(await supervise()).toBe(SERVICE_EXIT.unlockUnavailable);
+  expect(children).toHaveLength(2);
+  expect(await manageHostService(["status", "--profile", p.root], deps)).toBe(0);
+  expect(p.lines.pop()).toMatch(/^Stopped at .*: The stored unlock key cannot be used\. To start it again: zeros host unlock-key store/);
+  expect(log.join("\n")).not.toMatch(/[0-9a-f]{64}/);
+
+  // Every permanent code stops the supervisor and is recorded; systemd keeps the code, so it does not restart it either.
+  for (const code of [SERVICE_EXIT.usage, SERVICE_EXIT.relayRoomGone, SERVICE_EXIT.needsSignIn, SERVICE_EXIT.ended,
+    SERVICE_EXIT.unlockUnavailable, SERVICE_EXIT.needsAttention]) {
+    expect(await manageHostService(["start", "--profile", p.root], deps)).toBe(0);
+    const before = children.length;
+    const run = supervise();
+    await expect.poll(() => children.length).toBe(before + 1);
+    children.at(-1)!.emit("exit", code, null);
+    expect(await run).toBe(code);
+    expect(JSON.parse(readFileSync(join(p.root, SERVICE_MARKER_FILE), "utf8"))).toMatchObject({ code });
+  }
+
+  // A failure, a crash or "retry later" restarts the host after a growing wait, and writes no marker.
+  expect(await manageHostService(["start", "--profile", p.root], deps)).toBe(0);
+  waits.length = 0;
+  const before = children.length;
+  const retrying = supervise();
+  for (const [i, exit] of [[SERVICE_EXIT.retryLater, null], [SERVICE_EXIT.failed, null], [null, "SIGKILL"], [SERVICE_EXIT.retryLater, null]].entries()) {
+    await expect.poll(() => children.length).toBe(before + i + 1);
+    children.at(-1)!.emit("exit", ...exit);
+  }
+  await expect.poll(() => children.length).toBe(before + 5);
+  expect(waits).toEqual([30_000, 60_000, 120_000, 240_000]);
+  expect(existsSync(join(p.root, SERVICE_MARKER_FILE))).toBe(false);
+  children.at(-1)!.emit("exit", 0, null);
+  expect(await retrying).toBe(SERVICE_EXIT.stopped);
+});
+
+it("hands over from the Windows logon task to a detached supervisor without a window", async () => {
+  const spawned: { file: string; args: string[]; options: unknown }[] = [];
+  const code = await runHostService("C:\\Users\\u\\host", {
+    platform: "win32", log: () => {},
+    spawn: (file, args, options) => {
+      spawned.push({ file, args, options });
+      return { unref() {} } as unknown as ChildProcess;
+    },
+  });
+  expect(code).toBe(SERVICE_EXIT.stopped);
+  expect(spawned).toHaveLength(1);
+  expect(spawned[0]!.args.slice(-5)).toEqual(["service", "run", "--profile", "C:\\Users\\u\\host", "--detached"]);
+  expect(spawned[0]!.options).toMatchObject({ detached: true, stdio: "ignore", windowsHide: true });
+});

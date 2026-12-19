@@ -134,7 +134,7 @@ export async function offerToStoreUnlock(profile: OpenHostProfile, profileId: st
   }
 }
 
-function checkedRoot(root: string) {
+export function checkedProfileRoot(root: string) {
   const layout = hostProfileLayout(root);
   assertHostProfileIsolated(layout);
   assertNoDesktopOverlap(layout, captureDesktopRoots());
@@ -150,7 +150,7 @@ export async function manageUnlockKey(args: readonly string[], deps: UnlockCliDe
     err(UNLOCK_KEY_USAGE);
     return 2;
   }
-  try { checkedRoot(root); } catch {
+  try { checkedProfileRoot(root); } catch {
     err("Unlock key storage unavailable. Run host init first, and check the profile.");
     return 1;
   }
