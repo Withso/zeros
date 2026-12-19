@@ -5,6 +5,7 @@ import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { HostAgentEvent } from "./adapter";
 import { devAgentLogin } from "./dev-agent-login";
+import { antigravityText } from "./installed-antigravity";
 import { codexCommandTurn } from "./installed-codex";
 import { cursorAutoTurn } from "./installed-cursor";
 import { devOpenCodeText } from "./dev-opencode";
@@ -26,7 +27,8 @@ export const installedAgent = z.discriminatedUnion("provider", [hostExecutable.e
   provider: z.literal("opencode"), scope, port: z.int().min(1024).max(65535),
   commands: z.boolean(),
 }), paidTurn.extend({ provider: z.literal("cursor") }), paidTurn.extend({ provider: z.literal("claude") }),
-  paidTurn.extend({ provider: z.literal("codex") })]);
+  paidTurn.extend({ provider: z.literal("codex") }),
+  paidTurn.extend({ provider: z.literal("antigravity"), ...hostExecutable.shape })]);
 
 const action = z.union([
   z.strictObject({ command: z.string().trim().min(1).max(8192) }),
@@ -137,6 +139,13 @@ export function installedTurns(config: z.infer<typeof installedAgent>, emit: (ev
     const sdk: typeof import("@cursor/sdk") = require(join(__dirname, "cursor.cjs"));
     const generate = cursorAutoTurn(config.credential, options => sdk.Agent.create(options));
     return devAgentLogin({ provider: "cursor", source: "host", scope: config.scope, agentCommands: true, generate }, emit);
+  }
+  if (config.provider === "antigravity") {
+    // The owner's Gemini API key, never a Google sign-in from this machine.
+    if (process.platform === "win32") throw new Error("Antigravity unavailable");
+    const verified = verifiedExecutable(config);
+    const generate = singleCommandTurn(config.credential, apiKey => localCodingTool(antigravityText(verified, { apiKey })));
+    return devAgentLogin({ provider: "antigravity", source: "host", scope: config.scope, agentCommands: true, generate }, emit);
   }
   const { port, scope: approval, commands } = config;
   const verified = verifiedExecutable(config);
