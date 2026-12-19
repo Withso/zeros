@@ -161,7 +161,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       if (!options.parent || Object.keys(input).some(key => key !== "organizationId" && key !== "name") ||
           options.env || options.initialPrompt || options.workspaceTokenCreate || options.createdBySessionId || runtimeCanary)
         throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
-      const base = await deps.computers.ensureBase(input.organizationId, new Date(), { create: true });
+      const base = await deps.computers.ensureBase(input.organizationId, new Date(), { create: true, botHome: true });
       const computerBuildId = base.state === "ready" || base.state === "preparing" ? base.buildId : null;
       if (!computerBuildId) throw basePreparation(base);
       return record({ id: randomUUID(), organizationId: input.organizationId, creatorUserId: userId,

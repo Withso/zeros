@@ -291,7 +291,7 @@ it("uses only a dedicated public canary key on Alpha and never accepts the worke
   for (const channel of ["production"]) expect(() => loadConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: channel, CLOUD_V2_RUNTIME_CANARY_CONFIG: policy(canary) })).toThrow("Alpha-only");
   expect(() => loadConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: "development", CLOUD_V2_RUNTIME_CANARY_CONFIG: policy(canary) })).toThrow("Alpha-only");
 });
-it("opts in to Bot identity only on project-enabled Cloud deployments", () => {
+it("requires Cloud projects for Bot identity outside hosted previews", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key, CLOUD_V2_READY_COPIES_ENABLED: "true" };
   expect(loadConfig(base).cloudV2?.botsEnabled).toBe(false);
@@ -330,7 +330,12 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
     CLOUD_V2_REALTIME_URL: "wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab" };
   expect(loadConfig(preview).cloudV2).toMatchObject({ boat: { preview: { id: preview.ZEROS_PREVIEW_ID, proof: preview.ZEROS_PREVIEW_BOAT_PROOF } },
     readyCopies: false, sharedBaseOverride: { kind: "off" } });
-  expect(loadConfig(preview).cloudV2?.promptOutbox).toBe(false);
+  expect(loadConfig(preview).cloudV2).toMatchObject({ botsEnabled: false, promptOutbox: false });
+  const botsPreview = { ...preview, CLOUD_V2_BOTS_ENABLED: "true" };
+  expect(loadConfig(botsPreview).cloudV2).toMatchObject({ botsEnabled: true, promptOutbox: false, readyCopies: false, sharedBaseOverride: { kind: "off" } });
+  expect(loadConfig({ ...botsPreview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2).toMatchObject({ botsEnabled: true, promptOutbox: true });
+  expect(() => loadConfig({ ...botsPreview, CLOUD_V2_READY_COPIES_ENABLED: "true" })).toThrow("preview Boat");
+  expect(() => loadConfig({ ...botsPreview, CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" })).toThrow("preview Boat");
   expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2?.promptOutbox).toBe(true);
   expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "false" }).cloudV2?.promptOutbox).toBe(false);
   expect(() => loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "unexpected" })).toThrow("CLOUD_V2_PROMPT_OUTBOX_ENABLED");

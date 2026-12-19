@@ -128,6 +128,8 @@ export const CloudV2InstallScriptSchema = z.string().max(CLOUD_V2_INSTALL_SCRIPT
 export type CloudV2ComputerOptions = {
   /** CloudV2Config.readyCopies: builds make the base only. */
   readyCopies?: boolean;
+  /** Leased Dev only. A projectless parent may request a clean base on first send. */
+  previewBotHomes?: boolean;
   /** CloudV2Config.sharedBaseSnapshot: the base of organizations without an install script (a pinned name; the
    * resolver below supersedes it). */
   sharedBaseSnapshot?: string;
@@ -519,13 +521,13 @@ export class CloudV2Computers {
    * The organization's base, made sure of: ready, preparing, failed (still in its backoff), or unavailable (no cloud).
    * With no base and nothing building, an organization without an install script gets the shared base at once, in
    * this transaction and with no machine; any other gets an automatic build queued. One base per organization: the
-   * organization row is locked first, as every Cloud Computer path does. With ready copies off: unavailable.
+   * organization row is locked first, as every Cloud Computer path does. Preview Bot homes are the only exception with ready copies off.
    */
-  async ensureBase(organizationId: string, now: Date = new Date(), options: { create?: boolean } = {}): Promise<CloudV2BaseState> {
-    if (!this.options.readyCopies) return { state: "unavailable" };
+  async ensureBase(organizationId: string, now: Date = new Date(), options: { create?: boolean; botHome?: true } = {}): Promise<CloudV2BaseState> {
+    if (!this.options.readyCopies && !(this.options.previewBotHomes && options.botHome)) return { state: "unavailable" };
     // The shared base and Boat are asked before any lock is taken. One still being built is waited for: the base queued
     // below for an organization without an install script is held by claim() until it is ready (or 30 minutes pass).
-    const { name: shared } = await this.sharedBaseNow();
+    const { name: shared } = this.options.previewBotHomes ? { name: null } : await this.sharedBaseNow();
     const sharedAvailable = shared !== null;
     let activated = false;
     const state = await withSystemTx(this.pool, async (tx): Promise<CloudV2BaseState> => {
@@ -574,14 +576,20 @@ export class CloudV2Computers {
     const org = (await tx.query<{ enabled: boolean }>(`SELECT cloud_organization_enabled(o) AS enabled FROM organizations o
       WHERE o.id=$1 AND o.deleted_at IS NULL AND o.lifecycle_status='active'${lock ? " FOR UPDATE" : ""}`, [organizationId])).rows[0];
     if (!org?.enabled) return { kind: "known", state: { state: "unavailable" } };
-    const computer = (await tx.query<{ snapshot_name: string | null; install_script: string | null; active_build_id: string | null; active_base: boolean | null }>(
-      `SELECT c.snapshot_name, c.install_script, c.active_build_id, b.base_only AS active_base FROM cloud_v2_computers c
+    const computer = (await tx.query<{ snapshot_name: string | null; install_script: string | null; active_build_id: string | null; active_base: boolean | null; private_base: boolean | null }>(
+      `SELECT c.snapshot_name, c.install_script, c.active_build_id, b.base_only AS active_base,
+        (b.automatic AND NOT b.base_shared AND b.install_script IS NULL) AS private_base FROM cloud_v2_computers c
        LEFT JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id AND b.state='succeeded'
        WHERE c.org_id=$1${lock ? " FOR UPDATE OF c" : ""}`, [organizationId])).rows[0];
+    // Preview Bots can reuse only a private automatic build without an install script.
+    if (this.options.previewBotHomes && (computer?.install_script || (computer?.active_build_id && !(computer.active_base && computer.private_base))))
+      return { kind: "known", state: { state: "unavailable" } };
     if (computer?.active_base && computer.snapshot_name && computer.active_build_id) return { kind: "known", state: { state: "ready", buildId: computer.active_build_id } };
-    const busy = (await tx.query<{ id: string; base_only: boolean }>(
-      `SELECT id, base_only FROM cloud_v2_computer_builds WHERE org_id=$1 AND state IN ('queued','building') ORDER BY version DESC LIMIT 1`,
+    const busy = (await tx.query<{ id: string; base_only: boolean; private_base: boolean }>(
+      `SELECT id, base_only, (automatic AND NOT base_shared AND install_script IS NULL) AS private_base
+       FROM cloud_v2_computer_builds WHERE org_id=$1 AND state IN ('queued','building') ORDER BY version DESC LIMIT 1`,
       [organizationId])).rows[0];
+    if (this.options.previewBotHomes && busy && !busy.private_base) return { kind: "known", state: { state: "unavailable" } };
     if (busy) return { kind: "known", state: { state: "preparing", buildId: busy.base_only ? busy.id : null } };
     // Base builds that failed in a row since the last one that went live: the latest says why, and when to try again.
     // The database's clock, as the sweep's own exclusion uses (sweepCandidates): one rule, one clock.

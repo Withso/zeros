@@ -732,7 +732,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     silentWorkerStop: silentWorkerStop === "true",
     workerWatchdog: workerWatchdog === "true",
     readyCopies: readyCopies === "true",
-    botsEnabled: readyCopies === "true" && bots === "true",
+    // Leased Dev previews support projectless parents only. They must keep ready copies and shared bases off.
+    botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
     personalCloud: personalCloud === "true",
