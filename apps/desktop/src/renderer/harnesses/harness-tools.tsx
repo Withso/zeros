@@ -49,6 +49,23 @@ RuntimeClient.prototype.request = async function <
     } as unknown as T;
   }
   if (failRefresh) throw new Error("Fixture offline");
+  // Chat D is OpenCode's: the engine lists the servers Zeros gave it (5.A.2).
+  if (request.params?.sessionId === "d") {
+    const detail = "OpenCode doesn't report whether this server connected.";
+    const entries = [
+      { id: "docs", name: "Docs", status: "unverified", detail },
+      { id: "gateway:linear", name: "Linear", status: "connected", toolCount: 24 },
+      { id: "gateway:figma", name: "Figma", status: "needs-auth", canAuthenticate: true },
+    ];
+    return {
+      type: "WORKSPACE_RESPONSE",
+      result: {
+        state: "ready",
+        entries: entries.map(({ toolCount: _count, ...entry }) => ({ ...entry, status: entry.status === "unverified" ? "error" : entry.status })),
+        groups: [{ kind: "mcp", state: "ready", entries }],
+      },
+    } as unknown as T;
+  }
   const grouped = request.op === REPOSITORY_SESSION_INVENTORY_OP || request.op === LABELED_SESSION_INVENTORY_OP || request.op === COUNTED_SESSION_INVENTORY_OP || request.op === SCOPED_SESSION_INVENTORY_OP || request.op === "tools.session.inventory";
   if (inventoryMode !== "normal")
     return {
@@ -233,6 +250,7 @@ function Harness() {
         <Button onClick={() => setOwner("a")}>Chat A</Button>
         <Button onClick={() => setOwner("b")}>Chat B</Button>
         <Button onClick={() => setOwner("c")}>Chat C</Button>
+        <Button onClick={() => setOwner("d")}>OpenCode chat</Button>
         <Button
           onClick={() => {
             inventoryMode = "empty";
@@ -283,7 +301,7 @@ function Harness() {
         >
           <ComposerTools
             ownerId={owner}
-            agentId={owner === "a" ? "codex" : "claude"}
+            agentId={owner === "a" ? "codex" : owner === "d" ? "opencode" : "claude"}
             sessionId={ready ? owner : null}
             workspaceId={owner}
             concealed={hidden}

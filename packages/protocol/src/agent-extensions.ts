@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { agentProvidersWith } from "./agent-providers";
+import { AGENT_PROVIDER_IDS, agentProvidersWith } from "./agent-providers";
 
 export const EXTENSION_CATEGORIES = [
   "mcp",
@@ -134,11 +134,13 @@ export const setZerosSkillUsedInSchema = z.object({
 });
 export type ZerosSkillInput = z.infer<typeof zerosSkillSchema>;
 
-/** Credential-free view of connections in one admitted agent execution. */
+/** Credential-free view of connections in one admitted agent execution. Every
+ * agent's chat lists the MCP servers Zeros gave it, also one that reports no
+ * tools of its own (OpenCode, Antigravity). */
 export const sessionToolQuerySchema = z
   .object({
     workspaceId: z.string().min(1).max(4096),
-    agentId: z.enum(NATIVE_PROVIDERS),
+    agentId: z.enum(AGENT_PROVIDER_IDS),
     sessionId: z.string().min(1).max(256),
   })
   .strict();

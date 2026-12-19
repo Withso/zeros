@@ -15,6 +15,7 @@ import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
 import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-gateways";
+import { mcpGatewayChatView } from "./agents/gateway/chat-tools";
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
@@ -2360,6 +2361,11 @@ export class ZerosEngine {
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
+    });
+    // A chat's Tools list names the servers its gateway fronts and signs in to them.
+    this.agents.setMcpGatewayLookup((url) => {
+      const gateway = this.scopedMcpGateways.byUrl(url) ?? (this.mcpGateway?.running && this.mcpGateway.url === url ? this.mcpGateway : undefined);
+      return gateway ? mcpGatewayChatView(gateway) : undefined;
     });
     this.agents.setMcpSecretResolver((servers, env) => this.fillSavedMcpValues(servers, env));
     this.loadMcpRegistry(); // boot-load; re-run by the settings watcher on edit

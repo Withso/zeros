@@ -366,7 +366,7 @@ export class McpGateway {
   }
 
   /** Build an OAuth provider for a backend, keyed by its canonical resource URI. */
-  private providerFor(backend: GatewayBackend): ZerosOAuthProvider {
+  private providerFor(backend: GatewayBackend, openBrowser: (url: string) => void = this.openBrowser): ZerosOAuthProvider {
     return new ZerosOAuthProvider({
       vault: this.vault,
       resourceUri: canonicalResourceUri(backend.url),
@@ -375,7 +375,7 @@ export class McpGateway {
       clientMetadataOrigin: this.clientMetadataOrigin,
       redirectUrl: this.callbackUrl,
       clientName: "Zeros",
-      openBrowser: this.openBrowser,
+      openBrowser,
       ...(backend.clientId ? { staticClientId: backend.clientId } : {}),
       ...(backend.scopes?.length ? { scope: [...new Set(backend.scopes)].sort().join(" ") } : {}),
     });
@@ -758,7 +758,7 @@ export class McpGateway {
     } finally { catalog.refreshing = false; }
   }
 
-  private startAuthorization(backendName: string, headless: boolean, account?: GatewayAccountSignIn) {
+  private startAuthorization(backendName: string, headless: boolean, account?: GatewayAccountSignIn, openBrowser?: (url: string) => void) {
     if (this.authFlight) throw new Error("Another MCP sign-in is already in progress.");
     const running = this.backendList.find((b) => b.name === backendName);
     if (!running || running.auth !== "oauth" || running.authorization) throw new Error("Connect this server from its MCP settings page.");
@@ -768,7 +768,7 @@ export class McpGateway {
       throw new Error("This account no longer belongs to this server. Reopen its settings and try again.");
     }
     const backend = account ? { ...running, credentialKey: account.credentialKey } : running;
-    const provider = this.providerFor(backend);
+    const provider = this.providerFor(backend, openBrowser);
     provider.setInteractive(!headless);
     const abort = new AbortController();
     const observed: { rejection?: OAuthRejection } = {};
@@ -830,8 +830,8 @@ export class McpGateway {
     return this.vault.exclusive(flight.backend.credentialKey ?? canonicalResourceUri(flight.backend.url), fn);
   }
 
-  async authorize(backendName: string, account?: GatewayAccountSignIn): Promise<GatewayBackendStatus> {
-    const flight = this.startAuthorization(backendName, false, account);
+  async authorize(backendName: string, account?: GatewayAccountSignIn, openBrowser?: (url: string) => void): Promise<GatewayBackendStatus> {
+    const flight = this.startAuthorization(backendName, false, account, openBrowser);
     let callbackError: string | null = null;
     try {
       try { await this.runOnFlight(flight, () => this.connectBackend(flight.client, flight.transport)); }
@@ -866,6 +866,38 @@ export class McpGateway {
     await this.disconnectBackends();
     if (operation !== this.operationRevision) return;
     await this.connectBackends(this.backendList);
+  }
+
+  /** Whether a chat's Tools list can offer Sign in for `backendName`: one of
+   *  This computer's servers that signs in with OAuth through this gateway.
+   *  Organization and Myself servers sign in through the control plane, in
+   *  Customize. */
+  canSignInFromChat(backendName: string): boolean {
+    const backend = this.backendList.find((b) => b.name === backendName);
+    return backend?.auth === "oauth" && !backend.authorization;
+  }
+
+  /** The server a browser sign-in is waiting on, if any. */
+  signingIn(): string | null {
+    const flight = this.authFlight;
+    return flight && !flight.headless ? flight.backend.name : null;
+  }
+
+  /** Sign in from a chat's Tools list: the browser flow of `authorize`, except
+   *  the caller opens the link. Resolves with the link; the sign-in finishes in
+   *  the background when the browser comes back to the loopback callback. */
+  signInFromChat(backendName: string): Promise<{ authorizationUrl: string }> {
+    if (!this.canSignInFromChat(backendName)) return Promise.reject(new Error("Sign in to this server in Customize."));
+    return new Promise((resolve, reject) => {
+      let opened = false;
+      this.authorize(backendName, undefined, (authorizationUrl) => {
+        opened = true;
+        resolve({ authorizationUrl });
+      }).then(
+        () => { if (!opened) reject(new Error("This server is already signed in.")); },
+        (error: unknown) => { if (!opened) reject(error instanceof Error ? error : new Error(String(error))); },
+      );
+    });
   }
 
   async beginAuthorize(backendName: string, account?: GatewayAccountSignIn): Promise<{ authorizationUrl: string }> {
