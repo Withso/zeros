@@ -224,6 +224,13 @@ describe("paths inside a host profile", () => {
     openHostProfile({ root: real }).release();
     expect(fs.existsSync(path.join(real, "data", "zeros.db"))).toBe(true);
   });
+
+  windowsOnly("refuses a missing Windows root by name and makes nothing", () => {
+    const root = path.join(temp(), "missing");
+    expect(() => openHostProfile({ root })).toThrow(HostProfileError);
+    expect(() => openHostProfile({ root })).toThrow(`The host profile path ${root} does not exist.`);
+    expect(fs.existsSync(root)).toBe(false);
+  });
 });
 
 describe("opening a host profile", () => {
