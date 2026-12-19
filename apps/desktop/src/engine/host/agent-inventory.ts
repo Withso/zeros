@@ -13,7 +13,7 @@ import { OPEN_CODE_MINIMUM_VERSION } from "@zeros/protocol/opencode-providers";
 import { antigravityRuntime } from "../agents/adapters/antigravity/runtime";
 import { acpRuntimeLocation } from "../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
-import { compareVersions } from "../agents/probes";
+import { cliVersionIn, compareVersions } from "../agents/probes";
 import { locate, trustedExecutable } from "./agent-cli";
 import { discoverHostCliLogin } from "./host-cli-login";
 import { windowsProviderEnvironment } from "./windows-provider-env";
@@ -72,7 +72,7 @@ function defaultManaged(provider: Provider) {
 
 /** The Local probe's version match, kept only when it fits the wire format. */
 export function parseAgentVersion(stdout: string): string | null {
-  const match = stdout.trim().match(/\b\d+\.\d+(?:\.\d+)?(?:-[\w.]+)?\b/)?.[0];
+  const match = cliVersionIn(stdout.trim());
   return match && RemoteAgentVersionSchema.safeParse(match).success ? match : null;
 }
 
