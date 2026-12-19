@@ -6,7 +6,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const paint = vi.hoisted(() => ({ calls: [] as { size: number; scan: number | null; eye: string; t: number }[], cost: 0, clock: 0 }));
+const paint = vi.hoisted(() => ({ calls: [] as { size: number; scan: number | null; eye: string; t: number; pose: Record<string, unknown> }[], cost: 0, clock: 0 }));
 
 vi.mock("../avatar-paint", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../avatar-paint")>();
@@ -14,7 +14,7 @@ vi.mock("../avatar-paint", async (importOriginal) => {
     ...actual,
     canvas2dSupported: () => true,
     paintAvatar: (_ctx: unknown, size: number, _look: unknown, opts: { pose: { scan: number | null; eye: string }; t: number }) => {
-      paint.calls.push({ size, scan: opts.pose.scan, eye: opts.pose.eye, t: opts.t });
+      paint.calls.push({ size, scan: opts.pose.scan, eye: opts.pose.eye, t: opts.t, pose: opts.pose });
       paint.clock += paint.cost;
     },
   };
@@ -25,7 +25,7 @@ vi.mock("../avatar-assets", async (importOriginal) => {
 });
 
 import { BotAvatar } from "../bot-avatar";
-import { avatarRuntimeSnapshot, type AvatarMotion } from "../avatar-runtime";
+import { avatarRuntimeSnapshot, createAvatarMotionSource, type AvatarMotion } from "../avatar-runtime";
 import { AVATAR_COLORS, normalizeAvatar, type BotAvatarConfig } from "../avatar-config";
 
 const scout: BotAvatarConfig = normalizeAvatar({ type: "clover", blush: false });
@@ -163,10 +163,17 @@ describe("BotAvatar motion", () => {
   });
 
   describe("in the gallery", () => {
-    const STATES = ["idle", "working", "sleeping", "failed"] as const;
-    // Each tile has its own size, so a paint names its tile.
-    const gallery = (count: number) => createElement("div", null, Array.from({ length: count }, (_, i) =>
-      createElement(BotAvatar, { key: i, avatar: i % 2 ? scout : gearbox, size: size * 100 + i, motion: STATES[i % 4], ambient: true })));
+    const STATES = ["idle", "working"] as const;
+    // Each tile has its own size, so a paint names its tile; even tiles are cogs, odd tiles plush.
+    const gallery = (count: number, motions: readonly AvatarMotion[] = STATES) => createElement("div", null, Array.from({ length: count }, (_, i) =>
+      createElement(BotAvatar, { key: i, avatar: i % 2 ? scout : gearbox, size: size * 100 + i, motion: motions[i % motions.length], ambient: true })));
+    /** Runs frames 16ms apart, calling `each` after every frame. */
+    const simulate = (ms: number, each: (now: number) => void = () => {}) => {
+      for (let now = 1000; now <= 1000 + ms; now += 16) {
+        runFrame(now);
+        each(now);
+      }
+    };
     const poses = () => [...host.querySelectorAll("canvas")].map((canvas) => canvas.dataset.pose);
     const tileOf = (call: { size: number }) => call.size - size * 100;
     const clock = () => vi.spyOn(performance, "now").mockImplementation(() => paint.clock);
@@ -174,10 +181,9 @@ describe("BotAvatar motion", () => {
     it("moves every tile in its own state", async () => {
       await render(gallery(4));
       expect(avatarRuntimeSnapshot()).toMatchObject({ ambient: 4, moving: 0 });
-      expect(poses()).toEqual([...STATES]);
+      expect(poses()).toEqual(["idle", "working", "idle", "working"]);
       runFrame(1000);
       expect(paint.calls.map(tileOf)).toEqual([0, 1, 2, 3]);
-      expect(paint.calls[2]!.eye).toBe("closed");
       expect(paint.calls[1]!.scan).not.toBeNull();
       // Tiles start at their own moments, so equal states never move in step.
       expect(new Set(paint.calls.map((call) => call.t)).size).toBe(4);
@@ -205,30 +211,87 @@ describe("BotAvatar motion", () => {
       expect(again.every((tile) => first.includes(tile))).toBe(true);
     });
 
-    it("caps paints per frame however cheap they are, and paints sleeping tiles less often", async () => {
+    it("caps paints per frame however cheap they are, and paints calmer states less often", async () => {
       await render(gallery(12));
       runFrame(1000);
       expect(paint.calls).toHaveLength(8);
       runFrame(1016);
       expect(paint.calls).toHaveLength(12);
-      // Idle and working are due again by 1060; sleeping (tiles 2, 6, 10) waits 100ms.
-      runFrame(1060);
-      runFrame(1076);
-      expect(paint.calls.slice(12).map(tileOf).filter((tile) => tile % 4 === 2)).toEqual([]);
+      // Working tiles (odd) repaint after 40ms, idle tiles (even) after 50ms.
+      runFrame(1048);
+      expect(paint.calls.slice(12).map(tileOf)).toEqual([1, 3, 5, 7]);
     });
 
-    it("changes one tile's state at a time, smoothly and at random", async () => {
-      vi.spyOn(Math, "random").mockReturnValue(0);
-      await render(gallery(6));
-      const start = poses();
-      runFrame(1000);
-      runFrame(2000);
-      expect(poses()).toEqual(start);
-      runFrame(2600);
-      const changed = poses().filter((pose, i) => pose !== start[i]);
-      expect(changed).toHaveLength(1);
-      runFrame(5000);
-      expect(poses().filter((pose, i) => pose !== start[i]).length).toBeLessThanOrEqual(2);
+    it("starts lively: a sleeping or failed tile starts idle", async () => {
+      await render(gallery(4, ["sleeping", "failed"]));
+      expect(poses()).toEqual(["idle", "idle", "idle", "idle"]);
+    });
+
+    it("changes one tile at a time in a shuffled round that reaches every shown tile about every 6s", async () => {
+      await render(gallery(30));
+      let last = poses();
+      const first = new Map<number, number>();
+      const counts = Array.from({ length: 30 }, () => 0);
+      const changedAt = Array.from({ length: 30 }, () => 1000);
+      let longest = 0, shortest = Infinity;
+      simulate(60_000, (now) => {
+        const next = poses();
+        const changed = next.flatMap((pose, i) => (pose !== last[i] ? [i] : []));
+        expect(changed.length).toBeLessThanOrEqual(1);
+        for (const i of changed) {
+          counts[i]!++;
+          if (!first.has(i)) first.set(i, now);
+          else shortest = Math.min(shortest, now - changedAt[i]!);
+          longest = Math.max(longest, now - changedAt[i]!);
+          changedAt[i] = now;
+        }
+        last = next;
+      });
+      // No portrait waits much more than a round between changes, and every pose holds at least a second.
+      expect(longest).toBeLessThanOrEqual(7_500);
+      expect(shortest).toBeGreaterThanOrEqual(1_000);
+      expect(first.size).toBe(30);
+      expect(Math.max(...first.values())).toBeLessThanOrEqual(1000 + 7_500);
+      // Random, not in document order, and fair: no tile is starved or favoured.
+      const order = [...first.keys()];
+      expect(order).not.toEqual([...order].sort((a, b) => a - b));
+      expect(Math.min(...counts)).toBeGreaterThanOrEqual(8);
+      expect(Math.max(...counts)).toBeLessThanOrEqual(14);
+    });
+
+    it("never sleeps a cog, sleeps one plush at most and briefly, and keeps failure rare", async () => {
+      await render(gallery(30));
+      const asleep = new Map<number, number>(), down = new Map<number, number>();
+      let sleptLongest = 0, downLongest = 0, slept = 0, lively = 0, all = 0, cogFailed = 0;
+      simulate(120_000, (now) => {
+        const next = poses();
+        const sleeping = next.flatMap((pose, i) => (pose === "sleeping" ? [i] : []));
+        const failed = next.flatMap((pose, i) => (pose === "failed" ? [i] : []));
+        expect(sleeping.length).toBeLessThanOrEqual(1);
+        expect(sleeping.every((i) => i % 2 === 1)).toBe(true);
+        expect(failed.length).toBeLessThanOrEqual(1);
+        for (const [i, pose] of next.entries()) {
+          all++;
+          if (pose === "idle" || pose === "working") lively++;
+          if (pose === "failed" && i % 2 === 0) cogFailed++;
+          for (const [state, since] of [["sleeping", asleep], ["failed", down]] as const) {
+            if (pose === state && !since.has(i)) {
+              since.set(i, now);
+              if (state === "sleeping") slept++;
+            } else if (pose !== state && since.has(i)) {
+              const lasted = now - since.get(i)!;
+              if (state === "sleeping") sleptLongest = Math.max(sleptLongest, lasted);
+              else downLongest = Math.max(downLongest, lasted);
+              since.delete(i);
+            }
+          }
+        }
+      });
+      expect(slept).toBeGreaterThan(0);
+      expect(sleptLongest).toBeLessThanOrEqual(2_100);
+      expect(downLongest).toBeLessThanOrEqual(2_600);
+      expect(lively / all).toBeGreaterThan(0.95);
+      expect(cogFailed / all).toBeLessThan(0.005);
     });
 
     it("draws each tile still in its own state with reduced motion", async () => {
@@ -237,7 +300,7 @@ describe("BotAvatar motion", () => {
       runFrame();
       runFrame(5000);
       expect(avatarRuntimeSnapshot()).toMatchObject({ ambient: 0, moving: 0 });
-      expect(paint.calls.map((call) => call.eye)).toContain("closed");
+      expect(paint.calls.map((call) => call.scan !== null)).toEqual([false, true, false, true]);
       expect(paint.calls).toHaveLength(4);
       expect(frames).toHaveLength(0);
     });
@@ -251,6 +314,57 @@ describe("BotAvatar motion", () => {
       runFrame(9000);
       expect(paint.calls).toHaveLength(0);
       expect(poses()).toEqual(start);
+      expect(frames).toHaveLength(0);
+    });
+  });
+
+  describe("a preview following a gallery tile", () => {
+    const pair = (source = createAvatarMotionSource(), key = "clover", other = createAvatarMotionSource()) => createElement("div", null,
+      createElement(BotAvatar, { key: "tile", avatar: scout, size: size * 10, motion: "working", ambient: true, link: { source, key } }),
+      createElement(BotAvatar, { key: "preview", avatar: scout, size: size * 10 + 1, motion: "idle", link: { source, key } }),
+      // Another New Bot's preview under the same key follows nothing here.
+      createElement(BotAvatar, { key: "elsewhere", avatar: scout, size: size * 10 + 2, motion: "idle", link: { source: other, key } }));
+    const callsAt = (from: number) => {
+      const recent = paint.calls.slice(from);
+      return { tile: recent.filter((c) => c.size === size * 10), preview: recent.filter((c) => c.size === size * 10 + 1), elsewhere: recent.filter((c) => c.size === size * 10 + 2) };
+    };
+
+    it("shares the tile's pose, phase and timing every frame, through every change", async () => {
+      await render(pair());
+      const [tile, preview, elsewhere] = [...host.querySelectorAll("canvas")];
+      expect(preview!.dataset.follow).toBe("clover");
+      let compared = 0, changes = 0, lastPose = tile!.dataset.pose;
+      for (let now = 1000; now <= 30_000; now += 16) {
+        const from = paint.calls.length;
+        runFrame(now);
+        expect(preview!.dataset.pose).toBe(tile!.dataset.pose);
+        if (tile!.dataset.pose !== lastPose) {
+          changes++;
+          lastPose = tile!.dataset.pose;
+        }
+        const { tile: t, preview: p, elsewhere: e } = callsAt(from);
+        // The preview paints every frame at full size; whenever the tile paints too, they match exactly.
+        expect(p).toHaveLength(1);
+        if (t.length) {
+          expect(p[0]!.t).toBe(t[0]!.t);
+          expect(p[0]!.pose).toEqual(t[0]!.pose);
+          compared++;
+        }
+        expect(e[0]?.pose.scan ?? null).toBeNull();
+      }
+      expect(changes).toBeGreaterThan(2);
+      expect(compared).toBeGreaterThan(100);
+      expect(elsewhere!.dataset.pose).toBe("idle");
+    });
+
+    it("draws still in the tile's pose with reduced motion", async () => {
+      reduced = true;
+      await render(pair());
+      runFrame(1000);
+      const { tile, preview } = callsAt(0);
+      expect(preview).toHaveLength(1);
+      expect(preview[0]!.scan).not.toBeNull();
+      expect(tile[0]!.scan).not.toBeNull();
       expect(frames).toHaveLength(0);
     });
   });

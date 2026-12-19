@@ -21,6 +21,7 @@ import {
   AvatarCustomize,
   AvatarShapeGrid,
   BotAvatar,
+  createAvatarMotionSource,
   randomAvatar,
   randomBotName,
   type BotAvatarConfig,
@@ -59,6 +60,9 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
   const [customizing, setCustomizing] = useState(false);
   // Each open starts from its own shuffle; Shuffle moves to the next one.
   const [seed, setSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff));
+  // The preview mirrors the selected tile's motion; each New Bot has its own source.
+  const [motionSource] = useState(createAvatarMotionSource);
+  const previewLink = useMemo(() => ({ source: motionSource, key: avatar.type }), [motionSource, avatar.type]);
   const [nameError, setNameError] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -142,7 +146,7 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
         <div className={cn("grid shrink-0 place-items-center", customizing ? "h-38" : "h-59")} data-bots-creator-stage="">
           {/* The pencil sits on the avatar's lower right, wherever the stage centres it. */}
           <div className="relative">
-            <BotAvatar avatar={avatar} size={customizing ? 140 : 228} motion="idle" label={`${trimmed || "New Bot"}’s avatar`} />
+            <BotAvatar avatar={avatar} size={customizing ? 140 : 228} motion="idle" link={previewLink} label={`${trimmed || "New Bot"}’s avatar`} />
             {!customizing && (
               <Tooltip label="Customize avatar">
                 <IconButton
@@ -226,7 +230,7 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
           </Tooltip>
         </div>
         <div className="border-border1 min-h-40 flex-1 overflow-y-auto rounded-lg border" role="group" aria-labelledby="bots-creator-shapes">
-          <AvatarShapeGrid value={avatar} onChange={setAvatar} seed={seed} />
+          <AvatarShapeGrid value={avatar} onChange={setAvatar} seed={seed} motionSource={motionSource} />
         </div>
         <div className="mt-3">
           <AvatarColorRow value={avatar} onChange={setAvatar} />

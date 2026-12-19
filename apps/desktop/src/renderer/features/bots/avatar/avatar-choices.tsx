@@ -16,7 +16,7 @@ import {
   type BotAvatarConfig,
 } from "./avatar-config";
 import { colorName, shapeName } from "./avatar-labels";
-import type { AvatarMotion } from "./avatar-runtime";
+import type { AvatarMotion, AvatarMotionSource } from "./avatar-runtime";
 import { BotAvatar } from "./bot-avatar";
 
 /** Plush and cog shapes alternate so neither kind reads as the default. */
@@ -31,12 +31,13 @@ const FALLBACK_WIDTH = 360;
 
 /** A portrait, optionally enlarged around a point and cropped to its box.
  * Still unless it is given a gallery `motion`. */
-export function AvatarCrop({ avatar, box, zoom = 1, focus, motion }: {
+export function AvatarCrop({ avatar, box, zoom = 1, focus, motion, link }: {
   avatar: BotAvatarConfig;
   box: number;
   zoom?: number;
   focus?: readonly [number, number];
   motion?: AvatarMotion;
+  link?: { source: AvatarMotionSource; key: string };
 }) {
   const size = snap(box * zoom);
   // Body units to CSS pixels: the renderer fits 100 units into 88% of the canvas.
@@ -45,7 +46,7 @@ export function AvatarCrop({ avatar, box, zoom = 1, focus, motion }: {
   return (
     <span aria-hidden className="relative block size-full overflow-hidden">
       <span className="absolute top-1/2 left-1/2" style={{ transform: `translate(${-size / 2 - dx}px, ${-size / 2 - dy}px)` }}>
-        {motion ? <BotAvatar avatar={avatar} size={size} motion={motion} ambient /> : <BotAvatar avatar={avatar} size={size} />}
+        {motion ? <BotAvatar avatar={avatar} size={size} motion={motion} ambient link={link} /> : <BotAvatar avatar={avatar} size={size} />}
       </span>
     </span>
   );
@@ -98,6 +99,8 @@ export interface AvatarOption {
   avatar: BotAvatarConfig;
   /** A gallery tile's starting state; option tiles are still. */
   motion?: AvatarMotion;
+  /** Where a gallery tile leads its motion, for a preview to follow. */
+  link?: { source: AvatarMotionSource; key: string };
 }
 
 /** One picture choice per option, laid out as a grid with row-wise arrows.
@@ -141,7 +144,7 @@ export function AvatarOptionGrid({ label, labelledBy, value, options, columns, v
             aria-label={option.label}
             className={cn(TILE_BASE, TILE[variant])}
           >
-            {width !== null && <AvatarCrop avatar={option.avatar} box={box} zoom={zoom} focus={focus} motion={option.motion} />}
+            {width !== null && <AvatarCrop avatar={option.avatar} box={box} zoom={zoom} focus={focus} motion={option.motion} link={option.link} />}
           </RadioGroupPrimitive.Item>
         ))}
       </ChoiceGroup>
@@ -182,7 +185,8 @@ export function shuffledShapes(seed: number, columns = 6): { type: AvatarType; c
   return out;
 }
 
-const GALLERY_MOTIONS: readonly AvatarMotion[] = ["idle", "working", "sleeping", "failed"];
+/** Gallery tiles start lively; the runtime's rotation adds the rare, brief resting poses. */
+const GALLERY_MOTIONS: readonly AvatarMotion[] = ["idle", "working"];
 
 export interface GalleryTile {
   type: AvatarType;
@@ -191,21 +195,21 @@ export interface GalleryTile {
 }
 
 /** The seeded order and colours of `shuffledShapes`, each shape with its own
- * gallery look and a starting state unlike its left and upper neighbours. */
+ * gallery look and a lively starting state. */
 export function shuffledTiles(seed: number, columns = 6): GalleryTile[] {
   const random = mulberry32(seed + 101);
-  const out: GalleryTile[] = [];
-  for (const [i, { type, color }] of shuffledShapes(seed, columns).entries()) {
-    const near = [out[i - 1]?.motion, out[i - columns]?.motion];
-    const open = GALLERY_MOTIONS.filter((motion) => !(i % columns && motion === near[0]) && motion !== near[1]);
-    out.push({ type, avatar: galleryAvatar(type, color, random), motion: open[Math.floor(random() * open.length)]! });
-  }
-  return out;
+  return shuffledShapes(seed, columns).map(({ type, color }) => ({
+    type,
+    avatar: galleryAvatar(type, color, random),
+    motion: GALLERY_MOTIONS[Math.floor(random() * GALLERY_MOTIONS.length)]!,
+  }));
 }
 
 export interface AvatarShapeGridProps {
   value: BotAvatarConfig;
   onChange(next: BotAvatarConfig): void;
+  /** Each tile leads its motion here under its shape, so a preview can follow the selected one. */
+  motionSource?: AvatarMotionSource;
   /** Each seed shuffles the order and gives every other shape its own
    * gallery look; without one, shapes keep a fixed order and their defaults
    * in the current colour. */
@@ -217,7 +221,7 @@ export interface AvatarShapeGridProps {
  * shape keeps its own look: an edit changes only the selected shape, and a
  * shape picked again returns with the edits it had. Untouched shapes show
  * their seed's gallery look, so a new seed restyles only them. */
-export function AvatarShapeGrid({ value, onChange, seed, className }: AvatarShapeGridProps) {
+export function AvatarShapeGrid({ value, onChange, seed, motionSource, className }: AvatarShapeGridProps) {
   const ref = useRef<HTMLDivElement>(null);
   // Unseeded tiles take the colour the grid opened with, so later edits never recolour them.
   const [startColor] = useState<AvatarColor>(value.color);
@@ -232,14 +236,19 @@ export function AvatarShapeGrid({ value, onChange, seed, className }: AvatarShap
   const [edits, setEdits] = useState<ReadonlyMap<AvatarType, BotAvatarConfig>>(() => new Map([[value.type, value]]));
   const shown = tiles.find((tile) => tile.type === value.type)?.avatar;
   if (value !== shown && edits.get(value.type) !== value) setEdits(new Map(edits).set(value.type, value));
+  const links = useMemo(
+    () => new Map(AVATAR_SHAPE_ORDER.map((type) => [type, motionSource ? { source: motionSource, key: type } : undefined])),
+    [motionSource],
+  );
   const options = useMemo<AvatarOption[]>(
     () => tiles.map(({ type, avatar, motion }) => ({
       value: type,
       label: shapeName(type),
       avatar: type === value.type ? value : edits.get(type) ?? avatar,
       motion,
+      link: links.get(type),
     })),
-    [edits, tiles, value],
+    [edits, links, tiles, value],
   );
   const pick = useCallback((type: string) => {
     const option = options.find((o) => o.value === type);

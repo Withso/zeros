@@ -207,7 +207,7 @@ describe("AvatarCustomize", () => {
 });
 
 describe("AvatarShapeGrid gallery looks and motion", () => {
-  const STATES = ["idle", "working", "sleeping", "failed"];
+  const STATES = ["idle", "working"];
 
   it("gives plush shapes optional extras and glasses on their default eyes and texture, and cogs only a colour", () => {
     for (const seed of [1, 2, 3, 4]) {
@@ -233,17 +233,13 @@ describe("AvatarShapeGrid gallery looks and motion", () => {
     expect(shuffledTiles(5)).toEqual(shuffledTiles(5));
   });
 
-  it("moves every gallery tile in its own state, unlike its neighbours", async () => {
+  it("starts every gallery tile lively, idle or working", async () => {
     await render(createElement(Controlled, { start: normalizeAvatar({ type: "ghost" }), seed: 7, onChange: () => {} }));
     const motions = radios().map((radio) => radio.querySelector("canvas")!);
     expect(motions.every((canvas) => canvas.hasAttribute("data-ambient"))).toBe(true);
     const states = motions.map((canvas) => canvas.getAttribute("data-motion")!);
     expect(states.every((state) => STATES.includes(state))).toBe(true);
-    expect(new Set(states).size).toBe(4);
-    states.forEach((state, i) => {
-      if (i % 6) expect(state).not.toBe(states[i - 1]);
-      if (i >= 6) expect(state).not.toBe(states[i - 6]);
-    });
+    expect(new Set(states).size).toBe(2);
   });
 
   it("keeps Customize option tiles still", async () => {

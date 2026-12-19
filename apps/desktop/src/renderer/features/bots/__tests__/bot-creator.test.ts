@@ -67,21 +67,27 @@ describe("BotCreator", () => {
     expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ projectId: null }));
   });
 
-  it("moves the gallery in varied states around an idle preview; Customize options stay still", async () => {
+  it("moves the gallery and keeps the preview on the selected tile's motion; Customize options stay still", async () => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
       scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
     }))));
     await settle();
     const preview = () => document.querySelector("[data-bots-creator-stage] canvas")!;
-    expect(preview().getAttribute("data-motion")).toBe("idle");
     expect(preview().hasAttribute("data-ambient")).toBe(false);
+    // The preview follows the selected tile's motion, and a pick moves it to the new tile.
+    const selected = () => document.querySelector<HTMLElement>("[role='radiogroup'][aria-label='Shape'] [role='radio'][aria-checked='true']")!;
+    expect(preview().getAttribute("data-follow")).toBe(selected().dataset.value);
+    const other = document.querySelector<HTMLElement>("[role='radiogroup'][aria-label='Shape'] [role='radio'][aria-checked='false']")!;
+    act(() => { other.click(); });
+    await settle();
+    expect(preview().getAttribute("data-follow")).toBe(other.dataset.value);
     const tiles = () => [...document.querySelectorAll("[role='radiogroup'][aria-label='Shape'] [data-slot='avatar-tile'] canvas")];
     expect(tiles()).toHaveLength(37);
     expect(tiles().every((tile) => tile.hasAttribute("data-ambient"))).toBe(true);
-    expect(new Set(tiles().map((tile) => tile.getAttribute("data-motion"))).size).toBe(4);
+    expect(new Set(tiles().map((tile) => tile.getAttribute("data-motion")))).toEqual(new Set(["idle", "working"]));
     act(() => { document.querySelector<HTMLButtonElement>("[data-bots-customize]")!.click(); });
     await settle();
-    expect(preview().getAttribute("data-motion")).toBe("idle");
+    expect(preview().getAttribute("data-follow")).toBe(other.dataset.value);
     expect(tiles().every((tile) => tile.hasAttribute("data-ambient"))).toBe(true);
     const options = [...document.querySelectorAll("[data-view='customize'] [data-slot='avatar-tile'] canvas")];
     expect(options.length).toBeGreaterThan(0);
