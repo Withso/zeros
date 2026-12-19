@@ -33,6 +33,8 @@ const GALLERY_PAINTS = 8, GALLERY_BUDGET_MS = 3;
 const ROUND_MS = 6000, STEP_MIN_MS = 120, STEP_MAX_MS = 1500;
 /** A pose holds at least this long before the rotation changes it again. */
 const HOLD_MS = 1000;
+/** How many later portraits one that cannot change yet may let go first. */
+const TURN_SWAPS = 3;
 /** Gallery changes ease over this long, measured in time so a follower matches. */
 const GALLERY_BLEND_MS = 350;
 /** Resting poses are brief: one sleeping plush and one failed portrait at most, never a sleeping cog. */
@@ -47,8 +49,10 @@ const SHARE = { needs: 0.08, thinking: 0.12, done: 0.1 } as const;
 const SPARE_CHANCE = 0.04;
 const SPECIAL = ["needs", "thinking", "done"] as const;
 type Special = (typeof SPECIAL)[number];
-/** The first portraits a gallery opens with: every special state early, then a sleeping plush and a few more. */
-const OPENING_EARLY = 9, OPENING_LATE = 9;
+/** A gallery opens with needs you, thinking and done in every run of this many portraits, so a grid scrolled
+ * down opens mixed too; the first run also holds one sleeping and one blocked plush. */
+const OPENING_BLOCK = 12;
+type Rested = "sleeping" | "failed";
 const STILL_BUDGET_MS = 8;
 const PORTRAIT_LIMIT = 160;
 
@@ -92,10 +96,10 @@ class MotionSource {
   rests: Partial<Record<AvatarPose, Rest>> = {};
   /** When the last sleeping plush woke. */
   wokeAt = -Infinity;
-  /** Opening poses by mount order, and a sleep still waiting for a plush. */
-  opening: AvatarPose[] | null = null;
+  /** Opening poses by mount order, and planned rests still waiting for a plush. */
+  opening: AvatarPose[] = [];
   opened = 0;
-  sleepWaiting = false;
+  waiting = new Set<Rested>();
 }
 export type AvatarMotionSource = MotionSource;
 export function createAvatarMotionSource(): AvatarMotionSource {
@@ -288,28 +292,29 @@ function setPose(slot: Slot, pose: AvatarPose, now = clock): void {
 
 const livelyPose = (): AvatarPose => (Math.random() < LIVELY.idle ? "idle" : "working");
 
-function openingPlan(): AvatarPose[] {
-  const plan: AvatarPose[] = Array.from({ length: OPENING_EARLY + OPENING_LATE }, livelyPose);
-  const early = shuffle(Array.from({ length: OPENING_EARLY }, (_, i) => i));
-  const late = shuffle(Array.from({ length: OPENING_LATE }, (_, i) => OPENING_EARLY + i));
-  (["needs", "thinking", "done", "sleeping"] as const).forEach((pose, i) => (plan[early[i]!] = pose));
-  (["thinking", "done"] as const).forEach((pose, i) => (plan[late[i]!] = pose));
-  return plan;
+function openingBlock(first: boolean): AvatarPose[] {
+  const block: AvatarPose[] = Array.from({ length: OPENING_BLOCK }, livelyPose);
+  const states: AvatarPose[] = first ? ["needs", "thinking", "done", "sleeping", "failed"] : ["needs", "thinking", "done"];
+  shuffle(Array.from({ length: OPENING_BLOCK }, (_, i) => i)).slice(0, states.length).forEach((at, i) => (block[at] = states[i]!));
+  return block;
 }
 
-/** A new gallery portrait's pose: the opening mix, then lively. A planned sleep that lands on a cog waits for the next plush. */
+/** A new gallery portrait's pose from the opening mix. A planned rest that lands on a cog waits for the next plush. */
 function startPose(slot: Slot, source: MotionSource, cog: boolean): AvatarPose {
-  source.opening ??= openingPlan();
-  let pose = source.opening[source.opened++] ?? livelyPose();
-  if (pose === "sleeping" && (cog || source.rests.sleeping)) {
-    source.sleepWaiting = !source.rests.sleeping;
+  if (source.opened >= source.opening.length) source.opening.push(...openingBlock(source.opened === 0));
+  let pose = source.opening[source.opened++]!;
+  if ((pose === "sleeping" || pose === "failed") && (cog || source.rests[pose])) {
+    if (!source.rests[pose]) source.waiting.add(pose);
     pose = livelyPose();
-  } else if (source.sleepWaiting && !cog && pose !== "sleeping" && !SPECIAL.includes(pose as Special)) {
-    source.sleepWaiting = false;
-    pose = "sleeping";
+  } else if (!cog && (pose === "idle" || pose === "working")) {
+    const rest = [...source.waiting].find((state) => !source.rests[state]);
+    if (rest) {
+      source.waiting.delete(rest);
+      pose = rest;
+    }
   }
-  // The opening sleep counts from the first frame.
-  if (pose === "sleeping") source.rests.sleeping = { slot, since: -1 };
+  // An opening rest counts from the first frame.
+  if (pose === "sleeping" || pose === "failed") source.rests[pose] = { slot, since: -1 };
   return pose;
 }
 
@@ -368,8 +373,13 @@ function rotate(source: MotionSource, shown: Slot[], now: number): void {
   for (let tries = 0; !slot && tries <= shown.length; tries++) {
     if (source.cursor >= source.order.length) nextRound(source, shown, visible);
     const order = source.order, i = source.cursor;
-    // A portrait that changed a moment ago (one that just woke), or the last shown in a special state, swaps turns with the next one.
-    if (order[i + 1] && (now - order[i]!.blendAt < HOLD_MS || soleSpecial(order[i]!, counts))) [order[i], order[i + 1]] = [order[i + 1]!, order[i]!];
+    // A portrait that changed a moment ago (one that just woke), or the last shown in a special state, lets one of the
+    // next few go first and keeps its place. Holding is firm: when none of them has held long enough, this step waits.
+    const turns = order.slice(i, i + TURN_SWAPS + 1), held = (slot: Slot) => now - slot.blendAt >= HOLD_MS;
+    const pick = turns.find((slot) => held(slot) && !soleSpecial(slot, counts)) ?? turns.find(held);
+    if (!pick) return;
+    const at = order.indexOf(pick, i);
+    if (at !== i) order.splice(i, 0, ...order.splice(at, 1));
     const next = order[source.cursor++]!;
     if (visible.has(next)) slot = next;
   }

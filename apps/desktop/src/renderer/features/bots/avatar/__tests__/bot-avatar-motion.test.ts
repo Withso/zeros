@@ -238,18 +238,35 @@ describe("BotAvatar motion", () => {
       expect(paint.calls.slice(12).map(tileOf)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].filter((i) => brisk.has(now[i]!)));
     });
 
-    it("opens with a deliberate mix: needs, thinking and done, one sleeping plush, never a sleeping cog", async () => {
+    it("opens with all seven states: needs, thinking and done throughout, one sleeping and one blocked plush", async () => {
       for (let run = 0; run < 20; run++) {
-        await render(gallery(30, ["sleeping", "failed"]));
+        await render(gallery(37, ["sleeping", "failed"]));
         const start = poses();
-        for (const state of SPECIAL) expect(start.slice(0, 18)).toContain(state);
-        expect(start.filter((pose) => pose === "sleeping")).toHaveLength(1);
-        expect(start.findIndex((pose) => pose === "sleeping") % 2).toBe(1);
-        expect(start.filter((pose) => pose === "failed")).toHaveLength(0);
+        expect(new Set(start.slice(0, 30))).toEqual(new Set(ALL));
+        for (const state of SPECIAL) expect(start.slice(0, 12)).toContain(state);
+        // A grid scrolled down still opens with each of them in view.
+        for (const state of SPECIAL) expect(start.slice(19)).toContain(state);
+        for (const rest of ["sleeping", "failed"]) {
+          expect(start.filter((pose) => pose === rest)).toHaveLength(1);
+          expect(start.findIndex((pose) => pose === rest) % 2).toBe(1);
+        }
         // Most tiles are lively.
-        expect(start.filter((pose) => pose === "idle" || pose === "working").length).toBeGreaterThanOrEqual(18);
+        expect(start.slice(0, 30).filter((pose) => pose === "idle" || pose === "working").length).toBeGreaterThanOrEqual(18);
         await render(createElement("div"));
       }
+    });
+
+    it("lets the opening blocked plush and sleeping plush rest briefly, then rotates them", async () => {
+      await render(gallery(30));
+      const start = poses();
+      const rested = ["sleeping", "failed"].map((rest) => start.indexOf(rest));
+      const ended = new Map<number, number>();
+      simulate(4_000, (now) => {
+        const next = poses();
+        for (const i of rested) if (next[i] !== start[i] && !ended.has(i)) ended.set(i, now);
+      });
+      expect(ended.size).toBe(2);
+      for (const at of ended.values()) expect(at - 1000).toBeLessThanOrEqual(2_300);
     });
 
     it("changes one tile at a time in a shuffled round that reaches every shown tile about every 6s", async () => {

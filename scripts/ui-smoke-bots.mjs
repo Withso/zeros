@@ -161,12 +161,16 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       expect(covered / samples).toBeGreaterThan(0.9);
       return changed.size;
     };
-    // The gallery opens with each special state among its first tiles and one sleeping plush.
+    // The gallery opens with all seven states: needs you, thinking and done in every dozen tiles, one sleeping and one blocked plush.
     const special = ["needs", "thinking", "done"];
-    const opening = (await sample()).tiles.map(([, pose]) => pose);
-    for (const state of special) expect(opening.slice(0, 18)).toContain(state);
-    expect(opening.filter((pose) => pose === "sleeping").length).toBeLessThanOrEqual(1);
-    expect(opening.filter((pose) => pose === "failed")).toEqual([]);
+    const openingTiles = (await sample()).tiles, opening = openingTiles.map(([, pose]) => pose);
+    expect(new Set(opening)).toEqual(new Set(["idle", "working", ...special, "sleeping", "failed"]));
+    for (const state of special) expect(opening.slice(0, 12)).toContain(state);
+    for (const state of special) expect(opening.slice(19)).toContain(state);
+    for (const rest of ["sleeping", "failed"]) {
+      expect(openingTiles.filter(([, pose]) => pose === rest)).toHaveLength(1);
+      expect(openingTiles.filter(([type, pose]) => pose === rest && cogs.has(type))).toEqual([]);
+    }
     expect(await watch(4000)).toBeGreaterThan(5);
     await gallery.locator("[role='radio'][aria-checked='false']").nth(3).click();
     expect(await watch(2000)).toBeGreaterThan(0);
