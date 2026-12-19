@@ -389,10 +389,11 @@ final class WorkspaceDraft: AttachmentComposer {
     /// holds only messages on their way, nor the one that screen is giving its place to.
     var unsentWaits: Bool { unsent.contains { $0.chat != opening && Self.shows($0.store) } }
 
-    /// A session's unsent words wait, and not only as messages already posted with no answer yet. One that comes back
-    /// unsent shows again, as its way back stays meanwhile.
+    /// A session's unsent words wait, and not only as messages on their way: the first posted with no answer yet, and
+    /// the rest queued behind it. One that comes back unsent shows again, as its way back stays meanwhile.
     private static func shows(_ store: ChatStore) -> Bool {
-        let onTheirWay = store.sender.queue.entries.allSatisfy { $0.state == .sending || $0.state == .unconfirmed }
+        let first = store.sender.queue.entries.first?.state
+        let onTheirWay = first == nil || first == .sending || first == .unconfirmed
         return waits(in: store) && (!store.draft.isEmpty || !store.attachments.isEmpty || !onTheirWay)
     }
 
@@ -407,14 +408,16 @@ final class WorkspaceDraft: AttachmentComposer {
         unsent.removeAll { !Self.waits(in: $0.store) }
     }
 
-    /// The latest session whose unsent words still wait, as you left it; the others' ways back stay for their turn.
-    /// Nil once there is nothing to go back for.
+    /// The latest session the screen shows a way back for, as you left it; the others' ways back stay for their turn,
+    /// and a later one holding only messages on their way is never opened in its place. Nil once there is nothing to
+    /// go back for.
     func openUnsent(in scope: OrganizationStores) -> ChatCacheKey? {
         settleUnsent()
-        while let latest = unsent.last {
+        while let index = unsent.lastIndex(where: { Self.shows($0.store) }) {
+            let latest = unsent[index]
             if scope.chats.store(for: latest.chat) === latest.store { return latest.chat }
             // Its workspace's access ended meanwhile: the session can't open.
-            unsent.removeLast()
+            unsent.remove(at: index)
         }
         return nil
     }

@@ -1075,6 +1075,30 @@ struct StoreTests {
         withExtendedLifetime(app) {}
     }
 
+    /// Open session goes to the latest session the screen shows a way back for. A later session whose messages are only
+    /// on their way, the first posted with no answer yet and the next queued behind it, shows none, so the button never
+    /// opens it in that one's place.
+    @Test func openSessionNeverOpensASessionWhoseMessagesAreOnlyOnTheirWay() async throws {
+        let transport = FixtureExcept(agentsUnreadable: true)
+        let (app, scope, project) = try await creator(sending: transport)
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.text = "Run the tests"
+        let first = try #require(await draft.create(in: scope))
+        #expect(scope.chats.store(for: first)?.draft == "Run the tests")
+        await transport.readAgents()
+        await transport.holdPosts()
+        draft.text = "Check the build"
+        let second = try #require(await draft.create(in: scope))
+        let later = try #require(scope.chats.store(for: second))
+        try await waitUntil { later.sender.queue.entries.map(\.state) == [.sending] }
+        try await later.sender.send("And the README", attachments: [], options: SendOptions(continuing: nil))
+        #expect(later.sender.queue.entries.map(\.state) == [.sending, .waiting] && later.draft.isEmpty)
+        #expect(draft.unsentWaits && draft.openUnsent(in: scope) == first)
+        await transport.releasePosts()
+        withExtendedLifetime(app) {}
+    }
+
     /// The New workspace screen that gives its place to the session it made doesn't show that session's way back as
     /// it goes, so nothing says "not sent" on the way out. It shows once the screen shows again, if the words still wait.
     @Test func theWayBackToASessionTheScreenOpenedShowsOnlyOnceTheScreenShowsAgain() async throws {
@@ -1659,15 +1683,28 @@ private final class Gate {
     func finish(_ value: Int) { continuation?.resume(returning: value) }
 }
 
-/// The fixture, except that no workspace's agent options can be read, or no message leaves this iPhone.
+/// The fixture, except that no workspace's agent options can be read, or no message leaves this iPhone, or each post
+/// waits on its way.
 private actor FixtureExcept: ShellTransport {
     private let fixture = FixtureTransport()
-    private let agentsUnreadable: Bool
+    private var agentsUnreadable: Bool
     private let postsNeverLeave: Bool
+    private var holdingPosts = false
+    private var heldPosts: [CheckedContinuation<Void, Never>] = []
 
     init(agentsUnreadable: Bool = false, postsNeverLeave: Bool = false) {
         self.agentsUnreadable = agentsUnreadable
         self.postsNeverLeave = postsNeverLeave
+    }
+
+    /// From now on agent options read as the fixture's.
+    func readAgents() { agentsUnreadable = false }
+    /// From now on each post waits on its way until `releasePosts()`.
+    func holdPosts() { holdingPosts = true }
+    func releasePosts() {
+        holdingPosts = false
+        for post in heldPosts { post.resume() }
+        heldPosts = []
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
@@ -1689,6 +1726,7 @@ private actor FixtureExcept: ShellTransport {
         try await fixture.prompts(key, query: query)
     }
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        if holdingPosts { await withCheckedContinuation { heldPosts.append($0) } }
         if postsNeverLeave { return .neverLeft }
         return await fixture.send(key, body: body)
     }
