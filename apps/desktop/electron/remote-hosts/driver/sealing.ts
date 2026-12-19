@@ -12,29 +12,30 @@
 //   never into an argument, the environment or a log.
 // - Linux CI only: the key is a private file in the profile. Refused on macOS.
 
-import { spawnSync } from "node:child_process";
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 import type { DeviceKeySealing } from "../controller-identity";
+import {
+  createKeychainKey as createSharedKeychainKey, deleteKeychainKey as deleteSharedKeychainKey, PlatformSecretError,
+  readOwnKeychainKey, systemSecurity, type KeychainOwner, type KeychainOwnership, type SecurityRunner,
+} from "../../../src/engine/host/platform-secrets";
+
+export {
+  keychainKeyDigest, newKeychainKey, SECURITY_PATH, systemSecurity, type KeychainOwnership, type SecurityRunner,
+} from "../../../src/engine/host/platform-secrets";
+/** The driver's sealing errors are the shared platform-secret errors. */
+export const DriverSealingError = PlatformSecretError;
+export type DriverSealingError = PlatformSecretError;
 
 export const DRIVER_KEYCHAIN_SERVICE = "build.zeros.remote-driver";
 export const DRIVER_SEAL_KEY_FILE = "driver-seal.key";
-export const SECURITY_PATH = "/usr/bin/security";
 
 const KEY_BYTES = 32;
+const HEX_KEY = /^[0-9a-f]{64}$/;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const VERSION = 1;
-
-export class DriverSealingError extends Error {
-  constructor(
-    readonly code: "sealer-unavailable" | "seal-key-missing" | "seal-key-unreadable" | "seal-key-exists" | "seal-key-mismatch" | "seal-key-uncertain" | "sealed-record-rejected",
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 /** Seals with one AES-256-GCM key: version byte, IV, tag, then the ciphertext. */
 export function aesSealing(key: Buffer): DeviceKeySealing {
@@ -65,119 +66,27 @@ export function aesSealing(key: Buffer): DeviceKeySealing {
 }
 
 // ── macOS Keychain ──────────────────────────────────────
+// The Keychain helpers live with the host's (engine/host/platform-secrets.ts);
+// the driver's items keep their own service.
 
-/** Runs `security` with the given arguments and stdin; tests replace it. */
-export type SecurityRunner = (args: readonly string[], input: string) => { status: number | null; stdout: string };
+const DRIVER: KeychainOwner = { service: DRIVER_KEYCHAIN_SERVICE, name: "driver" };
 
-export const systemSecurity: SecurityRunner = (args, input) => {
-  const run = spawnSync(SECURITY_PATH, [...args], { input, encoding: "utf8", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 30_000 });
-  return { status: run.status, stdout: typeof run.stdout === "string" ? run.stdout : "" };
-};
-
-const ACCOUNT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const HEX_KEY = /^[0-9a-f]{64}$/;
-
-function assertAccount(account: string): void {
-  if (!ACCOUNT.test(account)) throw new DriverSealingError("seal-key-unreadable", "The driver profile names no valid Keychain item.");
-}
-
-/** Reads the profile's key from the Keychain; the secret comes back on stdout only. */
-function readKeychainKey(account: string, security: SecurityRunner): Buffer | null {
-  assertAccount(account);
-  const found = security(["find-generic-password", "-a", account, "-s", DRIVER_KEYCHAIN_SERVICE, "-w"], "");
-  if (found.status === 44) return null;
-  const hex = found.stdout.trim();
-  if (found.status !== 0 || !HEX_KEY.test(hex))
-    throw new DriverSealingError("seal-key-unreadable", "The driver's Keychain item could not be read; this profile stays locked until it can.");
-  return Buffer.from(hex, "hex");
-}
-
-/** A new key for `createKeychainKey`, as hex. */
-export function newKeychainKey(): string {
-  return randomBytes(KEY_BYTES).toString("hex");
-}
-
-/** What a profile's marker records about its Keychain key: enough to recognise it, nothing to recover it. */
-export function keychainKeyDigest(keyHex: string): string {
-  return createHash("sha256").update(`zeros-remote-driver-key:${keyHex}`).digest("hex");
-}
-
-/** Whether this `init` owns the Keychain item it tried to make. */
-export type KeychainOwnership = "owned" | "not-owned" | "uncertain";
-
-/**
- * `init` only: stores `keyHex` under `account`, refusing if an item exists.
- * The command (and the secret in it) goes to `security -i` on stdin. Whether
- * the item is this call's own is decided from what is there afterwards, never
- * from having tried: the stored key read back is ours (`owned`); no item, or
- * another key, is not (`not-owned`: a competing item is never ours to delete);
- * an item that can't be read is ours only if the add itself reported success,
- * and otherwise `uncertain`. `onOutcome` hears it before anything is thrown.
- */
+/** `init` only: stores `keyHex` under `account`, refusing if an item exists. See platform-secrets.ts. */
 export function createKeychainKey(account: string, keyHex: string, security: SecurityRunner, onOutcome: (ownership: KeychainOwnership) => void): void {
-  assertAccount(account);
-  if (!HEX_KEY.test(keyHex)) throw new DriverSealingError("sealer-unavailable", "The driver's new key has the wrong form.");
-  if (readKeychainKey(account, security) !== null) {
-    onOutcome("not-owned");
-    throw new DriverSealingError("seal-key-exists", "A Keychain item for this driver profile already exists.");
-  }
-  let added: number | null = null;
-  try {
-    added = security(["-i"], `add-generic-password -a ${account} -s ${DRIVER_KEYCHAIN_SERVICE} -l ${DRIVER_KEYCHAIN_SERVICE} -w ${keyHex}\n`).status;
-  } catch {
-    // Whether it ran is unknown: decided by the read below.
-  }
-  let stored: Buffer | null;
-  try {
-    stored = readKeychainKey(account, security);
-  } catch (error) {
-    onOutcome(added === 0 ? "owned" : "uncertain");
-    throw error;
-  }
-  if (stored !== null && stored.toString("hex") === keyHex) {
-    onOutcome("owned");
-    return;
-  }
-  onOutcome("not-owned");
-  if (stored !== null) throw new DriverSealingError("seal-key-mismatch", "Another Keychain item appeared under this driver profile's name; it is left as it is.");
-  throw new DriverSealingError("sealer-unavailable", "The driver's key could not be stored in the Keychain.");
-}
-
-/** Reads the profile's key and checks it is the one the marker names. */
-function readOwnKeychainKey(account: string, digest: string, security: SecurityRunner): Buffer | null {
-  const key = readKeychainKey(account, security);
-  if (key !== null && keychainKeyDigest(key.toString("hex")) !== digest)
-    throw new DriverSealingError("seal-key-mismatch", "The Keychain item under this driver profile's name holds another key; it is left as it is.");
-  return key;
+  createSharedKeychainKey(account, keyHex, security, onOutcome, DRIVER);
 }
 
 /** The profile's sealing: blocked, never replaced, when its Keychain item is missing or holds another key. */
 export function keychainSealing(account: string, digest: string, security: SecurityRunner = systemSecurity): DeviceKeySealing {
-  const key = readOwnKeychainKey(account, digest, security);
+  const key = readOwnKeychainKey(account, digest, security, DRIVER);
   if (key === null)
     throw new DriverSealingError("seal-key-missing", "The driver's Keychain item is missing. Its pairings can't be used; run cleanup and init a new profile.");
   return aesSealing(key);
 }
 
-/**
- * Removes the profile's Keychain item, only if it holds the key the marker
- * names. Missing already is fine; another key, or one that can't be read, is
- * left in place (refused). `madeNow`: the `init` that just stored it may
- * remove it unread, as its own successful add made it.
- */
+/** Removes the profile's Keychain item, only if it holds the key the marker names. See platform-secrets.ts. */
 export function deleteKeychainKey(account: string, digest: string, security: SecurityRunner = systemSecurity, options: { madeNow?: boolean } = {}): void {
-  assertAccount(account);
-  let key: Buffer | null;
-  try {
-    key = readOwnKeychainKey(account, digest, security);
-  } catch (error) {
-    if (!(options.madeNow && error instanceof DriverSealingError && error.code === "seal-key-unreadable")) throw error;
-    key = Buffer.alloc(0);
-  }
-  if (key === null) return;
-  const removed = security(["delete-generic-password", "-a", account, "-s", DRIVER_KEYCHAIN_SERVICE], "");
-  if (removed.status !== 0 && removed.status !== 44)
-    throw new DriverSealingError("seal-key-unreadable", "The driver's Keychain item could not be removed.");
+  deleteSharedKeychainKey(account, digest, security, options, DRIVER);
 }
 
 // ── Linux CI file key ───────────────────────────────────

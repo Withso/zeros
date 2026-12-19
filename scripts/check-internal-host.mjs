@@ -28,7 +28,9 @@ function run(...argv) {
 async function interact(command, answer, expected) {
   const child = pty.spawn(process.execPath, [...launcher, "host", command, ...args], { cwd: temp, env, cols: 180, rows: 50 });
   let output = "", sent = 0, ready = false, id;
-  const prompts = command === "init" ? ["New host unlock phrase", "Confirm host unlock phrase"] : ["Host unlock phrase"];
+  // init then offers to store the unlock key; the check declines, so nothing reaches the Keychain.
+  const prompts = command === "init" ? ["New host unlock phrase", "Confirm host unlock phrase", "Store the unlock key"] : ["Host unlock phrase"];
+  const replies = command === "init" ? [answer, answer, "n"] : [answer];
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       child.kill();
@@ -49,8 +51,8 @@ async function interact(command, answer, expected) {
     child.onData(chunk => {
       output += chunk;
       if (sent < prompts.length && output.includes(prompts[sent])) {
+        child.write(replies[sent] + "\r");
         sent++;
-        child.write(answer + "\r");
       }
       if (!ready && output.includes("Zeros host is running")) {
         ready = true;
