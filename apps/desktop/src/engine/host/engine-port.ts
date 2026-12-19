@@ -7,6 +7,7 @@ import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
 import { changeFile } from "./checkout-files";
 import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
+import { pathspecBatches } from "./checkout-pathspecs";
 import { abortInProgress, concludeMerge, mergeIncoming } from "./checkout-merge";
 import { HostCheckoutUploads } from "./checkout-uploads";
 import { allChangesFloor } from "../git/diff";
@@ -692,10 +693,11 @@ export class RealHostEnginePort implements HostEnginePort {
           return { name, sha: expectedHead };
         }
         const { paths } = request.params;
-        const args = await stageArguments(proof.path, paths, request.operation === "git.stage");
+        const write = await stageArguments(proof.path, paths, request.operation === "git.stage");
         const eligible = () => paths.every(file => regularPath(proof.path, file, true));
-        if (!args || !eligible()) return null;
-        await runGit(proof.path, args, {
+        if (!write || !eligible()) return null;
+        await runGit(proof.path, write.args, {
+          input: write.input,
           beforeSpawn: () => {
             if (!eligible()) throw new HostEnginePortError("Files changed.");
             beforeSpawn();
@@ -724,9 +726,11 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!files.length) return { files, patch: "", truncated };
     let patch = "";
     try {
-      ({ stdout: patch } = await runGitRead(checkout, [...base, "HEAD", "--", ...files.map(file => `:(literal)${file.path}`)], {
-        maxBufferBytes: limits.maxBytes * 4 + 64 * 1024,
-      }));
+      // Each batch is a separate diff of the same commit, so the parts join in the order the files are listed.
+      for (const specs of pathspecBatches(files.map(file => `:(literal)${file.path}`))) {
+        patch += (await runGitRead(checkout, [...base, "HEAD", "--", ...specs], { maxBufferBytes: limits.maxBytes * 4 + 64 * 1024 })).stdout;
+        if (Buffer.byteLength(patch, "utf8") > limits.maxBytes) break;
+      }
     } catch {
       // Larger than the read would ever return: the file list stands alone.
       return { files, patch: "", truncated: true };

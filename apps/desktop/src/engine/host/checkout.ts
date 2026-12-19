@@ -4,6 +4,7 @@ import path from "node:path";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
 import { operationInProgress } from "./checkout-merge";
+import { pathspecBatches, pathspecsOnStdin } from "./checkout-pathspecs";
 import {
   checkoutPath, DEFAULT_BINARY_READ_BYTES, MAX_ENTRIES, MAX_RESUMABLE_BYTES, MAX_TEXT_BYTES, MAX_TRANSFER_BYTES, type CheckoutRead,
 } from "../../../shared/remote-checkout-contract";
@@ -108,7 +109,8 @@ export function regularPath(root: string, relative: string, allowMissing = false
 
 /** Regular files in the index, in index order. With `unmerged`, also each conflicted path whose every side is a regular file. */
 export async function trackedFiles(root: string, paths: string[] = [], unmerged = false) {
-  const { stdout } = await runGitRead(root, ["ls-files", "--stage", "-z", "--", ...paths.map(p => `:(literal)${p}`)], options);
+  const stdout = paths.length ? await batched(root, ["ls-files", "--stage", "-z", "--"], paths.map(p => `:(literal)${p}`))
+    : (await runGitRead(root, ["ls-files", "--stage", "-z", "--"], options)).stdout;
   const regular = new Map<string, boolean>();
   for (const record of stdout.split("\0")) {
     const match = /^([0-7]{6}) [0-9a-f]+ ([0-3])\t(.+)$/s.exec(record);
@@ -118,29 +120,41 @@ export async function trackedFiles(root: string, paths: string[] = [], unmerged 
   return [...regular].filter(([, file]) => file).map(([name]) => name);
 }
 
+/** One read of `command` per batch of `specs`, outputs joined in order. Each output ends its records with NUL. */
+async function batched(root: string, command: string[], specs: string[]) {
+  let stdout = "";
+  for (const batch of pathspecBatches(specs)) stdout += (await runGitRead(root, [...command, ...batch], options)).stdout;
+  return stdout;
+}
+
 /** A staged deletion has left the index. Require an exact regular file
  * from HEAD in that case. In particular a directory must never expand to
  * its descendants when unstaging an explicit path. */
-export async function stageArguments(root: string, paths: string[], stage: boolean) {
+export async function stageArguments(root: string, paths: string[], stage: boolean): Promise<{ args: string[]; input: string } | null> {
   // Staging a conflicted path records its resolution: the file as it is, or its deletion.
   const tracked = new Set(await trackedFiles(root, paths, stage));
   const specs = paths.map(file => `:(literal)${file}`);
-  if (stage) return paths.every(file => tracked.has(file)) ? ["add", "-u", "--", ...specs] : null;
+  // The write is one command, so its pathspecs go on stdin.
+  const write = (command: string[]) => {
+    const { args, input } = pathspecsOnStdin(specs);
+    return { args: [...command, ...args], input };
+  };
+  if (stage) return paths.every(file => tracked.has(file)) ? write(["add", "-u"]) : null;
   // Restoring from HEAD would silently resolve a conflict as this branch's side.
-  if ((await runGitRead(root, ["ls-files", "--unmerged", "-z", "--", ...specs], options)).stdout) return null;
+  if (await batched(root, ["ls-files", "--unmerged", "-z", "--"], specs)) return null;
 
   const head = (await runGitRead(root, ["rev-parse", "--verify", "HEAD"], options)).stdout.trim();
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return null;
-  const { stdout } = await runGitRead(root, ["ls-tree", "-z", head, "--", ...specs], options);
+  const stdout = await batched(root, ["ls-tree", "-z", head, "--"], specs);
   for (const row of stdout.split("\0").filter(Boolean)) {
     const match = /^100(?:644|755) blob [0-9a-f]+\t(.+)$/s.exec(row);
     if (!match || !paths.includes(match[1]!)) return null;
     tracked.add(match[1]!);
   }
   if (!paths.every(file => tracked.has(file))) return null;
-  const { stdout: index } = await runGitRead(root, ["ls-files", "-z", "--", ...specs], options);
+  const index = await batched(root, ["ls-files", "-z", "--"], specs);
   if (index.split("\0").some(file => file && !paths.includes(file))) return null;
-  return ["restore", "--staged", "--source=" + head, "--", ...specs];
+  return write(["restore", "--staged", "--source=" + head]);
 }
 
 export async function readCheckout(
