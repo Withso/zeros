@@ -143,6 +143,36 @@ Add `--stored-unlock` to `host start` (direct or `--relay`) to start from the st
 
 A Relay start reserves a room only in a terminal: reserving signs in with the CLI login, which asks for its own phrase, so an unattended first start exits 8. `host start --relay` and `host remove-room` use the same exit codes without `--stored-unlock`. `remove-room --stored-unlock` reads the stored key instead of the host phrase but still asks for the CLI login's phrase.
 
+### Start a host at sign-in or boot
+
+With the unlock key stored, a host profile can start on its own: at sign-in on macOS and Windows, and at boot on Linux when lingering is on.
+
+```sh
+zeros host service enable --profile <absolute-folder> [--relay <origin>] [--terminal]
+zeros host service status --profile <absolute-folder>
+zeros host service stop --profile <absolute-folder>
+zeros host service start --profile <absolute-folder>
+zeros host service disable --profile <absolute-folder>
+```
+
+`enable` runs while the host is stopped. It records the Node executable and launcher it runs from, and refuses a launcher in a temporary folder, because a later restart could not find it. It then installs a LaunchAgent (macOS), a systemd user unit (Linux) or a logon task with limited rights and no saved password (Windows), and starts it. On Windows, the service needs `--relay`.
+
+The service runs a supervisor that starts `host start … --stored-unlock` and reads only its exit code. It never handles the key. After a failure, a crash or exit 75, it starts the host again after 30 seconds, doubling the wait up to 10 minutes. A host that ran for 10 minutes starts the wait over. After a permanent exit (2, 4, 5, 6, 7 or 8 in the table above), the supervisor records why in the profile and stops. The service manager does not restart it, and the next sign-in or boot stays stopped. `status` shows the reason and the command that clears it, and `start` clears it. A second sign-in or a manual `host service run` leaves a running supervisor alone.
+
+`stop` asks the supervisor to stop the host and waits until it has stopped. The host starts again at the next sign-in or boot, or with `start`. `disable` stops it, removes the service, and removes the stored key and the service settings, so starting the host needs the phrase again. A plain `zeros host stop` also ends the service until the next sign-in.
+
+A profile on another disk is waited for:
+- **Linux**: the unit requires the profile folder's mount.
+- **macOS**: a volume under `/Volumes` does not exist until it mounts, so the supervisor keeps waiting, and `status` says the folder is not available.
+
+A profile that exists but fails its checks exits 8 and stays stopped.
+
+On Linux, enable lingering with `sudo loginctl enable-linger <user>` to start before you sign in. The user manager takes a few seconds to start after that, and `enable` waits up to 10 seconds for it. Without a user session (for example over SSH without `XDG_RUNTIME_DIR`), `enable` explains what is missing.
+
+On Windows, the logon task opens a console window for a moment while it hands over to a supervisor that runs without one. Task Scheduler sees only the task's own process. `status` therefore finds the supervisor through its lock in the profile, and `stop` reaches it through a request file in the profile. A supervisor that crashes on Windows stays down until the next sign-in or `start`.
+
+The supervisor logs to `logs/service.log` in the profile (1 MiB, three older files kept), and also to the journal on Linux and the unified log on macOS. It never logs the key or the phrase.
+
 ### Host through Relay with a Zeros account
 
 A Relay host needs no inbound port. The first run uses the CLI login for a Dev preview to reserve a room for that account, then seals the room key in the profile under the unlock phrase. Later runs reconnect with the phrase alone.

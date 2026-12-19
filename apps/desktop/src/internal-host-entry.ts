@@ -24,7 +24,8 @@ async function main(args: string[]) {
   console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, agents or host.\n" +
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
     "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
-    "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.");
+    "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +
+    "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.");
   return action === "--help" ? 0 : 2;
 }
 

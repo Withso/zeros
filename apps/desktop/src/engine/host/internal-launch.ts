@@ -16,6 +16,7 @@ import { assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPa
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
 import { protectedHostKeys } from "./protected-host";
+import { manageHostService } from "./service-cli";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
@@ -176,6 +177,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
   const [action, flag, root, ...extra] = args;
   if (action === "workspaces") return manageWorkspaces(args.slice(1), deps);
   if (action === "unlock-key") return manageUnlockKey(args.slice(1), { ...deps, store: deps.unlockStore });
+  if (action === "service") return manageHostService(args.slice(1), { io: deps.io, store: deps.unlockStore });
   if (action !== "init" && action !== "start") return runHostCli(args, deps);
   const err = deps.io?.err ?? console.error;
   const terminal = action === "start" && extra.includes("--terminal");
