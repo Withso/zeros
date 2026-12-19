@@ -22,7 +22,7 @@ import { openSqlite } from "../../db/sqlite";
 import { HostWorkspaceBindings, WorkspaceBindingConflictError } from "../bindings";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb, readHostLedgerId } from "../host-db";
 import { hostDbAtVersion1 } from "./host-db-fixtures";
-import { madeProfileRoot } from "./profile-fixtures";
+import { madeProfileRoot, windowsTimeout } from "./profile-fixtures";
 import { HostReceiptLedger, MAX_RECEIPT_OUTCOME_BYTES, ReceiptSettleConflictError } from "../receipt-ledger";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -504,5 +504,5 @@ describe("offline workspace retirement", () => {
       expect(bindings.get(WS)).toBeUndefined();
       expect(fs.readFileSync(sentinel, "utf8")).toBe("kept");
     } finally { reopened.release(); }
-  });
+  }, windowsTimeout(150_000));
 });
