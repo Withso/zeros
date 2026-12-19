@@ -44,6 +44,10 @@ private actor Script {
     var refuseMe = false
     var disabledClient = false
     var upgrade = false
+    /// The refresh token of a session signed out earlier whose sign-out is still owed: the provider answers it once,
+    /// beside the sign-in's own.
+    var owedRefresh: String?
+    func owe(_ token: String) { owedRefresh = token }
     func requireUpgrade(_ required: Bool = true) { upgrade = required }
     func rejectMe() { refuseMe = true }
     func disableClient() { disabledClient = true }
@@ -93,7 +97,10 @@ private actor Script {
                 headers["Retry-After"] = "11"
                 break
             }
-            if body?["grant_type"] == "refresh_token" {
+            let owed = body?["grant_type"] == "refresh_token" && owedRefresh != nil && body?["refresh_token"] == owedRefresh
+            if owed {
+                owedRefresh = nil
+            } else if body?["grant_type"] == "refresh_token" {
                 let matches = body?["refresh_token"] == rotation
                 #expect(matches)
             } else if let challenge {
@@ -107,8 +114,9 @@ private actor Script {
                 "sub": sub, "sid": substitutedSID ? UUID().uuidString : sid, "client_id": client]
             let payload = try JSONSerialization.data(withJSONObject: claims).urlSafe
             lastAccess = UUID().uuidString + "." + payload + "." + UUID().uuidString
-            rotation = UUID().uuidString
-            json = ["access_token": lastAccess, "refresh_token": rotation,
+            let issued = UUID().uuidString
+            if !owed { rotation = issued }
+            json = ["access_token": lastAccess, "refresh_token": issued,
                     "user": ["id": sub, "email": "fixture@example.invalid", "email_verified": true]]
             // As the provider does: the sign-in's reply names its method, a refresh's leaves it out.
             if body?["grant_type"] == "authorization_code" { json?["authentication_method"] = "GoogleOAuth" }
@@ -613,6 +621,48 @@ struct NativeAuthTests {
         #expect(await h.script.revokes == 2)
         #expect(await h.script.revokeScopes.last == "current")
         #expect(h.vault.empty)
+    }
+
+    /// A sign-out of every session that the server hasn't heard yet would also end a sign-in of the same person made
+    /// after it, once it lands. Signing in again gives it its try first, and a launch that restores that person's
+    /// sign-in sends it before the restore, as it would have gone at sign-out.
+    @Test func anOwedSignOutOfEverySessionGoesBeforeASignInItWouldEnd() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(offline: true)
+        #expect(try await s.signOutOutcome(.all) == .owed)
+        let revokes = await h.script.revokes
+        // The server still can't be reached when you sign in again: the owed sign-out is tried first, stays owed, and
+        // the sign-in goes on. The provider answers its token once, beside the new sign-in's own.
+        await h.script.owe(try #require(try h.vault.read()?.pending.first?.bound.refresh))
+        try await h.login(s)
+        #expect(await h.script.revokes == revokes + 1)
+        #expect(try h.vault.read()?.pending.count == 1)
+        #expect(try h.vault.read()?.active != nil)
+
+        // Online at the next launch: it goes before the sign-in it would end is restored.
+        await h.script.owe(try #require(try h.vault.read()?.pending.first?.bound.refresh))
+        await h.script.configure()
+        await h.script.holdRevokes(true)
+        let grants = await h.script.grants
+        let relaunched = h.actor(), restored = Tally()
+        let launch = Task {
+            _ = try await relaunched.restore()
+            restored.add()
+        }
+        try await waitUntil { await h.script.waitingRevokes == 1 }
+        #expect(restored.count == 0)
+        #expect(await h.script.grants == grants + 1, "only the owed sign-out's token was refreshed so far")
+        await h.script.holdRevokes(false)
+        await h.script.releaseRevokes()
+        try await launch.value
+        #expect(restored.count == 1)
+        #expect(await h.script.revokes == revokes + 2)
+        #expect(await h.script.revokeScopes.suffix(2) == ["all", "all"])
+        #expect(try h.vault.read()?.pending.isEmpty == true)
+        // That launch had its try at the owed sign-outs, so nothing more goes in the background.
+        await relaunched.owedSignOutsSent()
+        #expect(await h.script.revokes == revokes + 2)
     }
 
     /// One saved by an earlier build, with the unbound sign-in itself, moves to the owed sign-outs at launch.

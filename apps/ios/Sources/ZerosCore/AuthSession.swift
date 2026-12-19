@@ -76,12 +76,22 @@ public actor AuthSession {
         self.events = events
     }
 
-    public func begin(fresh: Bool = false) throws -> URL {
-        let record = try vault.read()
-        guard !transitioning, current == nil, record?.active == nil, record?.unbound == nil, record?.cleanup.isEmpty != false else { throw AuthFailure.busy }
+    public func begin(fresh: Bool = false) async throws -> URL {
+        try checkCanBegin()
+        // A sign-out of every session the server hasn't heard yet would end this sign-in too once it lands: it gets
+        // its try first, before the provider makes the new session.
+        if owesSignOutEverywhere() {
+            await sendOwedSignOutsNow()
+            try checkCanBegin()
+        }
         let next = AuthorizationAttempt(config: wire.config, now: now())
         attempt = next
         return next.start(wire.config, fresh: fresh)
+    }
+
+    private func checkCanBegin() throws {
+        let record = try vault.read()
+        guard !transitioning, current == nil, record?.active == nil, record?.unbound == nil, record?.cleanup.isEmpty != false else { throw AuthFailure.busy }
     }
 
     public func cancel() { attempt = nil }
@@ -140,7 +150,8 @@ public actor AuthSession {
         // A sign-out the server didn't hear is sent at each launch until the server answers, so "other devices sign
         // out when you're online" holds. It goes once the launch is done, so a server slow to answer never holds the
         // app at its opening screen, and it never restores a login.
-        defer { sendOwedSignOutsLater() }
+        var owedTried = false
+        defer { if !owedTried { sendOwedSignOutsLater() } }
         transitioning = true
         defer { transitioning = false }
         for owner in saved.cleanup {
@@ -154,7 +165,15 @@ public actor AuthSession {
                 record.pending.append(owed(unbound, scope: scope))
             }
         }
-        guard let record = try vault.read() else { return nil }
+        guard var record = try vault.read() else { return nil }
+        // Except one of every session of the person signed in here: landing later, it would end this sign-in too. It
+        // goes first, as it would have when you signed out.
+        if let person = record.active?.sub ?? record.unbound?.sub, owesSignOutEverywhere(of: person) {
+            await sendOwedSignOutsNow()
+            owedTried = true
+            guard let next = try vault.read() else { return nil }
+            record = next
+        }
         if let unbound = record.unbound {
             let reply: TokenReply
             do { reply = try await rotateUnbound(unbound) }
@@ -179,6 +198,18 @@ public actor AuthSession {
 
     /// Finishes once the sign-outs a launch is sending have each had their try.
     func owedSignOutsSent() async { await owedSend?.value }
+
+    /// An owed sign-out of every session: of this person's (`sub`), or with nil of anyone's.
+    private func owesSignOutEverywhere(of person: String? = nil) -> Bool {
+        (try? vault.read())?.pending.contains { $0.scope == .all && (person == nil || $0.bound.sub == person) } == true
+    }
+
+    /// One more try at the owed sign-outs, after any try already on its way.
+    private func sendOwedSignOutsNow() async {
+        await owedSend?.value
+        sendOwedSignOutsLater()
+        await owedSend?.value
+    }
 
     private func sendOwedSignOutsLater() {
         guard owedSend == nil else { return }

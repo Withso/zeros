@@ -257,9 +257,11 @@ private struct VisibleRead: Equatable {
             return
         }
         chat?.isVisible = true
-        last = next
         if resumed.long, route != nil { await scope.workspaces.load() }
         await read(route, chat: chat, in: scope, refreshHome: resumed.long || !live)
+        // Only a read that ran to its end counts: one cut short, as when the app went inactive meanwhile, may have
+        // skipped part of the screen's reads, so the next visit reads again.
+        if !Task.isCancelled { last = next }
     }
 
     /// The account stream's proof changed while a skipped read waited on it.

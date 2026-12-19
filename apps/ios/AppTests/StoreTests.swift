@@ -957,6 +957,10 @@ struct StoreTests {
         #expect(store.sender.queue.entries.map(\.text) == ["Run the tests"])
         draft.settleUnsent()
         #expect(draft.unsent != nil && draft.unsentWaits)
+        // The message on its way keeps it on its own, even with the composer emptied meanwhile.
+        store.draft = ""
+        #expect(draft.unsentWaits)
+        store.draft = "Run the tests"
         // It wasn't saved: it leaves the queue, the words are still in the composer, and so is the way back to them.
         await cache.release(failing: true)
         await #expect(throws: SendError.notSaved) { try await sending.value }
@@ -977,13 +981,43 @@ struct StoreTests {
         #expect(draft.unsent == nil && draft.failure == nil)
     }
 
+    /// A Home read cut short, as when the app goes inactive while it runs, may have skipped the Archived row's count:
+    /// the next visit reads Home again instead of counting it as read.
+    @Test func aHomeReadCutShortIsReadAgainOnTheNextVisit() async throws {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let gate = Gate(), gated = ReadSwitch()
+        let transport = ListTransport { owner, query in
+            if query.archived == .exclude, await gated.on { _ = await gate.value() }
+            return try await fixture.workspaces(owner, query: query)
+        }
+        let scope = OrganizationStores(key: owner, generation: UUID(), transport: transport, cache: GRDBChatCache.inMemory(),
+                                       isPersonal: false, now: { .now })
+        let reads = WorkspaceReads()
+        let first = Task { await reads.open(nil, in: scope, live: true) }
+        await gate.started()
+        first.cancel()
+        gated.on = false
+        gate.finish(1)
+        await first.value
+        #expect(scope.workspaces.page(scope.workspaces.activeFilter)?.value != nil)
+        #expect(scope.workspaces.archivedCount == nil)
+        await reads.open(nil, in: scope, live: true)
+        #expect(scope.workspaces.archivedCount == 1)
+        // Read to its end, a return within the minute reads nothing more.
+        let queries = await transport.queries.count
+        await reads.open(nil, in: scope, live: true)
+        #expect(await transport.queries.count == queries)
+    }
+
     /// With nothing active, Home says there are no workspaces only once it knows the archived list too: until that
     /// read answers it shows its loading rows, and after a failed one it says so, with a retry. Unknown is never none.
     @Test func homeNeverTakesAnUnreadArchivedListForNone() async throws {
         let fixture = FixtureTransport()
         let me = try await fixture.identity(for: FixtureTransport.account)
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
-        let failing = FailingReads()
+        let failing = ReadSwitch()
         let transport = ListTransport { owner, query in
             guard query.archived == .only else {
                 return try JSONDecoder().decode(CloudWorkspaceListResponse.self,
@@ -1321,8 +1355,8 @@ struct StoreTests {
 
 @MainActor private final class Calls { var count = 0 }
 
-/// The archived list's reads fail while this is on.
-@MainActor private final class FailingReads { var on = true }
+/// Turns a test transport's behaviour on and off between reads.
+@MainActor private final class ReadSwitch { var on = true }
 
 /// The in-memory store, except that a send queue's saves can wait, and the next one can then fail.
 private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal {

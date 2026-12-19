@@ -73,7 +73,8 @@ struct WorkspaceHome: View {
         .overlay {
             if active.isEmpty, let page {
                 if page.failed {
-                    WorkspacesUnavailable(online: scope.chats.online) { await store.load() }
+                    // Both lists, so a launch where neither loaded needs one Try again.
+                    WorkspacesUnavailable(online: scope.chats.online) { await store.openHome(refresh: true) }
                 } else if none, store.archivedUnreadable {
                     WorkspacesUnavailable(online: scope.chats.online) { await store.load(filter: store.archivedFilter) }
                 } else if none, store.archivedCount != nil {
