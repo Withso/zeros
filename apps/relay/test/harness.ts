@@ -22,7 +22,7 @@ type Owner = {
     roomId: string,
     roomKey: string,
   ) => Promise<ReservationResult>;
-  remove: (owner: string, roomId: string, slot: string) => Promise<boolean>;
+  remove: (owner: string, roomId: string, slot: string) => Promise<"removed" | "absent" | "refused">;
 };
 export async function ownerRooms(owner: string) {
   const ns = await mf.getDurableObjectNamespace("OWNERS");

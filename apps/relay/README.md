@@ -112,6 +112,12 @@ overcount across clean reconnects. The daily caps are one million messages and
 
 An idle room expires after 30 days or at its last valid re-entry pass expiry,
 whichever is later. Owner deletion closes every connection immediately.
+`/host`, `/stream` and `/certificate` answer `410` with
+`X-Relay-Notice: room-unknown` for a room the Relay does not know, so hosts and
+devices stop retrying it; a refused proof or pass stays `401`. A refused host
+proof carries the Relay's `Date`, which lets a host report a skewed clock.
+`/issuer/remove` answers `404` when the owner holds no such room, as after
+expiry, and `409` when it refuses the removal.
 Never put tickets, proofs or account identifiers in URLs or logs.
 
 ## Local recovery checks

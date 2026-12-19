@@ -174,10 +174,12 @@ export async function routeRequest(req: Request, env: Bindings, path: string) {
   const { roomId } = proof;
   if (!(await env.ROOM_LIMIT.limit({ key: roomId })).success) return empty(429);
   const route = await directory(env).lookup(roomId);
-  if (!route) return empty(401);
+  // Distinct from a refused proof, so a host or device stops retrying a room that expired or was removed.
+  if (!route) return new Response(null, { status: 410, headers: { "X-Relay-Notice": "room-unknown" } });
   if (path === "/host") {
+    // The Relay's time lets a host whose clock is skewed say so instead of retrying silently.
     if (!validHost(proof, route, env.ENVIRONMENT, Date.now()))
-      return empty(401);
+      return new Response(null, { status: 401, headers: { Date: new Date().toUTCString() } });
   } else {
     if (!validPass(proof, roomId, route.roomKey, Date.now())) return empty(401);
     if (

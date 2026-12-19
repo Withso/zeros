@@ -19,6 +19,8 @@ const notice = z.strictObject({
 });
 export type RelayEvidence =
   | z.infer<typeof notice>
+  /** Relay no longer knows the room (`410 room-unknown`), as after a long host absence. Never sent in the stream. */
+  | { kind: "relay-notice"; code: "room-expired" }
   | { kind: "relay-disconnected" | "relay-unavailable" | "relay-protocol-error" };
 
 /** Room notices describe connectivity only. They never change grants. */
@@ -40,6 +42,8 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("relay-unavailable");
 }
 
+const roomGone = (status: number | undefined, code: unknown) => status === 410 && code === "room-unknown";
+
 function target(opts: DevRelayOptions) {
   check(opts.enabled === true);
   check(!opts.signal.aborted && opts.mayAct());
@@ -59,6 +63,10 @@ export async function latestRelayCertificate(options: DevRelayOptions) {
   const response = await fetch(address + "/certificate", {
     headers: relayHeaders(opts, "/certificate", headers), signal: AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]), redirect: "error",
   });
+  if (roomGone(response.status, response.headers.get("x-relay-notice"))) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new RelayOpenError({ kind: "relay-notice", code: "room-expired" });
+  }
   const reader = response.body?.getReader();
   check(reader);
   try {
@@ -128,6 +136,8 @@ export async function openDevRelay(
       const code = response.headers["x-relay-notice"];
       if (response.statusCode === 403) {
         stop({ kind: "relay-notice", code: "pass-revoked" });
+      } else if (roomGone(response.statusCode, code)) {
+        stop({ kind: "relay-notice", code: "room-expired" });
       } else if (response.statusCode === 503 && (code === "host-offline" || code === "host-stale")) {
         stop({ kind: "relay-notice", code });
       } else {
