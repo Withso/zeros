@@ -200,18 +200,18 @@ struct WorkspaceHome: View {
         let current = session.organizations.first(where: { $0.id == scope.key.organizationID })?.name ?? ""
         return Menu {
             // As on the board: "Organization", then each one with its letter tile and a tick on the current one.
+            // Ticks, as the View menu draws them: an inline picker in the section dropped the section's title.
             Section("Organization") {
-                Picker("Organization", selection: Binding(get: { scope.key.organizationID }, set: { session.select($0) })) {
-                    ForEach(Array(session.organizations.enumerated()), id: \.element.id) { index, org in
+                ForEach(Array(session.organizations.enumerated()), id: \.element.id) { index, org in
+                    Toggle(isOn: Binding(get: { scope.key.organizationID == org.id },
+                                         set: { picked in if picked { session.select(org.id) } })) {
                         Label { Text(verbatim: org.name) } icon: {
                             let tone = Self.tileTone(index)
                             Image(systemName: Self.tileSymbol(org.name)).symbolRenderingMode(.palette)
                                 .foregroundStyle(tone.letter, tone.tile)
                         }
-                        .tag(org.id)
                     }
                 }
-                .pickerStyle(.inline)
             }
             Section {
                 Button { settingsOpen = true } label: { Label("Settings", image: "lucide-settings") }

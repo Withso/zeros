@@ -117,6 +117,8 @@ struct BoardSectionTitle: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ZerosColor.canvas)
             .listRowInsets(EdgeInsets())
+            // Set as a row, as on Support, the row's own background showed as a dark band around it.
+            .listRowBackground(ZerosColor.canvas)
             .accessibilityAddTraits(.isHeader)
     }
 }
