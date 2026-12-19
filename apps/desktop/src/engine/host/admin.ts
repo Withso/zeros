@@ -1,6 +1,7 @@
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { HostControllers, IssuedController } from "./controllers";
 import type { HostPairings, PairingApproval, PairingView } from "./pairing";
+import type { HostRelayAdmission } from "./relay-admission";
 import type { HostRepositories, RepositoryState } from "./repositories";
 import type { HostWorkspaceAdmin } from "./workspace-removal";
 
@@ -27,6 +28,20 @@ export interface HostAdmin {
   refusePairing(pairingId: string): boolean;
   /** Absent when the host's engine cannot remove checkouts. */
   workspaces?: Pick<HostWorkspaceAdmin, "list" | "retire" | "remove">;
+  /** A Relay host's pairing, the same steps its terminal takes. Absent on other hosts. */
+  relay?: RelayPairingAdmin;
+}
+
+export type RelayOffer = NonNullable<ReturnType<HostRelayAdmission["review"]>>;
+
+export interface RelayPairingAdmin {
+  /** A pairing invitation for one device, valid for 10 minutes. */
+  invite(): Promise<unknown>;
+  review(): RelayOffer | undefined;
+  /** Only for the device waiting with a confirmed request. A code that does not match refuses it, as at the terminal. */
+  approve(pairingId: string, code: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }):
+    { controllerId: string; grantEpoch: number } | "not-confirmed" | "refused";
+  refuse(invitationId: string): void;
 }
 
 export function createHostAdmin(stores: {

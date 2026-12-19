@@ -407,14 +407,15 @@ describe("workspace commands on the admin channel", () => {
     } finally { await channel.stop(); }
   });
 
-  it("refuses workspace commands on a host whose engine cannot remove checkouts", async () => {
+  it("refuses workspace and Relay pairing commands on a host that cannot answer them", async () => {
     const profile = tempProfile();
     provision(profile);
     const layout = hostProfileLayout(profile);
     const channel = new HostAdminChannel({ profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, status: () => ({}) as HostStatus });
     await channel.start();
     try {
-      for (const op of [{ op: "workspaces.list" }, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 }] as const)
+      for (const op of [{ op: "workspaces.list" }, { op: "workspaces.retire", workspaceId: randomUUID(), generation: 1 },
+        { op: "relay.invite" }, { op: "relay.review" }, { op: "relay.refuse", invitationId: "A".repeat(22) }] as const)
         expect(await callHostAdmin(layout.root, op)).toEqual({ ok: false, reason: "not-available" });
     } finally { await channel.stop(); }
   });
